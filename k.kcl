@@ -1,39 +1,49 @@
 package {
     name = "kchat"
-    version = "0.1.0"
+    version = "0.2.0"
     license = "MIT"
-    description = "KChat — Native GPUI desktop IM client built with KUI for pure-K im-server."
+    description = "KChat — 100% Pure-K native GPUI desktop IM client built with kgpui for pure-K im-server."
     edition = "2026"
 }
 toolchain { version = ">=0.8.3" }
 
+dependencies {
+    kgpui = { git = "kense-labs/kgpui" ref = "main" }
+    gfx   = { git = "kense-labs/k-gfx" ref = "main" }
+    ui    = { git = "kense-labs/k-ui" ref = "main" }
+}
+dev_dependencies {}
+
+build { entry = "main.k" output = "build" }
+test { directory = "." }
+
 tasks {
     dev = {
-        desc = "Launch KChat native desktop app (auto-starts pure-K im-server via kact if needed)"
+        desc = "Launch pure-K KChat native desktop app (auto-starts pure-K im-server via kact if needed)"
         run = ["bash scripts/dev.sh {{ARGS}}"]
     }
     desktop = {
-        desc = "Launch KChat native desktop app only (without starting im-server)"
+        desc = "Launch pure-K KChat native desktop app only (without starting im-server)"
         run = ["bash scripts/dev.sh --no-backend {{ARGS}}"]
     }
     build = {
-        desc = "Build KChat release desktop binary"
-        run = ["make release"]
+        desc = "Build pure-K KChat native desktop binary"
+        run = ["make build"]
     }
     test = {
-        desc = "Run KChat unit and GPUI render matrix tests"
+        desc = "Run pure-K KChat unit and headless kgpui UI tests"
         run = ["make test"]
     }
     e2e = {
-        desc = "Run live KChat <-> pure-K im-server end-to-end parity test"
+        desc = "Run live pure-K KChat <-> pure-K im-server end-to-end parity test"
         run = ["make e2e"]
     }
     smoke = {
-        desc = "Run headless GPUI smoke check"
+        desc = "Run headless Metal GPU smoke check"
         run = ["make smoke"]
     }
-    clippy = {
-        desc = "Run strict clippy checks (native + test-support)"
-        run = ["make clippy"]
+    check = {
+        desc = "Typecheck all KChat modules and tests"
+        run = ["make check"]
     }
 }

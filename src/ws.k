@@ -1,0 +1,510 @@
+// Pure-K RFC 6455 binary WebSocket client for pure-K `im-server` (`/im`).
+// Supports non-blocking polling from the GUI frame loop or blocking waits in E2E tests.
+
+namespace ws;
+
+import std;
+import net;
+import base64;
+import time;
+import json;
+import .pb;
+import .json_util;
+
+const EV_CONNECTED:     i32 = 1;
+const EV_DISCONNECTED:  i32 = 2;
+const EV_INCOMING_MSG:  i32 = 3;
+const EV_ONLINE_STATUS: i32 = 4;
+const EV_PUBLISH_ACK:   i32 = 5;
+const EV_QUERY_ACK:     i32 = 6;
+
+struct WsEvent {
+    kind:       i32           = 0,
+    code:       i32           = 0,
+    user_id:    u8[..128]     = "",
+    session:    u8[..128]     = "",
+    reason:     u8[..256]     = "",
+    online:     bool          = false,
+    client_uid: u8[..128]     = "",
+    msg_id:     u8[..128]     = "",
+    msg_seq:    i64           = 0,
+    timestamp:  i64           = 0,
+    tag:        u8[..128]     = "",
+    data:       u8[..16384]   = "",
+    down_msg:   pb::DownMsgPb = pb::DownMsgPb { .. },
+}
+
+struct PendingTag {
+    index: i32       = 0,
+    value: u8[..128] = "",
+}
+
+fn ws_set128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 128 { 128 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn ws_set256(dst: u8[..256]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 256 { 256 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn ws_set16k(dst: u8[..16384]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 16384 { 16384 } else { src.len };
+    dst.append(src[..n]);
+}
+
+root struct WsClient {
+    sock:           i64              = -1,
+    connected:      bool             = false,
+    handshaken:     bool             = false,
+    host:           u8[>..]          = [],
+    port:           i32              = 9003,
+    app_key:        u8[>..]          = [],
+    im_token:       u8[>..]          = [],
+    device_id:      u8[>..]          = [],
+    obf:            u8[8]            = [0x4b, 0x43, 0x48, 0x41, 0x54, 0x2d, 0x4b, 0x31],
+    next_idx:       i32              = 1,
+    mask_seed:      u32              = 0x12345678,
+    last_ping_ms:   i64              = 0,
+    last_retry_ms:  i64              = 0,
+    rx_buf:         u8[>..]          = [],
+    pending_pub:    PendingTag[>..]  = [],
+    pending_qry:    PendingTag[>..]  = [],
+}
+
+fn now_ms() -> i64 {
+    return time::wall_ns() / 1000000;
+}
+
+fn mono_ms() -> i64 {
+    return time::monotonic_ns() / 1000000;
+}
+
+fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
+    host_out.clear();
+    port_out = 9003;
+    var s = trim(raw);
+    if starts_with(s, "ws://") { s = s[5..]; }
+    else if starts_with(s, "wss://") { s = s[6..]; }
+    else if starts_with(s, "http://") { s = s[7..]; }
+    else if starts_with(s, "https://") { s = s[8..]; }
+    let sl = find(s, "/");
+    if sl >= 0 { s = s[..sl]; }
+    let col = rfind(s, ":");
+    if col > 0 {
+        host_out.append(s[..col]);
+        let pv, ok = parse_int(s[col + 1..]);
+        if ok && pv > 0 && pv <= 65535 { port_out = pv as! i32; }
+    } else if s.len > 0 {
+        host_out.append(s);
+    } else {
+        host_out.append("127.0.0.1");
+    }
+}
+
+fn write_ws_frame(sock: i64, opcode: u8, payload: const u8[:], seed: u32&) -> bool {
+    if sock <= 0 { return false; }
+    seed = ((seed as u64) + 1) as! u32;
+    var hdr: u8[>..] = [];
+    hdr.push(0x80 | (opcode & 0x0f));
+    let n = payload.len;
+    if n < 126 {
+        hdr.push((0x80 | (n as! u8)));
+    } else if n <= 65535 {
+        hdr.push(0x80 | 126);
+        hdr.push(((n >> 8) & 0xff) as! u8);
+        hdr.push((n & 0xff) as! u8);
+    } else {
+        hdr.push(0x80 | 127);
+        let u = n as! u64;
+        for shift in 8 {
+            let s = (7 - shift) * 8;
+            hdr.push(((u >> (s as u64)) & 0xff) as! u8);
+        }
+    }
+    let m32 = (((seed as u64) * 2654435761) & 0xffffffff) as! u32;
+    var mask: u8[4] = [
+        ((m32 >> 24) & 0xff) as! u8,
+        ((m32 >> 16) & 0xff) as! u8,
+        ((m32 >> 8) & 0xff) as! u8,
+        (m32 & 0xff) as! u8,
+    ];
+    for j in 4 { hdr.push(mask[j]); }
+    for i in payload.len {
+        hdr.push(payload[i] ^ mask[i & 3]);
+    }
+    return net::write_all(sock, hdr[..]);
+}
+
+fn find_header_end(buf: const u8[:]) -> i64 {
+    if buf.len < 4 { return -1; }
+    for i in (buf.len - 3) {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn disconnect(c: WsClient&) {
+    if c.sock > 0 {
+        net::close(c.sock);
+        c.sock = -1;
+    }
+    c.connected = false;
+    c.handshaken = false;
+    c.rx_buf.clear();
+    c.pending_pub.clear();
+    c.pending_qry.clear();
+}
+
+fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], im_token: const u8[:], device_id: const u8[:], err: u8[>..]&) -> bool {
+    disconnect(c);
+    err.clear();
+    parse_host_port(ws_addr, c.host, c.port);
+    c.app_key.clear(); c.app_key.append(app_key);
+    c.im_token.clear(); c.im_token.append(im_token);
+    c.device_id.clear(); c.device_id.append(device_id);
+    c.next_idx = 1;
+    c.last_retry_ms = mono_ms();
+
+    let sock = net::connect_tcp(c.host[..], c.port, 4000);
+    if sock <= 0 {
+        err.append("TCP connect failed to ");
+        err.append(c.host[..]);
+        err.push(':');
+        format(err, c.port);
+        return false;
+    }
+    let _ = net::set_timeout(sock, 4000, 4000);
+
+    let key_raw: u8[16] = [
+        0x4b, 0x43, 0x68, 0x61, 0x74, 0x2d, 0x4b, 0x55,
+        0x49, 0x2d, 0x44, 0x65, 0x73, 0x6b, 0x30, 0x32,
+    ];
+    var key_b64: u8[>..] = [];
+    base64::encode(key_b64, key_raw[..]);
+
+    var req: u8[>..] = [];
+    req.append("GET /im HTTP/1.1\r\nHost: ");
+    req.append(c.host[..]);
+    req.push(':');
+    format(req, c.port);
+    req.append("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
+    req.append(key_b64[..]);
+    req.append("\r\nSec-WebSocket-Version: 13\r\n\r\n");
+
+    if !net::write_all(sock, req[..]) {
+        net::close(sock);
+        err.append("WS upgrade write failed");
+        return false;
+    }
+
+    var hdr_buf: u8[>..] = [];
+    var hdr_end: i64 = -1;
+    while hdr_end < 0 {
+        let n = net::read(sock, hdr_buf, 2048);
+        if n <= 0 {
+            net::close(sock);
+            err.append("WS upgrade closed by server");
+            return false;
+        }
+        hdr_end = find_header_end(hdr_buf[..]);
+        if hdr_buf.len > 16384 {
+            net::close(sock);
+            err.append("WS upgrade response too large");
+            return false;
+        }
+    }
+    if find(hdr_buf[..hdr_end], "101") < 0 {
+        net::close(sock);
+        err.append("WS upgrade rejected (no 101)");
+        return false;
+    }
+
+    c.sock = sock;
+    c.rx_buf.clear();
+    if hdr_end + 4 < hdr_buf.len {
+        c.rx_buf.append(hdr_buf[hdr_end + 4..]);
+    }
+    c.last_ping_ms = mono_ms();
+
+    // Send JuggleIM CMD_CONNECT with 8-byte XOR obfuscation.
+    var conn_pb: u8[>..] = [];
+    pb::encode_connect_body(c.app_key[..], c.im_token[..], c.device_id[..], conn_pb);
+    var frame_pb: u8[>..] = [];
+    pb::encode_ws_msg(pb::CMD_CONNECT, pb::QOS_NEED_ACK, conn_pb[..], true, c.obf, frame_pb);
+    if !write_ws_frame(c.sock, 2, frame_pb[..], c.mask_seed) {
+        disconnect(c);
+        err.append("WS connect frame send failed");
+        return false;
+    }
+    c.handshaken = true;
+    return true;
+}
+
+fn take_pending(list: PendingTag[>..]&, idx: i32, out: u8[>..]&) -> bool {
+    out.clear();
+    for i in list.len {
+        if list[i].index == idx {
+            out.append(list[i].value[..]);
+            // Swap-remove
+            let last = list.len - 1;
+            if i != last {
+                list[i].index = list[last].index;
+                list[i].value.clear();
+                list[i].value.append(list[last].value[..]);
+            }
+            list.resize(last, PendingTag { .. });
+            return true;
+        }
+    }
+    return false;
+}
+
+fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: const u8[:],
+           msg_content: const u8[:], flags: i32, client_uid: const u8[:]) -> bool {
+    if c.sock <= 0 || !c.handshaken { return false; }
+    let idx = c.next_idx;
+    c.next_idx += 1;
+    var pt = PendingTag { index: idx, .. };
+    ws_set128(pt.value, client_uid);
+    c.pending_pub.push(pt);
+
+    var up: u8[>..] = [];
+    pb::encode_up_msg(msg_type, msg_content, flags, client_uid, up);
+    var body: u8[>..] = [];
+    pb::encode_publish_body(idx, topic, target_id, now_ms(), up[..], body);
+    var frame: u8[>..] = [];
+    pb::encode_ws_msg(pb::CMD_PUBLISH, pb::QOS_NEED_ACK, body[..], true, c.obf, frame);
+    return write_ws_frame(c.sock, 2, frame[..], c.mask_seed);
+}
+
+fn query(c: WsClient&, tag: const u8[:], topic: const u8[:], target_id: const u8[:], data: const u8[:]) -> bool {
+    if c.sock <= 0 || !c.handshaken { return false; }
+    let idx = c.next_idx;
+    c.next_idx += 1;
+    var pt = PendingTag { index: idx, .. };
+    ws_set128(pt.value, tag);
+    c.pending_qry.push(pt);
+
+    var body: u8[>..] = [];
+    pb::encode_query_body(idx, topic, target_id, now_ms(), data, body);
+    var frame: u8[>..] = [];
+    pb::encode_ws_msg(pb::CMD_QUERY, pb::QOS_NEED_ACK, body[..], true, c.obf, frame);
+    return write_ws_frame(c.sock, 2, frame[..], c.mask_seed);
+}
+
+fn try_decode_frame(buf: u8[>..]&, opcode_out: u8&, payload_out: u8[>..]&) -> bool {
+    payload_out.clear();
+    if buf.len < 2 { return false; }
+    let b0 = buf[0];
+    let b1 = buf[1];
+    let opcode = b0 & 0x0f;
+    let masked = (b1 & 0x80) != 0;
+    var plen: i64 = b1 & 0x7f;
+    var off: i64 = 2;
+    if plen == 126 {
+        if buf.len < 4 { return false; }
+        plen = ((buf[2] as i64) << 8) | buf[3];
+        off = 4;
+    } else if plen == 127 {
+        if buf.len < 10 { return false; }
+        plen = 0;
+        for i in 8 { plen = (plen << 8) | buf[2 + i]; }
+        off = 10;
+    }
+    var mask: u8[4] = [0; 4];
+    if masked {
+        if buf.len < off + 4 { return false; }
+        for i in 4 { mask[i] = buf[off + i]; }
+        off += 4;
+    }
+    if buf.len < off + plen { return false; }
+    if masked {
+        for i in plen { payload_out.push(buf[off + i] ^ mask[i & 3]); }
+    } else if plen > 0 {
+        payload_out.append(buf[off..off + plen]);
+    }
+    let consumed = off + plen;
+    let rem = buf.len - consumed;
+    if rem > 0 {
+        for i in rem { buf[i] = buf[consumed + i]; }
+    }
+    buf.resize(rem, 0);
+    opcode_out = opcode;
+    return true;
+}
+
+fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
+    var wf = pb::WsFrame { .. };
+    if !pb::decode_ws_msg(raw, true, c.obf, wf) { return; }
+
+    if wf.cmd == pb::CMD_CONNECT_ACK {
+        var ack = pb::ConnectAck { .. };
+        if pb::decode_connect_ack(wf.body[..], ack) {
+            if ack.code == 0 {
+                c.connected = true;
+                var ev = WsEvent { kind: EV_CONNECTED, code: 0, .. };
+                ws_set128(ev.user_id, ack.user_id[..]);
+                ws_set128(ev.session, ack.session[..]);
+                events.push(ev);
+            } else {
+                var ev = WsEvent { kind: EV_DISCONNECTED, code: ack.code, .. };
+                var rs: u8[>..] = [];
+                rs.append("connect_ack error ");
+                format(rs, ack.code);
+                ws_set256(ev.reason, rs[..]);
+                events.push(ev);
+                disconnect(c);
+            }
+        }
+    } else if wf.cmd == pb::CMD_PUBLISH_ACK {
+        var ack = pb::PublishAck { .. };
+        if pb::decode_publish_ack(wf.body[..], ack) {
+            var ev = WsEvent {
+                kind: EV_PUBLISH_ACK,
+                code: ack.code,
+                msg_seq: ack.msg_seq,
+                timestamp: ack.timestamp,
+                ..
+            };
+            ws_set128(ev.msg_id, ack.msg_id[..]);
+            var cuid: u8[>..] = [];
+            if take_pending(c.pending_pub, ack.index, cuid) && cuid.len > 0 {
+                ws_set128(ev.client_uid, cuid[..]);
+            } else {
+                ws_set128(ev.client_uid, ack.client_msg_id[..]);
+            }
+            events.push(ev);
+        }
+    } else if wf.cmd == pb::CMD_QUERY_ACK {
+        var ack = pb::QueryAck { .. };
+        if pb::decode_query_ack(wf.body[..], ack) {
+            var ev = WsEvent {
+                kind: EV_QUERY_ACK,
+                code: ack.code,
+                timestamp: ack.timestamp,
+                ..
+            };
+            var tag_tmp: u8[>..] = [];
+            let _ = take_pending(c.pending_qry, ack.index, tag_tmp);
+            ws_set128(ev.tag, tag_tmp[..]);
+            ws_set16k(ev.data, ack.data[..]);
+            events.push(ev);
+        }
+    } else if wf.cmd == pb::CMD_PUBLISH {
+        var pub_b = pb::PublishBody { .. };
+        if pb::decode_publish_body(wf.body[..], pub_b) {
+            var dm = pb::DownMsgPb { .. };
+            pb::decode_down_msg(pub_b.data[..], dm);
+            if dm.msg_type[..] == "jg:online" {
+                var uid: u8[>..] = [];
+                if json_util::body_str(dm.msg_content[..], "user_id", uid) && uid.len > 0 {
+                    let onl = json_util::body_bool(dm.msg_content[..], "is_online", false);
+                    var ev = WsEvent { kind: EV_ONLINE_STATUS, online: onl, .. };
+                    ws_set128(ev.user_id, uid[..]);
+                    events.push(ev);
+                }
+            } else if dm.msg_id.len > 0 || dm.msg_content.len > 0 {
+                var ev = WsEvent { kind: EV_INCOMING_MSG, .. };
+                ev.down_msg = dm;
+                events.push(ev);
+            }
+        }
+    } else if wf.cmd == pb::CMD_PING {
+        var pong: u8[>..] = [];
+        pb::encode_ws_msg(pb::CMD_PONG, pb::QOS_NO_ACK, "", false, c.obf, pong);
+        let _ = write_ws_frame(c.sock, 2, pong[..], c.mask_seed);
+    }
+}
+
+// Non-blocking (timeout_ms == 0) or short-wait poll of the WebSocket connection.
+fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
+    events.clear();
+    if c.sock <= 0 { return false; }
+
+    // Periodic heartbeat every 20 seconds while connected.
+    let now = mono_ms();
+    if c.connected && now - c.last_ping_ms >= 20000 {
+        var ping: u8[>..] = [];
+        pb::encode_ws_msg(pb::CMD_PING, pb::QOS_NO_ACK, "", false, c.obf, ping);
+        if !write_ws_frame(c.sock, 2, ping[..], c.mask_seed) {
+            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+            ev.reason.append("ping write failed");
+            events.push(ev);
+            disconnect(c);
+            return false;
+        }
+        c.last_ping_ms = now;
+    }
+
+    // Drain already-buffered frames first.
+    var op: u8 = 0;
+    var pay: u8[>..] = [];
+    while try_decode_frame(c.rx_buf, op, pay) {
+        if op == 2 || op == 1 {
+            dispatch_im_frame(c, pay[..], events);
+        } else if op == 9 {
+            let _ = write_ws_frame(c.sock, 10, pay[..], c.mask_seed);
+        } else if op == 8 {
+            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+            ev.reason.append("server closed");
+            events.push(ev);
+            disconnect(c);
+            return false;
+        }
+    }
+    if events.len > 0 { return true; }
+
+    let ready = net::poll_read(c.sock, timeout_ms);
+    if ready < 0 {
+        var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+        ev.reason.append("poll error");
+        events.push(ev);
+        disconnect(c);
+        return false;
+    }
+    if ready == 0 { return true; }
+
+    var reads = 0;
+    while reads < 16 {
+        let n = net::read_some(c.sock, c.rx_buf, 16384);
+        if n == 0 {
+            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+            ev.reason.append("EOF");
+            events.push(ev);
+            disconnect(c);
+            return false;
+        }
+        if n == -2 { break; }
+        if n < 0 {
+            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+            ev.reason.append("socket read error");
+            events.push(ev);
+            disconnect(c);
+            return false;
+        }
+        reads += 1;
+        if net::poll_read(c.sock, 0) <= 0 { break; }
+    }
+
+    while try_decode_frame(c.rx_buf, op, pay) {
+        if op == 2 || op == 1 {
+            dispatch_im_frame(c, pay[..], events);
+        } else if op == 9 {
+            let _ = write_ws_frame(c.sock, 10, pay[..], c.mask_seed);
+        } else if op == 8 {
+            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+            ev.reason.append("server closed");
+            events.push(ev);
+            disconnect(c);
+            return false;
+        }
+    }
+    return true;
+}

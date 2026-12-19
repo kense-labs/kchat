@@ -1,31 +1,38 @@
 # KChat
 
-Native GPUI desktop IM client built with **KUI** (`kense-kui`) for the pure-K [`im-server`](../im-server).
+100% Pure-K native GPUI desktop IM client built with [`kgpui`](https://github.com/kense-labs/kgpui) for the pure-K [`im-server`](../im-server).
+
+## Architecture & Dependencies
+
+Zero Rust/Go/Node dependencies and zero `vendor/` copies. All dependencies are declared in [`k.kcl`](k.kcl) and pinned in [`k.lock`](k.lock):
+
+- `kgpui` (`github.com/kense-labs/kgpui`) — pure-K GPUI layout, elements, state & test harness
+- `gfx` (`github.com/kense-labs/k-gfx`) — SDL3 GPU / Metal & audio backend
+- `ui` (`github.com/kense-labs/k-ui`) — immediate-mode UI bridge for `kgpui.desktop`
+- K stdlib (`http.client`, `net`, `json`, `base64`, `time`, `os`) — native HTTP/HTTPS (TLS 1.2/1.3) and RFC 6455 binary WebSocket + Protobuf3/XOR client
 
 ## Highlights
 
-- **KUI Website Visual Language & Physics**: Pure B&W editorial surfaces (`ProPalette`), KUI 6-palette Accent Switcher (`Neutral / Blue / Violet / Teal / Rose / Amber`), Light/Dark mode, `Theme.reduced_motion`, sliding `pro_pill_indicator` tabs, `pro_view_transition_fill` directional settles, `pro_fold` / `pro_presence` drawers, `pro_popover_presence`, `pro_modal_appear`, `pro_rolling_number` unread counters, and `pro_switch` capsule toggles.
-- **Full WebIM Feature Parity**:
-  - Organization ID (`100001`) resolution, account login & registration (`/jim/serverinfos`, `/jim/login`, `/jim/register`, `/navigator/general`)
-  - Real-time binary Protobuf3 + 8-byte XOR WebSocket (`/im`) with auto-reconnect and heartbeat
-  - Private & group messaging, reply quotes, edit (`modify_msg`), recall (`recall_msg`), delete (`del_msg`), forward, copy, `@所有人`, emoji picker, emoji reactions (`msg_exset`), favorites (`add_favorite_msgs`), pinned messages (`set_top_msg`), read receipts & read detail (`mark_read`, `qry_read_detail`)
-  - Native file/image picker upload (`/jim/file_cred` -> `/files/upload`) and one-click attachment download
-  - Conversation pin (`top_convers`), mute (`undisturb_convers`), filter (`All / Unread / Groups / Pinned`), tags (`create_user_conver_tags` / `tag_add_convers`), clear history, delete conversation
-  - Contacts directory: live online presence (`sub_user_status` / `jg:online`), friend search & add, remark aliases, remove friend, create/manage/mute/announce/admin/quit/dissolve groups
-  - RTC voice/video call room signaling (`rtc_create`, `rtc_invite`, `rtc_qry`, `rtc_hangup`)
-  - Workspace mini-app directory, saved favorites, feedback submission, `⌘K` Command Palette, and ZH/EN bilingual switch
+- **Pure-K Full Stack**: `src/pb.k` (Protobuf3 + 8-byte XOR), `src/api.k` (HTTP/HTTPS client), `src/ws.k` (non-blocking RFC 6455 binary WS), `src/model.k` (domain state machine), `src/theme.k` (6 accent palettes + Light/Dark + ZH/EN), `src/ui.k` (declarative `kgpui::Elements` views), and `main.k` (`desktop::Host` Metal entry + `--smoke`).
+- **Full `im-server` Feature Parity**:
+  - Organization resolution (`100001`), registration, login, Navigator server discovery, profile & password update
+  - Private & group messaging, reply quotes, edit, recall, delete, emoji reactions, favorites, pinned messages, read receipts & read detail, conversation pin/mute/tags/clear/delete
+  - Contacts directory with online presence, user search & add/remove friend, group creation/invite/announcement/mute/admin
+  - Native file upload (`/jim/file_cred` -> `/files/upload`) and feedback submission
+  - RTC voice/video call room signaling (`rtc_create`, `rtc_invite`, `rtc_accept`, `rtc_qry`, `rtc_hangup`)
 
 ## Quick Start
 
-One command to auto-start `im-server` (via `kact`) and launch the KChat desktop app:
-
 ```bash
-cd /Volumes/GXF-Q-8T/kense/kchat && k task dev
-# (also works from ../im-server via `k task dev`, or `k task desktop` to launch the UI only)
-```
+# Resolve & verify locked GitHub dependencies
+k lock
 
-Run tests & verification:
+# Build & launch desktop client (auto-starts pure-K im-server via kact)
+k task dev
 
-```bash
-k task test && k task e2e && k task clippy
+# Run unit tests, headless UI tests, Metal GPU smoke, and live E2E tests
+k task check
+k task test
+k task smoke
+k task e2e
 ```

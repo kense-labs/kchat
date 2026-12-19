@@ -4,8 +4,7 @@ set -euo pipefail
 KCHAT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 IM_DIR="$(cd "$KCHAT_DIR/../im-server" && pwd)"
 
-export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$HOME/.local/bin:$PATH"
-export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.100.0}"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 
 STARTED_BACKEND=0
 UP_PID=""
@@ -17,11 +16,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Auto-start pure-K im-server via kact if not already listening (unless --no-backend or --smoke).
 WANT_BACKEND=1
 for arg in "$@"; do
     case "$arg" in
-        --no-backend|--smoke) WANT_BACKEND=0 ;;
+        --no-backend|--smoke|--demo) WANT_BACKEND=0 ;;
     esac
 done
 
@@ -36,11 +34,12 @@ if [ "$WANT_BACKEND" -eq 1 ] && [ -f "$IM_DIR/kact.kcl" ]; then
     fi
 fi
 
-# Strip --no-backend before forwarding arguments to KChat desktop binary.
 APP_ARGS=()
 for arg in "$@"; do
     [ "$arg" = "--no-backend" ] || APP_ARGS+=("$arg")
 done
 
 cd "$KCHAT_DIR"
-cargo run --release -- ${APP_ARGS[@]+"${APP_ARGS[@]}"}
+mkdir -p build
+k build main.k -o build/kchat
+./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}
