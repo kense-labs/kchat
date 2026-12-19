@@ -1,0 +1,63 @@
+// KChat Server Application Layer: Real-Time Message Delivery & Session Orchestration.
+
+namespace messaging_service;
+
+import std;
+import kboot_orm;
+import server.domain.json_codec;
+import server.infrastructure.chat_repo;
+import server.infrastructure.ws_hub;
+
+fn deliver_push(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
+                app_key: const u8[:], msg_id: const u8[:], recipients_nl: const u8[:]) -> i64 {
+    var delivered: i64 = 0;
+    if app_key.len == 0 || msg_id.len == 0 || recipients_nl.len == 0 {
+        return 0;
+    }
+    var pos: i64 = 0;
+    var down_pb: u8[>..] = [];
+    while pos < recipients_nl.len {
+        let nl = find(recipients_nl[pos..], "\n");
+        let end = if nl < 0 { recipients_nl.len } else { pos + nl };
+        let ruid = recipients_nl[pos..end];
+        if ruid.len > 0 && chat_repo::load_latest_msg_down_pb(db, app_key, ruid, msg_id, down_pb) {
+            delivered += ws_hub::push_down_msg(hub, app_key, ruid, "", down_pb[..]);
+        }
+        if nl < 0 { break; }
+        pos = end + 1;
+    }
+    return delivered;
+}
+
+fn kick_sessions(hub: ws_hub::KChatWsHub&, app_key: const u8[:], user_id: const u8[:], ext: const u8[:]) -> i64 {
+    if app_key.len == 0 || user_id.len == 0 { return 0; }
+    return ws_hub::kick_user(hub, app_key, user_id, ext);
+}
+
+fn query_online_json(hub: const ws_hub::KChatWsHub&, app_key: const u8[:],
+                     user_ids_nl: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    var first = true;
+    var pos: i64 = 0;
+    var devs: u8[>..] = [];
+    while app_key.len > 0 && pos < user_ids_nl.len {
+        let nl = find(user_ids_nl[pos..], "\n");
+        let end = if nl < 0 { user_ids_nl.len } else { pos + nl };
+        let uid = user_ids_nl[pos..end];
+        if uid.len > 0 {
+            if !first { out.push(','); }
+            first = false;
+            devs.clear();
+            let onl = ws_hub::format_user_online_devices_json(hub, app_key, uid, devs);
+            out.push('{');
+            json_codec::jb_str(out, "user_id", uid, false);
+            json_codec::jb_bool(out, "is_online", onl, true);
+            json_codec::jb_raw(out, "devices", devs[..], true);
+            out.push('}');
+        }
+        if nl < 0 { break; }
+        pos = end + 1;
+    }
+    out.append("]}");
+}

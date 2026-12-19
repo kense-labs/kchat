@@ -1,4 +1,4 @@
-// Pure-K Real-Time WebSocket Engine & JuggleIM Binary Protocol Hub.
+// KChat Server Infrastructure Layer: Real-Time Binary WebSocket Hub (KChatWsHub).
 
 namespace ws_hub;
 
@@ -6,14 +6,15 @@ import std;
 import net;
 import net.ws;
 import kboot_ddd;
-import kboot_http;
 import kboot_orm;
 import kboot_realtime;
-import .pb;
-import .crypto_im;
-import .store;
-import .ext_store;
-import .json_util;
+import server.domain.types;
+import server.domain.protocol;
+import server.domain.json_codec;
+import server.domain.token;
+import server.infrastructure.id_gen;
+import server.infrastructure.chat_repo;
+import server.infrastructure.ext_repo;
 
 struct WsConn {
     active:         bool = false,
@@ -33,14 +34,14 @@ struct WsConn {
     rx_len:         i64 = 0,
 }
 
-root struct ImWsHub {
+root struct KChatWsHub {
     conns:      WsConn[>..<] = [],
     rx_arena:   u8[>..] = [],
     total_msgs: i64 = 0,
     total_conn: i64 = 0,
 }
 
-fn active_count(hub: const ImWsHub&) -> i64 {
+fn active_count(hub: const KChatWsHub&) -> i64 {
     var n: i64 = 0;
     for i in hub.conns.len {
         if hub.conns[i].active && hub.conns[i].connected { n += 1; }
@@ -48,7 +49,7 @@ fn active_count(hub: const ImWsHub&) -> i64 {
     return n;
 }
 
-fn compact_rx_arena(hub: ImWsHub&) {
+fn compact_rx_arena(hub: KChatWsHub&) {
     var next: u8[>..] = [];
     for i in hub.conns.len {
         if hub.conns[i].active && hub.conns[i].rx_len > 0 {
@@ -66,7 +67,7 @@ fn compact_rx_arena(hub: ImWsHub&) {
     hub.rx_arena.append(next[..]);
 }
 
-fn close_slot(hub: ImWsHub&, idx: i64) {
+fn close_slot(hub: KChatWsHub&, idx: i64) {
     if idx < 0 || idx >= hub.conns.len { return; }
     if hub.conns[idx].fd > 0 {
         net::close(hub.conns[idx].fd);
@@ -78,7 +79,7 @@ fn close_slot(hub: ImWsHub&, idx: i64) {
     hub.conns[idx].rx_len = 0;
 }
 
-fn close_all(hub: ImWsHub&) {
+fn close_all(hub: KChatWsHub&) {
     for i in hub.conns.len {
         if hub.conns[i].active || hub.conns[i].fd > 0 {
             close_slot(hub, i);
@@ -86,13 +87,10 @@ fn close_all(hub: ImWsHub&) {
     }
 }
 
-fn accept_upgrade(hub: ImWsHub&, req: const kboot_http::Request&, resp: kboot_http::Response&) -> bool {
-    if !kboot_realtime::ws_upgrade_request(req, resp) {
-        return false;
-    }
+fn register_connection(hub: KChatWsHub&, sock_fd: i64) {
     let now = kboot_ddd::now_ms();
     var sess: u8[>..] = [];
-    crypto_im::rand_alnum(11, sess);
+    id_gen::rand_alnum(11, sess);
 
     var slot: i64 = -1;
     for i in hub.conns.len {
@@ -101,7 +99,7 @@ fn accept_upgrade(hub: ImWsHub&, req: const kboot_http::Request&, resp: kboot_ht
     let conn = WsConn {
         active: true,
         connected: false,
-        fd: req.sock,
+        fd: sock_fd,
         has_obf: false,
         session_id: kboot_ddd::clip(sess[..], 31),
         last_active_ms: now,
@@ -114,7 +112,6 @@ fn accept_upgrade(hub: ImWsHub&, req: const kboot_http::Request&, resp: kboot_ht
         hub.conns.push(conn);
     }
     hub.total_conn += 1;
-    return true;
 }
 
 fn send_ws_binary(fd: i64, payload: const u8[:]) -> bool {
@@ -127,11 +124,11 @@ fn send_ws_binary(fd: i64, payload: const u8[:]) -> bool {
 
 fn send_im_msg(conn: const WsConn&, cmd: i32, qos: i32, body_pb: const u8[:]) -> bool {
     var wire: u8[>..] = [];
-    pb::encode_ws_msg(cmd, qos, body_pb, conn.has_obf, conn.obf_code, wire);
+    protocol::encode_ws_msg(cmd, qos, body_pb, conn.has_obf, conn.obf_code, wire);
     return send_ws_binary(conn.fd, wire[..]);
 }
 
-fn is_user_online(hub: const ImWsHub&, app_key: const u8[:], user_id: const u8[:]) -> bool {
+fn is_user_online(hub: const KChatWsHub&, app_key: const u8[:], user_id: const u8[:]) -> bool {
     for i in hub.conns.len {
         if hub.conns[i].active && hub.conns[i].connected &&
            hub.conns[i].app_key[..] == app_key && hub.conns[i].user_id[..] == user_id {
@@ -141,7 +138,7 @@ fn is_user_online(hub: const ImWsHub&, app_key: const u8[:], user_id: const u8[:
     return false;
 }
 
-fn format_user_online_devices_json(hub: const ImWsHub&, app_key: const u8[:], user_id: const u8[:], out: u8[>..]&) -> bool {
+fn format_user_online_devices_json(hub: const KChatWsHub&, app_key: const u8[:], user_id: const u8[:], out: u8[>..]&) -> bool {
     var online = false;
     out.push('[');
     var first = true;
@@ -152,8 +149,8 @@ fn format_user_online_devices_json(hub: const ImWsHub&, app_key: const u8[:], us
             if !first { out.push(','); }
             first = false;
             out.push('{');
-            json_util::jb_str(out, "device_id", hub.conns[i].device_id[..], false);
-            json_util::jb_str(out, "platform", hub.conns[i].platform[..], true);
+            json_codec::jb_str(out, "device_id", hub.conns[i].device_id[..], false);
+            json_codec::jb_str(out, "platform", hub.conns[i].platform[..], true);
             out.push('}');
         }
     }
@@ -161,7 +158,7 @@ fn format_user_online_devices_json(hub: const ImWsHub&, app_key: const u8[:], us
     return online;
 }
 
-fn push_down_msg(hub: ImWsHub&, app_key: const u8[:], user_id: const u8[:],
+fn push_down_msg(hub: KChatWsHub&, app_key: const u8[:], user_id: const u8[:],
                  exclude_session: const u8[:], down_pb: const u8[:]) -> i64 {
     let now = kboot_ddd::now_ms();
     var delivered: i64 = 0;
@@ -171,8 +168,8 @@ fn push_down_msg(hub: ImWsHub&, app_key: const u8[:], user_id: const u8[:],
         if hub.conns[i].app_key[..] != app_key || hub.conns[i].user_id[..] != user_id { continue; }
         if exclude_session.len > 0 && hub.conns[i].session_id[..] == exclude_session { continue; }
         hub.conns[i].server_idx += 1;
-        pb::encode_publish_body(hub.conns[i].server_idx, "msg", user_id, now, down_pb, pub_pb);
-        if send_im_msg(hub.conns[i], pb::CMD_PUBLISH, pb::QOS_NEED_ACK, pub_pb[..]) {
+        protocol::encode_publish_body(hub.conns[i].server_idx, "msg", user_id, now, down_pb, pub_pb);
+        if send_im_msg(hub.conns[i], protocol::CMD_PUBLISH, protocol::QOS_NEED_ACK, pub_pb[..]) {
             delivered += 1;
         } else {
             close_slot(hub, i);
@@ -181,17 +178,17 @@ fn push_down_msg(hub: ImWsHub&, app_key: const u8[:], user_id: const u8[:],
     return delivered;
 }
 
-fn kick_user(hub: ImWsHub&, app_key: const u8[:], user_id: const u8[:], ext: const u8[:]) -> i64 {
+fn kick_user(hub: KChatWsHub&, app_key: const u8[:], user_id: const u8[:], ext: const u8[:]) -> i64 {
     let now = kboot_ddd::now_ms();
     var disc_pb: u8[>..] = [];
-    pb::put_i32(disc_pb, 1, 11011); // CONNECT_KICKED_OFF
-    pb::put_i64(disc_pb, 2, now);
-    pb::put_bytes(disc_pb, 3, ext);
+    protocol::put_i32(disc_pb, 1, 11011); // CONNECT_KICKED_OFF
+    protocol::put_i64(disc_pb, 2, now);
+    protocol::put_bytes(disc_pb, 3, ext);
     var kicked: i64 = 0;
     for i in hub.conns.len {
         if !hub.conns[i].active || !hub.conns[i].connected { continue; }
         if hub.conns[i].app_key[..] != app_key || hub.conns[i].user_id[..] != user_id { continue; }
-        let _ = send_im_msg(hub.conns[i], pb::CMD_DISCONNECT, pb::QOS_NO_ACK, disc_pb[..]);
+        let _ = send_im_msg(hub.conns[i], protocol::CMD_DISCONNECT, protocol::QOS_NO_ACK, disc_pb[..]);
         close_slot(hub, i);
         kicked += 1;
     }
@@ -200,45 +197,45 @@ fn kick_user(hub: ImWsHub&, app_key: const u8[:], user_id: const u8[:], ext: con
 
 // ---- Connect / Publish / Query protocol handlers ----
 
-fn handle_connect(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: const u8[:]) {
-    var req = pb::ConnectBody { .. };
+fn handle_connect(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: const u8[:]) {
+    var req = protocol::ConnectBody { .. };
     let now = kboot_ddd::now_ms();
     var ack_pb: u8[>..] = [];
-    if !pb::decode_connect_body(body_bytes, req) {
-        pb::encode_connect_ack(11017, "", hub.conns[idx].session_id[..], now, "pb decode fail", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if !protocol::decode_connect_body(body_bytes, req) {
+        protocol::encode_connect_ack(11017, "", hub.conns[idx].session_id[..], now, "pb decode fail", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
     if req.appkey.len == 0 {
-        pb::encode_connect_ack(11001, "", hub.conns[idx].session_id[..], now, "appkey required", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+        protocol::encode_connect_ack(11001, "", hub.conns[idx].session_id[..], now, "appkey required", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
     if req.token.len == 0 {
-        pb::encode_connect_ack(11002, "", hub.conns[idx].session_id[..], now, "token required", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+        protocol::encode_connect_ack(11002, "", hub.conns[idx].session_id[..], now, "token required", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
-    var app = store::AppInfo { .. };
-    if !store::find_app_by_key(db, req.appkey[..], app) {
-        pb::encode_connect_ack(11003, "", hub.conns[idx].session_id[..], now, "app not existed", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    var app = types::AppInfo { .. };
+    if !chat_repo::find_app_by_key(db, req.appkey[..], app) {
+        protocol::encode_connect_ack(11003, "", hub.conns[idx].session_id[..], now, "app not existed", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
-    var tok = crypto_im::ImToken { .. };
-    if !crypto_im::parse_im_token(req.token[..], app.app_secure_key[..], tok) || tok.app_key[..] != req.appkey[..] {
-        pb::encode_connect_ack(11005, "", hub.conns[idx].session_id[..], now, "token auth fail", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    var tok = token::KChatToken { .. };
+    if !token::parse_token(req.token[..], app.app_secure_key[..], tok) || tok.app_key[..] != req.appkey[..] {
+        protocol::encode_connect_ack(11005, "", hub.conns[idx].session_id[..], now, "token auth fail", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
-    if store::is_user_banned(db, req.appkey[..], tok.user_id[..]) {
-        pb::encode_connect_ack(11010, tok.user_id[..], hub.conns[idx].session_id[..], now, "user banned", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if chat_repo::is_user_banned(db, req.appkey[..], tok.user_id[..]) {
+        protocol::encode_connect_ack(11010, tok.user_id[..], hub.conns[idx].session_id[..], now, "user banned", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
@@ -249,20 +246,20 @@ fn handle_connect(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes:
     hub.conns[idx].device_id = kboot_ddd::clip(req.device_id[..], 127);
     hub.conns[idx].platform = kboot_ddd::clip(req.platform[..], 31);
 
-    ext_store::record_stat(db, req.appkey[..], "connect", 0, 1);
-    ext_store::record_stat(db, req.appkey[..], "useractivity", 0, 1);
-    ext_store::record_connect_log(db, req.appkey[..], tok.user_id[..], hub.conns[idx].session_id[..],
+    ext_repo::record_stat(db, req.appkey[..], "connect", 0, 1);
+    ext_repo::record_stat(db, req.appkey[..], "useractivity", 0, 1);
+    ext_repo::record_connect_log(db, req.appkey[..], tok.user_id[..], hub.conns[idx].session_id[..],
         "userconnect", "connect", "connect", "", 0, "127.0.0.1", req.platform[..]);
 
-    pb::encode_connect_ack(0, tok.user_id[..], hub.conns[idx].session_id[..], now, "", ack_pb);
-    let _ = send_im_msg(hub.conns[idx], pb::CMD_CONNECT_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    protocol::encode_connect_ack(0, tok.user_id[..], hub.conns[idx].session_id[..], now, "", ack_pb);
+    let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
 
     // Notify online status subscribers
     var subs_nl: u8[>..] = [];
-    ext_store::list_status_subscribers(db, req.appkey[..], tok.user_id[..], subs_nl);
+    ext_repo::list_status_subscribers(db, req.appkey[..], tok.user_id[..], subs_nl);
     if subs_nl.len > 0 {
         var st_down: u8[>..] = [];
-        pb::encode_down_msg_pb(tok.user_id[..], 8, "jg:online", tok.user_id[..], "", 0,
+        protocol::encode_down_msg_pb(tok.user_id[..], 8, types::MSG_ONLINE, tok.user_id[..], "", 0,
             "{\"online\":true}", now, 0, false, "", false, 0, 0, 0, "", "", "", st_down);
         var pos: i64 = 0;
         while pos < subs_nl.len {
@@ -276,28 +273,28 @@ fn handle_connect(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes:
     }
 }
 
-fn handle_publish(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: const u8[:]) {
-    var pub_req = pb::PublishBody { .. };
+fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: const u8[:]) {
+    var pub_req = protocol::PublishBody { .. };
     let now = kboot_ddd::now_ms();
     var ack_pb: u8[>..] = [];
-    if !pb::decode_publish_body(body_bytes, pub_req) || pub_req.topic.len == 0 || pub_req.target_id.len == 0 {
-        pb::encode_publish_ack(pub_req.index, 11015, "", now, 0, 0, "", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if !protocol::decode_publish_body(body_bytes, pub_req) || pub_req.topic.len == 0 || pub_req.target_id.len == 0 {
+        protocol::encode_publish_ack(pub_req.index, 11015, "", now, 0, 0, "", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
     var ch_type: i32 = 0;
     if pub_req.topic[..] == "p_msg" { ch_type = 1; }
     else if pub_req.topic[..] == "g_msg" { ch_type = 2; }
     else {
-        pb::encode_publish_ack(pub_req.index, 11013, "", now, 0, 0, "", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+        protocol::encode_publish_ack(pub_req.index, 11013, "", now, 0, 0, "", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
 
-    var up = pb::UpMsg { .. };
-    if !pb::decode_up_msg(pub_req.data[..], up) {
-        pb::encode_publish_ack(pub_req.index, 12004, "", now, 0, 0, "", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    var up = protocol::UpMsg { .. };
+    if !protocol::decode_up_msg(pub_req.data[..], up) {
+        protocol::encode_publish_ack(pub_req.index, 12004, "", now, 0, 0, "", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
 
@@ -305,69 +302,69 @@ fn handle_publish(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes:
     var sender_id: u8[>..] = []; sender_id.append(hub.conns[idx].user_id[..]);
     var sess_id: u8[>..] = []; sess_id.append(hub.conns[idx].session_id[..]);
 
-    if store::is_user_banned(db, app_key[..], sender_id[..]) {
-        pb::encode_publish_ack(pub_req.index, 11010, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if chat_repo::is_user_banned(db, app_key[..], sender_id[..]) {
+        protocol::encode_publish_ack(pub_req.index, 11010, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
         return;
     }
-    if store::check_sensitive_word(db, app_key[..], up.msg_content[..]) {
-        pb::encode_publish_ack(pub_req.index, 12007, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if chat_repo::check_sensitive_word(db, app_key[..], up.msg_content[..]) {
+        protocol::encode_publish_ack(pub_req.index, 12007, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
-    if ext_store::is_globally_muted(db, app_key[..], ch_type, sender_id[..]) {
-        pb::encode_publish_ack(pub_req.index, 12010, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if ext_repo::is_globally_muted(db, app_key[..], ch_type, sender_id[..]) {
+        protocol::encode_publish_ack(pub_req.index, 12010, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
-    if ch_type == 2 && ext_store::is_group_send_muted(db, app_key[..], pub_req.target_id[..], sender_id[..]) {
-        pb::encode_publish_ack(pub_req.index, 13003, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if ch_type == 2 && ext_repo::is_group_send_muted(db, app_key[..], pub_req.target_id[..], sender_id[..]) {
+        protocol::encode_publish_ack(pub_req.index, 13003, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
-    if ext_store::check_interceptors(db, app_key[..], ch_type, up.msg_type[..], sender_id[..], pub_req.target_id[..], up.msg_content[..]) {
-        pb::encode_publish_ack(pub_req.index, 12007, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if ext_repo::check_interceptors(db, app_key[..], ch_type, up.msg_type[..], sender_id[..], pub_req.target_id[..], up.msg_content[..]) {
+        protocol::encode_publish_ack(pub_req.index, 12007, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
-    if ch_type == 1 && store::is_user_blocked(db, app_key[..], pub_req.target_id[..], sender_id[..]) {
-        pb::encode_publish_ack(pub_req.index, 12005, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if ch_type == 1 && chat_repo::is_user_blocked(db, app_key[..], pub_req.target_id[..], sender_id[..]) {
+        protocol::encode_publish_ack(pub_req.index, 12005, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
 
     var recips: u8[>..] = [];
-    var sres = store::SentMsgResult { .. };
-    if !store::send_message(db, app_key[..], sender_id[..], pub_req.target_id[..], ch_type,
+    var sres = types::SentMsgResult { .. };
+    if !chat_repo::send_message(db, app_key[..], sender_id[..], pub_req.target_id[..], ch_type,
                             up.msg_type[..], up.msg_content[..], up.flags, up.client_uid[..],
                             "", up.sub_channel[..], recips, sres) {
-        pb::encode_publish_ack(pub_req.index, 12001, "", now, 0, 0, up.client_uid[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+        protocol::encode_publish_ack(pub_req.index, 12001, "", now, 0, 0, up.client_uid[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
     hub.total_msgs += 1;
-    ext_store::record_stat(db, app_key[..], "msg", ch_type, 1);
-    ext_store::record_connect_log(db, app_key[..], sender_id[..], sess_id[..],
+    ext_repo::record_stat(db, app_key[..], "msg", ch_type, 1);
+    ext_repo::record_connect_log(db, app_key[..], sender_id[..], sess_id[..],
         "connect", "user_pub", pub_req.topic[..], pub_req.target_id[..], 0, "", "");
     var wh_pay: u8[>..] = [];
     wh_pay.push('{');
-    json_util::jb_str(wh_pay, "msg_id", sres.msg_id[..], false);
-    json_util::jb_str(wh_pay, "sender_id", sender_id[..], true);
-    json_util::jb_str(wh_pay, "target_id", pub_req.target_id[..], true);
-    json_util::jb_i64(wh_pay, "channel_type", ch_type, true);
-    json_util::jb_str(wh_pay, "msg_type", up.msg_type[..], true);
+    json_codec::jb_str(wh_pay, "msg_id", sres.msg_id[..], false);
+    json_codec::jb_str(wh_pay, "sender_id", sender_id[..], true);
+    json_codec::jb_str(wh_pay, "target_id", pub_req.target_id[..], true);
+    json_codec::jb_i64(wh_pay, "channel_type", ch_type, true);
+    json_codec::jb_str(wh_pay, "msg_type", up.msg_type[..], true);
     wh_pay.push('}');
-    ext_store::deliver_event_webhook(db, app_key[..], "msg_send", wh_pay[..]);
+    ext_repo::deliver_event_webhook(db, app_key[..], "msg_send", wh_pay[..]);
 
     // 1. Ack sender
-    pb::encode_publish_ack(pub_req.index, 0, sres.msg_id[..], sres.msg_time, sres.msg_seq,
+    protocol::encode_publish_ack(pub_req.index, 0, sres.msg_id[..], sres.msg_time, sres.msg_seq,
                            sres.member_count, up.client_uid[..], ack_pb);
-    let _ = send_im_msg(hub.conns[idx], pb::CMD_PUBLISH_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
 
     // 2. Push DownMsg to sender's other devices (sendbox sync)
     var sender_down: u8[>..] = [];
-    store::encode_msg_row_down_pb(db, app_key[..], sender_id[..], sender_id[..], pub_req.target_id[..],
+    chat_repo::encode_msg_row_down_pb(db, app_key[..], sender_id[..], sender_id[..], pub_req.target_id[..],
         ch_type, up.msg_type[..], sres.msg_id[..], sres.msg_seq, up.msg_content[..],
         sres.msg_time, up.flags, up.client_uid[..], false, sres.member_count, 0, sender_down);
     let _ = push_down_msg(hub, app_key[..], sender_id[..], sess_id[..], sender_down[..]);
@@ -380,7 +377,7 @@ fn handle_publish(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes:
         let end = if nl < 0 { recips.len } else { pos + nl };
         let ruid = recips[pos..end];
         if ruid.len > 0 && ruid != sender_id[..] {
-            store::encode_msg_row_down_pb(db, app_key[..], ruid, sender_id[..], pub_req.target_id[..],
+            chat_repo::encode_msg_row_down_pb(db, app_key[..], ruid, sender_id[..], pub_req.target_id[..],
                 ch_type, up.msg_type[..], sres.msg_id[..], sres.msg_seq, up.msg_content[..],
                 sres.msg_time, up.flags, up.client_uid[..], false, sres.member_count, 0, r_down);
             let _ = push_down_msg(hub, app_key[..], ruid, "", r_down[..]);
@@ -390,7 +387,7 @@ fn handle_publish(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes:
     }
 }
 
-// ---- Query Handlers (JuggleIM SDK RPC over WebSocket) ----
+// ---- Query Handlers (KChat RPC over WebSocket) ----
 
 fn encode_conversation_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                           target_id: const u8[:], ch_type: i32, sort_time: i64, unread_cnt: i64,
@@ -398,33 +395,33 @@ fn encode_conversation_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_i
                           is_top: i32, top_time: i64, undisturb: i32, is_del: i32,
                           unread_tag: i32, sub_channel: const u8[:], out: u8[>..]&) {
     out.clear();
-    pb::put_bytes(out, 1, user_id);
-    pb::put_bytes(out, 2, target_id);
-    pb::put_i32(out, 3, ch_type);
-    pb::put_i64(out, 4, sort_time);
-    pb::put_i64(out, 5, unread_cnt);
+    protocol::put_bytes(out, 1, user_id);
+    protocol::put_bytes(out, 2, target_id);
+    protocol::put_i32(out, 3, ch_type);
+    protocol::put_i64(out, 4, sort_time);
+    protocol::put_i64(out, 5, unread_cnt);
     var msg_pb: u8[>..] = [];
-    if store::load_latest_msg_down_pb(db, app_key, user_id, latest_msg_id, msg_pb) {
-        pb::put_bytes(out, 6, msg_pb[..]);
+    if chat_repo::load_latest_msg_down_pb(db, app_key, user_id, latest_msg_id, msg_pb) {
+        protocol::put_bytes(out, 6, msg_pb[..]);
     }
-    pb::put_i64(out, 7, read_idx);
-    pb::put_i32(out, 9, is_top);
-    pb::put_i64(out, 10, top_time);
-    pb::put_i32(out, 11, undisturb);
+    protocol::put_i64(out, 7, read_idx);
+    protocol::put_i32(out, 9, is_top);
+    protocol::put_i64(out, 10, top_time);
+    protocol::put_i32(out, 11, undisturb);
     if ch_type == 2 {
         var gpb: u8[>..] = [];
-        store::encode_group_pb_by_id(db, app_key, target_id, gpb);
-        pb::put_bytes(out, 13, gpb[..]);
+        chat_repo::encode_group_pb_by_id(db, app_key, target_id, gpb);
+        protocol::put_bytes(out, 13, gpb[..]);
     } else {
         var upb: u8[>..] = [];
-        store::encode_user_pb_by_id(db, app_key, target_id, upb);
-        pb::put_bytes(out, 12, upb[..]);
+        chat_repo::encode_user_pb_by_id(db, app_key, target_id, upb);
+        protocol::put_bytes(out, 12, upb[..]);
     }
-    pb::put_i64(out, 14, sort_time);
-    pb::put_i32(out, 15, is_del);
-    pb::put_i64(out, 16, unread_idx);
-    pb::put_i32(out, 17, unread_tag);
-    pb::put_bytes(out, 21, sub_channel);
+    protocol::put_i64(out, 14, sort_time);
+    protocol::put_i32(out, 15, is_del);
+    protocol::put_i64(out, 16, unread_idx);
+    protocol::put_i32(out, 17, unread_tag);
+    protocol::put_bytes(out, 21, sub_channel);
 }
 
 fn qry_conversations_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -442,7 +439,7 @@ fn qry_conversations_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id:
     };
     let st, err = kboot_orm::db_prepare(db, sql);
     if !err.is_ok() {
-        pb::put_bool(out, 2, true);
+        protocol::put_bool(out, 2, true);
         return;
     }
     defer kboot_orm::sqlite_finalize(st);
@@ -460,11 +457,11 @@ fn qry_conversations_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id:
     var subc: u8[>..] = [];
     var cpb: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, tid);
+        chat_repo::col_str(st, 0, tid);
         let ctype = kboot_orm::sqlite_col_int(st, 1) as! i32;
         let stime = kboot_orm::sqlite_col_int(st, 2);
         let ucnt = kboot_orm::sqlite_col_int(st, 3);
-        store::col_str(st, 4, lmid);
+        chat_repo::col_str(st, 4, lmid);
         let ridx = kboot_orm::sqlite_col_int(st, 5);
         let uidx = kboot_orm::sqlite_col_int(st, 6);
         let is_top = kboot_orm::sqlite_col_int(st, 7) as! i32;
@@ -472,13 +469,13 @@ fn qry_conversations_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id:
         let undist = kboot_orm::sqlite_col_int(st, 9) as! i32;
         let is_del = kboot_orm::sqlite_col_int(st, 10) as! i32;
         let utag = kboot_orm::sqlite_col_int(st, 11) as! i32;
-        store::col_str(st, 12, subc);
+        chat_repo::col_str(st, 12, subc);
         encode_conversation_pb(db, app_key, user_id, tid[..], ctype, stime, ucnt, lmid[..],
             ridx, uidx, is_top, top_t, undist, is_del, utag, subc[..], cpb);
-        pb::put_bytes(out, 1, cpb[..]);
+        protocol::put_bytes(out, 1, cpb[..]);
         n += 1;
     }
-    pb::put_bool(out, 2, n < lim);
+    protocol::put_bool(out, 2, n < lim);
 }
 
 fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -486,7 +483,7 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     out.clear();
     let lim: i64 = if count > 0 && count <= 100 { count } else { 20 };
     var conver_id: u8[>..] = [];
-    store::make_conver_id(user_id, target_id, ch_type, conver_id);
+    types::make_conver_id(user_id, target_id, ch_type, conver_id);
 
     let sql = if order == 1 {
         "SELECT sender_id, target_id, channel_type, msg_type, msg_id, msg_seq, msg_content, msg_time, flags, client_uid, is_read, member_count, read_count FROM messages WHERE app_key = ? AND conver_id = ? AND channel_type = ? AND is_delete = 0 AND msg_time > ? ORDER BY msg_time ASC LIMIT ?"
@@ -497,7 +494,7 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     };
     let st, err = kboot_orm::db_prepare(db, sql);
     if !err.is_ok() {
-        pb::put_bool(out, 3, true);
+        protocol::put_bool(out, 3, true);
         return;
     }
     defer kboot_orm::sqlite_finalize(st);
@@ -517,27 +514,27 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     var mid: u8[>..] = []; var mcontent: u8[>..] = []; var cuid: u8[>..] = [];
     var dpb: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, sid);
-        store::col_str(st, 1, tid);
+        chat_repo::col_str(st, 0, sid);
+        chat_repo::col_str(st, 1, tid);
         let ct = kboot_orm::sqlite_col_int(st, 2) as! i32;
-        store::col_str(st, 3, mtype);
-        store::col_str(st, 4, mid);
+        chat_repo::col_str(st, 3, mtype);
+        chat_repo::col_str(st, 4, mid);
         let mseq = kboot_orm::sqlite_col_int(st, 5);
-        store::col_str(st, 6, mcontent);
+        chat_repo::col_str(st, 6, mcontent);
         let mtime = kboot_orm::sqlite_col_int(st, 7);
         let flags = kboot_orm::sqlite_col_int(st, 8) as! i32;
-        store::col_str(st, 9, cuid);
+        chat_repo::col_str(st, 9, cuid);
         let is_read = kboot_orm::sqlite_col_int(st, 10) != 0;
         let mcnt = kboot_orm::sqlite_col_int(st, 11) as! i32;
         let rcnt = kboot_orm::sqlite_col_int(st, 12) as! i32;
         if mtime > max_t { max_t = mtime; }
-        store::encode_msg_row_down_pb(db, app_key, user_id, sid[..], tid[..], ct, mtype[..], mid[..],
+        chat_repo::encode_msg_row_down_pb(db, app_key, user_id, sid[..], tid[..], ct, mtype[..], mid[..],
             mseq, mcontent[..], mtime, flags, cuid[..], is_read, mcnt, rcnt, dpb);
-        pb::put_bytes(out, 1, dpb[..]);
+        protocol::put_bytes(out, 1, dpb[..]);
         n += 1;
     }
-    pb::put_i64(out, 2, max_t);
-    pb::put_bool(out, 3, n < lim);
+    protocol::put_i64(out, 2, max_t);
+    protocol::put_bool(out, 3, n < lim);
 }
 
 fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -546,8 +543,8 @@ fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u
     let st, err = kboot_orm::db_prepare(db,
         "SELECT m.sender_id, m.target_id, m.channel_type, m.msg_type, m.msg_id, m.msg_seq, m.msg_content, m.msg_time, m.flags, m.client_uid, m.is_read, m.member_count, m.read_count FROM messages m WHERE m.app_key = ? AND m.is_delete = 0 AND m.msg_time > ? AND ((m.channel_type != 2 AND (m.sender_id = ? OR m.target_id = ?)) OR (m.channel_type = 2 AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.app_key = m.app_key AND gm.group_id = m.target_id AND gm.member_id = ?))) ORDER BY m.msg_time ASC LIMIT 100");
     if !err.is_ok() {
-        pb::put_i64(out, 2, sync_time);
-        pb::put_bool(out, 3, true);
+        protocol::put_i64(out, 2, sync_time);
+        protocol::put_bool(out, 3, true);
         return;
     }
     defer kboot_orm::sqlite_finalize(st);
@@ -563,36 +560,36 @@ fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u
     var mid: u8[>..] = []; var mcontent: u8[>..] = []; var cuid: u8[>..] = [];
     var dpb: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, sid);
-        store::col_str(st, 1, tid);
+        chat_repo::col_str(st, 0, sid);
+        chat_repo::col_str(st, 1, tid);
         let ct = kboot_orm::sqlite_col_int(st, 2) as! i32;
-        store::col_str(st, 3, mtype);
-        store::col_str(st, 4, mid);
+        chat_repo::col_str(st, 3, mtype);
+        chat_repo::col_str(st, 4, mid);
         let mseq = kboot_orm::sqlite_col_int(st, 5);
-        store::col_str(st, 6, mcontent);
+        chat_repo::col_str(st, 6, mcontent);
         let mtime = kboot_orm::sqlite_col_int(st, 7);
         let flags = kboot_orm::sqlite_col_int(st, 8) as! i32;
-        store::col_str(st, 9, cuid);
+        chat_repo::col_str(st, 9, cuid);
         let is_read = kboot_orm::sqlite_col_int(st, 10) != 0;
         let mcnt = kboot_orm::sqlite_col_int(st, 11) as! i32;
         let rcnt = kboot_orm::sqlite_col_int(st, 12) as! i32;
         if mtime > max_t { max_t = mtime; }
-        store::encode_msg_row_down_pb(db, app_key, user_id, sid[..], tid[..], ct, mtype[..], mid[..],
+        chat_repo::encode_msg_row_down_pb(db, app_key, user_id, sid[..], tid[..], ct, mtype[..], mid[..],
             mseq, mcontent[..], mtime, flags, cuid[..], is_read, mcnt, rcnt, dpb);
-        pb::put_bytes(out, 1, dpb[..]);
+        protocol::put_bytes(out, 1, dpb[..]);
         n += 1;
     }
-    pb::put_i64(out, 2, max_t);
-    pb::put_bool(out, 3, n < 100);
+    protocol::put_i64(out, 2, max_t);
+    protocol::put_bool(out, 3, n < 100);
 }
 
-fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: const u8[:]) {
-    var q = pb::QueryBody { .. };
+fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: const u8[:]) {
+    var q = protocol::QueryBody { .. };
     let now = kboot_ddd::now_ms();
     var ack_pb: u8[>..] = [];
-    if !pb::decode_query_body(body_bytes, q) {
-        pb::encode_query_ack(q.index, 1, now, "", ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_QUERY_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    if !protocol::decode_query_body(body_bytes, q) {
+        protocol::encode_query_ack(q.index, 1, now, "", ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_QUERY_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
     var app_key: u8[>..] = []; app_key.append(hub.conns[idx].app_key[..]);
@@ -606,12 +603,12 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_VARINT {
-                let v, ok = pb::read_varint(q.data[..], pos); if ok { start_t = v as! i64; }
-            } else if fnm == 2 && wt == pb::WIRE_VARINT {
-                let v, ok = pb::read_varint(q.data[..], pos); if ok { cnt = v as! i32; }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_VARINT {
+                let v, ok = protocol::read_varint(q.data[..], pos); if ok { start_t = v as! i64; }
+            } else if fnm == 2 && wt == protocol::WIRE_VARINT {
+                let v, ok = protocol::read_varint(q.data[..], pos); if ok { cnt = v as! i32; }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         qry_conversations_pb(db, app_key[..], user_id[..], start_t, cnt, topic == "qry_top_convers", topic == "sync_convers", resp_data);
     } else if topic == "qry_conver" {
@@ -619,10 +616,10 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN { let sl, ok = pb::read_len_slice(q.data[..], pos); if ok { tid.append(sl); } }
-            else if fnm == 2 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN { let sl, ok = protocol::read_len_slice(q.data[..], pos); if ok { tid.append(sl); } }
+            else if fnm == 2 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         let st, err = kboot_orm::db_prepare(db,
             "SELECT sort_time, unread_count, latest_msg_id, latest_read_index, latest_unread_index, is_top, top_updated_time, undisturb_type, is_delete, unread_tag, sub_channel FROM conversations WHERE app_key = ? AND user_id = ? AND target_id = ? AND channel_type = ? LIMIT 1");
@@ -632,8 +629,8 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
             let _ = kboot_orm::sqlite_bind_text(st, 3, tid[..]);
             let _ = kboot_orm::sqlite_bind_int(st, 4, ctype);
             if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                var lmid: u8[>..] = []; store::col_str(st, 2, lmid);
-                var subc: u8[>..] = []; store::col_str(st, 10, subc);
+                var lmid: u8[>..] = []; chat_repo::col_str(st, 2, lmid);
+                var subc: u8[>..] = []; chat_repo::col_str(st, 10, subc);
                 encode_conversation_pb(db, app_key[..], user_id[..], tid[..], ctype,
                     kboot_orm::sqlite_col_int(st, 0), kboot_orm::sqlite_col_int(st, 1), lmid[..],
                     kboot_orm::sqlite_col_int(st, 3), kboot_orm::sqlite_col_int(st, 4),
@@ -648,13 +645,13 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN { let sl, ok = pb::read_len_slice(q.data[..], pos); if ok { tid.append(sl); } }
-            else if fnm == 2 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
-            else if fnm == 3 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { start_t = v as! i64; } }
-            else if fnm == 4 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { cnt = v as! i32; } }
-            else if fnm == 5 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ord = v as! i32; } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN { let sl, ok = protocol::read_len_slice(q.data[..], pos); if ok { tid.append(sl); } }
+            else if fnm == 2 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
+            else if fnm == 3 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { start_t = v as! i64; } }
+            else if fnm == 4 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { cnt = v as! i32; } }
+            else if fnm == 5 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ord = v as! i32; } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         qry_hismsgs_pb(db, app_key[..], user_id[..], tid[..], ctype, start_t, cnt, ord, resp_data);
     } else if topic == "sync_msgs" {
@@ -662,9 +659,9 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { sync_t = v as! i64; } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { sync_t = v as! i64; } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         sync_msgs_pb(db, app_key[..], user_id[..], sync_t, resp_data);
     } else if topic == "qry_total_unread_count" {
@@ -677,7 +674,7 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
             if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW { total = kboot_orm::sqlite_col_int(st, 0); }
             kboot_orm::sqlite_finalize(st);
         }
-        pb::put_i64(resp_data, 1, total);
+        protocol::put_i64(resp_data, 1, total);
     } else if topic == "clear_total_unread" {
         let st, err = kboot_orm::db_prepare(db,
             "UPDATE conversations SET unread_count = 0, unread_tag = 0, updated_time = ? WHERE app_key = ? AND user_id = ?");
@@ -693,20 +690,20 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN {
-                let csl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN {
+                let csl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var tid: u8[>..] = []; var ctype: i32 = 1; var is_top: i32 = 0; var utag: i32 = 0;
                     var cp: i64 = 0;
                     while cp < csl.len {
                         var cf: i32 = 0; var cw: i32 = 0;
-                        if !pb::read_tag(csl, cp, cf, cw) { break; }
-                        if cf == 2 && cw == pb::WIRE_LEN { let s, sok = pb::read_len_slice(csl, cp); if sok { tid.append(s); } }
-                        else if cf == 3 && cw == pb::WIRE_VARINT { let v, vok = pb::read_varint(csl, cp); if vok { ctype = v as! i32; } }
-                        else if cf == 9 && cw == pb::WIRE_VARINT { let v, vok = pb::read_varint(csl, cp); if vok { is_top = v as! i32; } }
-                        else if cf == 17 && cw == pb::WIRE_VARINT { let v, vok = pb::read_varint(csl, cp); if vok { utag = v as! i32; } }
-                        else { if !pb::skip_field(csl, cp, cw) { break; } }
+                        if !protocol::read_tag(csl, cp, cf, cw) { break; }
+                        if cf == 2 && cw == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(csl, cp); if sok { tid.append(s); } }
+                        else if cf == 3 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { ctype = v as! i32; } }
+                        else if cf == 9 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { is_top = v as! i32; } }
+                        else if cf == 17 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { utag = v as! i32; } }
+                        else { if !protocol::skip_field(csl, cp, cw) { break; } }
                     }
                     if tid.len > 0 {
                         if topic == "clear_unread" {
@@ -731,7 +728,7 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
                                 let _ = kboot_orm::sqlite_bind_text(st, 5, user_id[..]); let _ = kboot_orm::sqlite_bind_text(st, 6, tid[..]);
                                 let _ = kboot_orm::sqlite_bind_int(st, 7, ctype); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
                             }
-                            pb::put_i64(resp_data, 1, now);
+                            protocol::put_i64(resp_data, 1, now);
                         } else if topic == "mark_unread" {
                             let st, e = kboot_orm::db_prepare(db, "UPDATE conversations SET unread_tag = ?, updated_time = ? WHERE app_key = ? AND user_id = ? AND target_id = ? AND channel_type = ?");
                             if e.is_ok() {
@@ -743,25 +740,25 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
                         }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "undisturb_convers" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 2 && wt == pb::WIRE_LEN {
-                let isl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 2 && wt == protocol::WIRE_LEN {
+                let isl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var tid: u8[>..] = []; var ctype: i32 = 1; var ut: i32 = 0;
                     var ip: i64 = 0;
                     while ip < isl.len {
                         var f: i32 = 0; var w: i32 = 0;
-                        if !pb::read_tag(isl, ip, f, w) { break; }
-                        if f == 1 && w == pb::WIRE_LEN { let s, sok = pb::read_len_slice(isl, ip); if sok { tid.append(s); } }
-                        else if f == 2 && w == pb::WIRE_VARINT { let v, vok = pb::read_varint(isl, ip); if vok { ctype = v as! i32; } }
-                        else if f == 3 && w == pb::WIRE_VARINT { let v, vok = pb::read_varint(isl, ip); if vok { ut = v as! i32; } }
-                        else { if !pb::skip_field(isl, ip, w) { break; } }
+                        if !protocol::read_tag(isl, ip, f, w) { break; }
+                        if f == 1 && w == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(isl, ip); if sok { tid.append(s); } }
+                        else if f == 2 && w == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(isl, ip); if vok { ctype = v as! i32; } }
+                        else if f == 3 && w == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(isl, ip); if vok { ut = v as! i32; } }
+                        else { if !protocol::skip_field(isl, ip, w) { break; } }
                     }
                     if tid.len > 0 {
                         let st, e = kboot_orm::db_prepare(db, "UPDATE conversations SET undisturb_type = ?, updated_time = ? WHERE app_key = ? AND user_id = ? AND target_id = ? AND channel_type = ?");
@@ -773,111 +770,111 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
                         }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "recall_msg" {
         var mid: u8[>..] = [];
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 3 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 3 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
-        if mid.len > 0 { let _ = store::recall_message(db, app_key[..], mid[..]); }
+        if mid.len > 0 { let _ = chat_repo::recall_message(db, app_key[..], mid[..]); }
     } else if topic == "modify_msg" {
         var mid: u8[>..] = []; var mtype: u8[>..] = []; var mcontent: u8[>..] = [];
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 3 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
-            else if fnm == 6 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mcontent.append(s); } }
-            else if fnm == 7 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mtype.append(s); } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 3 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
+            else if fnm == 6 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mcontent.append(s); } }
+            else if fnm == 7 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mtype.append(s); } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
-        if mid.len > 0 { let _ = store::modify_message(db, app_key[..], mid[..], mtype[..], mcontent[..]); }
+        if mid.len > 0 { let _ = chat_repo::modify_message(db, app_key[..], mid[..], mtype[..], mcontent[..]); }
     } else if topic == "del_msg" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 4 && wt == pb::WIRE_LEN {
-                let msl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 4 && wt == protocol::WIRE_LEN {
+                let msl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var mp: i64 = 0;
                     while mp < msl.len {
                         var f: i32 = 0; var w: i32 = 0;
-                        if !pb::read_tag(msl, mp, f, w) { break; }
-                        if f == 1 && w == pb::WIRE_LEN {
-                            let mid, mok = pb::read_len_slice(msl, mp);
-                            if mok && mid.len > 0 { store::delete_message(db, app_key[..], mid); }
-                        } else { if !pb::skip_field(msl, mp, w) { break; } }
+                        if !protocol::read_tag(msl, mp, f, w) { break; }
+                        if f == 1 && w == protocol::WIRE_LEN {
+                            let mid, mok = protocol::read_len_slice(msl, mp);
+                            if mok && mid.len > 0 { chat_repo::delete_message(db, app_key[..], mid); }
+                        } else { if !protocol::skip_field(msl, mp, w) { break; } }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "mark_read" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 3 && wt == pb::WIRE_LEN {
-                let msl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 3 && wt == protocol::WIRE_LEN {
+                let msl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var mp: i64 = 0;
                     while mp < msl.len {
                         var f: i32 = 0; var w: i32 = 0;
-                        if !pb::read_tag(msl, mp, f, w) { break; }
-                        if f == 1 && w == pb::WIRE_LEN {
-                            let mid, mok = pb::read_len_slice(msl, mp);
+                        if !protocol::read_tag(msl, mp, f, w) { break; }
+                        if f == 1 && w == protocol::WIRE_LEN {
+                            let mid, mok = protocol::read_len_slice(msl, mp);
                             if mok && mid.len > 0 {
-                                ext_store::record_msg_read(db, app_key[..], mid, user_id[..]);
+                                ext_repo::record_msg_read(db, app_key[..], mid, user_id[..]);
                             }
-                        } else { if !pb::skip_field(msl, mp, w) { break; } }
+                        } else { if !protocol::skip_field(msl, mp, w) { break; } }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "qry_read_detail" {
         var tid: u8[>..] = []; var ctype: i32 = 2; var mid: u8[>..] = [];
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
-            else if fnm == 2 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
-            else if fnm == 3 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
+            else if fnm == 2 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
+            else if fnm == 3 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
-        ext_store::qry_read_detail_pb(db, app_key[..], tid[..], ctype, mid[..], resp_data);
+        ext_repo::qry_read_detail_pb(db, app_key[..], tid[..], ctype, mid[..], resp_data);
     } else if topic == "qry_hismsg_by_ids" {
         var pos: i64 = 0;
         var dpb: u8[>..] = [];
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 3 && wt == pb::WIRE_LEN {
-                let mid, ok = pb::read_len_slice(q.data[..], pos);
-                if ok && mid.len > 0 && store::load_latest_msg_down_pb(db, app_key[..], user_id[..], mid, dpb) {
-                    pb::put_bytes(resp_data, 1, dpb[..]);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 3 && wt == protocol::WIRE_LEN {
+                let mid, ok = protocol::read_len_slice(q.data[..], pos);
+                if ok && mid.len > 0 && chat_repo::load_latest_msg_down_pb(db, app_key[..], user_id[..], mid, dpb) {
+                    protocol::put_bytes(resp_data, 1, dpb[..]);
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
-        pb::put_bool(resp_data, 3, true);
+        protocol::put_bool(resp_data, 3, true);
     } else if topic == "clean_hismsg" {
         var tid: u8[>..] = []; var ctype: i32 = 1;
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
-            else if fnm == 2 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
+            else if fnm == 2 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         if tid.len > 0 {
             var cid: u8[>..] = [];
-            store::make_conver_id(user_id[..], tid[..], ctype, cid);
+            types::make_conver_id(user_id[..], tid[..], ctype, cid);
             let st, e = kboot_orm::db_prepare(db, "UPDATE messages SET is_delete = 1 WHERE app_key = ? AND conver_id = ? AND channel_type = ?");
             if e.is_ok() {
                 let _ = kboot_orm::sqlite_bind_text(st, 1, app_key[..]);
@@ -892,13 +889,13 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 2 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
-            else if fnm == 3 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 2 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
+            else if fnm == 3 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         if tid.len > 0 {
-            store::upsert_conversation(db, app_key[..], user_id[..], tid[..], ctype, "", "", 0, now, false);
+            chat_repo::upsert_conversation(db, app_key[..], user_id[..], tid[..], ctype, "", "", 0, now, false);
             encode_conversation_pb(db, app_key[..], user_id[..], tid[..], ctype, now, 0, "", 0, 0, 0, 0, 0, 0, 0, "", resp_data);
         }
     } else if topic == "msg_exset" || topic == "del_msg_exset" {
@@ -906,166 +903,166 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 3 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
-            else if fnm == 4 && wt == pb::WIRE_LEN {
-                let esl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 3 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
+            else if fnm == 4 && wt == protocol::WIRE_LEN {
+                let esl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var ep: i64 = 0;
                     while ep < esl.len {
                         var ef: i32 = 0; var ew: i32 = 0;
-                        if !pb::read_tag(esl, ep, ef, ew) { break; }
-                        if ef == 1 && ew == pb::WIRE_LEN { let s, sok = pb::read_len_slice(esl, ep); if sok { ek.append(s); } }
-                        else if ef == 2 && ew == pb::WIRE_LEN { let s, sok = pb::read_len_slice(esl, ep); if sok { ev.append(s); } }
-                        else { if !pb::skip_field(esl, ep, ew) { break; } }
+                        if !protocol::read_tag(esl, ep, ef, ew) { break; }
+                        if ef == 1 && ew == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(esl, ep); if sok { ek.append(s); } }
+                        else if ef == 2 && ew == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(esl, ep); if sok { ev.append(s); } }
+                        else { if !protocol::skip_field(esl, ep, ew) { break; } }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         if mid.len > 0 && ek.len > 0 {
-            if topic == "msg_exset" { ext_store::set_msg_ext(db, app_key[..], mid[..], ek[..], ev[..], user_id[..]); }
-            else { ext_store::del_msg_ext(db, app_key[..], mid[..], ek[..], user_id[..]); }
+            if topic == "msg_exset" { ext_repo::set_msg_ext(db, app_key[..], mid[..], ek[..], ev[..], user_id[..]); }
+            else { ext_repo::del_msg_ext(db, app_key[..], mid[..], ek[..], user_id[..]); }
         }
     } else if topic == "qry_msg_exset" {
         var pos: i64 = 0; var ipb: u8[>..] = [];
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 3 && wt == pb::WIRE_LEN {
-                let mid, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 3 && wt == protocol::WIRE_LEN {
+                let mid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && mid.len > 0 {
-                    ext_store::qry_msg_ext_for_id_pb(db, app_key[..], mid, ipb);
-                    pb::put_bytes(resp_data, 1, ipb[..]);
+                    ext_repo::qry_msg_ext_for_id_pb(db, app_key[..], mid, ipb);
+                    protocol::put_bytes(resp_data, 1, ipb[..]);
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "add_favorite_msgs" || topic == "del_favorite_msgs" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN {
-                let isl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN {
+                let isl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var ip: i64 = 0;
                     while ip < isl.len {
                         var f: i32 = 0; var w: i32 = 0;
-                        if !pb::read_tag(isl, ip, f, w) { break; }
-                        if f == 4 && w == pb::WIRE_LEN {
-                            let mid, mok = pb::read_len_slice(isl, ip);
+                        if !protocol::read_tag(isl, ip, f, w) { break; }
+                        if f == 4 && w == protocol::WIRE_LEN {
+                            let mid, mok = protocol::read_len_slice(isl, ip);
                             if mok && mid.len > 0 {
-                                if topic == "add_favorite_msgs" { ext_store::add_favorite_msg(db, app_key[..], user_id[..], mid); }
-                                else { ext_store::del_favorite_msg(db, app_key[..], user_id[..], mid); }
+                                if topic == "add_favorite_msgs" { ext_repo::add_favorite_msg(db, app_key[..], user_id[..], mid); }
+                                else { ext_repo::del_favorite_msg(db, app_key[..], user_id[..], mid); }
                             }
-                        } else { if !pb::skip_field(isl, ip, w) { break; } }
+                        } else { if !protocol::skip_field(isl, ip, w) { break; } }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "qry_favorite_msgs" {
         var lim: i64 = 50;
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { lim = v as! i64; } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { lim = v as! i64; } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
-        ext_store::qry_favorite_msgs_pb(db, app_key[..], user_id[..], lim, resp_data);
+        ext_repo::qry_favorite_msgs_pb(db, app_key[..], user_id[..], lim, resp_data);
     } else if topic == "set_top_msg" || topic == "del_top_msg" || topic == "get_top_msg" {
         var tid: u8[>..] = []; var ctype: i32 = 1; var mid: u8[>..] = [];
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
-            else if fnm == 2 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
-            else if fnm == 3 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { tid.append(s); } }
+            else if fnm == 2 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { ctype = v as! i32; } }
+            else if fnm == 3 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { mid.append(s); } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         if topic == "set_top_msg" && tid.len > 0 && mid.len > 0 {
-            ext_store::set_top_msg(db, app_key[..], user_id[..], tid[..], ctype, mid[..]);
+            ext_repo::set_top_msg(db, app_key[..], user_id[..], tid[..], ctype, mid[..]);
         } else if topic == "del_top_msg" && tid.len > 0 {
-            ext_store::del_top_msg(db, app_key[..], user_id[..], tid[..], ctype);
+            ext_repo::del_top_msg(db, app_key[..], user_id[..], tid[..], ctype);
         } else if topic == "get_top_msg" && tid.len > 0 {
-            ext_store::get_top_msg_pb(db, app_key[..], user_id[..], tid[..], ctype, resp_data);
+            ext_repo::get_top_msg_pb(db, app_key[..], user_id[..], tid[..], ctype, resp_data);
         }
     } else if topic == "create_user_conver_tags" || topic == "del_user_conver_tags" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN {
-                let tsl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN {
+                let tsl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var tag: u8[>..] = []; var tname: u8[>..] = [];
                     var tp: i64 = 0;
                     while tp < tsl.len {
                         var f: i32 = 0; var w: i32 = 0;
-                        if !pb::read_tag(tsl, tp, f, w) { break; }
-                        if f == 1 && w == pb::WIRE_LEN { let s, sok = pb::read_len_slice(tsl, tp); if sok { tag.append(s); } }
-                        else if f == 2 && w == pb::WIRE_LEN { let s, sok = pb::read_len_slice(tsl, tp); if sok { tname.append(s); } }
-                        else { if !pb::skip_field(tsl, tp, w) { break; } }
+                        if !protocol::read_tag(tsl, tp, f, w) { break; }
+                        if f == 1 && w == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(tsl, tp); if sok { tag.append(s); } }
+                        else if f == 2 && w == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(tsl, tp); if sok { tname.append(s); } }
+                        else { if !protocol::skip_field(tsl, tp, w) { break; } }
                     }
                     if tag.len > 0 {
-                        if topic == "create_user_conver_tags" { ext_store::create_user_conver_tag(db, app_key[..], user_id[..], tag[..], tname[..]); }
-                        else { ext_store::del_user_conver_tag(db, app_key[..], user_id[..], tag[..]); }
+                        if topic == "create_user_conver_tags" { ext_repo::create_user_conver_tag(db, app_key[..], user_id[..], tag[..], tname[..]); }
+                        else { ext_repo::del_user_conver_tag(db, app_key[..], user_id[..], tag[..]); }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "qry_user_conver_tags" {
-        ext_store::qry_user_conver_tags_pb(db, app_key[..], user_id[..], resp_data);
+        ext_repo::qry_user_conver_tags_pb(db, app_key[..], user_id[..], resp_data);
     } else if topic == "tag_add_convers" || topic == "tag_del_convers" {
         var tag: u8[>..] = []; var tname: u8[>..] = [];
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { tag.append(s); } }
-            else if fnm == 2 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { tname.append(s); } }
-            else if fnm == 11 && wt == pb::WIRE_LEN {
-                let csl, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { tag.append(s); } }
+            else if fnm == 2 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { tname.append(s); } }
+            else if fnm == 11 && wt == protocol::WIRE_LEN {
+                let csl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && tag.len > 0 {
                     var tid: u8[>..] = []; var ctype: i32 = 1; var cp: i64 = 0;
                     while cp < csl.len {
                         var f: i32 = 0; var w: i32 = 0;
-                        if !pb::read_tag(csl, cp, f, w) { break; }
-                        if f == 1 && w == pb::WIRE_LEN { let s, sok = pb::read_len_slice(csl, cp); if sok { tid.append(s); } }
-                        else if f == 2 && w == pb::WIRE_VARINT { let v, vok = pb::read_varint(csl, cp); if vok { ctype = v as! i32; } }
-                        else { if !pb::skip_field(csl, cp, w) { break; } }
+                        if !protocol::read_tag(csl, cp, f, w) { break; }
+                        if f == 1 && w == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(csl, cp); if sok { tid.append(s); } }
+                        else if f == 2 && w == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { ctype = v as! i32; } }
+                        else { if !protocol::skip_field(csl, cp, w) { break; } }
                     }
                     if tid.len > 0 {
                         if topic == "tag_add_convers" {
-                            if tname.len > 0 { ext_store::create_user_conver_tag(db, app_key[..], user_id[..], tag[..], tname[..]); }
-                            ext_store::tag_add_conver(db, app_key[..], user_id[..], tag[..], tid[..], ctype);
+                            if tname.len > 0 { ext_repo::create_user_conver_tag(db, app_key[..], user_id[..], tag[..], tname[..]); }
+                            ext_repo::tag_add_conver(db, app_key[..], user_id[..], tag[..], tid[..], ctype);
                         } else {
-                            ext_store::tag_del_conver(db, app_key[..], user_id[..], tag[..], tid[..], ctype);
+                            ext_repo::tag_del_conver(db, app_key[..], user_id[..], tag[..], tid[..], ctype);
                         }
                     }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "sub_user_status" || topic == "unsub_user_status" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN {
-                let tuid, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN {
+                let tuid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && tuid.len > 0 {
-                    if topic == "sub_user_status" { ext_store::sub_user_status(db, app_key[..], user_id[..], tuid); }
-                    else { ext_store::unsub_user_status(db, app_key[..], user_id[..], tuid); }
+                    if topic == "sub_user_status" { ext_repo::sub_user_status(db, app_key[..], user_id[..], tuid); }
+                    else { ext_repo::unsub_user_status(db, app_key[..], user_id[..], tuid); }
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "qry_friend_infos" {
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN {
-                let fid, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN {
+                let fid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && fid.len > 0 {
                     let st, e = kboot_orm::db_prepare(db, "SELECT display_name, updated_time FROM friends WHERE app_key = ? AND user_id = ? AND friend_id = ? LIMIT 1");
                     var is_f = false; var dn: u8[>..] = []; var ut: i64 = 0;
@@ -1074,18 +1071,18 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
                         let _ = kboot_orm::sqlite_bind_text(st, 2, user_id[..]);
                         let _ = kboot_orm::sqlite_bind_text(st, 3, fid);
                         if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                            is_f = true; store::col_str(st, 0, dn); ut = kboot_orm::sqlite_col_int(st, 1);
+                            is_f = true; chat_repo::col_str(st, 0, dn); ut = kboot_orm::sqlite_col_int(st, 1);
                         }
                         kboot_orm::sqlite_finalize(st);
                     }
                     var fpb: u8[>..] = [];
-                    pb::put_bytes(fpb, 1, fid);
-                    pb::put_bool(fpb, 2, is_f);
-                    pb::put_bytes(fpb, 3, dn[..]);
-                    pb::put_i64(fpb, 4, ut);
-                    pb::put_bytes(resp_data, 1, fpb[..]);
+                    protocol::put_bytes(fpb, 1, fid);
+                    protocol::put_bool(fpb, 2, is_f);
+                    protocol::put_bytes(fpb, 3, dn[..]);
+                    protocol::put_i64(fpb, 4, ut);
+                    protocol::put_bytes(resp_data, 1, fpb[..]);
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "rtc_create" || topic == "rtc_invite" || topic == "rtc_accept" || topic == "rtc_join" || topic == "rtc_hangup" || topic == "rtc_quit" || topic == "rtc_qry" {
         var rid: u8[>..] = []; rid.append(q.target_id[..]);
@@ -1093,28 +1090,28 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_VARINT { let v, ok = pb::read_varint(q.data[..], pos); if ok { rtype = v as! i32; } }
-            else if fnm == 2 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok && rid.len == 0 { rid.append(s); } }
-            else if fnm == 3 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { target_u.append(s); } }
-            else if fnm == 5 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { ext.append(s); } }
-            else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_VARINT { let v, ok = protocol::read_varint(q.data[..], pos); if ok { rtype = v as! i32; } }
+            else if fnm == 2 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok && rid.len == 0 { rid.append(s); } }
+            else if fnm == 3 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { target_u.append(s); } }
+            else if fnm == 5 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { ext.append(s); } }
+            else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
         var rcode: i32 = 0;
         if rid.len == 0 { rcode = 16010; }
-        else if topic == "rtc_create" { rcode = ext_store::rtc_create(db, app_key[..], rid[..], rtype, user_id[..], ext[..]); }
+        else if topic == "rtc_create" { rcode = ext_repo::rtc_create(db, app_key[..], rid[..], rtype, user_id[..], ext[..]); }
         else if topic == "rtc_invite" {
             let inv_target = if target_u.len > 0 { target_u[..] } else { user_id[..] };
-            rcode = ext_store::rtc_invite(db, app_key[..], rid[..], inv_target);
+            rcode = ext_repo::rtc_invite(db, app_key[..], rid[..], inv_target);
         } else if topic == "rtc_accept" || topic == "rtc_join" {
-            rcode = ext_store::rtc_accept_or_join(db, app_key[..], rid[..], user_id[..]);
+            rcode = ext_repo::rtc_accept_or_join(db, app_key[..], rid[..], user_id[..]);
         } else if topic == "rtc_hangup" || topic == "rtc_quit" {
-            rcode = ext_store::rtc_leave_or_hangup(db, app_key[..], rid[..], user_id[..]);
+            rcode = ext_repo::rtc_leave_or_hangup(db, app_key[..], rid[..], user_id[..]);
         } else if topic == "rtc_qry" {
-            if !ext_store::rtc_qry_pb(db, app_key[..], rid[..], resp_data) { rcode = 16001; }
+            if !ext_repo::rtc_qry_pb(db, app_key[..], rid[..], resp_data) { rcode = 16001; }
         }
-        pb::encode_query_ack(q.index, rcode, now, resp_data[..], ack_pb);
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_QUERY_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+        protocol::encode_query_ack(q.index, rcode, now, resp_data[..], ack_pb);
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_QUERY_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     } else if topic == "qry_user_info" {
         var target_uid: u8[>..] = [];
@@ -1123,54 +1120,54 @@ fn handle_query(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes: c
             var pos: i64 = 0;
             while pos < q.data.len {
                 var fnm: i32 = 0; var wt: i32 = 0;
-                if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-                if fnm == 1 && wt == pb::WIRE_LEN { let s, ok = pb::read_len_slice(q.data[..], pos); if ok { target_uid.append(s); } }
-                else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+                if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+                if fnm == 1 && wt == protocol::WIRE_LEN { let s, ok = protocol::read_len_slice(q.data[..], pos); if ok { target_uid.append(s); } }
+                else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
             }
         }
-        store::encode_user_pb_by_id(db, app_key[..], target_uid[..], resp_data);
+        chat_repo::encode_user_pb_by_id(db, app_key[..], target_uid[..], resp_data);
     } else if topic == "qry_group_info" {
         var target_gid: u8[>..] = [];
         target_gid.append(q.target_id[..]);
-        store::encode_group_pb_by_id(db, app_key[..], target_gid[..], resp_data);
+        chat_repo::encode_group_pb_by_id(db, app_key[..], target_gid[..], resp_data);
     } else if topic == "qry_user_status" {
         // UserIdsReq -> UserOnlineStatusResp
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
-            if !pb::read_tag(q.data[..], pos, fnm, wt) { break; }
-            if fnm == 1 && wt == pb::WIRE_LEN {
-                let uid, ok = pb::read_len_slice(q.data[..], pos);
+            if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
+            if fnm == 1 && wt == protocol::WIRE_LEN {
+                let uid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && uid.len > 0 {
                     var item: u8[>..] = [];
-                    pb::put_bytes(item, 1, uid);
-                    pb::put_bool(item, 2, is_user_online(hub, app_key[..], uid));
-                    pb::put_bytes(resp_data, 1, item[..]);
+                    protocol::put_bytes(item, 1, uid);
+                    protocol::put_bool(item, 2, is_user_online(hub, app_key[..], uid));
+                    protocol::put_bytes(resp_data, 1, item[..]);
                 }
-            } else { if !pb::skip_field(q.data[..], pos, wt) { break; } }
+            } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     }
     // All other allowed topics (tags, favorites, exts, push_switch, etc.) return clean code=0 QueryAck
 
-    pb::encode_query_ack(q.index, 0, now, resp_data[..], ack_pb);
-    let _ = send_im_msg(hub.conns[idx], pb::CMD_QUERY_ACK, pb::QOS_NO_ACK, ack_pb[..]);
+    protocol::encode_query_ack(q.index, 0, now, resp_data[..], ack_pb);
+    let _ = send_im_msg(hub.conns[idx], protocol::CMD_QUERY_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
 }
 
-fn handle_im_frame(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, raw_payload: const u8[:]) {
-    var msg = pb::WsFrameMsg { .. };
-    if !pb::decode_ws_msg(raw_payload, msg) {
+fn handle_im_frame(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, raw_payload: const u8[:]) {
+    var msg = protocol::WsFrameMsg { .. };
+    if !protocol::decode_ws_msg(raw_payload, msg) {
         close_slot(hub, idx);
         return;
     }
 
     var body: u8[>..] = [];
-    if msg.cmd == pb::CMD_CONNECT {
+    if msg.cmd == protocol::CMD_CONNECT {
         if msg.payload.len > 0 {
-            let code = pb::calc_obf_code(msg.payload[..]);
+            let code = protocol::calc_obf_code(msg.payload[..]);
             hub.conns[idx].has_obf = true;
             hub.conns[idx].obf_code = code;
             body.append(msg.payload[..]);
-            pb::apply_obf(code, body[..]);
+            protocol::apply_obf(code, body[..]);
         } else {
             body.append(msg.body[..]);
         }
@@ -1183,34 +1180,34 @@ fn handle_im_frame(hub: ImWsHub&, db: const kboot_orm::Db&, idx: i64, raw_payloa
         return;
     }
 
-    if msg.cmd == pb::CMD_PING {
-        let _ = send_im_msg(hub.conns[idx], pb::CMD_PONG, pb::QOS_NO_ACK, "");
+    if msg.cmd == protocol::CMD_PING {
+        let _ = send_im_msg(hub.conns[idx], protocol::CMD_PONG, protocol::QOS_NO_ACK, "");
         return;
     }
-    if msg.cmd == pb::CMD_DISCONNECT {
+    if msg.cmd == protocol::CMD_DISCONNECT {
         close_slot(hub, idx);
         return;
     }
-    if msg.cmd == pb::CMD_PUBLISH_ACK || msg.cmd == pb::CMD_QUERY_CONFIRM {
+    if msg.cmd == protocol::CMD_PUBLISH_ACK || msg.cmd == protocol::CMD_QUERY_CONFIRM {
         return;
     }
 
     if msg.payload.len > 0 && hub.conns[idx].has_obf {
         body.append(msg.payload[..]);
-        pb::apply_obf(hub.conns[idx].obf_code, body[..]);
+        protocol::apply_obf(hub.conns[idx].obf_code, body[..]);
     } else {
         body.append(msg.body[..]);
     }
 
-    if msg.cmd == pb::CMD_PUBLISH {
+    if msg.cmd == protocol::CMD_PUBLISH {
         handle_publish(hub, db, idx, body[..]);
-    } else if msg.cmd == pb::CMD_QUERY {
+    } else if msg.cmd == protocol::CMD_QUERY {
         handle_query(hub, db, idx, body[..]);
     }
 }
 
 // Non-blocking poll of all active WebSocket connections (called on every 5ms reactor tick).
-fn poll_all(hub: ImWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
+fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
     var chunk: u8[>..] = [];
     var work: u8[>..] = [];
     var frame = ws::Frame { .. };
@@ -1273,7 +1270,7 @@ fn poll_all(hub: ImWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
                 hub.rx_arena.append(work[pos..]);
             }
         } else if now_ms - hub.conns[i].last_active_ms > 300000 {
-            // 5-minute idle timeout matching Go im-server
+            // 5-minute idle timeout for KChat connections
             close_slot(hub, i);
             need_compact = true;
         } else if now_ms - hub.conns[i].last_ping_ms > 25000 {

@@ -1,15 +1,16 @@
-// Pure-K RFC 6455 binary WebSocket client for pure-K `im-server` (`/im`).
+// KChat Client Infrastructure Layer: Pure-K RFC 6455 Binary WebSocket Client targeting kfik (`/kchat/ws`).
 // Supports non-blocking polling from the GUI frame loop or blocking waits in E2E tests.
 
-namespace ws;
+namespace ws_client;
 
 import std;
 import net;
 import base64;
 import time;
 import json;
-import .pb;
-import .json_util;
+import src.domain.protocol;
+import src.domain.json_codec;
+import src.domain.message;
 
 const EV_CONNECTED:     i32 = 1;
 const EV_DISCONNECTED:  i32 = 2;
@@ -31,7 +32,7 @@ struct WsEvent {
     timestamp:  i64           = 0,
     tag:        u8[..128]     = "",
     data:       u8[..16384]   = "",
-    down_msg:   pb::DownMsgPb = pb::DownMsgPb { .. },
+    down_msg:   protocol::DownMsgPb = protocol::DownMsgPb { .. },
 }
 
 struct PendingTag {
@@ -62,9 +63,9 @@ root struct WsClient {
     connected:      bool             = false,
     handshaken:     bool             = false,
     host:           u8[>..]          = [],
-    port:           i32              = 9003,
+    port:           i32              = 9000,
     app_key:        u8[>..]          = [],
-    im_token:       u8[>..]          = [],
+    kchat_token:       u8[>..]          = [],
     device_id:      u8[>..]          = [],
     obf:            u8[8]            = [0x4b, 0x43, 0x48, 0x41, 0x54, 0x2d, 0x4b, 0x31],
     next_idx:       i32              = 1,
@@ -86,7 +87,7 @@ fn mono_ms() -> i64 {
 
 fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
     host_out.clear();
-    port_out = 9003;
+    port_out = 9000;
     var s = trim(raw);
     if starts_with(s, "ws://") { s = s[5..]; }
     else if starts_with(s, "wss://") { s = s[6..]; }
@@ -162,12 +163,12 @@ fn disconnect(c: WsClient&) {
     c.pending_qry.clear();
 }
 
-fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], im_token: const u8[:], device_id: const u8[:], err: u8[>..]&) -> bool {
+fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:], err: u8[>..]&) -> bool {
     disconnect(c);
     err.clear();
     parse_host_port(ws_addr, c.host, c.port);
     c.app_key.clear(); c.app_key.append(app_key);
-    c.im_token.clear(); c.im_token.append(im_token);
+    c.kchat_token.clear(); c.kchat_token.append(kchat_token);
     c.device_id.clear(); c.device_id.append(device_id);
     c.next_idx = 1;
     c.last_retry_ms = mono_ms();
@@ -190,7 +191,7 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], im_token: c
     base64::encode(key_b64, key_raw[..]);
 
     var req: u8[>..] = [];
-    req.append("GET /im HTTP/1.1\r\nHost: ");
+    req.append("GET /kchat/ws HTTP/1.1\r\nHost: ");
     req.append(c.host[..]);
     req.push(':');
     format(req, c.port);
@@ -233,11 +234,11 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], im_token: c
     }
     c.last_ping_ms = mono_ms();
 
-    // Send JuggleIM CMD_CONNECT with 8-byte XOR obfuscation.
+    // Send KChat CMD_CONNECT with 8-byte XOR obfuscation.
     var conn_pb: u8[>..] = [];
-    pb::encode_connect_body(c.app_key[..], c.im_token[..], c.device_id[..], conn_pb);
+    protocol::encode_connect_body(c.app_key[..], c.kchat_token[..], c.device_id[..], conn_pb);
     var frame_pb: u8[>..] = [];
-    pb::encode_ws_msg(pb::CMD_CONNECT, pb::QOS_NEED_ACK, conn_pb[..], true, c.obf, frame_pb);
+    protocol::encode_ws_msg(protocol::CMD_CONNECT, protocol::QOS_NEED_ACK, conn_pb[..], true, c.obf, frame_pb);
     if !write_ws_frame(c.sock, 2, frame_pb[..], c.mask_seed) {
         disconnect(c);
         err.append("WS connect frame send failed");
@@ -276,11 +277,11 @@ fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: c
     c.pending_pub.push(pt);
 
     var up: u8[>..] = [];
-    pb::encode_up_msg(msg_type, msg_content, flags, client_uid, up);
+    protocol::encode_up_msg(msg_type, msg_content, flags, client_uid, up);
     var body: u8[>..] = [];
-    pb::encode_publish_body(idx, topic, target_id, now_ms(), up[..], body);
+    protocol::encode_publish_body(idx, topic, target_id, now_ms(), up[..], body);
     var frame: u8[>..] = [];
-    pb::encode_ws_msg(pb::CMD_PUBLISH, pb::QOS_NEED_ACK, body[..], true, c.obf, frame);
+    protocol::encode_ws_msg(protocol::CMD_PUBLISH, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
     return write_ws_frame(c.sock, 2, frame[..], c.mask_seed);
 }
 
@@ -293,9 +294,9 @@ fn query(c: WsClient&, tag: const u8[:], topic: const u8[:], target_id: const u8
     c.pending_qry.push(pt);
 
     var body: u8[>..] = [];
-    pb::encode_query_body(idx, topic, target_id, now_ms(), data, body);
+    protocol::encode_query_body(idx, topic, target_id, now_ms(), data, body);
     var frame: u8[>..] = [];
-    pb::encode_ws_msg(pb::CMD_QUERY, pb::QOS_NEED_ACK, body[..], true, c.obf, frame);
+    protocol::encode_ws_msg(protocol::CMD_QUERY, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
     return write_ws_frame(c.sock, 2, frame[..], c.mask_seed);
 }
 
@@ -341,12 +342,12 @@ fn try_decode_frame(buf: u8[>..]&, opcode_out: u8&, payload_out: u8[>..]&) -> bo
 }
 
 fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
-    var wf = pb::WsFrame { .. };
-    if !pb::decode_ws_msg(raw, true, c.obf, wf) { return; }
+    var wf = protocol::WsFrame { .. };
+    if !protocol::decode_ws_msg(raw, true, c.obf, wf) { return; }
 
-    if wf.cmd == pb::CMD_CONNECT_ACK {
-        var ack = pb::ConnectAck { .. };
-        if pb::decode_connect_ack(wf.body[..], ack) {
+    if wf.cmd == protocol::CMD_CONNECT_ACK {
+        var ack = protocol::ConnectAck { .. };
+        if protocol::decode_connect_ack(wf.body[..], ack) {
             if ack.code == 0 {
                 c.connected = true;
                 var ev = WsEvent { kind: EV_CONNECTED, code: 0, .. };
@@ -363,9 +364,9 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
                 disconnect(c);
             }
         }
-    } else if wf.cmd == pb::CMD_PUBLISH_ACK {
-        var ack = pb::PublishAck { .. };
-        if pb::decode_publish_ack(wf.body[..], ack) {
+    } else if wf.cmd == protocol::CMD_PUBLISH_ACK {
+        var ack = protocol::PublishAck { .. };
+        if protocol::decode_publish_ack(wf.body[..], ack) {
             var ev = WsEvent {
                 kind: EV_PUBLISH_ACK,
                 code: ack.code,
@@ -382,9 +383,9 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
             }
             events.push(ev);
         }
-    } else if wf.cmd == pb::CMD_QUERY_ACK {
-        var ack = pb::QueryAck { .. };
-        if pb::decode_query_ack(wf.body[..], ack) {
+    } else if wf.cmd == protocol::CMD_QUERY_ACK {
+        var ack = protocol::QueryAck { .. };
+        if protocol::decode_query_ack(wf.body[..], ack) {
             var ev = WsEvent {
                 kind: EV_QUERY_ACK,
                 code: ack.code,
@@ -397,15 +398,15 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
             ws_set16k(ev.data, ack.data[..]);
             events.push(ev);
         }
-    } else if wf.cmd == pb::CMD_PUBLISH {
-        var pub_b = pb::PublishBody { .. };
-        if pb::decode_publish_body(wf.body[..], pub_b) {
-            var dm = pb::DownMsgPb { .. };
-            pb::decode_down_msg(pub_b.data[..], dm);
-            if dm.msg_type[..] == "jg:online" {
+    } else if wf.cmd == protocol::CMD_PUBLISH {
+        var pub_b = protocol::PublishBody { .. };
+        if protocol::decode_publish_body(wf.body[..], pub_b) {
+            var dm = protocol::DownMsgPb { .. };
+            protocol::decode_down_msg(pub_b.data[..], dm);
+            if dm.msg_type[..] == message::MSG_ONLINE {
                 var uid: u8[>..] = [];
-                if json_util::body_str(dm.msg_content[..], "user_id", uid) && uid.len > 0 {
-                    let onl = json_util::body_bool(dm.msg_content[..], "is_online", false);
+                if json_codec::body_str(dm.msg_content[..], "user_id", uid) && uid.len > 0 {
+                    let onl = json_codec::body_bool(dm.msg_content[..], "is_online", false);
                     var ev = WsEvent { kind: EV_ONLINE_STATUS, online: onl, .. };
                     ws_set128(ev.user_id, uid[..]);
                     events.push(ev);
@@ -416,9 +417,9 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
                 events.push(ev);
             }
         }
-    } else if wf.cmd == pb::CMD_PING {
+    } else if wf.cmd == protocol::CMD_PING {
         var pong: u8[>..] = [];
-        pb::encode_ws_msg(pb::CMD_PONG, pb::QOS_NO_ACK, "", false, c.obf, pong);
+        protocol::encode_ws_msg(protocol::CMD_PONG, protocol::QOS_NO_ACK, "", false, c.obf, pong);
         let _ = write_ws_frame(c.sock, 2, pong[..], c.mask_seed);
     }
 }
@@ -432,7 +433,7 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     let now = mono_ms();
     if c.connected && now - c.last_ping_ms >= 20000 {
         var ping: u8[>..] = [];
-        pb::encode_ws_msg(pb::CMD_PING, pb::QOS_NO_ACK, "", false, c.obf, ping);
+        protocol::encode_ws_msg(protocol::CMD_PING, protocol::QOS_NO_ACK, "", false, c.obf, ping);
         if !write_ws_frame(c.sock, 2, ping[..], c.mask_seed) {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("ping write failed");

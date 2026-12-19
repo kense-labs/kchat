@@ -1,10 +1,9 @@
-// JSON parsing/building helpers and JuggleIM HTTP response envelopes.
+// KChat Server Domain Layer: Pure JSON Parsing & Building Helpers (Zero I/O).
 
-namespace json_util;
+namespace json_codec;
 
 import std;
 import json;
-import kboot_http;
 
 fn j_str(root: json::Node?, key: const u8[:], out: u8[>..]&) -> bool {
     let n = json::member(root, key);
@@ -150,49 +149,6 @@ fn jb_bool(out: u8[>..]&, key: const u8[:], val: bool, comma: bool) {
 fn jb_raw(out: u8[>..]&, key: const u8[:], raw: const u8[:], comma: bool) {
     jb_key(out, key, comma);
     out.append(raw);
-}
-
-fn cors_headers(req: const kboot_http::Request&, resp: kboot_http::Response&) {
-    let origin = trim(kboot_http::req_header(req, "Origin"));
-    if origin.len > 0 {
-        kboot_http::resp_set_header(resp, "Access-Control-Allow-Origin", origin);
-        kboot_http::resp_set_header(resp, "Vary", "Origin");
-    } else {
-        kboot_http::resp_set_header(resp, "Access-Control-Allow-Origin", "*");
-    }
-    kboot_http::resp_set_header(resp, "Access-Control-Allow-Credentials", "true");
-    kboot_http::resp_set_header(resp, "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    let req_hdrs = trim(kboot_http::req_header(req, "Access-Control-Request-Headers"));
-    if req_hdrs.len > 0 {
-        kboot_http::resp_set_header(resp, "Access-Control-Allow-Headers", req_hdrs);
-    } else {
-        kboot_http::resp_set_header(resp, "Access-Control-Allow-Headers",
-            "Content-Type, Content-Length, Authorization, X-Requested-With, X-CSRF-Token, X-Token, X-Appid, x-token, x-appkey, x-platform, appkey, nonce, timestamp, signature, version");
-    }
-    kboot_http::resp_set_header(resp, "Access-Control-Expose-Headers", "Content-Length, Content-Type, X-Token, X-Appid, request-id");
-    kboot_http::resp_set_header(resp, "Access-Control-Max-Age", "86400");
-}
-
-fn ok_json(resp: kboot_http::Response&, data_json: const u8[:]) {
-    var out: u8[>..] = [];
-    out.append("{\"code\":0,\"msg\":\"success\",\"data\":");
-    out.append(data_json);
-    out.push('}');
-    kboot_http::resp_json(resp, 200, out[..]);
-}
-
-fn ok_null(resp: kboot_http::Response&) {
-    kboot_http::resp_json(resp, 200, "{\"code\":0,\"msg\":\"success\",\"data\":null}");
-}
-
-fn err_json(resp: kboot_http::Response&, http_status: i32, code: i32, msg: const u8[:]) {
-    var out: u8[>..] = [];
-    out.append("{\"code\":");
-    format(out, code);
-    out.append(",\"msg\":");
-    json::format_string(out, msg);
-    out.push('}');
-    kboot_http::resp_json(resp, http_status, out[..]);
 }
 
 fn parse_i64_or(s: const u8[:], def: i64) -> i64 {

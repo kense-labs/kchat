@@ -6,11 +6,12 @@ namespace kchat_ui;
 
 import std;
 import kgpui;
-import .theme;
-import .model;
-import .api;
-import .ws;
-import .pb;
+import src.domain.protocol;
+import src.domain.message;
+import src.infrastructure.api_client;
+import src.infrastructure.ws_client;
+import src.application.chat_state;
+import src.interfaces.theme;
 
 // Static action IDs
 const ACT_AUTH_MODE_LOGIN:   i64 = 101;
@@ -158,7 +159,7 @@ fn pop_utf8_2048(dst: u8[..2048]&) {
     dst.resize(n, 0);
 }
 
-fn handle_text_input(st: model::KChatState&, field: i32, text: const u8[:]) -> bool {
+fn handle_text_input(st: chat_state::KChatState&, field: i32, text: const u8[:]) -> bool {
     if text.len == 0 || field == FLD_NONE { return false; }
     if field == FLD_SERVER { append_bounded_256(st.in_server, text); return true; }
     if field == FLD_ORG {
@@ -184,7 +185,7 @@ fn handle_text_input(st: model::KChatState&, field: i32, text: const u8[:]) -> b
     return false;
 }
 
-fn handle_backspace(st: model::KChatState&, field: i32) -> bool {
+fn handle_backspace(st: chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_SERVER { pop_utf8_256(st.in_server); return true; }
     if field == FLD_ORG { pop_utf8_64(st.in_org); return true; }
     if field == FLD_ACCOUNT { pop_utf8_128(st.in_account); return true; }
@@ -207,7 +208,7 @@ fn handle_backspace(st: model::KChatState&, field: i32) -> bool {
 
 // ---- Action Dispatcher ----
 
-fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&, action: i64) -> bool {
+fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_field: i32&, action: i64) -> bool {
     if action <= 0 { return false; }
 
     // Field focus selection
@@ -217,33 +218,33 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
     }
 
     // Auth actions
-    if action == ACT_AUTH_MODE_LOGIN { st.auth_mode = model::AUTH_LOGIN; st.auth_error.clear(); return true; }
-    if action == ACT_AUTH_MODE_REG { st.auth_mode = model::AUTH_REGISTER; st.auth_error.clear(); return true; }
-    if action == ACT_AUTH_CHECK_SRV { let _ = model::check_server_health(st); return true; }
+    if action == ACT_AUTH_MODE_LOGIN { st.auth_mode = chat_state::AUTH_LOGIN; st.auth_error.clear(); return true; }
+    if action == ACT_AUTH_MODE_REG { st.auth_mode = chat_state::AUTH_REGISTER; st.auth_error.clear(); return true; }
+    if action == ACT_AUTH_CHECK_SRV { let _ = chat_state::check_server_health(st); return true; }
     if action == ACT_AUTH_SUBMIT {
-        if model::submit_auth(st, wsc) { active_field = FLD_COMPOSER; }
+        if chat_state::submit_auth(st, wsc) { active_field = FLD_COMPOSER; }
         return true;
     }
 
     // Global navigation & chrome
-    if action == ACT_NAV_CHATS { st.nav = model::NAV_CHATS; return true; }
-    if action == ACT_NAV_CONTACTS { st.nav = model::NAV_CONTACTS; return true; }
-    if action == ACT_NAV_WORKSPACE { st.nav = model::NAV_WORKSPACE; return true; }
-    if action == ACT_NAV_SETTINGS { st.nav = model::NAV_SETTINGS; return true; }
+    if action == ACT_NAV_CHATS { st.nav = chat_state::NAV_CHATS; return true; }
+    if action == ACT_NAV_CONTACTS { st.nav = chat_state::NAV_CONTACTS; return true; }
+    if action == ACT_NAV_WORKSPACE { st.nav = chat_state::NAV_WORKSPACE; return true; }
+    if action == ACT_NAV_SETTINGS { st.nav = chat_state::NAV_SETTINGS; return true; }
     if action == ACT_TOGGLE_THEME { st.dark = !st.dark; return true; }
     if action == ACT_TOGGLE_LANG { st.zh = !st.zh; return true; }
     if action == ACT_TOGGLE_MOTION { st.reduced_motion = !st.reduced_motion; return true; }
     if action == ACT_OPEN_CMD {
         st.in_cmd.clear();
-        st.modal = model::MODAL_CMD_PALETTE;
+        st.modal = chat_state::MODAL_CMD_PALETTE;
         active_field = FLD_CMD;
         return true;
     }
-    if action == ACT_LOGOUT { model::logout(st, wsc); active_field = FLD_ACCOUNT; return true; }
+    if action == ACT_LOGOUT { chat_state::logout(st, wsc); active_field = FLD_ACCOUNT; return true; }
     if action == ACT_REFRESH {
-        model::refresh_http_data(st);
-        if st.ws_connected { model::refresh_ws_bootstrap(st, wsc); }
-        model::notify_toast(st, theme::tr(st.zh, "Synced", "已刷新"));
+        chat_state::refresh_http_data(st);
+        if st.ws_connected { chat_state::refresh_ws_bootstrap(st, wsc); }
+        chat_state::notify_toast(st, theme::tr(st.zh, "Synced", "已刷新"));
         return true;
     }
     if action == ACT_TOGGLE_INSPECTOR { st.inspector_open = !st.inspector_open; return true; }
@@ -263,28 +264,28 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
     }
 
     // Chat actions
-    if action == ACT_SEND_MSG { let _ = model::send_composer(st, wsc); return true; }
-    if action == ACT_RTC_AUDIO { model::start_rtc_call(st, wsc, 0); return true; }
-    if action == ACT_RTC_VIDEO { model::start_rtc_call(st, wsc, 1); return true; }
-    if action == ACT_RTC_HANGUP { model::hangup_rtc_call(st, wsc); return true; }
+    if action == ACT_SEND_MSG { let _ = chat_state::send_composer(st, wsc); return true; }
+    if action == ACT_RTC_AUDIO { chat_state::start_rtc_call(st, wsc, 0); return true; }
+    if action == ACT_RTC_VIDEO { chat_state::start_rtc_call(st, wsc, 1); return true; }
+    if action == ACT_RTC_HANGUP { chat_state::hangup_rtc_call(st, wsc); return true; }
     if action == ACT_RTC_REFRESH && st.rtc_room.active {
-        let _ = ws::query(wsc, "rtc_qry", "rtc_qry", st.rtc_room.room_id[..], "");
+        let _ = ws_client::query(wsc, "rtc_qry", "rtc_qry", st.rtc_room.room_id[..], "");
         return true;
     }
     if action == ACT_CONV_TOP && st.has_active_conv {
         let tid = st.active_target;
-        model::toggle_conv_top(st, wsc, tid[..], st.active_ch_type);
+        chat_state::toggle_conv_top(st, wsc, tid[..], st.active_ch_type);
         return true;
     }
     if action == ACT_CONV_MUTE && st.has_active_conv {
         let tid = st.active_target;
-        model::toggle_conv_mute(st, wsc, tid[..], st.active_ch_type);
+        chat_state::toggle_conv_mute(st, wsc, tid[..], st.active_ch_type);
         return true;
     }
     if action == ACT_CONV_CLEAR && st.has_active_conv {
         var q: u8[>..] = [];
-        pb::enc_clean_hismsg(st.active_target[..], st.active_ch_type, q);
-        let _ = ws::query(wsc, "clean_his", "clean_hismsg", "", q[..]);
+        protocol::enc_clean_hismsg(st.active_target[..], st.active_ch_type, q);
+        let _ = ws_client::query(wsc, "clean_his", "clean_hismsg", "", q[..]);
         var keep: i64 = 0;
         for i in st.messages.len {
             if st.messages[i].conv_target[..] != st.active_target[..] || st.messages[i].channel_type != st.active_ch_type {
@@ -292,14 +293,14 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
                 keep += 1;
             }
         }
-        st.messages.resize(keep, model::ChatMessage { .. });
-        model::notify_toast(st, theme::tr(st.zh, "History cleared", "已清空聊天记录"));
+        st.messages.resize(keep, chat_state::ChatMessage { .. });
+        chat_state::notify_toast(st, theme::tr(st.zh, "History cleared", "已清空聊天记录"));
         return true;
     }
     if action == ACT_CONV_DEL && st.has_active_conv {
         var q: u8[>..] = [];
-        pb::enc_conver_action(st.active_target[..], st.active_ch_type, false, false, q);
-        let _ = ws::query(wsc, "del_conv", "del_convers", "", q[..]);
+        protocol::enc_conver_action(st.active_target[..], st.active_ch_type, false, false, q);
+        let _ = ws_client::query(wsc, "del_conv", "del_convers", "", q[..]);
         var keep: i64 = 0;
         for i in st.conversations.len {
             if st.conversations[i].target_id[..] != st.active_target[..] || st.conversations[i].channel_type != st.active_ch_type {
@@ -307,41 +308,41 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
                 keep += 1;
             }
         }
-        st.conversations.resize(keep, model::ConversationItem { .. });
+        st.conversations.resize(keep, chat_state::ConversationItem { .. });
         st.has_active_conv = false;
         st.inspector_open = false;
         return true;
     }
 
     // Modals & management
-    if action == ACT_MODAL_CLOSE { st.modal = model::MODAL_NONE; return true; }
+    if action == ACT_MODAL_CLOSE { st.modal = chat_state::MODAL_NONE; return true; }
     if action == ACT_OPEN_CREATE_GRP {
         st.in_group_name.clear();
-        st.modal = model::MODAL_CREATE_GRP;
+        st.modal = chat_state::MODAL_CREATE_GRP;
         active_field = FLD_GROUP_NAME;
         return true;
     }
     if action == ACT_SUBMIT_CREATE_GRP {
         let gname = trim(st.in_group_name[..]);
         if gname.len > 0 && st.session.active {
-            let c = model::make_api(st);
-            var mids: api::StrItem[>..] = [];
-            mids.push(api::make_str_item(st.session.user_id[..]));
-            var grp = api::GroupItem { .. };
+            let c = chat_state::make_api(st);
+            var mids: api_client::StrItem[>..] = [];
+            mids.push(api_client::make_str_item(st.session.user_id[..]));
+            var grp = api_client::GroupItem { .. };
             var err: u8[>..] = [];
-            if api::create_group(c, gname, mids[..], grp, err) {
+            if api_client::create_group(c, gname, mids[..], grp, err) {
                 st.groups.push(grp);
-                st.modal = model::MODAL_NONE;
-                model::open_or_create_conversation(st, wsc, grp.group_id[..], 2, grp.group_name[..]);
+                st.modal = chat_state::MODAL_NONE;
+                chat_state::open_or_create_conversation(st, wsc, grp.group_id[..], 2, grp.group_name[..]);
             } else {
-                model::notify_toast(st, err[..]);
+                chat_state::notify_toast(st, err[..]);
             }
         }
         return true;
     }
     if action == ACT_OPEN_CREATE_TAG {
         st.in_tag_name.clear();
-        st.modal = model::MODAL_CREATE_TAG;
+        st.modal = chat_state::MODAL_CREATE_TAG;
         active_field = FLD_TAG_NAME;
         return true;
     }
@@ -349,66 +350,66 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let tn = trim(st.in_tag_name[..]);
         if tn.len > 0 {
             var q: u8[>..] = [];
-            pb::enc_user_conver_tag(tn, tn, q);
-            let _ = ws::query(wsc, "create_tag", "create_user_conver_tags", "", q[..]);
-            var item = pb::ConverTagPb { .. };
-            pb::set_s64(item.tag, tn);
-            pb::set_s128(item.tag_name, tn);
+            protocol::enc_user_conver_tag(tn, tn, q);
+            let _ = ws_client::query(wsc, "create_tag", "create_user_conver_tags", "", q[..]);
+            var item = protocol::ConverTagPb { .. };
+            protocol::set_s64(item.tag, tn);
+            protocol::set_s128(item.tag_name, tn);
             st.user_tags.push(item);
-            st.modal = model::MODAL_NONE;
+            st.modal = chat_state::MODAL_NONE;
         }
         return true;
     }
     if action == ACT_SEARCH_USERS && st.session.active {
-        let c = model::make_api(st);
+        let c = chat_state::make_api(st);
         var err: u8[>..] = [];
-        let _ = api::search_users(c, trim(st.in_user_search[..]), st.search_results, err);
+        let _ = api_client::search_users(c, trim(st.in_user_search[..]), st.search_results, err);
         return true;
     }
     if action == ACT_SAVE_PROFILE && st.session.active {
-        let c = model::make_api(st);
+        let c = chat_state::make_api(st);
         var err: u8[>..] = [];
-        if api::update_profile(c, trim(st.in_nick[..]), trim(st.in_avatar[..]), err) {
-            model::set128(st.session.nickname, trim(st.in_nick[..]));
-            model::set512(st.session.avatar, trim(st.in_avatar[..]));
-            model::notify_toast(st, theme::tr(st.zh, "Profile saved", "资料已保存"));
+        if api_client::update_profile(c, trim(st.in_nick[..]), trim(st.in_avatar[..]), err) {
+            chat_state::set128(st.session.nickname, trim(st.in_nick[..]));
+            chat_state::set512(st.session.avatar, trim(st.in_avatar[..]));
+            chat_state::notify_toast(st, theme::tr(st.zh, "Profile saved", "资料已保存"));
         } else {
-            model::notify_toast(st, err[..]);
+            chat_state::notify_toast(st, err[..]);
         }
         return true;
     }
     if action == ACT_SAVE_PASS && st.session.active {
-        let c = model::make_api(st);
+        let c = chat_state::make_api(st);
         var err: u8[>..] = [];
-        if api::update_password(c, st.in_old_pass[..], st.in_new_pass[..], err) {
+        if api_client::update_password(c, st.in_old_pass[..], st.in_new_pass[..], err) {
             st.in_old_pass.clear();
             st.in_new_pass.clear();
-            model::notify_toast(st, theme::tr(st.zh, "Password updated", "密码已修改"));
+            chat_state::notify_toast(st, theme::tr(st.zh, "Password updated", "密码已修改"));
         } else {
-            model::notify_toast(st, err[..]);
+            chat_state::notify_toast(st, err[..]);
         }
         return true;
     }
     if action == ACT_SUBMIT_FEEDBACK && st.session.active {
         let fb = trim(st.in_feedback[..]);
         if fb.len > 0 {
-            let c = model::make_api(st);
+            let c = chat_state::make_api(st);
             var err: u8[>..] = [];
-            if api::submit_feedback(c, fb, err) {
+            if api_client::submit_feedback(c, fb, err) {
                 st.in_feedback.clear();
-                model::notify_toast(st, theme::tr(st.zh, "Feedback submitted", "反馈已提交"));
+                chat_state::notify_toast(st, theme::tr(st.zh, "Feedback submitted", "反馈已提交"));
             } else {
-                model::notify_toast(st, err[..]);
+                chat_state::notify_toast(st, err[..]);
             }
         }
         return true;
     }
     if action == ACT_SAVE_ANNOUNCE && st.has_active_conv && st.active_ch_type == 2 && st.session.active {
-        let c = model::make_api(st);
+        let c = chat_state::make_api(st);
         var err: u8[>..] = [];
-        if api::set_group_announcement(c, st.active_target[..], trim(st.in_announcement[..]), err) {
-            model::set512(st.group_announce, trim(st.in_announcement[..]));
-            model::notify_toast(st, theme::tr(st.zh, "Announcement updated", "群公告已更新"));
+        if api_client::set_group_announcement(c, st.active_target[..], trim(st.in_announcement[..]), err) {
+            chat_state::set512(st.group_announce, trim(st.in_announcement[..]));
+            chat_state::notify_toast(st, theme::tr(st.zh, "Announcement updated", "群公告已更新"));
         }
         return true;
     }
@@ -419,9 +420,9 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         if idx >= 0 && idx < st.conversations.len {
             let tid = st.conversations[idx].target_id;
             let ct = st.conversations[idx].channel_type;
-            st.modal = model::MODAL_NONE;
-            st.nav = model::NAV_CHATS;
-            model::select_conversation(st, wsc, tid[..], ct);
+            st.modal = chat_state::MODAL_NONE;
+            st.nav = chat_state::NAV_CHATS;
+            chat_state::select_conversation(st, wsc, tid[..], ct);
             return true;
         }
     }
@@ -429,8 +430,8 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_MSG_REPLY_BASE;
         if idx >= 0 && idx < st.messages.len {
             st.has_reply = true;
-            model::set128(st.reply_msg_id, st.messages[idx].msg_id[..]);
-            model::set256(st.reply_preview, st.messages[idx].text[..]);
+            chat_state::set128(st.reply_msg_id, st.messages[idx].msg_id[..]);
+            chat_state::set256(st.reply_preview, st.messages[idx].text[..]);
             active_field = FLD_COMPOSER;
             return true;
         }
@@ -439,7 +440,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_MSG_REACT_BASE;
         if idx >= 0 && idx < st.messages.len {
             let mid = st.messages[idx].msg_id;
-            model::toggle_reaction(st, wsc, mid[..], "+1");
+            chat_state::toggle_reaction(st, wsc, mid[..], "+1");
             return true;
         }
     }
@@ -447,7 +448,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_MSG_FAV_BASE;
         if idx >= 0 && idx < st.messages.len {
             let mid = st.messages[idx].msg_id;
-            model::favorite_message(st, wsc, mid[..]);
+            chat_state::favorite_message(st, wsc, mid[..]);
             return true;
         }
     }
@@ -456,7 +457,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         if idx >= 0 && idx < st.messages.len {
             let mid = st.messages[idx].msg_id;
             let txt = st.messages[idx].text;
-            model::pin_message(st, wsc, mid[..], txt[..]);
+            chat_state::pin_message(st, wsc, mid[..], txt[..]);
             return true;
         }
     }
@@ -464,7 +465,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_MSG_RECALL_BASE;
         if idx >= 0 && idx < st.messages.len {
             let mid = st.messages[idx].msg_id;
-            model::recall_message(st, wsc, mid[..]);
+            chat_state::recall_message(st, wsc, mid[..]);
             return true;
         }
     }
@@ -472,7 +473,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_MSG_DEL_BASE;
         if idx >= 0 && idx < st.messages.len {
             let mid = st.messages[idx].msg_id;
-            model::delete_message(st, wsc, mid[..]);
+            chat_state::delete_message(st, wsc, mid[..]);
             return true;
         }
     }
@@ -483,7 +484,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
             let nm = if st.friends[idx].display_name.len > 0 { st.friends[idx].display_name }
                      else if st.friends[idx].nickname.len > 0 { st.friends[idx].nickname }
                      else { st.friends[idx].user_id };
-            model::open_or_create_conversation(st, wsc, uid[..], 1, nm[..]);
+            chat_state::open_or_create_conversation(st, wsc, uid[..], 1, nm[..]);
             return true;
         }
     }
@@ -491,13 +492,13 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_FRIEND_DEL_BASE;
         if idx >= 0 && idx < st.friends.len && st.session.active {
             let uid = st.friends[idx].user_id;
-            let c = model::make_api(st);
+            let c = chat_state::make_api(st);
             var err: u8[>..] = [];
-            if api::delete_friend(c, uid[..], err) {
+            if api_client::delete_friend(c, uid[..], err) {
                 let last = st.friends.len - 1;
                 if idx != last { st.friends[idx] = st.friends[last]; }
-                st.friends.resize(last, api::UserItem { .. });
-                model::notify_toast(st, theme::tr(st.zh, "Friend removed", "已删除好友"));
+                st.friends.resize(last, api_client::UserItem { .. });
+                chat_state::notify_toast(st, theme::tr(st.zh, "Friend removed", "已删除好友"));
             }
             return true;
         }
@@ -507,7 +508,7 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         if idx >= 0 && idx < st.groups.len {
             let gid = st.groups[idx].group_id;
             let gn = st.groups[idx].group_name;
-            model::open_or_create_conversation(st, wsc, gid[..], 2, gn[..]);
+            chat_state::open_or_create_conversation(st, wsc, gid[..], 2, gn[..]);
             return true;
         }
     }
@@ -515,13 +516,13 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         let idx = action - ACT_USER_ADD_BASE;
         if idx >= 0 && idx < st.search_results.len && st.session.active {
             let uid = st.search_results[idx].user_id;
-            let c = model::make_api(st);
+            let c = chat_state::make_api(st);
             var err: u8[>..] = [];
-            if api::apply_friend(c, uid[..], err) {
-                model::refresh_http_data(st);
-                model::notify_toast(st, theme::tr(st.zh, "Friend added", "已添加好友"));
+            if api_client::apply_friend(c, uid[..], err) {
+                chat_state::refresh_http_data(st);
+                chat_state::notify_toast(st, theme::tr(st.zh, "Friend added", "已添加好友"));
             } else {
-                model::notify_toast(st, err[..]);
+                chat_state::notify_toast(st, err[..]);
             }
             return true;
         }
@@ -531,11 +532,11 @@ fn handle_action(st: model::KChatState&, wsc: ws::WsClient&, active_field: i32&,
         if idx >= 0 && idx < st.user_tags.len {
             let tag = st.user_tags[idx].tag;
             var q: u8[>..] = [];
-            pb::enc_user_conver_tag(tag[..], "", q);
-            let _ = ws::query(wsc, "del_tag", "del_user_conver_tags", "", q[..]);
+            protocol::enc_user_conver_tag(tag[..], "", q);
+            let _ = ws_client::query(wsc, "del_tag", "del_user_conver_tags", "", q[..]);
             let last = st.user_tags.len - 1;
             if idx != last { st.user_tags[idx] = st.user_tags[last]; }
-            st.user_tags.resize(last, pb::ConverTagPb { .. });
+            st.user_tags.resize(last, protocol::ConverTagPb { .. });
             return true;
         }
     }
@@ -581,7 +582,7 @@ fn mask_password(raw: const u8[:], out: u8[>..]&) {
 // ---- Main Declarative View Renderer ----
 
 fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
-                viewport: kgpui::Rect, st: const model::KChatState&, active_field: i32) -> bool {
+                viewport: kgpui::Rect, st: const chat_state::KChatState&, active_field: i32) -> bool {
     let p = theme::palette(st.dark, st.accent);
     let zh = st.zh;
 
@@ -594,13 +595,13 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                 let _ = body.child(root, kgpui::div(10).h(32).foreground(p.strong, 22).font_weight(700),
                     theme::tr(zh, "KChat — Pure-K IM Client", "KChat — 纯 K 原生桌面 IM"));
                 let _ = body.child(root, kgpui::div(11).h(22).foreground(p.muted, 13),
-                    theme::tr(zh, "Built with kgpui + K stdlib for pure-K im-server", "基于 kgpui 与 K 标准库构建，直连纯 K im-server"));
+                    theme::tr(zh, "Built with kgpui + KBoot DDD + kfik Gateway", "基于 kgpui、KBoot DDD 架构与 kfik 统一网关构建"));
 
                 // Mode switcher row
                 let _ = body.container(root, kgpui::div(12).row(8).h(36), "AuthMode") { mr, mparent =>
-                    let _ = mr.child(mparent, btn_el(13, ACT_AUTH_MODE_LOGIN, st.auth_mode == model::AUTH_LOGIN, p),
+                    let _ = mr.child(mparent, btn_el(13, ACT_AUTH_MODE_LOGIN, st.auth_mode == chat_state::AUTH_LOGIN, p),
                         theme::tr(zh, "Sign In", "登录"));
-                    let _ = mr.child(mparent, btn_el(14, ACT_AUTH_MODE_REG, st.auth_mode == model::AUTH_REGISTER, p),
+                    let _ = mr.child(mparent, btn_el(14, ACT_AUTH_MODE_REG, st.auth_mode == chat_state::AUTH_REGISTER, p),
                         theme::tr(zh, "Register", "注册"));
                     let _ = mr.child(mparent, btn_el(15, ACT_TOGGLE_THEME, false, p),
                         if st.dark { theme::tr(zh, "Light", "浅色") } else { theme::tr(zh, "Dark", "深色") });
@@ -648,7 +649,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let _ = fc.child(card, kgpui::div(32).h(16).foreground(p.danger, 11), st.err_password[..]);
                     }
 
-                    if st.auth_mode == model::AUTH_REGISTER {
+                    if st.auth_mode == chat_state::AUTH_REGISTER {
                         let _ = fc.child(card, kgpui::div(33).h(18).foreground(p.muted, 12),
                             theme::tr(zh, "Confirm Password", "确认密码"));
                         var cm: u8[>..] = [];
@@ -669,7 +670,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
 
                     let _ = fc.container(card, kgpui::div(38).row(10).h(36), "AuthActions") { ar, ap =>
                         let _ = ar.child(ap, btn_el(39, ACT_AUTH_SUBMIT, true, p),
-                            if st.auth_mode == model::AUTH_REGISTER {
+                            if st.auth_mode == chat_state::AUTH_REGISTER {
                                 theme::tr(zh, "Create Account & Connect", "注册并连接")
                             } else {
                                 theme::tr(zh, "Sign In & Connect", "登录并连接")
@@ -691,18 +692,18 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), 1),
                     "NavRail") { nav, np =>
                     let _ = nav.child(np, kgpui::div(101).h(26).foreground(p.strong, 15).font_weight(700), "KChat");
-                    let unread = model::total_unread(st);
+                    let unread = chat_state::total_unread(st);
                     let chats_lbl = if unread > 0 {
                         str(theme::tr(zh, "Chats", "消息"), " (", unread, ")")
                     } else {
                         str(theme::tr(zh, "Chats", "消息"))
                     };
-                    let _ = nav.child(np, btn_el(102, ACT_NAV_CHATS, st.nav == model::NAV_CHATS, p), chats_lbl[..]);
-                    let _ = nav.child(np, btn_el(103, ACT_NAV_CONTACTS, st.nav == model::NAV_CONTACTS, p),
+                    let _ = nav.child(np, btn_el(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, p), chats_lbl[..]);
+                    let _ = nav.child(np, btn_el(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, p),
                         theme::tr(zh, "Contacts", "通讯录"));
-                    let _ = nav.child(np, btn_el(104, ACT_NAV_WORKSPACE, st.nav == model::NAV_WORKSPACE, p),
+                    let _ = nav.child(np, btn_el(104, ACT_NAV_WORKSPACE, st.nav == chat_state::NAV_WORKSPACE, p),
                         theme::tr(zh, "Workspace", "工作台"));
-                    let _ = nav.child(np, btn_el(105, ACT_NAV_SETTINGS, st.nav == model::NAV_SETTINGS, p),
+                    let _ = nav.child(np, btn_el(105, ACT_NAV_SETTINGS, st.nav == chat_state::NAV_SETTINGS, p),
                         theme::tr(zh, "Settings", "设置"));
                     let _ = nav.child(np, btn_el(106, ACT_TOGGLE_THEME, false, p),
                         if st.dark { theme::tr(zh, "Light", "浅色") } else { theme::tr(zh, "Dark", "深色") });
@@ -730,7 +731,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                     };
 
                     // Section Content
-                    if st.nav == model::NAV_CHATS {
+                    if st.nav == chat_state::NAV_CHATS {
                         let _ = mc.container(mp, kgpui::div(200).row(0).flex_1().w_full(), "ChatsView") { cv, cvp =>
                             // Conversation Sidebar
                             let _ = cv.container(cvp,
@@ -749,9 +750,9 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 for i in st.conversations.len {
                                     let c = st.conversations[i];
                                     var ok = true;
-                                    if st.conv_filter == model::FILTER_UNREAD && c.unread_count <= 0 { ok = false; }
-                                    if st.conv_filter == model::FILTER_GROUPS && c.channel_type != 2 { ok = false; }
-                                    if st.conv_filter == model::FILTER_PINNED && !c.is_top { ok = false; }
+                                    if st.conv_filter == chat_state::FILTER_UNREAD && c.unread_count <= 0 { ok = false; }
+                                    if st.conv_filter == chat_state::FILTER_GROUPS && c.channel_type != 2 { ok = false; }
+                                    if st.conv_filter == chat_state::FILTER_PINNED && !c.is_top { ok = false; }
                                     if st.in_search.len > 0 && find(c.title[..], st.in_search[..]) < 0 { ok = false; }
                                     if ok && shown < 14 {
                                         let is_sel = st.has_active_conv &&
@@ -864,25 +865,25 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 };
                             }
                         };
-                    } else if st.nav == model::NAV_CONTACTS {
+                    } else if st.nav == chat_state::NAV_CONTACTS {
                         // ---- CONTACTS VIEW ----
                         let _ = mc.container(mp, kgpui::div(300).column(10).padding(18, 16).flex_1().w_full(), "ContactsView") { cv, cvp =>
                             let _ = cv.container(cvp, kgpui::div(301).row(8).h(36), "ContactsTabs") { trw, tp =>
-                                let _ = trw.child(tp, btn_el(302, ACT_CTAB_BASE + 0, st.contacts_tab == model::TAB_FRIENDS, p),
+                                let _ = trw.child(tp, btn_el(302, ACT_CTAB_BASE + 0, st.contacts_tab == chat_state::TAB_FRIENDS, p),
                                     str(theme::tr(zh, "Friends", "好友"), " (", st.friends.len, ")"));
-                                let _ = trw.child(tp, btn_el(303, ACT_CTAB_BASE + 1, st.contacts_tab == model::TAB_GROUPS, p),
+                                let _ = trw.child(tp, btn_el(303, ACT_CTAB_BASE + 1, st.contacts_tab == chat_state::TAB_GROUPS, p),
                                     str(theme::tr(zh, "Groups", "群组"), " (", st.groups.len, ")"));
-                                let _ = trw.child(tp, btn_el(304, ACT_CTAB_BASE + 2, st.contacts_tab == model::TAB_SEARCH, p),
+                                let _ = trw.child(tp, btn_el(304, ACT_CTAB_BASE + 2, st.contacts_tab == chat_state::TAB_SEARCH, p),
                                     theme::tr(zh, "Find & Add", "查找添加"));
                                 let _ = trw.child(tp, btn_el(305, ACT_OPEN_CREATE_GRP, true, p),
                                     theme::tr(zh, "New Group", "创建群聊"));
                             };
 
-                            if st.contacts_tab == model::TAB_FRIENDS {
+                            if st.contacts_tab == chat_state::TAB_FRIENDS {
                                 for i in st.friends.len {
                                     if i < 12 {
                                         let f = st.friends[i];
-                                        let onl = model::is_user_online(st, f.user_id[..]);
+                                        let onl = chat_state::is_user_online(st, f.user_id[..]);
                                         let nm = if f.display_name.len > 0 { f.display_name[..] }
                                                  else if f.nickname.len > 0 { f.nickname[..] }
                                                  else { f.user_id[..] };
@@ -899,7 +900,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                         };
                                     }
                                 }
-                            } else if st.contacts_tab == model::TAB_GROUPS {
+                            } else if st.contacts_tab == chat_state::TAB_GROUPS {
                                 for i in st.groups.len {
                                     if i < 12 {
                                         let g = st.groups[i];
@@ -936,7 +937,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 }
                             }
                         };
-                    } else if st.nav == model::NAV_WORKSPACE {
+                    } else if st.nav == chat_state::NAV_WORKSPACE {
                         // ---- WORKSPACE VIEW ----
                         let _ = mc.container(mp, kgpui::div(400).column(12).padding(18, 16).flex_1().w_full(), "WorkspaceView") { wv, wvp =>
                             let _ = wv.child(wvp, kgpui::div(401).h(26).foreground(p.strong, 16).font_weight(600),
@@ -982,23 +983,23 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                     }
 
                     // Active Modal Overlay (inline bar at bottom when open)
-                    if st.modal != model::MODAL_NONE {
+                    if st.modal != chat_state::MODAL_NONE {
                         let _ = mc.container(mp,
                             kgpui::div(900).row(8).padding(14, 10).h(54).w_full()
                                 .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.primary), 2),
                             "ModalBar") { md, mdp =>
-                            if st.modal == model::MODAL_RTC_CALL {
+                            if st.modal == chat_state::MODAL_RTC_CALL {
                                 let _ = md.child(mdp, kgpui::div(901).flex_1().h(26).foreground(p.strong, 13),
                                     str(if st.rtc_room.room_type == 1 { "Video Call: " } else { "Voice Call: " },
                                         st.rtc_room.peer_name[..], " (", st.rtc_room.room_id[..], ")"));
                                 let _ = md.child(mdp, btn_el(902, ACT_RTC_REFRESH, false, p), theme::tr(zh, "Refresh", "刷新"));
                                 let _ = md.child(mdp, btn_el(903, ACT_RTC_HANGUP, true, p), theme::tr(zh, "Hang Up", "挂断"));
-                            } else if st.modal == model::MODAL_CREATE_GRP {
+                            } else if st.modal == chat_state::MODAL_CREATE_GRP {
                                 let _ = md.child(mdp, input_el(904, FLD_GROUP_NAME, active_field, p).flex_1(),
                                     if st.in_group_name.len > 0 { st.in_group_name[..] } else { theme::tr(zh, "Group name...", "输入群名称...") });
                                 let _ = md.child(mdp, btn_el(905, ACT_SUBMIT_CREATE_GRP, true, p), theme::tr(zh, "Create", "创建"));
                                 let _ = md.child(mdp, btn_el(906, ACT_MODAL_CLOSE, false, p), theme::tr(zh, "Cancel", "取消"));
-                            } else if st.modal == model::MODAL_CREATE_TAG {
+                            } else if st.modal == chat_state::MODAL_CREATE_TAG {
                                 let _ = md.child(mdp, input_el(907, FLD_TAG_NAME, active_field, p).flex_1(),
                                     if st.in_tag_name.len > 0 { st.in_tag_name[..] } else { theme::tr(zh, "Tag name...", "输入标签名...") });
                                 let _ = md.child(mdp, btn_el(908, ACT_SUBMIT_CREATE_TAG, true, p), theme::tr(zh, "Create", "创建"));

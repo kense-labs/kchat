@@ -1,0 +1,66 @@
+# KChat Unified Edge Gateway (kfik)
+# Routes all external KChat HTTP/WebSocket traffic through :9000 to KBoot DDD services.
+# Internal service-to-service endpoints (/kchat/internal/*) remain loopback-only on :9003.
+
+entrypoints "kchat" {
+  address = "127.0.0.1:9000"
+}
+
+routers "kchat-ws" {
+  rule = "Path(`/kchat/ws`) || Path(`/kchat/ws/bot`)"
+  service = "kchat-connect"
+  entrypoints = ["kchat"]
+  priority = 100
+}
+
+routers "kchat-client" {
+  rule = "PathPrefix(`/kchat/v1/`) || PathPrefix(`/kchat/files/`) || Path(`/health`) || Path(`/healthz`) || Path(`/version`) || Path(`/metrics`)"
+  service = "kchat-connect"
+  entrypoints = ["kchat"]
+  priority = 50
+}
+
+routers "kchat-nav" {
+  rule = "PathPrefix(`/kchat/nav/`)"
+  service = "kchat-nav"
+  entrypoints = ["kchat"]
+  priority = 60
+}
+
+routers "kchat-api" {
+  rule = "PathPrefix(`/kchat/api/`)"
+  service = "kchat-api"
+  entrypoints = ["kchat"]
+  priority = 60
+}
+
+routers "kchat-admin" {
+  rule = "PathPrefix(`/kchat/admin/`)"
+  service = "kchat-admin"
+  entrypoints = ["kchat"]
+  priority = 60
+}
+
+services "kchat-connect" {
+  load_balancer {
+    servers = [{ url = "http://127.0.0.1:9003" }]
+  }
+}
+
+services "kchat-nav" {
+  load_balancer {
+    servers = [{ url = "http://127.0.0.1:9002" }]
+  }
+}
+
+services "kchat-api" {
+  load_balancer {
+    servers = [{ url = "http://127.0.0.1:9001" }]
+  }
+}
+
+services "kchat-admin" {
+  load_balancer {
+    servers = [{ url = "http://127.0.0.1:8090" }]
+  }
+}

@@ -1,11 +1,13 @@
-// Pure-K SQLite3 WAL schema and bootstrap for JuggleIM.
+// KChat Server Infrastructure Layer: KBoot ORM SQLite3 WAL Schema & Workspace Bootstrap.
 
 namespace schema;
 
 import std;
 import kboot_ddd;
 import kboot_orm;
-import .crypto_im;
+import server.domain.types;
+import server.domain.token;
+import server.infrastructure.id_gen;
 
 fn exec_ddl(db: const kboot_orm::Db&, sql: const u8[:]) -> kboot_ddd::DomainError {
     return kboot_orm::db_exec(db, sql);
@@ -14,7 +16,7 @@ fn exec_ddl(db: const kboot_orm::Db&, sql: const u8[:]) -> kboot_ddd::DomainErro
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     var ddl: u8[>..] = [];
     ddl.append("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT UNIQUE NOT NULL, password TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0, role_type INTEGER NOT NULL DEFAULT 0, parent_account TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
-    ddl.append("CREATE TABLE IF NOT EXISTS apps (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT UNIQUE NOT NULL, app_name TEXT NOT NULL DEFAULT '', app_secret TEXT NOT NULL, app_secure_key TEXT NOT NULL, app_type INTEGER NOT NULL DEFAULT 0, app_status INTEGER NOT NULL DEFAULT 0, alias TEXT NOT NULL DEFAULT '', ws_url TEXT NOT NULL DEFAULT '127.0.0.1:9003', api_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9001', app_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9003', max_user_count INTEGER NOT NULL DEFAULT 100000, created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
+    ddl.append("CREATE TABLE IF NOT EXISTS apps (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT UNIQUE NOT NULL, app_name TEXT NOT NULL DEFAULT '', app_secret TEXT NOT NULL, app_secure_key TEXT NOT NULL, app_type INTEGER NOT NULL DEFAULT 0, app_status INTEGER NOT NULL DEFAULT 0, alias TEXT NOT NULL DEFAULT '', ws_url TEXT NOT NULL DEFAULT '127.0.0.1:9000', api_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9000', app_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9000', max_user_count INTEGER NOT NULL DEFAULT 100000, created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS account_app_rels (account TEXT NOT NULL, app_key TEXT NOT NULL, created_time INTEGER NOT NULL, PRIMARY KEY (account, app_key));");
     ddl.append("CREATE TABLE IF NOT EXISTS app_configs (app_key TEXT NOT NULL, conf_key TEXT NOT NULL, conf_value TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, conf_key));");
     ddl.append("CREATE TABLE IF NOT EXISTS global_confs (conf_key TEXT PRIMARY KEY, conf_value TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL);");
@@ -70,7 +72,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
 
     // Seed default superadmin account: admin / 123456 (role_type = 0 = SuperAdmin)
     var pass_hash: u8[>..] = [];
-    crypto_im::sha1_hex("123456", pass_hash);
+    token::sha1_hex("123456", pass_hash);
     let st_acc, e1 = kboot_orm::db_prepare(db,
         "INSERT OR IGNORE INTO accounts(account, password, state, role_type, parent_account, created_time, updated_time) VALUES('admin', ?, 0, 0, '', ?, ?)");
     if e1.is_ok() {
@@ -90,7 +92,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
         kboot_orm::sqlite_finalize(st_gc);
     }
 
-    // Seed default local app ('appkey', alias '100001') if no apps exist yet so WebIM works immediately
+    // Seed default KChat workspace ('kchat', alias '100001') routed through kfik gateway (:9000)
     let st_cnt, e3 = kboot_orm::db_prepare(db, "SELECT COUNT(1) FROM apps");
     var app_cnt: i64 = 0;
     if e3.is_ok() {
@@ -102,10 +104,10 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     if app_cnt == 0 {
         var sec: u8[>..] = [];
         var skey: u8[>..] = [];
-        crypto_im::rand_alnum(16, sec);
-        crypto_im::rand_alnum(16, skey);
+        id_gen::rand_alnum(16, sec);
+        id_gen::rand_alnum(16, skey);
         let st_app, e4 = kboot_orm::db_prepare(db,
-            "INSERT OR IGNORE INTO apps(app_key, app_name, app_secret, app_secure_key, app_type, app_status, alias, ws_url, api_url, app_url, max_user_count, created_time, updated_time) VALUES('appkey', 'Default Local App', ?, ?, 0, 0, '100001', '127.0.0.1:9003', 'http://127.0.0.1:9001', 'http://127.0.0.1:9003', 100000, ?, ?)");
+            "INSERT OR IGNORE INTO apps(app_key, app_name, app_secret, app_secure_key, app_type, app_status, alias, ws_url, api_url, app_url, max_user_count, created_time, updated_time) VALUES('kchat', 'KChat Workspace', ?, ?, 0, 0, '100001', '127.0.0.1:9000', 'http://127.0.0.1:9000', 'http://127.0.0.1:9000', 100000, ?, ?)");
         if e4.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(st_app, 1, sec[..]);
             let _ = kboot_orm::sqlite_bind_text(st_app, 2, skey[..]);

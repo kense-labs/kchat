@@ -1,6 +1,6 @@
-// Pure-K Protobuf3 wire encoder/decoder + JuggleIM binary WebSocket protocol & obfuscation.
+// Pure-K Protobuf3 wire encoder/decoder + KChat binary WebSocket protocol & obfuscation.
 
-namespace pb;
+namespace protocol;
 
 import std;
 
@@ -9,7 +9,7 @@ const WIRE_64BIT:  i32 = 1;
 const WIRE_LEN:    i32 = 2;
 const WIRE_32BIT:  i32 = 5;
 
-const PROTO_ID = "jug9le1m";
+const PROTO_ID = "kchat1v1";
 
 const CMD_CONNECT:       i32 = 0;
 const CMD_CONNECT_ACK:   i32 = 1;
@@ -127,10 +127,10 @@ fn skip_field(buf: const u8[:], pos: i64&, wire_type: i32) -> bool {
     return false;
 }
 
-// ---- JuggleIM 8-byte XOR Obfuscation (exact match with Go codec/obfuscation.go) ----
+// ---- KChat 8-byte XOR Obfuscation (8-byte XOR stream obfuscation) ----
 
 fn fixed_conn_prefix() -> u8[8] {
-    // Protobuf(ConnectMsgBody { protoId = "jug9le1m" }): tag=0x0a, len=0x08, "jug9le" (first 8 bytes)
+    // Protobuf(ConnectMsgBody { protoId = "kchat1v1" }): tag=0x0a, len=0x08, "kchat1" (first 8 bytes)
     var buf: u8[>..] = [];
     put_bytes(buf, 1, PROTO_ID);
     var out: u8[8] = [0; 8];
@@ -157,7 +157,7 @@ fn apply_obf(code: const u8[8]&, data: u8[:]) {
     }
 }
 
-// ---- JuggleIM ImWebsocketMsg envelope ----
+// ---- KChat KChatWsEnvelope envelope ----
 
 root struct WsFrameMsg {
     version: i32 = 1,

@@ -1,16 +1,15 @@
-// Pure-K JuggleIM cryptography: AES-128-CBC (PKCS7), SHA-1 hex, HS256 Admin JWT,
-// and JuggleIM Protobuf+AES-128-CBC TokenWrap/TokenValue codec.
+// KChat Server Domain Layer: Pure Cryptography & Token Codec (AES-128-CBC, SHA-1, HS256 JWT, KChatToken; Zero I/O).
 
-namespace crypto_im;
+namespace token;
 
 import std;
-import os;
+import json;
 import hex;
 import base64;
 import crypto;
 import jwt;
 import kboot_realtime;
-import .pb;
+import server.domain.protocol;
 
 // Constant-time byte comparison (no early exit on mismatch; verified by CBMC).
 fn const_time_eq(a: const u8[:], b: const u8[:]) -> bool {
@@ -44,27 +43,7 @@ fn sha1_hex(data: const u8[:], out: u8[>..]&) {
     hex::encode(out, dig[..]);
 }
 
-// ---- Random alphanumeric IDs & MsgID ----
-
-const ALNUM = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-
-fn rand_alnum(n: i64, out: u8[>..]&) {
-    var rnd: u8[>..] = [];
-    rnd.resize(n, 0);
-    let _ = random_bytes(rnd[..]);
-    for i in n {
-        out.push(ALNUM[(rnd[i] as i64) % 62]);
-    }
-}
-
-fn generate_msg_id(ts_ms: i64, channel_type: i32, out: u8[>..]&) {
-    var r: u8[>..] = [];
-    rand_alnum(6, r);
-    // Compact unique ID <= 20 chars matching JuggleIM conventions
-    format(out, ts_ms, channel_type, r[..]);
-}
-
-// ---- Pure-K AES-128 Inverse S-box & Block Decrypt (matching FIPS 197 + Go crypto/aes) ----
+// ---- Pure-K AES-128 Inverse S-box & Block Decrypt (FIPS 197) ----
 
 fn aes_inv_sbox_ct(x: u8) -> u8 {
     let r1 = (x << 1) | (x >> 7);
@@ -122,7 +101,7 @@ fn aes128_decrypt_block_rk(rk: const u8[:], src: const u8[:], dst: u8[:]) {
     secure_zero(s[..]);
 }
 
-// AES-128-CBC with IV = key[0..16] and PKCS7 padding (exact match with Go im-server tools.AesEncrypt/AesDecrypt)
+// AES-128-CBC with IV = key[0..16] and PKCS7 padding (KChat token cipher)
 fn aes128_cbc_encrypt(plain: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     if key.len != 16 { return false; }
     var rk: u8[176] = [0; 176];
@@ -175,9 +154,9 @@ fn aes128_cbc_decrypt(cipher: const u8[:], key: const u8[:], out: u8[>..]&) -> b
     return true;
 }
 
-// ---- JuggleIM IM Token (TokenWrap / TokenValue Protobuf + AES-128-CBC + Base64URL) ----
+// ---- KChat Session Token (TokenWrap / TokenValue Protobuf + AES-128-CBC + Base64URL) ----
 
-root struct ImToken {
+root struct KChatToken {
     app_key:    u8[>..] = [],
     user_id:    u8[>..] = [],
     device_id:  u8[>..] = [],
@@ -185,20 +164,20 @@ root struct ImToken {
     user_type:  i32 = 0,
 }
 
-fn generate_im_token(app_key: const u8[:], user_id: const u8[:], device_id: const u8[:],
+fn generate_token(app_key: const u8[:], user_id: const u8[:], device_id: const u8[:],
                      token_time: i64, user_type: i32, secure_key: const u8[:], out: u8[>..]&) -> bool {
     var val_pb: u8[>..] = [];
-    pb::put_bytes(val_pb, 1, user_id);
-    pb::put_bytes(val_pb, 2, device_id);
-    pb::put_i64(val_pb, 3, token_time);
-    pb::put_i32(val_pb, 4, user_type);
+    protocol::put_bytes(val_pb, 1, user_id);
+    protocol::put_bytes(val_pb, 2, device_id);
+    protocol::put_i64(val_pb, 3, token_time);
+    protocol::put_i32(val_pb, 4, user_type);
 
     var enc: u8[>..] = [];
     if !aes128_cbc_encrypt(val_pb[..], secure_key, enc) { return false; }
 
     var wrap_pb: u8[>..] = [];
-    pb::put_bytes(wrap_pb, 1, app_key);
-    pb::put_bytes(wrap_pb, 3, enc[..]);
+    protocol::put_bytes(wrap_pb, 1, app_key);
+    protocol::put_bytes(wrap_pb, 3, enc[..]);
 
     out.clear();
     base64::encode_url(out, wrap_pb[..], true);
@@ -228,21 +207,21 @@ fn parse_token_wrap_appkey(token_str: const u8[:], app_key_out: u8[>..]&, cipher
     var pos: i64 = 0;
     while pos < wrap_raw.len {
         var fnum: i32 = 0; var wtype: i32 = 0;
-        if !pb::read_tag(wrap_raw[..], pos, fnum, wtype) { return false; }
-        if fnum == 1 && wtype == pb::WIRE_LEN {
-            let sl, ok = pb::read_len_slice(wrap_raw[..], pos); if !ok { return false; }
+        if !protocol::read_tag(wrap_raw[..], pos, fnum, wtype) { return false; }
+        if fnum == 1 && wtype == protocol::WIRE_LEN {
+            let sl, ok = protocol::read_len_slice(wrap_raw[..], pos); if !ok { return false; }
             app_key_out.append(sl);
-        } else if fnum == 3 && wtype == pb::WIRE_LEN {
-            let sl, ok = pb::read_len_slice(wrap_raw[..], pos); if !ok { return false; }
+        } else if fnum == 3 && wtype == protocol::WIRE_LEN {
+            let sl, ok = protocol::read_len_slice(wrap_raw[..], pos); if !ok { return false; }
             cipher_out.append(sl);
         } else {
-            if !pb::skip_field(wrap_raw[..], pos, wtype) { return false; }
+            if !protocol::skip_field(wrap_raw[..], pos, wtype) { return false; }
         }
     }
     return app_key_out.len > 0 && cipher_out.len > 0;
 }
 
-fn parse_im_token(token_str: const u8[:], secure_key: const u8[:], out: ImToken&) -> bool {
+fn parse_token(token_str: const u8[:], secure_key: const u8[:], out: KChatToken&) -> bool {
     var cipher: u8[>..] = [];
     if !parse_token_wrap_appkey(token_str, out.app_key, cipher) { return false; }
     var plain: u8[>..] = [];
@@ -255,53 +234,39 @@ fn parse_im_token(token_str: const u8[:], secure_key: const u8[:], out: ImToken&
     var pos: i64 = 0;
     while pos < plain.len {
         var fnum: i32 = 0; var wtype: i32 = 0;
-        if !pb::read_tag(plain[..], pos, fnum, wtype) { return false; }
-        if fnum == 1 && wtype == pb::WIRE_LEN {
-            let sl, ok = pb::read_len_slice(plain[..], pos); if !ok { return false; }
+        if !protocol::read_tag(plain[..], pos, fnum, wtype) { return false; }
+        if fnum == 1 && wtype == protocol::WIRE_LEN {
+            let sl, ok = protocol::read_len_slice(plain[..], pos); if !ok { return false; }
             out.user_id.append(sl);
-        } else if fnum == 2 && wtype == pb::WIRE_LEN {
-            let sl, ok = pb::read_len_slice(plain[..], pos); if !ok { return false; }
+        } else if fnum == 2 && wtype == protocol::WIRE_LEN {
+            let sl, ok = protocol::read_len_slice(plain[..], pos); if !ok { return false; }
             out.device_id.append(sl);
-        } else if fnum == 3 && wtype == pb::WIRE_VARINT {
-            let v, ok = pb::read_varint(plain[..], pos); if !ok { return false; }
+        } else if fnum == 3 && wtype == protocol::WIRE_VARINT {
+            let v, ok = protocol::read_varint(plain[..], pos); if !ok { return false; }
             out.token_time = v as! i64;
-        } else if fnum == 4 && wtype == pb::WIRE_VARINT {
-            let v, ok = pb::read_varint(plain[..], pos); if !ok { return false; }
+        } else if fnum == 4 && wtype == protocol::WIRE_VARINT {
+            let v, ok = protocol::read_varint(plain[..], pos); if !ok { return false; }
             out.user_type = v as! i32;
         } else {
-            if !pb::skip_field(plain[..], pos, wtype) { return false; }
+            if !protocol::skip_field(plain[..], pos, wtype) { return false; }
         }
     }
     return out.user_id.len > 0;
 }
 
-// ---- Admin Console HS256 JWT (default secret "jug9le1m") ----
+// ---- KChat Admin HS256 JWT (Pure Domain Codec) ----
 
-fn admin_jwt_secret(out: u8[>..]&) {
-    out.clear();
-    var env_sec: u8[>..] = [];
-    if env("ADMIN_SECRET", env_sec) && env_sec.len > 0 {
-        out.append(env_sec[..]);
-    } else {
-        out.append("jug9le1m");
-    }
-}
-
-fn sign_admin_jwt(account: const u8[:], now_sec: i64, out: u8[>..]&) -> bool {
-    var sec: u8[>..] = [];
-    admin_jwt_secret(sec);
+fn sign_admin_jwt(account: const u8[:], secret: const u8[:], now_sec: i64, out: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
-    format(payload, "{\"Account\":\"", account, "\",\"iss\":\"aabbcc\",\"sub\":\"user token\",\"iat\":", now_sec, ",\"exp\":", now_sec + 86400, "}");
+    format(payload, "{\"Account\":\"", account, "\",\"iss\":\"kchat\",\"sub\":\"kchat admin token\",\"iat\":", now_sec, ",\"exp\":", now_sec + 86400, "}");
     out.clear();
-    return jwt::sign_hs256(payload[..], sec[..], out);
+    return jwt::sign_hs256(payload[..], secret, out);
 }
 
-fn verify_admin_jwt(token: const u8[:], now_sec: i64, account_out: u8[>..]&) -> bool {
-    var sec: u8[>..] = [];
-    admin_jwt_secret(sec);
+fn verify_admin_jwt(tok: const u8[:], secret: const u8[:], now_sec: i64, account_out: u8[>..]&) -> bool {
     var pay: u8[>..] = [];
     var err: u8[>..] = [];
-    if !jwt::verify(token, sec[..], jwt::ALG_HS256, now_sec, pay, err) {
+    if !jwt::verify(tok, secret, jwt::ALG_HS256, now_sec, pay, err) {
         return false;
     }
     var nodes: json::Node[>..] = [];

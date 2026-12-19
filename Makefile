@@ -1,8 +1,9 @@
 K ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" k
 KACT ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kact
+KFIK ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kfik
 KACT_PORT ?= 10358
 
-.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check clean
+.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check layers clean
 
 lock:
 	$(K) lock
@@ -11,11 +12,11 @@ build: build-server build-client
 
 build-server:
 	@mkdir -p build data
-	$(K) build server_main.k -O2 -o build/kchat-server
+	$(K) build --locked --offline server_main.k -O2 -o build/kchat-server
 
 build-client:
 	@mkdir -p build
-	$(K) build main.k -o build/kchat
+	$(K) build --locked --offline main.k -o build/kchat
 
 up:
 	$(KACT) up --port $(KACT_PORT)
@@ -35,30 +36,26 @@ run: build-client
 launch: build-client
 	./build/kchat
 
-check:
-	$(K) check src/json_util.k
-	$(K) check src/pb.k
-	$(K) check src/api.k
-	$(K) check src/ws.k
-	$(K) check src/theme.k
-	$(K) check src/model.k
-	$(K) check src/ui.k
-	$(K) check main.k
-	$(K) check server/reactor.k
-	$(K) check server_main.k
-	$(K) check pb_test.k
-	$(K) check ui_test.k
-	$(K) check e2e_live.k
+layers:
+	python3 scripts/check_layers.py
+	$(KFIK) validate --config gateway/kchat.acl
 
-test:
-	$(K) --debug pb_test.k
-	$(K) --debug ui_test.k
+check: layers
+	$(K) check --locked --offline server_main.k
+	$(K) check --locked --offline main.k
+	$(K) check --locked --offline pb_test.k
+	$(K) check --locked --offline ui_test.k
+	$(K) check --locked --offline e2e_live.k
 
-e2e: build-server
+test: layers
+	$(K) --locked --offline --debug pb_test.k
+	$(K) --locked --offline --debug ui_test.k
+
+e2e: layers build-server
 	@($(KACT) up --port $(KACT_PORT) >/tmp/kchat_kact_e2e.log 2>&1 & UP_PID=$$!; \
 	  trap '$(KACT) down --port $(KACT_PORT) >/dev/null 2>&1 || true; kill $$UP_PID >/dev/null 2>&1 || true; wait $$UP_PID 2>/dev/null || true' EXIT; \
 	  sleep 2; $(KACT) wait --port $(KACT_PORT) --timeout 120; \
-	  KCHAT_LIVE_E2E=1 $(K) --debug e2e_live.k)
+	  KCHAT_LIVE_E2E=1 $(K) --locked --offline --debug e2e_live.k)
 
 smoke: build-client
 	./build/kchat --smoke

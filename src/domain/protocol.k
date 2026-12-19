@@ -1,6 +1,6 @@
-// Pure-K Protobuf3 wire encoder/decoder + JuggleIM binary WebSocket protocol & XOR obfuscation.
+// KChat Client Domain Layer: Pure-K Protobuf3 Wire Codec & 8-Byte XOR Obfuscation (Zero I/O).
 
-namespace pb;
+namespace protocol;
 
 import std;
 
@@ -9,7 +9,7 @@ const WIRE_64BIT:  i32 = 1;
 const WIRE_LEN:    i32 = 2;
 const WIRE_32BIT:  i32 = 5;
 
-const PROTO_ID = "jug9le1m";
+const PROTO_ID = "kchat1v1";
 
 const CMD_CONNECT:       i32 = 0;
 const CMD_CONNECT_ACK:   i32 = 1;

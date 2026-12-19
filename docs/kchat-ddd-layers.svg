@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 680 386" width="680" height="386" role="img" xmlns="http://www.w3.org/2000/svg">
+<title>KChat · KBoot DDD Layer Boundaries</title>
+<desc>Strict inward DDD dependencies across both server/ and src/ verified by scripts/check_layers.py. Domain stays zero I/O; infrastructure and application remain free of kboot_http and kgpui.</desc>
+<defs>
+  <marker id="kchat-ddd-layers-osA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M2 1L8 5L2 9" fill="none" stroke="#141413" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+</defs>
+<rect x="0" y="0" width="680" height="386" rx="14" fill="#F8F6F0"/>
+<g font-family="Menlo, SFMono-Regular, Consolas, monospace">
+<rect x="24" y="18" width="632" height="36" rx="8" fill="#141413"/>
+<text x="340" y="41" font-size="12.5" fill="#FDFCF9" text-anchor="middle">KChat · Strict Inward DDD Layers (Server + Desktop Client)</text>
+<rect x="24" y="66" width="306" height="254" rx="8" fill="none" stroke="#141413" stroke-width="0.9" stroke-dasharray="3 5" opacity="0.45"/>
+<text x="177" y="84" font-size="11" fill="#7A756C" text-anchor="middle">Backend · server/ (KBoot)</text>
+<rect x="350" y="66" width="306" height="254" rx="8" fill="none" stroke="#141413" stroke-width="0.9" stroke-dasharray="3 5" opacity="0.45"/>
+<text x="503" y="84" font-size="11" fill="#7A756C" text-anchor="middle">Desktop · src/ (kgpui)</text>
+<rect x="38" y="94" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#141413" stroke-width="0.9"/>
+<text x="177" y="111" font-size="12.5" fill="#141413" text-anchor="middle">interfaces/</text>
+<text x="177" y="127" font-size="10.5" fill="#7A756C" text-anchor="middle">reactor · connect · api · nav · admin</text>
+<path d="M177 136 L177 148" fill="none" stroke="#141413" stroke-width="1.2" marker-end="url(#kchat-ddd-layers-osA)"/>
+<rect x="38" y="150" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#4E60FF" stroke-width="1.2"/>
+<text x="177" y="167" font-size="12.5" fill="#141413" text-anchor="middle">application/</text>
+<text x="177" y="183" font-size="10.5" fill="#4E60FF" text-anchor="middle">auth_service · messaging_service</text>
+<path d="M177 192 L177 204" fill="none" stroke="#141413" stroke-width="1.2" marker-end="url(#kchat-ddd-layers-osA)"/>
+<rect x="38" y="206" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#141413" stroke-width="0.9"/>
+<text x="177" y="223" font-size="12.5" fill="#141413" text-anchor="middle">infrastructure/</text>
+<text x="177" y="239" font-size="10.5" fill="#7A756C" text-anchor="middle">schema · chat_repo · ext_repo · ws_hub</text>
+<path d="M177 248 L177 260" fill="none" stroke="#141413" stroke-width="1.2" marker-end="url(#kchat-ddd-layers-osA)"/>
+<rect x="38" y="262" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#141413" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="177" y="279" font-size="12.5" fill="#141413" text-anchor="middle">domain/</text>
+<text x="177" y="295" font-size="10.5" fill="#7A756C" text-anchor="middle">types · protocol · json_codec · token</text>
+<rect x="364" y="94" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#141413" stroke-width="0.9"/>
+<text x="503" y="111" font-size="12.5" fill="#141413" text-anchor="middle">interfaces/</text>
+<text x="503" y="127" font-size="10.5" fill="#7A756C" text-anchor="middle">theme · ui (kgpui Metal desktop)</text>
+<path d="M503 136 L503 148" fill="none" stroke="#141413" stroke-width="1.2" marker-end="url(#kchat-ddd-layers-osA)"/>
+<rect x="364" y="150" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#4E60FF" stroke-width="1.2"/>
+<text x="503" y="167" font-size="12.5" fill="#141413" text-anchor="middle">application/</text>
+<text x="503" y="183" font-size="10.5" fill="#4E60FF" text-anchor="middle">chat_state (KChatState workflows)</text>
+<path d="M503 192 L503 204" fill="none" stroke="#141413" stroke-width="1.2" marker-end="url(#kchat-ddd-layers-osA)"/>
+<rect x="364" y="206" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#141413" stroke-width="0.9"/>
+<text x="503" y="223" font-size="12.5" fill="#141413" text-anchor="middle">infrastructure/</text>
+<text x="503" y="239" font-size="10.5" fill="#7A756C" text-anchor="middle">api_client (/kchat/*) · ws_client</text>
+<path d="M503 248 L503 260" fill="none" stroke="#141413" stroke-width="1.2" marker-end="url(#kchat-ddd-layers-osA)"/>
+<rect x="364" y="262" width="278" height="42" rx="6" fill="#FDFCF9" stroke="#141413" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="503" y="279" font-size="12.5" fill="#141413" text-anchor="middle">domain/</text>
+<text x="503" y="295" font-size="10.5" fill="#7A756C" text-anchor="middle">protocol · json_codec · message</text>
+<rect x="24" y="334" width="632" height="34" rx="8" fill="#4E60FF"/>
+<text x="340" y="355" font-size="11" fill="#FDFCF9" text-anchor="middle">Zero vendor/ · Pure K &gt;= 0.8.3 · domain/ zero I/O · /kchat/internal/* loopback-only</text>
+</g>
+</svg>

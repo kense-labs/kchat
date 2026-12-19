@@ -1,8 +1,9 @@
-// Pure-K KUI visual palette, 6 accent themes, Light/Dark mode, and ZH/EN localization.
+// KChat Client Interfaces Layer: KChat Visual Palette, 6 Accent Themes & Light/Dark Tokens.
 
 namespace theme;
 
 import kgpui;
+import src.domain.message;
 
 const ACCENT_NEUTRAL: i32 = 0;
 const ACCENT_BLUE:    i32 = 1;

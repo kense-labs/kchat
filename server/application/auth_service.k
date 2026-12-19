@@ -1,0 +1,110 @@
+// KChat Server Application Layer: Authentication, Workspace Resolution & Signature Verification.
+
+namespace auth_service;
+
+import std;
+import kboot_ddd;
+import kboot_orm;
+import server.domain.types;
+import server.domain.token;
+import server.infrastructure.id_gen;
+import server.infrastructure.chat_repo;
+
+fn ascii_lower_byte(c: u8) -> u8 {
+    return if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+}
+
+fn eq_fold(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) { return false; }
+    }
+    return true;
+}
+
+fn resolve_workspace(db: const kboot_orm::Db&, app_key: const u8[:], alias: const u8[:],
+                     app_out: types::AppInfo&) -> bool {
+    if app_key.len > 0 { return chat_repo::find_app_by_key(db, app_key, app_out); }
+    if alias.len > 0 { return chat_repo::find_app_by_alias(db, alias, app_out); }
+    return false;
+}
+
+fn verify_user_token(token_str: const u8[:], app_key: const u8[:], secure_key: const u8[:],
+                     uid_out: u8[>..]&) -> bool {
+    uid_out.clear();
+    var tok = token::KChatToken { .. };
+    if !token::parse_token(token_str, secure_key, tok) || tok.app_key[..] != app_key {
+        return false;
+    }
+    uid_out.append(tok.user_id[..]);
+    return uid_out.len > 0;
+}
+
+fn issue_user_token(app: const types::AppInfo&, user_id: const u8[:], user_type: i32,
+                    now_ms: i64, tok_out: u8[>..]&) -> bool {
+    return token::generate_token(app.app_key[..], user_id, "", now_ms, user_type, app.app_secure_key[..], tok_out);
+}
+
+fn verify_api_signature(db: const kboot_orm::Db&, app_key: const u8[:],
+                        nonce: const u8[:], ts_str: const u8[:], sig: const u8[:],
+                        app_out: types::AppInfo&, err_code: i32&, err_msg: u8[>..]&) -> bool {
+    err_code = 0;
+    err_msg.clear();
+    if app_key.len == 0 { err_code = 10001; err_msg.append("x-kchat-app required"); return false; }
+    if nonce.len == 0 { err_code = 10002; err_msg.append("x-kchat-nonce required"); return false; }
+    if ts_str.len == 0 { err_code = 10003; err_msg.append("x-kchat-timestamp required"); return false; }
+    if sig.len == 0 { err_code = 10004; err_msg.append("x-kchat-signature required"); return false; }
+
+    if !chat_repo::find_app_by_key(db, app_key, app_out) {
+        err_code = 10005; err_msg.append("workspace not found");
+        return false;
+    }
+    var raw: u8[>..] = [];
+    format(raw, app_out.app_secret[..], nonce, ts_str);
+    var expected: u8[>..] = [];
+    token::sha1_hex(raw[..], expected);
+    var sig_lower: u8[>..] = [];
+    for c in sig { sig_lower.push(ascii_lower_byte(c)); }
+    if !token::const_time_eq(expected[..], sig_lower[..]) {
+        err_code = 10006; err_msg.append("signature verification failed");
+        return false;
+    }
+    return true;
+}
+
+fn sign_admin_token(account: const u8[:], now_sec: i64, out: u8[>..]&) -> bool {
+    var sec: u8[>..] = [];
+    id_gen::admin_jwt_secret(sec);
+    return token::sign_admin_jwt(account, sec[..], now_sec, out);
+}
+
+fn verify_admin_credentials(db: const kboot_orm::Db&, auth_header: const u8[:],
+                            nonce: const u8[:], ts_str: const u8[:], sig: const u8[:],
+                            account_out: u8[>..]&) -> bool {
+    account_out.clear();
+    var sec: u8[>..] = [];
+    id_gen::admin_jwt_secret(sec);
+    if sig.len > 0 && sec.len > 0 {
+        var raw: u8[>..] = [];
+        format(raw, sec[..], nonce, ts_str);
+        var exp: u8[>..] = [];
+        token::sha1_hex(raw[..], exp);
+        if eq_fold(exp[..], sig) {
+            account_out.append("admin");
+            return true;
+        }
+        return false;
+    }
+    let now_sec = kboot_ddd::now_ms() / 1000;
+    if auth_header.len == 0 || !token::verify_admin_jwt(auth_header, sec[..], now_sec, account_out) {
+        return false;
+    }
+    let st, e = kboot_orm::db_prepare(db, "SELECT state FROM accounts WHERE account = ? LIMIT 1");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, account_out[..]);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_col_int(st, 0) != 0 {
+        return false;
+    }
+    return true;
+}

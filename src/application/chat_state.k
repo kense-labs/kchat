@@ -1,15 +1,15 @@
-// Pure-K domain model and state machine for KChat.
+// KChat Client Application Layer: State Machine & Use-Case Orchestration (Zero UI Framework Dependencies).
 
-namespace model;
+namespace chat_state;
 
 import std;
 import json;
 import time;
-import .json_util;
-import .pb;
-import .api;
-import .ws;
-import .theme;
+import src.domain.json_codec;
+import src.domain.protocol;
+import src.domain.message;
+import src.infrastructure.api_client;
+import src.infrastructure.ws_client;
 
 // Navigation sections
 const NAV_CHATS:     i32 = 0;
@@ -82,7 +82,7 @@ struct Session {
     nickname:      u8[..128] = "",
     avatar:        u8[..512] = "",
     authorization: u8[..512] = "",
-    im_token:      u8[..512] = "",
+    kchat_token:      u8[..512] = "",
     ws_session_id: u8[..128] = "",
 }
 
@@ -154,7 +154,7 @@ root struct KChatState {
 
     // Appearance & preferences
     dark:            bool    = false,
-    accent:          i32     = theme::ACCENT_NEUTRAL,
+    accent:          i32     = message::ACCENT_NEUTRAL,
     zh:              bool    = true,
     reduced_motion:  bool    = false,
 
@@ -166,7 +166,7 @@ root struct KChatState {
     server_status:   u8[..128] = "",
 
     // Auth / form inputs (mirrors editors for headless + native parity)
-    in_server:       u8[..256]  = "http://127.0.0.1:9003",
+    in_server:       u8[..256]  = "http://127.0.0.1:9000",
     in_org:          u8[..64]   = "100001",
     in_account:      u8[..128]  = "",
     in_password:     u8[..128]  = "",
@@ -208,27 +208,27 @@ root struct KChatState {
     fwd_preview:     u8[..256] = "",
     top_msg_text:    u8[..256] = "",
     rtc_room:        RtcRoomView = RtcRoomView { .. },
-    rtc_members:     pb::RtcMemberPb[>..] = [],
+    rtc_members:     protocol::RtcMemberPb[>..] = [],
     read_detail_cnt: i32       = 0,
     read_detail_mem: i32       = 0,
-    read_users:      pb::UserInfoPb[>..] = [],
-    unread_users:    pb::UserInfoPb[>..] = [],
+    read_users:      protocol::UserInfoPb[>..] = [],
+    unread_users:    protocol::UserInfoPb[>..] = [],
 
     // Active group info
     group_announce:  u8[..512] = "",
-    group_members:   api::UserItem[>..] = [],
+    group_members:   api_client::UserItem[>..] = [],
 
     // Collections
     conversations:   ConversationItem[>..] = [],
     messages:        ChatMessage[>..]      = [],
     reactions:       ReactionEntry[>..]    = [],
-    friends:         api::UserItem[>..]    = [],
-    groups:          api::GroupItem[>..]   = [],
-    search_results:  api::UserItem[>..]    = [],
+    friends:         api_client::UserItem[>..]    = [],
+    groups:          api_client::GroupItem[>..]   = [],
+    search_results:  api_client::UserItem[>..]    = [],
     online_entries:  OnlineEntry[>..]      = [],
-    favorites:       pb::FavoriteMsgPb[>..] = [],
-    user_tags:       pb::ConverTagPb[>..]  = [],
-    mini_apps:       api::MiniAppItem[>..] = [],
+    favorites:       protocol::FavoriteMsgPb[>..] = [],
+    user_tags:       protocol::ConverTagPb[>..]  = [],
+    mini_apps:       api_client::MiniAppItem[>..] = [],
     active_tag:      u8[..64]              = "",
 
     client_seq:      i64                   = 1,
@@ -249,82 +249,7 @@ fn format_time_short(ms: i64, out: u8[>..]&) {
     out.push(('0' + ((dt.minute as i64) % 10)) as! u8);
 }
 
-fn format_bytes(sz: i64, out: u8[>..]&) {
-    out.clear();
-    if sz < 1024 {
-        format(out, sz);
-        out.append(" B");
-    } else if sz < 1048576 {
-        format(out, sz / 1024);
-        out.append(" KB");
-    } else {
-        format(out, sz / 1048576);
-        out.append(" MB");
-    }
-}
-
-fn build_text_payload(text: const u8[:], has_reply: bool, reply_id: const u8[:], reply_preview: const u8[:], mention_all: bool, out: u8[>..]&) {
-    out.clear();
-    out.push('{');
-    json_util::jb_str(out, "content", text, false);
-    if has_reply && reply_id.len > 0 {
-        json_util::jb_str(out, "reply_msg_id", reply_id, true);
-        json_util::jb_str(out, "reply_preview", reply_preview, true);
-    }
-    if mention_all {
-        json_util::jb_bool(out, "mention_all", true, true);
-    }
-    out.push('}');
-}
-
-fn build_file_payload(name: const u8[:], url: const u8[:], size: i64, is_image: bool, mtype_out: u8[>..]&, payload_out: u8[>..]&) {
-    mtype_out.clear();
-    payload_out.clear();
-    if is_image {
-        mtype_out.append("jg:img");
-    } else {
-        mtype_out.append("jg:file");
-    }
-    payload_out.push('{');
-    json_util::jb_str(payload_out, "name", name, false);
-    json_util::jb_str(payload_out, "url", url, true);
-    json_util::jb_i64(payload_out, "size", size, true);
-    payload_out.push('}');
-}
-
-fn parse_message_preview(msg_type: const u8[:], raw: const u8[:], out: u8[>..]&) {
-    out.clear();
-    if msg_type == "jg:recall" {
-        out.append("[已撤回消息]");
-        return;
-    }
-    var tmp: u8[>..] = [];
-    if msg_type == "jg:img" {
-        if json_util::body_str(raw, "name", tmp) && tmp.len > 0 {
-            out.append("[图片] ");
-            out.append(tmp[..]);
-        } else {
-            out.append("[图片]");
-        }
-        return;
-    }
-    if msg_type == "jg:file" {
-        if json_util::body_str(raw, "name", tmp) && tmp.len > 0 {
-            out.append("[文件] ");
-            out.append(tmp[..]);
-        } else {
-            out.append("[文件]");
-        }
-        return;
-    }
-    if json_util::body_str(raw, "content", tmp) {
-        out.append(tmp[..]);
-        return;
-    }
-    out.append(raw);
-}
-
-fn down_msg_to_chat(dm: const pb::DownMsgPb&, my_uid: const u8[:], out: ChatMessage&) {
+fn down_msg_to_chat(dm: const protocol::DownMsgPb&, my_uid: const u8[:], out: ChatMessage&) {
     out = ChatMessage {
         channel_type: dm.channel_type,
         msg_time:     dm.msg_time,
@@ -333,7 +258,7 @@ fn down_msg_to_chat(dm: const pb::DownMsgPb&, my_uid: const u8[:], out: ChatMess
         is_read:      dm.is_read,
         read_count:   dm.read_count,
         member_count: dm.member_count,
-        is_recalled:  dm.msg_type[..] == "jg:recall",
+        is_recalled:  dm.msg_type[..] == message::MSG_RECALL,
         is_edited:    (dm.flags & 8) != 0,
         ..
     };
@@ -350,19 +275,19 @@ fn down_msg_to_chat(dm: const pb::DownMsgPb&, my_uid: const u8[:], out: ChatMess
     set4096(out.raw_content, dm.msg_content[..]);
 
     var preview: u8[>..] = [];
-    parse_message_preview(dm.msg_type[..], dm.msg_content[..], preview);
+    message::parse_message_preview(dm.msg_type[..], dm.msg_content[..], preview);
     let tlen = if preview.len > 1024 { 1024 } else { preview.len };
     out.text.clear();
     out.text.append(preview[..tlen]);
 
     var tmp: u8[>..] = [];
-    if json_util::body_str(dm.msg_content[..], "reply_preview", tmp) && tmp.len > 0 {
+    if json_codec::body_str(dm.msg_content[..], "reply_preview", tmp) && tmp.len > 0 {
         set256(out.reply_preview, tmp[..]);
     }
-    if dm.msg_type[..] == "jg:img" || dm.msg_type[..] == "jg:file" {
-        if json_util::body_str(dm.msg_content[..], "name", tmp) { set128(out.file_name, tmp[..]); }
-        if json_util::body_str(dm.msg_content[..], "url", tmp) { set512(out.file_url, tmp[..]); }
-        out.file_size = json_util::body_i64(dm.msg_content[..], "size", 0);
+    if dm.msg_type[..] == message::MSG_IMG || dm.msg_type[..] == message::MSG_FILE {
+        if json_codec::body_str(dm.msg_content[..], "name", tmp) { set128(out.file_name, tmp[..]); }
+        if json_codec::body_str(dm.msg_content[..], "url", tmp) { set512(out.file_url, tmp[..]); }
+        out.file_size = json_codec::body_i64(dm.msg_content[..], "size", 0);
     }
 }
 
@@ -372,8 +297,8 @@ fn notify_toast(st: KChatState&, msg: const u8[:]) {
     set256(st.toast_text, msg);
 }
 
-fn make_api(st: const KChatState&) -> api::ApiClient {
-    return api::make_client(st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]);
+fn make_api(st: const KChatState&) -> api_client::ApiClient {
+    return api_client::make_client(st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]);
 }
 
 fn total_unread(st: const KChatState&) -> i64 {
@@ -413,27 +338,27 @@ fn validate_auth_form(st: KChatState&) -> bool {
 
     let srv = trim(st.in_server[..]);
     if srv.len == 0 {
-        set128(st.err_server, theme::tr(st.zh, "Server URL is required", "请输入服务器地址"));
+        set128(st.err_server, message::tr(st.zh, "Server URL is required", "请输入服务器地址"));
     } else if !starts_with(srv, "http://") && !starts_with(srv, "https://") {
-        set128(st.err_server, theme::tr(st.zh, "Must start with http:// or https://", "需以 http:// 或 https:// 开头"));
+        set128(st.err_server, message::tr(st.zh, "Must start with http:// or https://", "需以 http:// 或 https:// 开头"));
     }
 
     let org = trim(st.in_org[..]);
     if org.len == 0 {
-        set128(st.err_org, theme::tr(st.zh, "Org ID is required", "请输入组织号"));
+        set128(st.err_org, message::tr(st.zh, "Org ID is required", "请输入组织号"));
     }
 
     let acc = trim(st.in_account[..]);
     if acc.len < 2 {
-        set128(st.err_account, theme::tr(st.zh, "Account min 2 chars", "账号至少 2 位字符"));
+        set128(st.err_account, message::tr(st.zh, "Account min 2 chars", "账号至少 2 位字符"));
     }
 
     if st.in_password.len < 4 {
-        set128(st.err_password, theme::tr(st.zh, "Password min 4 chars", "密码至少 4 位"));
+        set128(st.err_password, message::tr(st.zh, "Password min 4 chars", "密码至少 4 位"));
     }
 
     if st.auth_mode == AUTH_REGISTER && st.in_confirm[..] != st.in_password[..] {
-        set128(st.err_confirm, theme::tr(st.zh, "Passwords do not match", "两次密码不一致"));
+        set128(st.err_confirm, message::tr(st.zh, "Passwords do not match", "两次密码不一致"));
     }
 
     return st.err_server.len == 0 && st.err_org.len == 0 &&
@@ -442,8 +367,8 @@ fn validate_auth_form(st: KChatState&) -> bool {
 
 fn check_server_health(st: KChatState&) -> bool {
     var err: u8[>..] = [];
-    if api::health_check(trim(st.in_server[..]), err) {
-        set128(st.server_status, theme::tr(st.zh, "Server reachable", "服务器已连通"));
+    if api_client::health_check(trim(st.in_server[..]), err) {
+        set128(st.server_status, message::tr(st.zh, "Server reachable", "服务器已连通"));
         return true;
     }
     set128(st.server_status, err[..]);
@@ -456,53 +381,53 @@ fn refresh_http_data(st: KChatState&) {
     if !st.session.active { return; }
     let c = make_api(st);
     var err: u8[>..] = [];
-    let _ = api::list_friends(c, st.friends, err);
-    let _ = api::list_my_groups(c, st.groups, err);
-    let _ = api::list_applications(c, st.mini_apps, err);
+    let _ = api_client::list_friends(c, st.friends, err);
+    let _ = api_client::list_my_groups(c, st.groups, err);
+    let _ = api_client::list_applications(c, st.mini_apps, err);
 
     if st.friends.len > 0 {
-        var uids: api::StrItem[>..] = [];
-        for f in st.friends { uids.push(api::make_str_item(f.user_id[..])); }
-        var onl: api::OnlineItem[>..] = [];
-        if api::query_online_status(c, uids[..], onl, err) {
+        var uids: api_client::StrItem[>..] = [];
+        for f in st.friends { uids.push(api_client::make_str_item(f.user_id[..])); }
+        var onl: api_client::OnlineItem[>..] = [];
+        if api_client::query_online_status(c, uids[..], onl, err) {
             for o in onl { set_user_online(st, o.user_id[..], o.is_online); }
         }
     }
 }
 
-fn refresh_ws_bootstrap(st: KChatState&, wsc: ws::WsClient&) {
+fn refresh_ws_bootstrap(st: KChatState&, wsc: ws_client::WsClient&) {
     var q: u8[>..] = [];
-    pb::enc_qry_convers(100, q);
-    let _ = ws::query(wsc, "qry_convers", "qry_convers", "", q[..]);
-    pb::enc_qry_favorites(50, q);
-    let _ = ws::query(wsc, "qry_favs", "qry_favorite_msgs", "", q[..]);
-    let _ = ws::query(wsc, "qry_tags", "qry_user_conver_tags", "", "");
+    protocol::enc_qry_convers(100, q);
+    let _ = ws_client::query(wsc, "qry_convers", "qry_convers", "", q[..]);
+    protocol::enc_qry_favorites(50, q);
+    let _ = ws_client::query(wsc, "qry_favs", "qry_favorite_msgs", "", q[..]);
+    let _ = ws_client::query(wsc, "qry_tags", "qry_user_conver_tags", "", "");
     for f in st.friends {
-        pb::enc_user_id_one(f.user_id[..], q);
-        let _ = ws::query(wsc, "sub_st", "sub_user_status", "", q[..]);
+        protocol::enc_user_id_one(f.user_id[..], q);
+        let _ = ws_client::query(wsc, "sub_st", "sub_user_status", "", q[..]);
     }
 }
 
-fn submit_auth(st: KChatState&, wsc: ws::WsClient&) -> bool {
+fn submit_auth(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !validate_auth_form(st) { return false; }
     let srv = trim(st.in_server[..]);
     let org = trim(st.in_org[..]);
     let acc = trim(st.in_account[..]);
     let pwd = st.in_password[..];
 
-    var setting = api::ServerSetting { .. };
+    var setting = api_client::ServerSetting { .. };
     var err: u8[>..] = [];
-    if !api::resolve_org(srv, org, setting, err) {
+    if !api_client::resolve_org(srv, org, setting, err) {
         set256(st.auth_error, err[..]);
         return false;
     }
 
-    let base_api = api::make_client(srv, setting.app_key[..], "");
-    var auth = api::AuthResult { .. };
+    let base_api = api_client::make_client(srv, setting.app_key[..], "");
+    var auth = api_client::AuthResult { .. };
     let ok = if st.auth_mode == AUTH_REGISTER {
-        api::register(base_api, acc, pwd, auth, err)
+        api_client::register(base_api, acc, pwd, auth, err)
     } else {
-        api::login(base_api, acc, pwd, auth, err)
+        api_client::login(base_api, acc, pwd, auth, err)
     };
     if !ok {
         set256(st.auth_error, err[..]);
@@ -510,12 +435,12 @@ fn submit_auth(st: KChatState&, wsc: ws::WsClient&) -> bool {
     }
 
     var ws_host: u8[>..] = [];
-    var nav_servers: api::StrItem[>..] = [];
-    let authed_api = api::make_client(srv, setting.app_key[..], auth.authorization[..]);
-    if api::navigator_servers(authed_api, auth.im_token[..], nav_servers, err) && nav_servers.len > 0 {
+    var nav_servers: api_client::StrItem[>..] = [];
+    let authed_api = api_client::make_client(srv, setting.app_key[..], auth.authorization[..]);
+    if api_client::navigator_servers(authed_api, auth.kchat_token[..], nav_servers, err) && nav_servers.len > 0 {
         ws_host.append(nav_servers[0].val[..]);
-    } else if setting.im_servers.len > 0 {
-        ws_host.append(setting.im_servers[0].val[..]);
+    } else if setting.ws_servers.len > 0 {
+        ws_host.append(setting.ws_servers[0].val[..]);
     } else {
         ws_host.append(srv);
     }
@@ -529,7 +454,7 @@ fn submit_auth(st: KChatState&, wsc: ws::WsClient&) -> bool {
     set128(st.session.nickname, if auth.nickname.len > 0 { auth.nickname[..] } else { auth.user_id[..] });
     set512(st.session.avatar, auth.avatar[..]);
     set512(st.session.authorization, auth.authorization[..]);
-    set512(st.session.im_token, auth.im_token[..]);
+    set512(st.session.kchat_token, auth.kchat_token[..]);
 
     set128(st.in_nick, st.session.nickname[..]);
     set512(st.in_avatar, st.session.avatar[..]);
@@ -541,20 +466,20 @@ fn submit_auth(st: KChatState&, wsc: ws::WsClient&) -> bool {
     var dev_id: u8[>..] = [];
     dev_id.append("kchat-k-");
     dev_id.append(auth.user_id[..]);
-    if !ws::connect(wsc, st.session.ws_host[..], st.session.app_key[..], st.session.im_token[..], dev_id[..], err) {
+    if !ws_client::connect(wsc, st.session.ws_host[..], st.session.app_key[..], st.session.kchat_token[..], dev_id[..], err) {
         set128(st.ws_status_text, err[..]);
         notify_toast(st, err[..]);
     } else {
-        set128(st.ws_status_text, theme::tr(st.zh, "Connecting…", "连接中…"));
+        set128(st.ws_status_text, message::tr(st.zh, "Connecting…", "连接中…"));
     }
     return true;
 }
 
-fn logout(st: KChatState&, wsc: ws::WsClient&) {
-    ws::disconnect(wsc);
+fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
+    ws_client::disconnect(wsc);
     st.session = Session { .. };
     st.ws_connected = false;
-    set128(st.ws_status_text, theme::tr(st.zh, "Disconnected", "未连接"));
+    set128(st.ws_status_text, message::tr(st.zh, "Disconnected", "未连接"));
     st.conversations.clear();
     st.messages.clear();
     st.reactions.clear();
@@ -589,19 +514,19 @@ fn sort_conversations(st: KChatState&) {
     }
 }
 
-fn load_conversation_details(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], ch_type: i32) {
+fn load_conversation_details(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32) {
     var q: u8[>..] = [];
     var tag: u8[>..] = [];
     tag.append("hismsgs:");
     tag.append(target_id);
-    pb::enc_qry_hismsgs(target_id, ch_type, 0, 50, q);
-    let _ = ws::query(wsc, tag[..], "qry_hismsgs", "", q[..]);
+    protocol::enc_qry_hismsgs(target_id, ch_type, 0, 50, q);
+    let _ = ws_client::query(wsc, tag[..], "qry_hismsgs", "", q[..]);
 
-    pb::enc_conver_action(target_id, ch_type, false, false, q);
-    let _ = ws::query(wsc, "clear_unread", "clear_unread", "", q[..]);
+    protocol::enc_conver_action(target_id, ch_type, false, false, q);
+    let _ = ws_client::query(wsc, "clear_unread", "clear_unread", "", q[..]);
 
-    pb::enc_top_msg(target_id, ch_type, "", q);
-    let _ = ws::query(wsc, "get_top_msg", "get_top_msg", "", q[..]);
+    protocol::enc_top_msg(target_id, ch_type, "", q);
+    let _ = ws_client::query(wsc, "get_top_msg", "get_top_msg", "", q[..]);
 
     st.group_announce.clear();
     st.group_members.clear();
@@ -609,15 +534,15 @@ fn load_conversation_details(st: KChatState&, wsc: ws::WsClient&, target_id: con
         let c = make_api(st);
         var err: u8[>..] = [];
         var ann: u8[>..] = [];
-        if api::get_group_announcement(c, target_id, ann, err) {
+        if api_client::get_group_announcement(c, target_id, ann, err) {
             set512(st.group_announce, ann[..]);
             set512(st.in_announcement, ann[..]);
         }
-        let _ = api::list_group_members(c, target_id, st.group_members, err);
+        let _ = api_client::list_group_members(c, target_id, st.group_members, err);
     }
 }
 
-fn select_conversation(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], ch_type: i32) {
+fn select_conversation(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32) {
     st.has_active_conv = true;
     set128(st.active_target, target_id);
     st.active_ch_type = ch_type;
@@ -637,7 +562,7 @@ fn select_conversation(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[
     load_conversation_details(st, wsc, target_id, ch_type);
 }
 
-fn open_or_create_conversation(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], ch_type: i32, title: const u8[:]) {
+fn open_or_create_conversation(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32, title: const u8[:]) {
     var found = false;
     for c in st.conversations {
         if c.target_id[..] == target_id && c.channel_type == ch_type { found = true; break; }
@@ -645,7 +570,7 @@ fn open_or_create_conversation(st: KChatState&, wsc: ws::WsClient&, target_id: c
     if !found {
         var ci = ConversationItem {
             channel_type: ch_type,
-            sort_time:    ws::now_ms(),
+            sort_time:    ws_client::now_ms(),
             ..
         };
         set128(ci.target_id, target_id);
@@ -653,26 +578,26 @@ fn open_or_create_conversation(st: KChatState&, wsc: ws::WsClient&, target_id: c
         st.conversations.push(ci);
         sort_conversations(st);
         var q: u8[>..] = [];
-        pb::enc_add_conver(target_id, ch_type, q);
-        let _ = ws::query(wsc, "add_conver", "add_conver", "", q[..]);
+        protocol::enc_add_conver(target_id, ch_type, q);
+        let _ = ws_client::query(wsc, "add_conver", "add_conver", "", q[..]);
     }
     st.nav = NAV_CHATS;
     select_conversation(st, wsc, target_id, ch_type);
 }
 
-fn publish_message(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], ch_type: i32,
+fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32,
                    msg_type: const u8[:], raw_content: const u8[:]) -> bool {
     let topic = if ch_type == 2 { "g_msg" } else { "p_msg" };
     var cuid: u8[>..] = [];
     cuid.append("kc-");
     format(cuid, st.client_seq);
     cuid.push('-');
-    format(cuid, ws::now_ms());
+    format(cuid, ws_client::now_ms());
     st.client_seq += 1;
 
     var m = ChatMessage {
         channel_type: ch_type,
-        msg_time:     ws::now_ms(),
+        msg_time:     ws_client::now_ms(),
         is_send:      true,
         ..
     };
@@ -683,7 +608,7 @@ fn publish_message(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], 
     set64(m.msg_type, msg_type);
     set4096(m.raw_content, raw_content);
     var preview: u8[>..] = [];
-    parse_message_preview(msg_type, raw_content, preview);
+    message::parse_message_preview(msg_type, raw_content, preview);
     let tlen = if preview.len > 1024 { 1024 } else { preview.len };
     m.text.append(preview[..tlen]);
     if st.has_reply { set256(m.reply_preview, st.reply_preview[..]); }
@@ -699,22 +624,22 @@ fn publish_message(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], 
     }
     sort_conversations(st);
 
-    return ws::publish(wsc, topic, target_id, msg_type, raw_content, 3, cuid[..]);
+    return ws_client::publish(wsc, topic, target_id, msg_type, raw_content, 3, cuid[..]);
 }
 
-fn send_composer(st: KChatState&, wsc: ws::WsClient&) -> bool {
+fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !st.has_active_conv { return false; }
     let txt = trim(st.in_composer[..]);
     if txt.len == 0 { return false; }
 
     var payload: u8[>..] = [];
     let mention_all = find(txt, "@所有人") >= 0 || find(txt, "@all") >= 0;
-    build_text_payload(txt, st.has_reply, st.reply_msg_id[..], st.reply_preview[..], mention_all, payload);
+    message::build_text_payload(txt, st.has_reply, st.reply_msg_id[..], st.reply_preview[..], mention_all, payload);
 
     if st.has_editing && st.editing_msg_id.len > 0 {
         var q: u8[>..] = [];
-        pb::enc_modify_msg(st.editing_msg_id[..], "jg:text", payload[..], q);
-        let _ = ws::query(wsc, "modify_msg", "modify_msg", "", q[..]);
+        protocol::enc_modify_msg(st.editing_msg_id[..], message::MSG_TEXT, payload[..], q);
+        let _ = ws_client::query(wsc, "modify_msg", "modify_msg", "", q[..]);
         for i in st.messages.len {
             if st.messages[i].msg_id[..] == st.editing_msg_id[..] {
                 st.messages[i].text.clear();
@@ -727,11 +652,11 @@ fn send_composer(st: KChatState&, wsc: ws::WsClient&) -> bool {
         st.has_editing = false;
         st.editing_msg_id.clear();
         st.in_composer.clear();
-        notify_toast(st, theme::tr(st.zh, "Message edited", "消息已编辑"));
+        notify_toast(st, message::tr(st.zh, "Message edited", "消息已编辑"));
         return true;
     }
 
-    let ok = publish_message(st, wsc, st.active_target[..], st.active_ch_type, "jg:text", payload[..]);
+    let ok = publish_message(st, wsc, st.active_target[..], st.active_ch_type, message::MSG_TEXT, payload[..]);
     st.has_reply = false;
     st.reply_msg_id.clear();
     st.reply_preview.clear();
@@ -739,22 +664,22 @@ fn send_composer(st: KChatState&, wsc: ws::WsClient&) -> bool {
     return ok;
 }
 
-fn recall_message(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:]) {
+fn recall_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:]) {
     if msg_id.len == 0 { return; }
     var q: u8[>..] = [];
-    pb::enc_recall_msg(msg_id, q);
-    let _ = ws::query(wsc, "recall", "recall_msg", "", q[..]);
+    protocol::enc_recall_msg(msg_id, q);
+    let _ = ws_client::query(wsc, "recall", "recall_msg", "", q[..]);
     for i in st.messages.len {
         if st.messages[i].msg_id[..] == msg_id { st.messages[i].is_recalled = true; }
     }
-    notify_toast(st, theme::tr(st.zh, "Message recalled", "消息已撤回"));
+    notify_toast(st, message::tr(st.zh, "Message recalled", "消息已撤回"));
 }
 
-fn delete_message(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:]) {
+fn delete_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:]) {
     if msg_id.len == 0 { return; }
     var q: u8[>..] = [];
-    pb::enc_del_msg(msg_id, q);
-    let _ = ws::query(wsc, "del_msg", "del_msg", "", q[..]);
+    protocol::enc_del_msg(msg_id, q);
+    let _ = ws_client::query(wsc, "del_msg", "del_msg", "", q[..]);
     var dst: i64 = 0;
     for i in st.messages.len {
         if st.messages[i].msg_id[..] != msg_id {
@@ -763,10 +688,10 @@ fn delete_message(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:]) {
         }
     }
     st.messages.resize(dst, ChatMessage { .. });
-    notify_toast(st, theme::tr(st.zh, "Message deleted", "消息已删除"));
+    notify_toast(st, message::tr(st.zh, "Message deleted", "消息已删除"));
 }
 
-fn toggle_reaction(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:], emoji: const u8[:]) {
+fn toggle_reaction(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:], emoji: const u8[:]) {
     if msg_id.len == 0 { return; }
     let uid = st.session.user_id[..];
     var found: i64 = -1;
@@ -777,14 +702,14 @@ fn toggle_reaction(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:], emo
         }
     }
     var q: u8[>..] = [];
-    pb::enc_msg_ext(msg_id, emoji, emoji, q);
+    protocol::enc_msg_ext(msg_id, emoji, emoji, q);
     if found >= 0 {
-        let _ = ws::query(wsc, "del_ext", "del_msg_exset", "", q[..]);
+        let _ = ws_client::query(wsc, "del_ext", "del_msg_exset", "", q[..]);
         let last = st.reactions.len - 1;
         if found != last { st.reactions[found] = st.reactions[last]; }
         st.reactions.resize(last, ReactionEntry { .. });
     } else {
-        let _ = ws::query(wsc, "set_ext", "msg_exset", "", q[..]);
+        let _ = ws_client::query(wsc, "set_ext", "msg_exset", "", q[..]);
         var r = ReactionEntry { .. };
         set128(r.msg_id, msg_id);
         let el = if emoji.len > 32 { 32 } else { emoji.len };
@@ -794,92 +719,92 @@ fn toggle_reaction(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:], emo
     }
 }
 
-fn pin_message(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:], preview: const u8[:]) {
+fn pin_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:], preview: const u8[:]) {
     if !st.has_active_conv || msg_id.len == 0 { return; }
     var q: u8[>..] = [];
-    pb::enc_top_msg(st.active_target[..], st.active_ch_type, msg_id, q);
-    let _ = ws::query(wsc, "set_top", "set_top_msg", "", q[..]);
+    protocol::enc_top_msg(st.active_target[..], st.active_ch_type, msg_id, q);
+    let _ = ws_client::query(wsc, "set_top", "set_top_msg", "", q[..]);
     set256(st.top_msg_text, preview);
-    notify_toast(st, theme::tr(st.zh, "Pinned to conversation", "已置顶该消息"));
+    notify_toast(st, message::tr(st.zh, "Pinned to conversation", "已置顶该消息"));
 }
 
-fn favorite_message(st: KChatState&, wsc: ws::WsClient&, msg_id: const u8[:]) {
+fn favorite_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:]) {
     if msg_id.len == 0 { return; }
     var q: u8[>..] = [];
-    pb::enc_favorite_msg(msg_id, q);
-    let _ = ws::query(wsc, "add_fav", "add_favorite_msgs", "", q[..]);
-    notify_toast(st, theme::tr(st.zh, "Saved to Favorites", "已收藏消息"));
+    protocol::enc_favorite_msg(msg_id, q);
+    let _ = ws_client::query(wsc, "add_fav", "add_favorite_msgs", "", q[..]);
+    notify_toast(st, message::tr(st.zh, "Saved to Favorites", "已收藏消息"));
 }
 
-fn toggle_conv_top(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], ch_type: i32) {
+fn toggle_conv_top(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32) {
     for i in st.conversations.len {
         if st.conversations[i].target_id[..] == target_id && st.conversations[i].channel_type == ch_type {
             st.conversations[i].is_top = !st.conversations[i].is_top;
             var q: u8[>..] = [];
-            pb::enc_conver_action(target_id, ch_type, true, st.conversations[i].is_top, q);
-            let _ = ws::query(wsc, "top_convers", "top_convers", "", q[..]);
+            protocol::enc_conver_action(target_id, ch_type, true, st.conversations[i].is_top, q);
+            let _ = ws_client::query(wsc, "top_convers", "top_convers", "", q[..]);
             sort_conversations(st);
             return;
         }
     }
 }
 
-fn toggle_conv_mute(st: KChatState&, wsc: ws::WsClient&, target_id: const u8[:], ch_type: i32) {
+fn toggle_conv_mute(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32) {
     for i in st.conversations.len {
         if st.conversations[i].target_id[..] == target_id && st.conversations[i].channel_type == ch_type {
             st.conversations[i].undisturb = !st.conversations[i].undisturb;
             var q: u8[>..] = [];
-            pb::enc_undisturb(target_id, ch_type, st.conversations[i].undisturb, q);
-            let _ = ws::query(wsc, "undisturb", "undisturb_convers", "", q[..]);
+            protocol::enc_undisturb(target_id, ch_type, st.conversations[i].undisturb, q);
+            let _ = ws_client::query(wsc, "undisturb", "undisturb_convers", "", q[..]);
             return;
         }
     }
 }
 
-fn start_rtc_call(st: KChatState&, wsc: ws::WsClient&, room_type: i32) {
+fn start_rtc_call(st: KChatState&, wsc: ws_client::WsClient&, room_type: i32) {
     if !st.has_active_conv { return; }
     var rid: u8[>..] = [];
     rid.append("rtc-");
-    format(rid, ws::now_ms());
+    format(rid, ws_client::now_ms());
     var q: u8[>..] = [];
-    pb::enc_rtc_req(room_type, rid[..], "", q);
+    protocol::enc_rtc_req(room_type, rid[..], "", q);
     var tag: u8[>..] = [];
     tag.append("rtc_create:");
     tag.append(rid[..]);
-    let _ = ws::query(wsc, tag[..], "rtc_create", rid[..], q[..]);
+    let _ = ws_client::query(wsc, tag[..], "rtc_create", rid[..], q[..]);
 
     if st.active_ch_type == 1 {
-        pb::enc_rtc_req(room_type, rid[..], st.active_target[..], q);
-        let _ = ws::query(wsc, "rtc_invite", "rtc_invite", rid[..], q[..]);
+        protocol::enc_rtc_req(room_type, rid[..], st.active_target[..], q);
+        let _ = ws_client::query(wsc, "rtc_invite", "rtc_invite", rid[..], q[..]);
     }
     st.rtc_room = RtcRoomView { active: true, room_type: room_type, .. };
     set128(st.rtc_room.room_id, rid[..]);
     set128(st.rtc_room.peer_name, st.active_title[..]);
     st.rtc_members.clear();
-    var self_m = pb::RtcMemberPb { state: 2, .. };
-    pb::set_s128(self_m.user_id, st.session.user_id[..]);
-    pb::set_s128(self_m.nickname, st.session.nickname[..]);
+    var self_m = protocol::RtcMemberPb { state: 2, .. };
+    protocol::set_s128(self_m.user_id, st.session.user_id[..]);
+    protocol::set_s128(self_m.nickname, st.session.nickname[..]);
     st.rtc_members.push(self_m);
     st.modal = MODAL_RTC_CALL;
 }
 
-fn hangup_rtc_call(st: KChatState&, wsc: ws::WsClient&) {
+fn hangup_rtc_call(st: KChatState&, wsc: ws_client::WsClient&) {
     if st.rtc_room.active && st.rtc_room.room_id.len > 0 {
-        let _ = ws::query(wsc, "rtc_hangup", "rtc_hangup", st.rtc_room.room_id[..], "");
+        let _ = ws_client::query(wsc, "rtc_hangup", "rtc_hangup", st.rtc_room.room_id[..], "");
     }
     st.rtc_room = RtcRoomView { .. };
     st.rtc_members.clear();
     if st.modal == MODAL_RTC_CALL { st.modal = MODAL_NONE; }
-    notify_toast(st, theme::tr(st.zh, "Call ended", "已挂断通话"));
+    notify_toast(st, message::tr(st.zh, "Call ended", "已挂断通话"));
 }
 
 // ---- WS Event Ingestion ----
 
-fn handle_query_ack(st: KChatState&, wsc: ws::WsClient&, tag: const u8[:], code: i32, data: const u8[:]) {
+fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:], code: i32, data: const u8[:]) {
     if code != 0 { return; }
     if tag == "qry_convers" {
-        var list: pb::ConversationPb[>..] = [];
-        pb::decode_conversations_list(data, list);
+        var list: protocol::ConversationPb[>..] = [];
+        protocol::decode_conversations_list(data, list);
         st.conversations.clear();
         for c in list {
             var ci = ConversationItem {
@@ -896,7 +821,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws::WsClient&, tag: const u8[:], code:
             set128(ci.target_id, c.target_id[..]);
             set128(ci.title, c.title[..]);
             var prev: u8[>..] = [];
-            parse_message_preview(c.latest_type[..], c.latest_content[..], prev);
+            message::parse_message_preview(c.latest_type[..], c.latest_content[..], prev);
             set256(ci.preview, prev[..]);
             st.conversations.push(ci);
         }
@@ -908,8 +833,8 @@ fn handle_query_ack(st: KChatState&, wsc: ws::WsClient&, tag: const u8[:], code:
         }
     } else if starts_with(tag, "hismsgs:") {
         let tid = tag[8..];
-        var dms: pb::DownMsgPb[>..] = [];
-        pb::decode_down_msgs_list(data, dms);
+        var dms: protocol::DownMsgPb[>..] = [];
+        protocol::decode_down_msgs_list(data, dms);
         // Remove existing messages for this conversation and replace with server history.
         var keep: i64 = 0;
         for i in st.messages.len {
@@ -926,13 +851,13 @@ fn handle_query_ack(st: KChatState&, wsc: ws::WsClient&, tag: const u8[:], code:
             st.messages.push(cm);
             if cm.msg_id.len > 0 {
                 var q: u8[>..] = [];
-                pb::enc_qry_msg_exset_one(cm.msg_id[..], q);
-                let _ = ws::query(wsc, "qry_exset", "qry_msg_exset", "", q[..]);
+                protocol::enc_qry_msg_exset_one(cm.msg_id[..], q);
+                let _ = ws_client::query(wsc, "qry_exset", "qry_msg_exset", "", q[..]);
             }
         }
     } else if tag == "qry_exset" {
-        var items: pb::MsgExtItemPb[>..] = [];
-        pb::decode_msg_exset_resp(data, items);
+        var items: protocol::MsgExtItemPb[>..] = [];
+        protocol::decode_msg_exset_resp(data, items);
         for it in items {
             var exists = false;
             for r in st.reactions {
@@ -951,19 +876,19 @@ fn handle_query_ack(st: KChatState&, wsc: ws::WsClient&, tag: const u8[:], code:
             }
         }
     } else if tag == "qry_favs" {
-        pb::decode_favorite_msgs(data, st.favorites);
+        protocol::decode_favorite_msgs(data, st.favorites);
     } else if tag == "qry_tags" {
-        pb::decode_conver_tags(data, st.user_tags);
+        protocol::decode_conver_tags(data, st.user_tags);
     } else if tag == "get_top_msg" {
-        var top_dm = pb::DownMsgPb { .. };
-        if pb::decode_top_msg(data, top_dm) {
+        var top_dm = protocol::DownMsgPb { .. };
+        if protocol::decode_top_msg(data, top_dm) {
             var prev: u8[>..] = [];
-            parse_message_preview(top_dm.msg_type[..], top_dm.msg_content[..], prev);
+            message::parse_message_preview(top_dm.msg_type[..], top_dm.msg_content[..], prev);
             set256(st.top_msg_text, prev[..]);
         }
     } else if starts_with(tag, "readdet:") {
-        var rd = pb::ReadDetailPb { .. };
-        pb::decode_read_detail(data, rd);
+        var rd = protocol::ReadDetailPb { .. };
+        protocol::decode_read_detail(data, rd);
         st.read_detail_cnt = rd.read_count;
         st.read_detail_mem = rd.member_count;
         st.read_users.clear();
@@ -973,33 +898,33 @@ fn handle_query_ack(st: KChatState&, wsc: ws::WsClient&, tag: const u8[:], code:
         st.modal = MODAL_READ_DETAIL;
     } else if starts_with(tag, "rtc_create:") {
         let rid = tag[11..];
-        let _ = ws::query(wsc, "rtc_qry", "rtc_qry", rid, "");
+        let _ = ws_client::query(wsc, "rtc_qry", "rtc_qry", rid, "");
     } else if tag == "rtc_qry" {
-        var rpb = pb::RtcRoomPb { .. };
-        pb::decode_rtc_room(data, rpb);
+        var rpb = protocol::RtcRoomPb { .. };
+        protocol::decode_rtc_room(data, rpb);
         st.rtc_members.clear();
         for m in rpb.members { st.rtc_members.push(m); }
     }
 }
 
-fn handle_ws_event(st: KChatState&, wsc: ws::WsClient&, ev: const ws::WsEvent&) {
-    if ev.kind == ws::EV_CONNECTED {
+fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_client::WsEvent&) {
+    if ev.kind == ws_client::EV_CONNECTED {
         st.ws_connected = true;
-        set128(st.ws_status_text, theme::tr(st.zh, "Connected", "已连接"));
+        set128(st.ws_status_text, message::tr(st.zh, "Connected", "已连接"));
         set128(st.session.ws_session_id, ev.session[..]);
         refresh_ws_bootstrap(st, wsc);
         if st.has_active_conv {
             load_conversation_details(st, wsc, st.active_target[..], st.active_ch_type);
         }
-    } else if ev.kind == ws::EV_DISCONNECTED {
+    } else if ev.kind == ws_client::EV_DISCONNECTED {
         st.ws_connected = false;
         var s: u8[>..] = [];
-        s.append(theme::tr(st.zh, "Disconnected: ", "已断开: "));
+        s.append(message::tr(st.zh, "Disconnected: ", "已断开: "));
         s.append(ev.reason[..]);
         set128(st.ws_status_text, s[..]);
-    } else if ev.kind == ws::EV_ONLINE_STATUS {
+    } else if ev.kind == ws_client::EV_ONLINE_STATUS {
         set_user_online(st, ev.user_id[..], ev.online);
-    } else if ev.kind == ws::EV_PUBLISH_ACK {
+    } else if ev.kind == ws_client::EV_PUBLISH_ACK {
         if ev.code != 0 {
             var hint: u8[>..] = [];
             if ev.code == 12007 { hint.append("消息触发敏感词拦截 (12007)"); }
@@ -1025,10 +950,10 @@ fn handle_ws_event(st: KChatState&, wsc: ws::WsClient&, ev: const ws::WsEvent&) 
                 }
             }
             var q: u8[>..] = [];
-            pb::enc_qry_convers(100, q);
-            let _ = ws::query(wsc, "qry_convers", "qry_convers", "", q[..]);
+            protocol::enc_qry_convers(100, q);
+            let _ = ws_client::query(wsc, "qry_convers", "qry_convers", "", q[..]);
         }
-    } else if ev.kind == ws::EV_INCOMING_MSG {
+    } else if ev.kind == ws_client::EV_INCOMING_MSG {
         var cm = ChatMessage { .. };
         down_msg_to_chat(ev.down_msg, st.session.user_id[..], cm);
         let is_active = st.has_active_conv &&
@@ -1080,20 +1005,20 @@ fn handle_ws_event(st: KChatState&, wsc: ws::WsClient&, ev: const ws::WsEvent&) 
 
         if is_active && !cm.is_send && cm.msg_id.len > 0 {
             var q: u8[>..] = [];
-            pb::enc_mark_read_one(cm.msg_id[..], q);
-            let _ = ws::query(wsc, "mark_read", "mark_read", "", q[..]);
-            pb::enc_conver_action(cm.conv_target[..], cm.channel_type, false, false, q);
-            let _ = ws::query(wsc, "clear_unread", "clear_unread", "", q[..]);
+            protocol::enc_mark_read_one(cm.msg_id[..], q);
+            let _ = ws_client::query(wsc, "mark_read", "mark_read", "", q[..]);
+            protocol::enc_conver_action(cm.conv_target[..], cm.channel_type, false, false, q);
+            let _ = ws_client::query(wsc, "clear_unread", "clear_unread", "", q[..]);
         }
-    } else if ev.kind == ws::EV_QUERY_ACK {
+    } else if ev.kind == ws_client::EV_QUERY_ACK {
         handle_query_ack(st, wsc, ev.tag[..], ev.code, ev.data[..]);
     }
 }
 
-fn pump_ws(st: KChatState&, wsc: ws::WsClient&, timeout_ms: i32) -> bool {
+fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool {
     if !st.session.active { return false; }
-    var evs: ws::WsEvent[>..] = [];
-    let _ = ws::poll(wsc, timeout_ms, evs);
+    var evs: ws_client::WsEvent[>..] = [];
+    let _ = ws_client::poll(wsc, timeout_ms, evs);
     if evs.len == 0 { return false; }
     for ev in evs {
         handle_ws_event(st, wsc, ev);
@@ -1136,7 +1061,7 @@ fn seed_demo_state(st: KChatState&) {
     set128(m1.msg_id, "msg-demo-1");
     set128(m1.sender_id, "bob");
     set128(m1.sender_name, "Bob");
-    set64(m1.msg_type, "jg:text");
+    set64(m1.msg_type, message::MSG_TEXT);
     m1.text.append("Hello KChat Pure-K!");
     st.messages.push(m1);
 
@@ -1145,26 +1070,26 @@ fn seed_demo_state(st: KChatState&) {
     set128(m2.msg_id, "msg-demo-2");
     set128(m2.sender_id, "alice");
     set128(m2.sender_name, "Alice");
-    set64(m2.msg_type, "jg:text");
+    set64(m2.msg_type, message::MSG_TEXT);
     m2.text.append("Welcome to pure-K kgpui desktop client.");
     st.messages.push(m2);
 
     st.friends.clear();
-    var f1 = api::UserItem { .. };
+    var f1 = api_client::UserItem { .. };
     set128(f1.user_id, "bob");
     set128(f1.nickname, "Bob");
     st.friends.push(f1);
     set_user_online(st, "bob", true);
 
     st.groups.clear();
-    var g1 = api::GroupItem { member_count: 4, my_role: 1, .. };
+    var g1 = api_client::GroupItem { member_count: 4, my_role: 1, .. };
     set128(g1.group_id, "grp_core");
     set128(g1.group_name, "Kense Core");
     st.groups.push(g1);
 
     st.user_tags.clear();
-    var t1 = pb::ConverTagPb { .. };
-    pb::set_s64(t1.tag, "vip");
-    pb::set_s128(t1.tag_name, "VIP");
+    var t1 = protocol::ConverTagPb { .. };
+    protocol::set_s64(t1.tag, "vip");
+    protocol::set_s128(t1.tag_name, "VIP");
     st.user_tags.push(t1);
 }

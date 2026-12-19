@@ -1,17 +1,18 @@
-// Extended IM Domain Store: Stats, Server Logs, Custom Interceptors, EventSub Webhooks,
+// KChat Server Infrastructure Layer: Extended KBoot ORM Repository (Stats, Logs, Interceptors, Webhooks,
 // Msg Extensions, Favorites, Top Msgs, Conversation Tags, Read Receipts, Status Subs, and RTC Rooms.
 
-namespace ext_store;
+namespace ext_repo;
 
 import std;
 import json;
 import kboot_ddd;
-import kboot_http;
+import http.client;
 import kboot_orm;
-import .pb;
-import .crypto_im;
-import .json_util;
-import .store;
+import server.domain.types;
+import server.domain.protocol;
+import server.domain.json_codec;
+import server.domain.token;
+import server.infrastructure.chat_repo;
 
 // ---- Daily Statistics & Server Logs ----
 
@@ -50,11 +51,11 @@ fn query_stats_json(db: const kboot_orm::Db&, app_key: const u8[:], stat_type: c
         while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
             if !first { out.push(','); }
             first = false;
-            store::col_str(st, 0, sd);
+            chat_repo::col_str(st, 0, sd);
             out.push('{');
-            json_util::jb_str(out, "time_mark", sd[..], false);
-            json_util::jb_i64(out, "channel_type", kboot_orm::sqlite_col_int(st, 1), true);
-            json_util::jb_i64(out, "count", kboot_orm::sqlite_col_int(st, 2), true);
+            json_codec::jb_str(out, "time_mark", sd[..], false);
+            json_codec::jb_i64(out, "channel_type", kboot_orm::sqlite_col_int(st, 1), true);
+            json_codec::jb_i64(out, "count", kboot_orm::sqlite_col_int(st, 2), true);
             out.push('}');
         }
         kboot_orm::sqlite_finalize(st);
@@ -107,19 +108,19 @@ fn query_connect_logs_json(db: const kboot_orm::Db&, app_key: const u8[:], log_k
         while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
             if !first { out.push(','); }
             first = false;
-            store::col_str(st, 1, uid); store::col_str(st, 2, sess); store::col_str(st, 3, act);
-            store::col_str(st, 4, mth); store::col_str(st, 5, tid); store::col_str(st, 7, ip); store::col_str(st, 8, plat);
+            chat_repo::col_str(st, 1, uid); chat_repo::col_str(st, 2, sess); chat_repo::col_str(st, 3, act);
+            chat_repo::col_str(st, 4, mth); chat_repo::col_str(st, 5, tid); chat_repo::col_str(st, 7, ip); chat_repo::col_str(st, 8, plat);
             out.push('{');
-            json_util::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
-            json_util::jb_str(out, "user_id", uid[..], true);
-            json_util::jb_str(out, "session", sess[..], true);
-            json_util::jb_str(out, "action", act[..], true);
-            json_util::jb_str(out, "method", mth[..], true);
-            json_util::jb_str(out, "target_id", tid[..], true);
-            json_util::jb_i64(out, "code", kboot_orm::sqlite_col_int(st, 6), true);
-            json_util::jb_str(out, "client_ip", ip[..], true);
-            json_util::jb_str(out, "platform", plat[..], true);
-            json_util::jb_i64(out, "timestamp", kboot_orm::sqlite_col_int(st, 9), true);
+            json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
+            json_codec::jb_str(out, "user_id", uid[..], true);
+            json_codec::jb_str(out, "session", sess[..], true);
+            json_codec::jb_str(out, "action", act[..], true);
+            json_codec::jb_str(out, "method", mth[..], true);
+            json_codec::jb_str(out, "target_id", tid[..], true);
+            json_codec::jb_i64(out, "code", kboot_orm::sqlite_col_int(st, 6), true);
+            json_codec::jb_str(out, "client_ip", ip[..], true);
+            json_codec::jb_str(out, "platform", plat[..], true);
+            json_codec::jb_i64(out, "timestamp", kboot_orm::sqlite_col_int(st, 9), true);
             out.push('}');
         }
         kboot_orm::sqlite_finalize(st);
@@ -141,8 +142,8 @@ fn is_globally_muted(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i3
 }
 
 fn is_group_send_muted(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:], user_id: const u8[:]) -> bool {
-    var g = store::GroupRecord { .. };
-    if !store::find_group(db, app_key, group_id, g) { return false; }
+    var g = types::GroupRecord { .. };
+    if !chat_repo::find_group(db, app_key, group_id, g) { return false; }
     let st, e = kboot_orm::db_prepare(db, "SELECT role, is_mute, is_allow FROM group_members WHERE app_key = ? AND group_id = ? AND member_id = ? LIMIT 1");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
@@ -179,7 +180,7 @@ fn check_interceptors(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         let iid = kboot_orm::sqlite_col_int(st, 0);
         let itype = kboot_orm::sqlite_col_int(st, 1);
-        store::col_str(st, 2, conf);
+        chat_repo::col_str(st, 2, conf);
 
         // Check conditions (if any exist, at least one must match)
         let stc, ec = kboot_orm::db_prepare(db,
@@ -192,8 +193,8 @@ fn check_interceptors(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i
             var cm: u8[>..] = []; var mm: u8[>..] = []; var sm: u8[>..] = []; var rm: u8[>..] = [];
             while kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW {
                 has_cond = true;
-                store::col_str(stc, 0, cm); store::col_str(stc, 1, mm);
-                store::col_str(stc, 2, sm); store::col_str(stc, 3, rm);
+                chat_repo::col_str(stc, 0, cm); chat_repo::col_str(stc, 1, mm);
+                chat_repo::col_str(stc, 2, sm); chat_repo::col_str(stc, 3, rm);
                 if matcher_ok(cm[..], ch_str[..]) && matcher_ok(mm[..], msg_type) &&
                    matcher_ok(sm[..], sender_id) && matcher_ok(rm[..], target_id) {
                     matched = true;
@@ -206,9 +207,9 @@ fn check_interceptors(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i
         // Local keyword/block interceptor (interceptor_type == 1: block if block_keyword matches or always block if block_all=true)
         if itype == 1 {
             var kw: u8[>..] = [];
-            if json_util::body_str(conf[..], "block_keyword", kw) && kw.len > 0 {
+            if json_codec::body_str(conf[..], "block_keyword", kw) && kw.len > 0 {
                 if find(msg_content, kw[..]) >= 0 { return true; }
-            } else if json_util::body_bool(conf[..], "block_all", false) {
+            } else if json_codec::body_bool(conf[..], "block_all", false) {
                 return true;
             }
         }
@@ -240,28 +241,36 @@ fn parse_http_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&, path_out
 fn deliver_event_webhook(db: const kboot_orm::Db&, app_key: const u8[:], event_type: const u8[:],
                          payload_json: const u8[:]) {
     var cfg: u8[>..] = [];
-    if !store::get_app_config(db, app_key, "event_sub_config", cfg) || cfg.len == 0 { return; }
+    if !chat_repo::get_app_config(db, app_key, "event_sub_config", cfg) || cfg.len == 0 { return; }
     var url: u8[>..] = [];
-    if !json_util::body_str(cfg[..], "event_sub_url", url) || url.len == 0 { return; }
+    if !json_codec::body_str(cfg[..], "event_sub_url", url) || url.len == 0 { return; }
     var auth: u8[>..] = [];
-    json_util::body_str_def(cfg[..], "event_sub_auth", "", auth);
-
-    var host: u8[>..] = []; var path: u8[>..] = []; var port: i32 = 80;
-    if !parse_http_url(url[..], host, port, path) { return; }
+    json_codec::body_str_def(cfg[..], "event_sub_auth", "", auth);
 
     var body: u8[>..] = [];
     body.push('{');
-    json_util::jb_str(body, "app_key", app_key, false);
-    json_util::jb_str(body, "event_type", event_type, true);
-    json_util::jb_i64(body, "timestamp", kboot_ddd::now_ms(), true);
-    json_util::jb_raw(body, "payload", payload_json, true);
+    json_codec::jb_str(body, "app_key", app_key, false);
+    json_codec::jb_str(body, "event_type", event_type, true);
+    json_codec::jb_i64(body, "timestamp", kboot_ddd::now_ms(), true);
+    json_codec::jb_raw(body, "payload", payload_json, true);
     body.push('}');
 
-    var hdrs: u8[>..] = [];
-    if auth.len > 0 { format(hdrs, "Authorization: ", auth[..], "\r\n"); }
-    var rh: u8[>..] = []; var rb: u8[>..] = [];
-    let _ = kboot_http::client_request(host[..], port, "POST", path[..],
-        "application/json", hdrs[..], body[..], 1000, rh, rb);
+    var req = http::Request { .. };
+    req.method.clear(); req.method.append("POST");
+    req.url.clear(); req.url.append(url[..]);
+    req.allow_private = true;
+    req.connect_timeout_ms = 1000;
+    req.timeout_ms = 1000;
+    req.headers.append("Content-Type: application/json\r\n");
+    if auth.len > 0 {
+        req.headers.append("Authorization: ");
+        req.headers.append(auth[..]);
+        req.headers.append("\r\n");
+    }
+    req.body.append(body[..]);
+    var resp = http::Response { .. };
+    var herr: u8[>..] = [];
+    let _ = http::request(req, resp, herr);
 }
 
 // ---- Message Extensions (msg_exset / del_msg_exset / qry_msg_exset) ----
@@ -296,7 +305,7 @@ fn del_msg_ext(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[
 
 fn qry_msg_ext_for_id_pb(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], out: u8[>..]&) {
     out.clear();
-    pb::put_bytes(out, 1, msg_id);
+    protocol::put_bytes(out, 1, msg_id);
     let st, e = kboot_orm::db_prepare(db,
         "SELECT ext_key, ext_val, user_id, updated_time FROM msg_exts WHERE app_key = ? AND msg_id = ? ORDER BY updated_time ASC");
     if !e.is_ok() { return; }
@@ -306,15 +315,15 @@ fn qry_msg_ext_for_id_pb(db: const kboot_orm::Db&, app_key: const u8[:], msg_id:
     var ek: u8[>..] = []; var ev: u8[>..] = []; var uid: u8[>..] = [];
     var item: u8[>..] = []; var upb: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, ek); store::col_str(st, 1, ev); store::col_str(st, 2, uid);
+        chat_repo::col_str(st, 0, ek); chat_repo::col_str(st, 1, ev); chat_repo::col_str(st, 2, uid);
         let ts = kboot_orm::sqlite_col_int(st, 3);
-        store::encode_user_pb_by_id(db, app_key, uid[..], upb);
+        chat_repo::encode_user_pb_by_id(db, app_key, uid[..], upb);
         item.clear();
-        pb::put_bytes(item, 1, ek[..]);
-        pb::put_bytes(item, 2, ev[..]);
-        pb::put_i64(item, 3, ts);
-        pb::put_bytes(item, 4, upb[..]);
-        pb::put_bytes(out, 2, item[..]);
+        protocol::put_bytes(item, 1, ek[..]);
+        protocol::put_bytes(item, 2, ev[..]);
+        protocol::put_i64(item, 3, ts);
+        protocol::put_bytes(item, 4, upb[..]);
+        protocol::put_bytes(out, 2, item[..]);
     }
 }
 
@@ -354,13 +363,13 @@ fn qry_favorite_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id:
     let _ = kboot_orm::sqlite_bind_int(st, 3, lim);
     var mid: u8[>..] = []; var dpb: u8[>..] = []; var fitem: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, mid);
+        chat_repo::col_str(st, 0, mid);
         let ct = kboot_orm::sqlite_col_int(st, 1);
-        if store::load_latest_msg_down_pb(db, app_key, user_id, mid[..], dpb) {
+        if chat_repo::load_latest_msg_down_pb(db, app_key, user_id, mid[..], dpb) {
             fitem.clear();
-            pb::put_bytes(fitem, 1, dpb[..]);
-            pb::put_i64(fitem, 2, ct);
-            pb::put_bytes(out, 1, fitem[..]);
+            protocol::put_bytes(fitem, 1, dpb[..]);
+            protocol::put_i64(fitem, 2, ct);
+            protocol::put_bytes(out, 1, fitem[..]);
         }
     }
 }
@@ -370,7 +379,7 @@ fn qry_favorite_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id:
 fn set_top_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                target_id: const u8[:], ch_type: i32, msg_id: const u8[:]) {
     var cid: u8[>..] = [];
-    store::make_conver_id(user_id, target_id, ch_type, cid);
+    types::make_conver_id(user_id, target_id, ch_type, cid);
     let st, e = kboot_orm::db_prepare(db,
         "INSERT OR REPLACE INTO top_msgs(app_key, conver_id, channel_type, msg_id, operator_id, created_time) VALUES(?, ?, ?, ?, ?, ?)");
     if !e.is_ok() { return; }
@@ -387,7 +396,7 @@ fn set_top_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8
 fn del_top_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                target_id: const u8[:], ch_type: i32) {
     var cid: u8[>..] = [];
-    store::make_conver_id(user_id, target_id, ch_type, cid);
+    types::make_conver_id(user_id, target_id, ch_type, cid);
     let st, e = kboot_orm::db_prepare(db,
         "DELETE FROM top_msgs WHERE app_key = ? AND conver_id = ? AND channel_type = ?");
     if !e.is_ok() { return; }
@@ -402,7 +411,7 @@ fn get_top_msg_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
                   target_id: const u8[:], ch_type: i32, out: u8[>..]&) {
     out.clear();
     var cid: u8[>..] = [];
-    store::make_conver_id(user_id, target_id, ch_type, cid);
+    types::make_conver_id(user_id, target_id, ch_type, cid);
     let st, e = kboot_orm::db_prepare(db,
         "SELECT msg_id, operator_id, created_time FROM top_msgs WHERE app_key = ? AND conver_id = ? AND channel_type = ? LIMIT 1");
     if !e.is_ok() { return; }
@@ -411,16 +420,16 @@ fn get_top_msg_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     let _ = kboot_orm::sqlite_bind_text(st, 2, cid[..]);
     let _ = kboot_orm::sqlite_bind_int(st, 3, ch_type);
     if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return; }
-    var mid: u8[>..] = []; store::col_str(st, 0, mid);
-    var op: u8[>..] = []; store::col_str(st, 1, op);
+    var mid: u8[>..] = []; chat_repo::col_str(st, 0, mid);
+    var op: u8[>..] = []; chat_repo::col_str(st, 1, op);
     let ct = kboot_orm::sqlite_col_int(st, 2);
     var dpb: u8[>..] = []; var opb: u8[>..] = [];
-    if store::load_latest_msg_down_pb(db, app_key, user_id, mid[..], dpb) {
-        pb::put_bytes(out, 1, dpb[..]);
+    if chat_repo::load_latest_msg_down_pb(db, app_key, user_id, mid[..], dpb) {
+        protocol::put_bytes(out, 1, dpb[..]);
     }
-    store::encode_user_pb_by_id(db, app_key, op[..], opb);
-    pb::put_bytes(out, 2, opb[..]);
-    pb::put_i64(out, 3, ct);
+    chat_repo::encode_user_pb_by_id(db, app_key, op[..], opb);
+    protocol::put_bytes(out, 2, opb[..]);
+    protocol::put_i64(out, 3, ct);
 }
 
 // ---- Conversation Tags ----
@@ -496,13 +505,13 @@ fn qry_user_conver_tags_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_
     let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
     var t: u8[>..] = []; var tn: u8[>..] = []; var tpb: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, t); store::col_str(st, 1, tn);
+        chat_repo::col_str(st, 0, t); chat_repo::col_str(st, 1, tn);
         tpb.clear();
-        pb::put_bytes(tpb, 1, t[..]);
-        pb::put_bytes(tpb, 2, tn[..]);
-        pb::put_i32(tpb, 3, kboot_orm::sqlite_col_int(st, 2) as! i32);
-        pb::put_i32(tpb, 4, kboot_orm::sqlite_col_int(st, 3) as! i32);
-        pb::put_bytes(out, 1, tpb[..]);
+        protocol::put_bytes(tpb, 1, t[..]);
+        protocol::put_bytes(tpb, 2, tn[..]);
+        protocol::put_i32(tpb, 3, kboot_orm::sqlite_col_int(st, 2) as! i32);
+        protocol::put_i32(tpb, 4, kboot_orm::sqlite_col_int(st, 3) as! i32);
+        protocol::put_bytes(out, 1, tpb[..]);
     }
 }
 
@@ -545,15 +554,15 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
         let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
         var uid: u8[>..] = [];
         while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-            store::col_str(st, 0, uid);
+            chat_repo::col_str(st, 0, uid);
             let rt = kboot_orm::sqlite_col_int(st, 1);
             if r_uids.len > 0 { r_uids.push('\n'); }
             r_uids.append(uid[..]);
-            store::encode_user_pb_by_id(db, app_key, uid[..], upb);
+            chat_repo::encode_user_pb_by_id(db, app_key, uid[..], upb);
             item.clear();
-            pb::put_bytes(item, 1, upb[..]);
-            pb::put_i64(item, 2, rt);
-            pb::put_bytes(out, 3, item[..]);
+            protocol::put_bytes(item, 1, upb[..]);
+            protocol::put_i64(item, 2, rt);
+            protocol::put_bytes(out, 3, item[..]);
             read_cnt += 1;
         }
         kboot_orm::sqlite_finalize(st);
@@ -566,7 +575,7 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
             let _ = kboot_orm::sqlite_bind_text(stm, 2, target_id);
             var mid: u8[>..] = [];
             while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
-                store::col_str(stm, 0, mid);
+                chat_repo::col_str(stm, 0, mid);
                 mem_cnt += 1;
                 // Check if mid is in r_uids
                 var found = false;
@@ -579,10 +588,10 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
                     pos = end + 1;
                 }
                 if !found {
-                    store::encode_user_pb_by_id(db, app_key, mid[..], upb);
+                    chat_repo::encode_user_pb_by_id(db, app_key, mid[..], upb);
                     item.clear();
-                    pb::put_bytes(item, 1, upb[..]);
-                    pb::put_bytes(out, 4, item[..]);
+                    protocol::put_bytes(item, 1, upb[..]);
+                    protocol::put_bytes(out, 4, item[..]);
                 }
             }
             kboot_orm::sqlite_finalize(stm);
@@ -590,8 +599,8 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
     } else {
         mem_cnt = 1;
     }
-    pb::put_i32(out, 1, read_cnt);
-    pb::put_i32(out, 2, mem_cnt);
+    protocol::put_i32(out, 1, read_cnt);
+    protocol::put_i32(out, 2, mem_cnt);
 }
 
 // ---- User Status Subscriptions ----
@@ -629,7 +638,7 @@ fn list_status_subscribers(db: const kboot_orm::Db&, app_key: const u8[:], targe
     let _ = kboot_orm::sqlite_bind_text(st, 2, target_id);
     var sid: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        store::col_str(st, 0, sid);
+        chat_repo::col_str(st, 0, sid);
         if sid.len > 0 {
             if out_nl.len > 0 { out_nl.push('\n'); }
             out_nl.append(sid[..]);
@@ -791,17 +800,17 @@ fn rtc_qry_pb(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[
         return false;
     }
     let rtype = kboot_orm::sqlite_col_int(st, 0) as! i32;
-    var owner: u8[>..] = []; store::col_str(st, 1, owner);
+    var owner: u8[>..] = []; chat_repo::col_str(st, 1, owner);
     let state = kboot_orm::sqlite_col_int(st, 2);
-    var ext: u8[>..] = []; store::col_str(st, 3, ext);
+    var ext: u8[>..] = []; chat_repo::col_str(st, 3, ext);
     kboot_orm::sqlite_finalize(st);
     if state != 1 { return false; }
 
-    pb::put_i32(out, 1, rtype);
-    pb::put_bytes(out, 2, room_id);
-    var opb: u8[>..] = []; store::encode_user_pb_by_id(db, app_key, owner[..], opb);
-    pb::put_bytes(out, 3, opb[..]);
-    pb::put_bytes(out, 5, ext[..]);
+    protocol::put_i32(out, 1, rtype);
+    protocol::put_bytes(out, 2, room_id);
+    var opb: u8[>..] = []; chat_repo::encode_user_pb_by_id(db, app_key, owner[..], opb);
+    protocol::put_bytes(out, 3, opb[..]);
+    protocol::put_bytes(out, 5, ext[..]);
 
     let stm, em = kboot_orm::db_prepare(db,
         "SELECT user_id, member_state, updated_time FROM rtc_room_members WHERE app_key = ? AND room_id = ? AND member_state > 0");
@@ -810,15 +819,15 @@ fn rtc_qry_pb(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[
         let _ = kboot_orm::sqlite_bind_text(stm, 2, room_id);
         var uid: u8[>..] = []; var upb: u8[>..] = []; var mpb: u8[>..] = [];
         while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
-            store::col_str(stm, 0, uid);
+            chat_repo::col_str(stm, 0, uid);
             let ms = kboot_orm::sqlite_col_int(stm, 1) as! i32;
             let ut = kboot_orm::sqlite_col_int(stm, 2);
-            store::encode_user_pb_by_id(db, app_key, uid[..], upb);
+            chat_repo::encode_user_pb_by_id(db, app_key, uid[..], upb);
             mpb.clear();
-            pb::put_bytes(mpb, 1, upb[..]);
-            pb::put_i32(mpb, 2, ms);
-            pb::put_i64(mpb, 3, ut);
-            pb::put_bytes(out, 4, mpb[..]);
+            protocol::put_bytes(mpb, 1, upb[..]);
+            protocol::put_i32(mpb, 2, ms);
+            protocol::put_i64(mpb, 3, ut);
+            protocol::put_bytes(out, 4, mpb[..]);
         }
         kboot_orm::sqlite_finalize(stm);
     }

@@ -7,10 +7,10 @@ import kgpui;
 import kgpui.desktop;
 import gfx;
 import ui;
-import src.theme;
-import src.model;
-import src.ws;
-import src.ui;
+import src.interfaces.theme;
+import src.application.chat_state;
+import src.infrastructure.ws_client;
+import src.interfaces.ui;
 
 fn parse_flag_smoke() -> bool {
     let a = args();
@@ -42,13 +42,13 @@ fn main() {
     var scene = kgpui::Scene { .. };
     var semantics = kgpui::Semantics { .. };
 
-    var st = model::KChatState { .. };
-    var wsc = ws::WsClient { .. };
-    defer ws::disconnect(wsc);
+    var st = chat_state::KChatState { .. };
+    var wsc = ws_client::WsClient { .. };
+    defer ws_client::disconnect(wsc);
 
     var active_field: i32 = kchat_ui::FLD_ACCOUNT;
     if demo {
-        model::seed_demo_state(st);
+        chat_state::seed_demo_state(st);
         active_field = kchat_ui::FLD_COMPOSER;
     }
 
@@ -65,8 +65,8 @@ fn main() {
     var smoke_frame: i64 = 0;
     while host.begin_frame(tree, bindings) {
         if !smoke && gfx::key_pressed("Escape") {
-            if st.modal != model::MODAL_NONE {
-                st.modal = model::MODAL_NONE;
+            if st.modal != chat_state::MODAL_NONE {
+                st.modal = chat_state::MODAL_NONE;
                 host.dirty = true;
             }
         }
@@ -74,7 +74,7 @@ fn main() {
         var changed = false;
 
         // 1) Non-blocking WebSocket event pump
-        if model::pump_ws(st, wsc, 0) {
+        if chat_state::pump_ws(st, wsc, 0) {
             changed = true;
         }
 
@@ -147,22 +147,22 @@ fn main() {
                 var srv_env: u8[>..] = [];
                 let _ = env("KCHAT_REQUIRE_LIVE", srv_env);
                 if srv_env[..] == "1" {
-                    assert(model::check_server_health(st));
+                    assert(chat_state::check_server_health(st));
                 }
-                model::seed_demo_state(st);
-                st.nav = model::NAV_CHATS;
+                chat_state::seed_demo_state(st);
+                st.nav = chat_state::NAV_CHATS;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, kchat_ui::FLD_COMPOSER));
                 host.dirty = true;
             } else if smoke_frame == 1 {
-                st.nav = model::NAV_CONTACTS;
+                st.nav = chat_state::NAV_CONTACTS;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
                 host.dirty = true;
             } else if smoke_frame == 2 {
-                st.nav = model::NAV_WORKSPACE;
+                st.nav = chat_state::NAV_WORKSPACE;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
                 host.dirty = true;
             } else if smoke_frame == 3 {
-                st.nav = model::NAV_SETTINGS;
+                st.nav = chat_state::NAV_SETTINGS;
                 st.dark = true;
                 st.accent = theme::ACCENT_BLUE;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));

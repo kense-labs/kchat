@@ -1,26 +1,22 @@
-// KChat Self-Contained Pure-K IM Backend Server Entrypoint.
+// KChat Self-Contained Pure-K IM Backend Entrypoint (KBoot + DDD).
 // Subcommands:
 //   kchat-server init    [--db ./data/kchat.db]
-//   kchat-server connect [--port 9003] [--db ./data/kchat.db]
+//   kchat-server connect [--port 9003] [--db ./data/kchat.db] [--gateway-port 9000]
 //   kchat-server api     [--port 9001] [--db ./data/kchat.db] [--ws-internal http://127.0.0.1:9003]
-//   kchat-server nav     [--port 9002] [--db ./data/kchat.db] [--ws-port 9003]
+//   kchat-server nav     [--port 9002] [--db ./data/kchat.db] [--gateway-port 9000]
 //   kchat-server admin   [--port 8090] [--db ./data/kchat.db] [--api-url http://127.0.0.1:9001] [--ws-port 9003]
 
 import std;
 import os;
 import kboot_ddd;
 import kboot_orm;
-import server.reactor;
-import server.json_util;
-import server.pb;
-import server.crypto_im;
-import server.schema;
-import server.store;
-import server.ws_hub;
-import server.navigator;
-import server.api_gateway;
-import server.admin_gateway;
-import server.jim_gateway;
+import server.infrastructure.schema;
+import server.infrastructure.ws_hub;
+import server.interfaces.reactor;
+import server.interfaces.nav_gateway;
+import server.interfaces.api_gateway;
+import server.interfaces.admin_gateway;
+import server.interfaces.connect_gateway;
 
 fn parse_port_from_url(url: const u8[:], def: i32) -> i32 {
     let last_colon = rfind(url, ":");
@@ -45,8 +41,9 @@ fn main() {
 
     var port: i32 = 0;
     var ws_port: i32 = 9003;
+    var gateway_port: i32 = 9000;
     var api_port: i32 = 9001;
-    var host: u8[>..] = []; host.append("0.0.0.0");
+    var host: u8[>..] = []; host.append("127.0.0.1");
     var db_path: u8[>..] = []; db_path.append("./data/kchat.db");
 
     var ai: i64 = 2;
@@ -63,6 +60,10 @@ fn main() {
             ai += 1; host.clear(); arg(ai, host);
         } else if a[..] == "--db" && ai + 1 < arg_count() {
             ai += 1; db_path.clear(); arg(ai, db_path);
+        } else if a[..] == "--gateway-port" && ai + 1 < arg_count() {
+            ai += 1; v.clear(); arg(ai, v);
+            let pv, ok = parse_int(v[..]);
+            if ok && pv > 0 { gateway_port = pv as! i32; }
         } else if a[..] == "--ws-port" && ai + 1 < arg_count() {
             ai += 1; v.clear(); arg(ai, v);
             let pv, ok = parse_int(v[..]);
@@ -98,15 +99,15 @@ fn main() {
 
     if cmd[..] == "connect" {
         if port <= 0 { port = 9003; }
-        var hub = ws_hub::ImWsHub { .. };
+        var hub = ws_hub::KChatWsHub { .. };
         defer ws_hub::close_all(hub);
-        write_stdout(str("[kchat-server:connect] listening on http://", host[..], ":", port,
-                         " (ws=/im, jim=/jim/*, files=/files/*)\n"));
+        write_stdout(str("[kchat-connect] listening on http://", host[..], ":", port,
+                         " (ws=/kchat/ws, api=/kchat/v1/*, files=/kchat/files/*)\n"));
         let rc = reactor::serve(host[..], port, 5) { is_tick, req, resp, now =>
             if is_tick {
                 ws_hub::poll_all(hub, db, now);
             } else {
-                jim_gateway::dispatch(hub, db, port, req, resp);
+                connect_gateway::dispatch(hub, db, gateway_port, req, resp);
             }
         };
         exit(rc);
@@ -114,8 +115,8 @@ fn main() {
 
     if cmd[..] == "api" {
         if port <= 0 { port = 9001; }
-        write_stdout(str("[kchat-server:api] listening on http://", host[..], ":", port,
-                         " (/apigateway/*, ws_push_port=", ws_port, ")\n"));
+        write_stdout(str("[kchat-api] listening on http://", host[..], ":", port,
+                         " (/kchat/api/*, ws_push_port=", ws_port, ")\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
             if !is_tick {
                 api_gateway::dispatch(db, ws_port, req, resp);
@@ -126,11 +127,11 @@ fn main() {
 
     if cmd[..] == "nav" {
         if port <= 0 { port = 9002; }
-        write_stdout(str("[kchat-server:nav] listening on http://", host[..], ":", port,
-                         " (/navigator/*, ws_port=", ws_port, ")\n"));
+        write_stdout(str("[kchat-nav] listening on http://", host[..], ":", port,
+                         " (/kchat/nav/*, gateway_port=", gateway_port, ")\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
             if !is_tick {
-                navigator::dispatch(db, ws_port, req, resp);
+                nav_gateway::dispatch(db, gateway_port, req, resp);
             }
         };
         exit(rc);
@@ -138,8 +139,8 @@ fn main() {
 
     if cmd[..] == "admin" {
         if port <= 0 { port = 8090; }
-        write_stdout(str("[kchat-server:admin] listening on http://", host[..], ":", port,
-                         " (/admingateway/*)\n"));
+        write_stdout(str("[kchat-admin] listening on http://", host[..], ":", port,
+                         " (/kchat/admin/*)\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
             if !is_tick {
                 admin_gateway::dispatch(db, api_port, ws_port, req, resp);

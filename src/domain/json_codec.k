@@ -1,6 +1,6 @@
 // Pure-K JSON helpers for KChat HTTP API & message payload encoding/decoding.
 
-namespace json_util;
+namespace json_codec;
 
 import std;
 import json;

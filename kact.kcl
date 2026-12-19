@@ -1,4 +1,5 @@
 args {
+    gateway_port = "9000"
     api_port = "9001"
     nav_port = "9002"
     ws_port = "9003"
@@ -28,34 +29,46 @@ local_resource "kchat-client-build" {
     labels = ["build", "client"]
 }
 
-local_resource "connectmanager" {
+local_resource "kchat-connect" {
     cmd = "test -x ./build/kchat-server"
-    serve_cmd = "exec ./build/kchat-server connect --port ${arg.ws_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port}"
+    serve_cmd = "exec ./build/kchat-server connect --port ${arg.ws_port} --gateway-port ${arg.gateway_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port}"
     readiness_url = "http://127.0.0.1:${arg.ws_port}/health"
     resource_deps = ["kchat-server-build"]
-    labels = ["im", "ws"]
+    labels = ["kchat", "ws"]
 }
 
-local_resource "apigateway" {
+local_resource "kchat-api" {
     cmd = "test -x ./build/kchat-server"
     serve_cmd = "exec ./build/kchat-server api --port ${arg.api_port} --db ${arg.db_path} --ws-internal http://127.0.0.1:${arg.ws_port}"
     readiness_url = "http://127.0.0.1:${arg.api_port}/health"
-    resource_deps = ["connectmanager"]
-    labels = ["im", "api"]
+    resource_deps = ["kchat-connect"]
+    labels = ["kchat", "api"]
 }
 
-local_resource "navigator" {
+local_resource "kchat-nav" {
     cmd = "test -x ./build/kchat-server"
-    serve_cmd = "exec ./build/kchat-server nav --port ${arg.nav_port} --db ${arg.db_path} --ws-port ${arg.ws_port}"
+    serve_cmd = "exec ./build/kchat-server nav --port ${arg.nav_port} --gateway-port ${arg.gateway_port} --db ${arg.db_path}"
     readiness_url = "http://127.0.0.1:${arg.nav_port}/health"
-    resource_deps = ["connectmanager"]
-    labels = ["im", "nav"]
+    resource_deps = ["kchat-connect"]
+    labels = ["kchat", "nav"]
 }
 
-local_resource "admingateway" {
+local_resource "kchat-admin" {
     cmd = "test -x ./build/kchat-server"
     serve_cmd = "exec ./build/kchat-server admin --port ${arg.admin_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port} --ws-port ${arg.ws_port}"
     readiness_url = "http://127.0.0.1:${arg.admin_port}/health"
-    resource_deps = ["apigateway", "navigator"]
-    labels = ["im", "admin"]
+    resource_deps = ["kchat-api", "kchat-nav"]
+    labels = ["kchat", "admin"]
+}
+
+local_resource "kchat-gateway" {
+    cmd = "kfik validate --config gateway/kchat.acl"
+    serve_cmd = "exec kfik --config gateway/kchat.acl"
+    readiness_url = "http://127.0.0.1:${arg.gateway_port}/health"
+    links = [
+        { name = "KChat Gateway (kfik) · 127.0.0.1:9000", url = "http://127.0.0.1:9000/health" },
+    ]
+    resource_deps = ["kchat-connect", "kchat-api", "kchat-nav", "kchat-admin"]
+    deps = ["gateway/kchat.acl"]
+    labels = ["kchat", "gateway", "kfik"]
 }

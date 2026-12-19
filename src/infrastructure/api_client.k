@@ -1,12 +1,12 @@
-// Pure-K HTTP & HTTPS client for pure-K `im-server` (/jim/*, /navigator/*, /files/*).
+// KChat Client Infrastructure Layer: Pure-K HTTP/HTTPS Client targeting kfik (/kchat/v1/*, /kchat/nav/*, /kchat/files/*).
 // Built on K stdlib `http.client` (supports both HTTP/1.1 and native TLS 1.2/1.3 HTTPS).
 
-namespace api;
+namespace api_client;
 
 import std;
 import json;
 import http.client;
-import .json_util;
+import src.domain.json_codec;
 
 struct StrItem {
     val: u8[..256] = "",
@@ -20,7 +20,7 @@ struct ApiClient {
 
 root struct ServerSetting {
     app_key:    u8[..128]    = "",
-    im_servers: StrItem[>..] = [],
+    ws_servers: StrItem[>..] = [],
 }
 
 struct AuthResult {
@@ -28,7 +28,7 @@ struct AuthResult {
     nickname:      u8[..128] = "",
     avatar:        u8[..512] = "",
     authorization: u8[..512] = "",
-    im_token:      u8[..512] = "",
+    kchat_token:      u8[..512] = "",
 }
 
 struct UserItem {
@@ -122,7 +122,7 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         req.headers.append("\r\n");
     }
     if c.app_key.len > 0 {
-        req.headers.append("appkey: ");
+        req.headers.append("x-kchat-app: ");
         req.headers.append(c.app_key[..]);
         req.headers.append("\r\n");
     }
@@ -161,12 +161,12 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
 
 fn get_envelope(c: const ApiClient&, path: const u8[:], body_out: u8[>..]&, err: u8[>..]&) -> bool {
     if !do_http(c, "GET", path, "", "", "", body_out, err) { return false; }
-    return json_util::check_envelope(body_out[..], err);
+    return json_codec::check_envelope(body_out[..], err);
 }
 
 fn post_envelope(c: const ApiClient&, path: const u8[:], json_body: const u8[:], body_out: u8[>..]&, err: u8[>..]&) -> bool {
     if !do_http(c, "POST", path, "application/json", json_body, "", body_out, err) { return false; }
-    return json_util::check_envelope(body_out[..], err);
+    return json_codec::check_envelope(body_out[..], err);
 }
 
 fn health_check(base_url: const u8[:], err: u8[>..]&) -> bool {
@@ -177,15 +177,15 @@ fn health_check(base_url: const u8[:], err: u8[>..]&) -> bool {
 
 fn resolve_org(base_url: const u8[:], org_id: const u8[:], out: ServerSetting&, err: u8[>..]&) -> bool {
     out.app_key.clear();
-    out.im_servers.clear();
+    out.ws_servers.clear();
     let c = make_client(base_url, "", "");
     var path: u8[>..] = [];
-    path.append("/jim/serverinfos?no=");
+    path.append("/kchat/v1/serverinfos?no=");
     path.append(org_id);
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }
     var plain: u8[>..] = [];
-    if !json_util::data_str(body[..], "server_info_plain", plain) || plain.len == 0 {
+    if !json_codec::data_str(body[..], "server_info_plain", plain) || plain.len == 0 {
         err.clear();
         err.append("organization not found (server_info_plain empty)");
         return false;
@@ -199,14 +199,14 @@ fn resolve_org(base_url: const u8[:], org_id: const u8[:], out: ServerSetting&, 
         return false;
     }
     var ak_tmp: u8[>..] = [];
-    json_util::j_str_def(root, "app_key", "", ak_tmp);
+    json_codec::j_str_def(root, "app_key", "", ak_tmp);
     cpy128(out.app_key, ak_tmp[..]);
-    let arr = json::member(root, "im_servers");
+    let arr = json::member(root, "ws_servers");
     if arr {
         json::each(arr) { elem =>
             let s, ok = json::as_string(elem);
             if ok && s.len > 0 {
-                out.im_servers.push(make_str_item(s));
+                out.ws_servers.push(make_str_item(s));
             }
         };
     }
@@ -216,24 +216,24 @@ fn resolve_org(base_url: const u8[:], org_id: const u8[:], out: ServerSetting&, 
 fn parse_auth_body(body: const u8[:], out: AuthResult&) -> bool {
     out = AuthResult { .. };
     var tmp: u8[>..] = [];
-    if json_util::data_str(body, "user_id", tmp) { cpy128(out.user_id, tmp[..]); }
-    if json_util::data_str(body, "nickname", tmp) { cpy128(out.nickname, tmp[..]); }
-    if json_util::data_str(body, "avatar", tmp) { cpy512(out.avatar, tmp[..]); }
-    if json_util::data_str(body, "authorization", tmp) { cpy512(out.authorization, tmp[..]); }
-    if json_util::data_str(body, "im_token", tmp) { cpy512(out.im_token, tmp[..]); }
-    return out.user_id.len > 0 && out.im_token.len > 0;
+    if json_codec::data_str(body, "user_id", tmp) { cpy128(out.user_id, tmp[..]); }
+    if json_codec::data_str(body, "nickname", tmp) { cpy128(out.nickname, tmp[..]); }
+    if json_codec::data_str(body, "avatar", tmp) { cpy512(out.avatar, tmp[..]); }
+    if json_codec::data_str(body, "authorization", tmp) { cpy512(out.authorization, tmp[..]); }
+    if json_codec::data_str(body, "kchat_token", tmp) { cpy512(out.kchat_token, tmp[..]); }
+    return out.user_id.len > 0 && out.kchat_token.len > 0;
 }
 
 fn login(c: const ApiClient&, account: const u8[:], password: const u8[:], out: AuthResult&, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "account", account, false);
-    json_util::jb_str(payload, "password", password, true);
+    json_codec::jb_str(payload, "account", account, false);
+    json_codec::jb_str(payload, "password", password, true);
     payload.push('}');
     var body: u8[>..] = [];
-    if !post_envelope(c, "/jim/login", payload[..], body, err) { return false; }
+    if !post_envelope(c, "/kchat/v1/login", payload[..], body, err) { return false; }
     if !parse_auth_body(body[..], out) {
-        err.clear(); err.append("missing user_id or im_token in login response");
+        err.clear(); err.append("missing user_id or kchat_token in login response");
         return false;
     }
     return true;
@@ -242,26 +242,26 @@ fn login(c: const ApiClient&, account: const u8[:], password: const u8[:], out: 
 fn register(c: const ApiClient&, account: const u8[:], password: const u8[:], out: AuthResult&, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "account", account, false);
-    json_util::jb_str(payload, "password", password, true);
+    json_codec::jb_str(payload, "account", account, false);
+    json_codec::jb_str(payload, "password", password, true);
     payload.push('}');
     var body: u8[>..] = [];
-    if !post_envelope(c, "/jim/register", payload[..], body, err) { return false; }
+    if !post_envelope(c, "/kchat/v1/register", payload[..], body, err) { return false; }
     if !parse_auth_body(body[..], out) {
-        err.clear(); err.append("missing user_id or im_token in register response");
+        err.clear(); err.append("missing user_id or kchat_token in register response");
         return false;
     }
     return true;
 }
 
-fn navigator_servers(c: const ApiClient&, im_token: const u8[:], out: StrItem[>..]&, err: u8[>..]&) -> bool {
+fn navigator_servers(c: const ApiClient&, kchat_token: const u8[:], out: StrItem[>..]&, err: u8[>..]&) -> bool {
     out.clear();
     var extra: u8[>..] = [];
-    extra.append("x-appkey: "); extra.append(c.app_key[..]); extra.append("\r\n");
-    extra.append("x-token: "); extra.append(im_token); extra.append("\r\n");
+    extra.append("x-kchat-app: "); extra.append(c.app_key[..]); extra.append("\r\n");
+    extra.append("x-kchat-token: "); extra.append(kchat_token); extra.append("\r\n");
     var body: u8[>..] = [];
-    if !do_http(c, "GET", "/navigator/general", "", "", extra[..], body, err) { return false; }
-    if !json_util::check_envelope(body[..], err) { return false; }
+    if !do_http(c, "GET", "/kchat/nav/general", "", "", extra[..], body, err) { return false; }
+    if !json_codec::check_envelope(body[..], err) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, dec);
@@ -283,21 +283,21 @@ fn navigator_servers(c: const ApiClient&, im_token: const u8[:], out: StrItem[>.
 fn update_profile(c: const ApiClient&, nickname: const u8[:], avatar: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "nickname", nickname, false);
-    json_util::jb_str(payload, "avatar", avatar, true);
+    json_codec::jb_str(payload, "nickname", nickname, false);
+    json_codec::jb_str(payload, "avatar", avatar, true);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/users/update", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/users/update", payload[..], body, err);
 }
 
 fn update_password(c: const ApiClient&, old_pass: const u8[:], new_pass: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "password", old_pass, false);
-    json_util::jb_str(payload, "new_password", new_pass, true);
+    json_codec::jb_str(payload, "password", old_pass, false);
+    json_codec::jb_str(payload, "new_password", new_pass, true);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/users/updpass", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/users/updpass", payload[..], body, err);
 }
 
 fn parse_users_items(body: const u8[:], out: UserItem[>..]&) {
@@ -313,10 +313,10 @@ fn parse_users_items(body: const u8[:], out: UserItem[>..]&) {
     json::each(arr) { elem =>
         var u = UserItem { .. };
         var tmp: u8[>..] = [];
-        json_util::j_str_def(elem, "user_id", "", tmp); cpy128(u.user_id, tmp[..]);
-        json_util::j_str_def(elem, "nickname", "", tmp); cpy128(u.nickname, tmp[..]);
-        json_util::j_str_def(elem, "avatar", "", tmp); cpy512(u.avatar, tmp[..]);
-        json_util::j_str_def(elem, "display_name", "", tmp); cpy128(u.display_name, tmp[..]);
+        json_codec::j_str_def(elem, "user_id", "", tmp); cpy128(u.user_id, tmp[..]);
+        json_codec::j_str_def(elem, "nickname", "", tmp); cpy128(u.nickname, tmp[..]);
+        json_codec::j_str_def(elem, "avatar", "", tmp); cpy512(u.avatar, tmp[..]);
+        json_codec::j_str_def(elem, "display_name", "", tmp); cpy128(u.display_name, tmp[..]);
         if u.user_id.len > 0 { out.push(u); }
     };
 }
@@ -324,10 +324,10 @@ fn parse_users_items(body: const u8[:], out: UserItem[>..]&) {
 fn search_users(c: const ApiClient&, keyword: const u8[:], out: UserItem[>..]&, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "keyword", keyword, false);
+    json_codec::jb_str(payload, "keyword", keyword, false);
     payload.push('}');
     var body: u8[>..] = [];
-    if !post_envelope(c, "/jim/users/search", payload[..], body, err) { return false; }
+    if !post_envelope(c, "/kchat/v1/users/search", payload[..], body, err) { return false; }
     parse_users_items(body[..], out);
     return true;
 }
@@ -343,7 +343,7 @@ fn query_online_status(c: const ApiClient&, user_ids: const StrItem[:], out: Onl
     }
     payload.append("]}");
     var body: u8[>..] = [];
-    if !post_envelope(c, "/jim/users/onlinestatus", payload[..], body, err) { return false; }
+    if !post_envelope(c, "/kchat/v1/users/onlinestatus", payload[..], body, err) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, dec);
@@ -355,8 +355,8 @@ fn query_online_status(c: const ApiClient&, user_ids: const StrItem[:], out: Onl
     json::each(arr) { elem =>
         var it = OnlineItem { .. };
         var tmp: u8[>..] = [];
-        json_util::j_str_def(elem, "user_id", "", tmp); cpy128(it.user_id, tmp[..]);
-        it.is_online = json_util::j_bool(elem, "is_online", false);
+        json_codec::j_str_def(elem, "user_id", "", tmp); cpy128(it.user_id, tmp[..]);
+        it.is_online = json_codec::j_bool(elem, "is_online", false);
         if it.user_id.len > 0 { out.push(it); }
     };
     return true;
@@ -364,7 +364,7 @@ fn query_online_status(c: const ApiClient&, user_ids: const StrItem[:], out: Onl
 
 fn list_friends(c: const ApiClient&, out: UserItem[>..]&, err: u8[>..]&) -> bool {
     var body: u8[>..] = [];
-    if !get_envelope(c, "/jim/friends/list", body, err) { return false; }
+    if !get_envelope(c, "/kchat/v1/friends/list", body, err) { return false; }
     parse_users_items(body[..], out);
     return true;
 }
@@ -372,20 +372,20 @@ fn list_friends(c: const ApiClient&, out: UserItem[>..]&, err: u8[>..]&) -> bool
 fn apply_friend(c: const ApiClient&, friend_id: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "friend_id", friend_id, false);
+    json_codec::jb_str(payload, "friend_id", friend_id, false);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/friends/apply", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/friends/apply", payload[..], body, err);
 }
 
 fn confirm_friend(c: const ApiClient&, sponsor_id: const u8[:], agree: bool, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "sponsor_id", sponsor_id, false);
-    json_util::jb_bool(payload, "is_agree", agree, true);
+    json_codec::jb_str(payload, "sponsor_id", sponsor_id, false);
+    json_codec::jb_bool(payload, "is_agree", agree, true);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/friends/confirm", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/friends/confirm", payload[..], body, err);
 }
 
 fn delete_friend(c: const ApiClient&, friend_id: const u8[:], err: u8[>..]&) -> bool {
@@ -394,34 +394,34 @@ fn delete_friend(c: const ApiClient&, friend_id: const u8[:], err: u8[>..]&) -> 
     json::format_string(payload, friend_id);
     payload.append("]}");
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/friends/del", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/friends/del", payload[..], body, err);
 }
 
 fn set_friend_display_name(c: const ApiClient&, friend_id: const u8[:], display_name: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "friend_id", friend_id, false);
-    json_util::jb_str(payload, "friend_display_name", display_name, true);
+    json_codec::jb_str(payload, "friend_id", friend_id, false);
+    json_codec::jb_str(payload, "friend_display_name", display_name, true);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/friends/setdisplayname", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/friends/setdisplayname", payload[..], body, err);
 }
 
 fn parse_group_node(node: json::Node?, out: GroupItem&) {
     out = GroupItem { .. };
     if !node { return; }
     var tmp: u8[>..] = [];
-    json_util::j_str_def(node, "group_id", "", tmp); cpy128(out.group_id, tmp[..]);
-    json_util::j_str_def(node, "group_name", "", tmp); cpy128(out.group_name, tmp[..]);
-    json_util::j_str_def(node, "group_portrait", "", tmp); cpy512(out.group_portrait, tmp[..]);
-    out.member_count = json_util::j_i64(node, "member_count", 0);
-    out.my_role = json_util::j_i64(node, "my_role", 0) as! i32;
+    json_codec::j_str_def(node, "group_id", "", tmp); cpy128(out.group_id, tmp[..]);
+    json_codec::j_str_def(node, "group_name", "", tmp); cpy128(out.group_name, tmp[..]);
+    json_codec::j_str_def(node, "group_portrait", "", tmp); cpy512(out.group_portrait, tmp[..]);
+    out.member_count = json_codec::j_i64(node, "member_count", 0);
+    out.my_role = json_codec::j_i64(node, "my_role", 0) as! i32;
 }
 
 fn create_group(c: const ApiClient&, group_name: const u8[:], member_ids: const StrItem[:], out: GroupItem&, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_name", group_name, false);
+    json_codec::jb_str(payload, "group_name", group_name, false);
     payload.append(",\"member_ids\":[");
     for i in member_ids.len {
         if i > 0 { payload.push(','); }
@@ -429,7 +429,7 @@ fn create_group(c: const ApiClient&, group_name: const u8[:], member_ids: const 
     }
     payload.append("]}");
     var body: u8[>..] = [];
-    if !post_envelope(c, "/jim/groups/create", payload[..], body, err) { return false; }
+    if !post_envelope(c, "/kchat/v1/groups/create", payload[..], body, err) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, dec);
@@ -441,7 +441,7 @@ fn create_group(c: const ApiClient&, group_name: const u8[:], member_ids: const 
 fn list_my_groups(c: const ApiClient&, out: GroupItem[>..]&, err: u8[>..]&) -> bool {
     out.clear();
     var body: u8[>..] = [];
-    if !get_envelope(c, "/jim/groups/mygroups", body, err) { return false; }
+    if !get_envelope(c, "/kchat/v1/groups/mygroups", body, err) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, dec);
@@ -460,7 +460,7 @@ fn list_my_groups(c: const ApiClient&, out: GroupItem[>..]&, err: u8[>..]&) -> b
 
 fn get_group_info(c: const ApiClient&, group_id: const u8[:], out: GroupItem&, err: u8[>..]&) -> bool {
     var path: u8[>..] = [];
-    path.append("/jim/groups/info?group_id=");
+    path.append("/kchat/v1/groups/info?group_id=");
     path.append(group_id);
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }
@@ -474,7 +474,7 @@ fn get_group_info(c: const ApiClient&, group_id: const u8[:], out: GroupItem&, e
 
 fn list_group_members(c: const ApiClient&, group_id: const u8[:], out: UserItem[>..]&, err: u8[>..]&) -> bool {
     var path: u8[>..] = [];
-    path.append("/jim/groups/members/list?group_id=");
+    path.append("/kchat/v1/groups/members/list?group_id=");
     path.append(group_id);
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }
@@ -485,7 +485,7 @@ fn list_group_members(c: const ApiClient&, group_id: const u8[:], out: UserItem[
 fn invite_group_members(c: const ApiClient&, group_id: const u8[:], member_ids: const StrItem[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "group_id", group_id, false);
     payload.append(",\"member_ids\":[");
     for i in member_ids.len {
         if i > 0 { payload.push(','); }
@@ -493,63 +493,63 @@ fn invite_group_members(c: const ApiClient&, group_id: const u8[:], member_ids: 
     }
     payload.append("]}");
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/groups/invite", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/groups/invite", payload[..], body, err);
 }
 
 fn quit_group(c: const ApiClient&, group_id: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "group_id", group_id, false);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/groups/quit", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/groups/quit", payload[..], body, err);
 }
 
 fn dissolve_group(c: const ApiClient&, group_id: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "group_id", group_id, false);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/groups/dissolve", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/groups/dissolve", payload[..], body, err);
 }
 
 fn get_group_announcement(c: const ApiClient&, group_id: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
     out.clear();
     var path: u8[>..] = [];
-    path.append("/jim/groups/getgrpannouncement?group_id=");
+    path.append("/kchat/v1/groups/getgrpannouncement?group_id=");
     path.append(group_id);
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }
-    let _ = json_util::data_str(body[..], "content", out);
+    let _ = json_codec::data_str(body[..], "content", out);
     return true;
 }
 
 fn set_group_announcement(c: const ApiClient&, group_id: const u8[:], content: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_id", group_id, false);
-    json_util::jb_str(payload, "content", content, true);
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "content", content, true);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/groups/setgrpannouncement", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/groups/setgrpannouncement", payload[..], body, err);
 }
 
 fn set_group_mute(c: const ApiClient&, group_id: const u8[:], is_mute: bool, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_id", group_id, false);
-    json_util::jb_i64(payload, "is_mute", if is_mute { 1 } else { 0 }, true);
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_i64(payload, "is_mute", if is_mute { 1 } else { 0 }, true);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/groups/management/setmute", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/groups/management/setmute", payload[..], body, err);
 }
 
 fn set_group_admin(c: const ApiClient&, group_id: const u8[:], user_id: const u8[:], add: bool, err: u8[>..]&) -> bool {
-    let path = if add { "/jim/groups/management/administrators/add" } else { "/jim/groups/management/administrators/del" };
+    let path = if add { "/kchat/v1/groups/management/administrators/add" } else { "/kchat/v1/groups/management/administrators/del" };
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "group_id", group_id, false);
     payload.append(",\"admin_ids\":[");
     json::format_string(payload, user_id);
     payload.append("]}");
@@ -560,7 +560,7 @@ fn set_group_admin(c: const ApiClient&, group_id: const u8[:], user_id: const u8
 fn list_applications(c: const ApiClient&, out: MiniAppItem[>..]&, err: u8[>..]&) -> bool {
     out.clear();
     var body: u8[>..] = [];
-    if !get_envelope(c, "/jim/applications/list", body, err) { return false; }
+    if !get_envelope(c, "/kchat/v1/applications/list", body, err) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, dec);
@@ -572,10 +572,10 @@ fn list_applications(c: const ApiClient&, out: MiniAppItem[>..]&, err: u8[>..]&)
     json::each(arr) { elem =>
         var a = MiniAppItem { .. };
         var tmp: u8[>..] = [];
-        json_util::j_str_def(elem, "app_id", "", tmp); cpy128(a.app_id, tmp[..]);
-        json_util::j_str_def(elem, "app_name", "", tmp); cpy128(a.app_name, tmp[..]);
-        json_util::j_str_def(elem, "app_icon", "", tmp); cpy512(a.app_icon, tmp[..]);
-        json_util::j_str_def(elem, "app_url", "", tmp); cpy512(a.app_url, tmp[..]);
+        json_codec::j_str_def(elem, "app_id", "", tmp); cpy128(a.app_id, tmp[..]);
+        json_codec::j_str_def(elem, "app_name", "", tmp); cpy128(a.app_name, tmp[..]);
+        json_codec::j_str_def(elem, "app_icon", "", tmp); cpy512(a.app_icon, tmp[..]);
+        json_codec::j_str_def(elem, "app_url", "", tmp); cpy512(a.app_url, tmp[..]);
         if a.app_name.len > 0 { out.push(a); }
     };
     return true;
@@ -584,28 +584,28 @@ fn list_applications(c: const ApiClient&, out: MiniAppItem[>..]&, err: u8[>..]&)
 fn submit_feedback(c: const ApiClient&, content: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
-    json_util::jb_str(payload, "content", content, false);
+    json_codec::jb_str(payload, "content", content, false);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/jim/feedbacks/add", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/feedbacks/add", payload[..], body, err);
 }
 
 fn upload_file(c: const ApiClient&, bytes: const u8[:], out: UploadedFile&, err: u8[>..]&) -> bool {
     out = UploadedFile { size: bytes.len, .. };
     var cred_body: u8[>..] = [];
-    if !post_envelope(c, "/jim/file_cred", "{\"file_type\":1}", cred_body, err) { return false; }
+    if !post_envelope(c, "/kchat/v1/file_cred", "{\"file_type\":1}", cred_body, err) { return false; }
     var upload_url: u8[>..] = [];
-    if !json_util::data_str(cred_body[..], "upload_url", upload_url) || upload_url.len == 0 {
+    if !json_codec::data_str(cred_body[..], "upload_url", upload_url) || upload_url.len == 0 {
         err.clear(); err.append("missing upload_url");
         return false;
     }
     var up_body: u8[>..] = [];
     if !do_http(c, "POST", upload_url[..], "application/octet-stream", bytes, "", up_body, err) { return false; }
-    if !json_util::check_envelope(up_body[..], err) { return false; }
+    if !json_codec::check_envelope(up_body[..], err) { return false; }
     var fid: u8[>..] = [];
-    if json_util::data_str(up_body[..], "file_id", fid) { cpy128(out.file_id, fid[..]); }
+    if json_codec::data_str(up_body[..], "file_id", fid) { cpy128(out.file_id, fid[..]); }
     var rel_url: u8[>..] = [];
-    let _ = json_util::data_str(up_body[..], "url", rel_url);
+    let _ = json_codec::data_str(up_body[..], "url", rel_url);
     if starts_with(rel_url[..], "http://") || starts_with(rel_url[..], "https://") {
         cpy512(out.url, rel_url[..]);
     } else if rel_url.len > 0 {

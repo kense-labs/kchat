@@ -30,8 +30,8 @@ done
 cd "$KCHAT_DIR"
 
 if [ "$WANT_BACKEND" -eq 1 ]; then
-    if ! curl -sf http://127.0.0.1:9003/health >/dev/null 2>&1; then
-        echo "[kchat:dev] starting all self-contained KChat services via kact (port=$KACT_PORT)..."
+    if ! curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1; then
+        echo "[kchat:dev] starting all self-contained KChat services + kfik gateway via kact (port=$KACT_PORT)..."
         kact up --port "$KACT_PORT" >/tmp/kchat_kact_dev.log 2>&1 &
         UP_PID=$!
         STARTED_KACT=1
@@ -39,18 +39,18 @@ if [ "$WANT_BACKEND" -eq 1 ]; then
         kact wait --port "$KACT_PORT" --timeout 120
         kact get --port "$KACT_PORT" || true
     else
-        echo "[kchat:dev] KChat services already healthy on :9003"
+        echo "[kchat:dev] KChat kfik gateway already healthy on :9000"
     fi
 fi
 
 if [ "$RUN_E2E" -eq 1 ]; then
-    KCHAT_LIVE_E2E=1 k --debug e2e_live.k
+    KCHAT_LIVE_E2E=1 k --locked --offline --debug e2e_live.k
     exit 0
 fi
 
 if [ ! -x "$KCHAT_DIR/build/kchat" ]; then
     mkdir -p "$KCHAT_DIR/build"
-    k build main.k -o build/kchat
+    k build --locked --offline main.k -o build/kchat
 fi
 
 ./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}
