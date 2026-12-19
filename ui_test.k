@@ -111,12 +111,57 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, demo_act));
     assert(st.session.active && chat_state::total_unread(st) == 2);
 
-    // Render Chats + Inspector + RTC modal + Create Group modal
+    // Render Chats + Inspector + Message Reply / Reaction / Favorite / Latest-N window
     st.inspector_open = true;
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, kchat_ui::FLD_COMPOSER));
     assert(tree.nodes.len > 20);
 
+    // Reply + Cancel Reply + Send with Reply + Reaction + Favorite
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_REPLY_BASE + 0));
+    assert(st.has_reply && st.reply_preview.len > 0);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CANCEL_REPLY));
+    assert(!st.has_reply);
+
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_REPLY_BASE + 0));
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "Replying from pure K!"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SEND_MSG));
+    assert(!st.has_reply && st.in_composer.len == 0);
+    let r_before = chat_state::count_reactions(st, "msg-demo-1");
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_REACT_BASE + 0));
+    assert(chat_state::count_reactions(st, "msg-demo-1") == r_before + 1);
+    assert(chat_state::user_reacted(st, "msg-demo-1"));
+
+    let fav_before = st.favorites.len;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_FAV_BASE + 1));
+    assert(st.favorites.len == fav_before + 1);
+
+    // Interactive Cmd+K Command Palette search & jump to Kense Core
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CMD));
+    assert(st.modal == chat_state::MODAL_CMD_PALETTE && active_field == kchat_ui::FLD_CMD);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_CMD, "Core"));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CMD_EXEC));
+    assert(st.modal == chat_state::MODAL_NONE && st.active_target[..] == "grp_core");
+
+    // Create Group modal validation (too short -> err_modal, valid -> created)
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CREATE_GRP));
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_GROUP_NAME, "A"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_GRP));
+    assert(st.err_modal.len > 0 && st.modal == chat_state::MODAL_CREATE_GRP);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_GROUP_NAME, "I Squad"));
+    assert(st.err_modal.len == 0);
+    let grp_before = st.groups.len;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_GRP));
+    assert(st.modal == chat_state::MODAL_NONE && st.groups.len == grp_before + 1);
+
+    // TopBar toast dismiss
+    assert(st.toast_text.len > 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CLEAR_TOAST));
+    assert(st.toast_text.len == 0);
+
     // Verify simulated click on Contacts navigation button via layout bounds
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, kchat_ui::FLD_COMPOSER));
     let clicked_act = click_node(drv, app, tree, keymap, contexts, router, elements, 103);
     assert(clicked_act == kchat_ui::ACT_NAV_CONTACTS);
     assert(kchat_ui::handle_action(st, wsc, active_field, clicked_act));
@@ -129,11 +174,34 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CTAB_BASE + 2));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Workspace & Settings & Theme/Accent/Lang toggles
+    // Workspace: Tag create + delete & Feedback validation
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_WORKSPACE));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK));
+    assert(st.err_feedback.len > 0);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_FEEDBACK, "Love the Kense OS design!"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK));
+    assert(st.err_feedback.len == 0 && st.in_feedback.len == 0);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
+    // Settings: Profile & Password validation + Theme/Accent/Lang toggles
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
+    st.in_nick.clear();
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PROFILE));
+    assert(st.err_profile.len > 0);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_NICK, "Alice Kense"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PROFILE));
+    assert(st.err_profile.len == 0 && st.session.nickname[..] == "Alice Kense");
+
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
+    assert(st.err_pass_change.len > 0);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_OLD_PASS, "oldpass"));
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_NEW_PASS, "12"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
+    assert(st.err_pass_change.len > 0);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_NEW_PASS, "3456"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
+    assert(st.err_pass_change.len == 0 && st.in_new_pass.len == 0);
+
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_THEME));
     assert(st.dark);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ACCENT_BASE + 2));
@@ -142,7 +210,7 @@ fn main() {
     assert(!st.zh);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Chat actions: pin, react, recall, RTC call & hangup
+    // Chat actions: RTC call & hangup
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS));
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_RTC_VIDEO));
     assert(st.modal == chat_state::MODAL_RTC_CALL && st.rtc_room.active);

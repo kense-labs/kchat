@@ -194,6 +194,10 @@ root struct KChatState {
     err_account:     u8[..128] = "",
     err_password:    u8[..128] = "",
     err_confirm:     u8[..128] = "",
+    err_modal:       u8[..128] = "",
+    err_pass_change: u8[..128] = "",
+    err_profile:     u8[..128] = "",
+    err_feedback:    u8[..128] = "",
 
     // Active conversation & message state
     has_active_conv: bool      = false,
@@ -669,6 +673,7 @@ fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const 
     };
     set128(m.conv_target, target_id);
     set128(m.client_uid, cuid[..]);
+    if !wsc.connected { set128(m.msg_id, cuid[..]); }
     set128(m.sender_id, st.session.user_id[..]);
     set128(m.sender_name, if st.session.nickname.len > 0 { st.session.nickname[..] } else { st.session.user_id[..] });
     set64(m.msg_type, msg_type);
@@ -794,11 +799,71 @@ fn pin_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:], 
     notify_toast(st, message::tr(st.zh, "Pinned to conversation", "已置顶该消息"));
 }
 
+fn count_reactions(st: const KChatState&, msg_id: const u8[:]) -> i64 {
+    if msg_id.len == 0 { return 0; }
+    var n: i64 = 0;
+    for r in st.reactions {
+        if r.msg_id[..] == msg_id { n += 1; }
+    }
+    return n;
+}
+
+fn user_reacted(st: const KChatState&, msg_id: const u8[:]) -> bool {
+    if msg_id.len == 0 { return false; }
+    for r in st.reactions {
+        if r.msg_id[..] == msg_id && r.user_id[..] == st.session.user_id[..] { return true; }
+    }
+    return false;
+}
+
+fn active_conv_muted(st: const KChatState&) -> bool {
+    if !st.has_active_conv { return false; }
+    for c in st.conversations {
+        if c.target_id[..] == st.active_target[..] && c.channel_type == st.active_ch_type {
+            return c.is_mute;
+        }
+    }
+    return false;
+}
+
+fn active_conv_pinned(st: const KChatState&) -> bool {
+    if !st.has_active_conv { return false; }
+    for c in st.conversations {
+        if c.target_id[..] == st.active_target[..] && c.channel_type == st.active_ch_type {
+            return c.is_top;
+        }
+    }
+    return false;
+}
+
 fn favorite_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:]) {
     if msg_id.len == 0 { return; }
     var q: u8[>..] = [];
     protocol::enc_favorite_msg(msg_id, q);
     let _ = ws_client::query(wsc, "add_fav", "add_favorite_msgs", "", q[..]);
+    var exists = false;
+    for f in st.favorites {
+        if f.msg.msg_id[..] == msg_id { exists = true; break; }
+    }
+    if !exists {
+        for m in st.messages {
+            if m.msg_id[..] == msg_id {
+                var fav = protocol::FavoriteMsgPb { created_time: ws_client::now_ms(), .. };
+                set128(fav.msg.msg_id, m.msg_id[..]);
+                set128(fav.msg.sender_id, m.sender_name[..]);
+                set64(fav.msg.msg_type, m.msg_type[..]);
+                if m.raw_content.len > 0 {
+                    set4096(fav.msg.msg_content, m.raw_content[..]);
+                } else {
+                    var pl: u8[>..] = [];
+                    message::build_text_payload(m.text[..], false, "", "", false, pl);
+                    set4096(fav.msg.msg_content, pl[..]);
+                }
+                st.favorites.push(fav);
+                break;
+            }
+        }
+    }
     notify_toast(st, message::tr(st.zh, "Saved to Favorites", "已收藏消息"));
 }
 
@@ -1095,11 +1160,14 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
 // Seed deterministic demo data for offline UI verification & smoke tests.
 fn seed_demo_state(st: KChatState&) {
     st.session = Session { active: true, .. };
-    set512(st.session.server_url, "http://127.0.0.1:9003");
+    set512(st.session.server_url, "http://127.0.0.1:9000");
     set64(st.session.org_id, "100001");
     set128(st.session.app_key, "appkey");
     set128(st.session.user_id, "alice");
     set128(st.session.nickname, "Alice");
+    set128(st.in_nick, "Alice");
+    set512(st.group_announce, "KChat Pure-K · KBoot DDD + kfik :9000");
+    set512(st.in_announcement, "KChat Pure-K · KBoot DDD + kfik :9000");
     st.ws_connected = true;
     set128(st.ws_status_text, "已连接");
 
@@ -1140,6 +1208,22 @@ fn seed_demo_state(st: KChatState&) {
     m2.text.append("Welcome to pure-K kgpui desktop client.");
     st.messages.push(m2);
 
+    var m3 = ChatMessage { channel_type: 2, msg_time: 1729999900000, is_send: false, .. };
+    set128(m3.conv_target, "grp_core");
+    set128(m3.msg_id, "msg-demo-3");
+    set128(m3.sender_id, "bob");
+    set128(m3.sender_name, "Bob");
+    set64(m3.msg_type, message::MSG_TEXT);
+    m3.text.append("Release ready on pure K.");
+    st.messages.push(m3);
+
+    st.reactions.clear();
+    var r1 = ReactionEntry { .. };
+    set128(r1.msg_id, "msg-demo-1");
+    r1.emoji.append("+1");
+    set128(r1.user_id, "bob");
+    st.reactions.push(r1);
+
     st.friends.clear();
     var f1 = api_client::UserItem { .. };
     set128(f1.user_id, "bob");
@@ -1158,4 +1242,14 @@ fn seed_demo_state(st: KChatState&) {
     protocol::set_s64(t1.tag, "vip");
     protocol::set_s128(t1.tag_name, "VIP");
     st.user_tags.push(t1);
+
+    st.favorites.clear();
+    var fv = protocol::FavoriteMsgPb { created_time: 1730000000000, .. };
+    set128(fv.msg.msg_id, "msg-demo-1");
+    set128(fv.msg.sender_id, "Bob");
+    set64(fv.msg.msg_type, message::MSG_TEXT);
+    var fpl: u8[>..] = [];
+    message::build_text_payload("Hello KChat Pure-K!", false, "", "", false, fpl);
+    set4096(fv.msg.msg_content, fpl[..]);
+    st.favorites.push(fv);
 }

@@ -115,6 +115,12 @@ fn main() {
         if !smoke && gfx::key_pressed("Escape") {
             if st.modal != chat_state::MODAL_NONE {
                 st.modal = chat_state::MODAL_NONE;
+                st.err_modal.clear();
+                host.dirty = true;
+            } else if st.has_reply {
+                st.has_reply = false;
+                st.reply_msg_id.clear();
+                st.reply_preview.clear();
                 host.dirty = true;
             }
         }
@@ -159,6 +165,11 @@ fn main() {
                     tb.push((0xe0 | (cp >> 12)) as! u8);
                     tb.push((0x80 | ((cp >> 6) & 0x3f)) as! u8);
                     tb.push((0x80 | (cp & 0x3f)) as! u8);
+                } else if cp >= 0x10000 && cp <= 0x10ffff {
+                    tb.push((0xf0 | (cp >> 18)) as! u8);
+                    tb.push((0x80 | ((cp >> 12) & 0x3f)) as! u8);
+                    tb.push((0x80 | ((cp >> 6) & 0x3f)) as! u8);
+                    tb.push((0x80 | (cp & 0x3f)) as! u8);
                 }
                 if tb.len > 0 && kchat_ui::handle_text_input(st, active_field, tb[..]) {
                     changed = true;
@@ -171,10 +182,24 @@ fn main() {
         if gfx::key_pressed("Return") {
             if !st.session.active {
                 if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_AUTH_SUBMIT) { changed = true; }
+            } else if st.modal == chat_state::MODAL_CREATE_GRP {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_GRP) { changed = true; }
+            } else if st.modal == chat_state::MODAL_CREATE_TAG {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_TAG) { changed = true; }
+            } else if st.modal == chat_state::MODAL_CMD_PALETTE {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CMD_EXEC) { changed = true; }
             } else if active_field == kchat_ui::FLD_COMPOSER {
                 if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SEND_MSG) { changed = true; }
             } else if active_field == kchat_ui::FLD_USER_SEARCH {
                 if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SEARCH_USERS) { changed = true; }
+            } else if active_field == kchat_ui::FLD_NICK {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PROFILE) { changed = true; }
+            } else if active_field == kchat_ui::FLD_NEW_PASS {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS) { changed = true; }
+            } else if active_field == kchat_ui::FLD_FEEDBACK {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK) { changed = true; }
+            } else if active_field == kchat_ui::FLD_ANNOUNCE {
+                if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_ANNOUNCE) { changed = true; }
             }
         }
 

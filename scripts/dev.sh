@@ -48,7 +48,8 @@ if [ "$RUN_E2E" -eq 1 ]; then
     exit 0
 fi
 
-if [ ! -x "$KCHAT_DIR/build/kchat" ]; then
+if [ ! -x "$KCHAT_DIR/build/kchat" ] || [ -n "$(find "$KCHAT_DIR/main.k" "$KCHAT_DIR/src" "$KCHAT_DIR/assets" -type f -newer "$KCHAT_DIR/build/kchat" 2>/dev/null | head -n 1)" ]; then
+    echo "[kchat:dev] building updated KChat client..."
     mkdir -p "$KCHAT_DIR/build"
     k build --locked main.k -o build/kchat
 fi
