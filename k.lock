@@ -1,9 +1,28 @@
 KLOCK	1
-project	kchat	.	0.2.0	f794d447d4ebc12d42776f5c312d5beb4ab975f2b9f6693faca55b28e409f112
+project	kchat	.	0.2.0	c0f8efed5415b56d3bcd6f3eb42f3c1c096e562de5f252a09a0d24eb46db9bee
 git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	692721c1e15c0ee8a9ac92565c5853b859d13dfa	55a16311a671ee0384a3202bcb9a4fda9035bec1534874eabcef4db1180b533c	main
 git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	940a322697700b7f325fabc192c4f8bf05e467c9	8211ab0095824198badf8110d81df86b14a0a8912f5cbb285675098f9f6374f1	main
 git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f38e54dbe7	06c7b08653ed56d9891fd06547e14d293410491e5d23db5e11f1e73537739484	main
+git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	fd6cc4ade48149ac7c90c40644565f0e8ed1dea4	5d0883cf6ea179fbf90cf0703f1d083715e539495c850b00a78c5e00dc8fc2a4	main
+git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	d045b8651fff28010218c74dba079ab8a463c96b	4ed1471c0ab95f88d42230f45ada01c3f7bd05bd8f826cfbf27c3c2fe366c8fb	main
+git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	c77c8b8439937b89b1c1c955f79a08a3e66813dc	8e7c39028277a3ad82b6014733e1477f8279e172d1f7a292c7f51b902487d61e	main
+git	kboot_http	https://github.com/kense-labs/kboot-http	0.5.0	17b7ef42c5bc3654230179da4dde736e05cfa460	ab8d85ccdb62b31e8b0949d9acc83543459a2af70f9e7dd854bcf560031421d7	main
+git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	143a4cb17fe83e438db014b08b92bd7fd5b83ca2	4526d55646ae5480eefb5993830e1c10645b9d510da51064e837efb693850245	main
+git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	f3549df3d0f129ee6315030ab19b854b3109e64c	b87328d1f68a4edaf040f2601335e29d1172026a0747a795a1169876049f77eb	main
 edge	0	1	run	main
 edge	0	2	run	main
 edge	0	3	run	main
-checksum	29ae29627030493e3ad2e0096d7a14cfd3f7ac3164a8d3d5fbf726d5ffcc7c5a
+edge	0	4	run	main
+edge	0	5	run	main
+edge	0	6	run	main
+edge	0	7	run	main
+edge	0	8	run	main
+edge	0	9	run	main
+edge	6	4	run	main
+edge	7	4	run	main
+edge	7	5	run	main
+edge	7	6	run	main
+edge	8	4	run	main
+edge	9	4	run	main
+edge	9	7	run	main
+checksum	d1efa5a05ebbb6093d187af7e2577a01f0645481b0a1f83c46672eb2ad146476

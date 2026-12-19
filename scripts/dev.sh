@@ -2,44 +2,55 @@
 set -euo pipefail
 
 KCHAT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-IM_DIR="$(cd "$KCHAT_DIR/../im-server" && pwd)"
-
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+KACT_PORT="${KACT_PORT:-10358}"
 
-STARTED_BACKEND=0
+STARTED_KACT=0
 UP_PID=""
 cleanup() {
-    if [ "$STARTED_BACKEND" -eq 1 ]; then
-        (cd "$IM_DIR" && kact down --port 10350 >/dev/null 2>&1 || true)
+    if [ "$STARTED_KACT" -eq 1 ]; then
+        (cd "$KCHAT_DIR" && kact down --port "$KACT_PORT" >/dev/null 2>&1 || true)
+        [ -n "$UP_PID" ] && kill "$UP_PID" >/dev/null 2>&1 || true
         [ -n "$UP_PID" ] && wait "$UP_PID" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
 
 WANT_BACKEND=1
+RUN_E2E=0
+APP_ARGS=()
 for arg in "$@"; do
     case "$arg" in
-        --no-backend|--smoke|--demo) WANT_BACKEND=0 ;;
+        --no-backend) WANT_BACKEND=0 ;;
+        --e2e) RUN_E2E=1 ;;
+        *) APP_ARGS+=("$arg") ;;
     esac
 done
 
-if [ "$WANT_BACKEND" -eq 1 ] && [ -f "$IM_DIR/kact.kcl" ]; then
+cd "$KCHAT_DIR"
+
+if [ "$WANT_BACKEND" -eq 1 ]; then
     if ! curl -sf http://127.0.0.1:9003/health >/dev/null 2>&1; then
-        echo "[kchat:dev] starting pure-K im-server via kact..."
-        (cd "$IM_DIR" && kact up --port 10350 >/tmp/kchat_im_dev.log 2>&1) &
+        echo "[kchat:dev] starting all self-contained KChat services via kact (port=$KACT_PORT)..."
+        kact up --port "$KACT_PORT" >/tmp/kchat_kact_dev.log 2>&1 &
         UP_PID=$!
-        STARTED_BACKEND=1
-        sleep 1
-        (cd "$IM_DIR" && kact wait --port 10350 --timeout 60)
+        STARTED_KACT=1
+        sleep 2
+        kact wait --port "$KACT_PORT" --timeout 120
+        kact get --port "$KACT_PORT" || true
+    else
+        echo "[kchat:dev] KChat services already healthy on :9003"
     fi
 fi
 
-APP_ARGS=()
-for arg in "$@"; do
-    [ "$arg" = "--no-backend" ] || APP_ARGS+=("$arg")
-done
+if [ "$RUN_E2E" -eq 1 ]; then
+    KCHAT_LIVE_E2E=1 k --debug e2e_live.k
+    exit 0
+fi
 
-cd "$KCHAT_DIR"
-mkdir -p build
-k build main.k -o build/kchat
+if [ ! -x "$KCHAT_DIR/build/kchat" ]; then
+    mkdir -p "$KCHAT_DIR/build"
+    k build main.k -o build/kchat
+fi
+
 ./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}

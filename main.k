@@ -143,6 +143,12 @@ fn main() {
             if smoke_frame == 0 {
                 // Verify Auth screen rendered non-empty light canvas
                 assert(pixels[0] == 250 && pixels[1] == 250 && pixels[2] == 250);
+                // If kact backend is running, verify live server health & org resolution from the client
+                var srv_env: u8[>..] = [];
+                let _ = env("KCHAT_REQUIRE_LIVE", srv_env);
+                if srv_env[..] == "1" {
+                    assert(model::check_server_health(st));
+                }
                 model::seed_demo_state(st);
                 st.nav = model::NAV_CHATS;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, kchat_ui::FLD_COMPOSER));

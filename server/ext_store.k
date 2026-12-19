@@ -1,0 +1,826 @@
+// Extended IM Domain Store: Stats, Server Logs, Custom Interceptors, EventSub Webhooks,
+// Msg Extensions, Favorites, Top Msgs, Conversation Tags, Read Receipts, Status Subs, and RTC Rooms.
+
+namespace ext_store;
+
+import std;
+import json;
+import kboot_ddd;
+import kboot_http;
+import kboot_orm;
+import .pb;
+import .crypto_im;
+import .json_util;
+import .store;
+
+// ---- Daily Statistics & Server Logs ----
+
+fn date_bucket_str(ts_ms: i64, out: u8[>..]&) {
+    out.clear();
+    let day_num = ts_ms / 86400000;
+    format(out, "d", day_num);
+}
+
+fn record_stat(db: const kboot_orm::Db&, app_key: const u8[:], stat_type: const u8[:],
+               ch_type: i32, delta: i64) {
+    var dstr: u8[>..] = [];
+    date_bucket_str(kboot_ddd::now_ms(), dstr);
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT INTO stat_daily(app_key, stat_date, stat_type, channel_type, stat_count) VALUES(?, ?, ?, ?, ?) ON CONFLICT(app_key, stat_date, stat_type, channel_type) DO UPDATE SET stat_count = stat_daily.stat_count + excluded.stat_count");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, dstr[..]);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, stat_type);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, ch_type);
+    let _ = kboot_orm::sqlite_bind_int(st, 5, delta);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn query_stats_json(db: const kboot_orm::Db&, app_key: const u8[:], stat_type: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT stat_date, channel_type, stat_count FROM stat_daily WHERE app_key = ? AND stat_type = ? ORDER BY stat_date DESC LIMIT 60");
+    var first = true;
+    if e.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st, 2, stat_type);
+        var sd: u8[>..] = [];
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            if !first { out.push(','); }
+            first = false;
+            store::col_str(st, 0, sd);
+            out.push('{');
+            json_util::jb_str(out, "time_mark", sd[..], false);
+            json_util::jb_i64(out, "channel_type", kboot_orm::sqlite_col_int(st, 1), true);
+            json_util::jb_i64(out, "count", kboot_orm::sqlite_col_int(st, 2), true);
+            out.push('}');
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+    out.append("]}");
+}
+
+fn record_connect_log(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                      session: const u8[:], log_kind: const u8[:], action: const u8[:],
+                      method: const u8[:], target_id: const u8[:], code: i32,
+                      client_ip: const u8[:], platform: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT INTO connect_logs(app_key, user_id, session, log_kind, action, method, target_id, code, client_ip, platform, created_time) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, session);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, log_kind);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, action);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, method);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, target_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 8, code);
+    let _ = kboot_orm::sqlite_bind_text(st, 9, client_ip);
+    let _ = kboot_orm::sqlite_bind_text(st, 10, platform);
+    let _ = kboot_orm::sqlite_bind_int(st, 11, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn query_connect_logs_json(db: const kboot_orm::Db&, app_key: const u8[:], log_kind: const u8[:],
+                           user_id: const u8[:], session: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    let sql = if session.len > 0 {
+        "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? AND session = ? ORDER BY id DESC LIMIT 100"
+    } else if user_id.len > 0 {
+        "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? AND user_id = ? ORDER BY id DESC LIMIT 100"
+    } else {
+        "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? ORDER BY id DESC LIMIT 100"
+    };
+    let st, e = kboot_orm::db_prepare(db, sql);
+    var first = true;
+    if e.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st, 2, log_kind);
+        if session.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 3, session); }
+        else if user_id.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 3, user_id); }
+        var uid: u8[>..] = []; var sess: u8[>..] = []; var act: u8[>..] = [];
+        var mth: u8[>..] = []; var tid: u8[>..] = []; var ip: u8[>..] = []; var plat: u8[>..] = [];
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            if !first { out.push(','); }
+            first = false;
+            store::col_str(st, 1, uid); store::col_str(st, 2, sess); store::col_str(st, 3, act);
+            store::col_str(st, 4, mth); store::col_str(st, 5, tid); store::col_str(st, 7, ip); store::col_str(st, 8, plat);
+            out.push('{');
+            json_util::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
+            json_util::jb_str(out, "user_id", uid[..], true);
+            json_util::jb_str(out, "session", sess[..], true);
+            json_util::jb_str(out, "action", act[..], true);
+            json_util::jb_str(out, "method", mth[..], true);
+            json_util::jb_str(out, "target_id", tid[..], true);
+            json_util::jb_i64(out, "code", kboot_orm::sqlite_col_int(st, 6), true);
+            json_util::jb_str(out, "client_ip", ip[..], true);
+            json_util::jb_str(out, "platform", plat[..], true);
+            json_util::jb_i64(out, "timestamp", kboot_orm::sqlite_col_int(st, 9), true);
+            out.push('}');
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+    out.append("]}");
+}
+
+// ---- Global Mute & Group Mute Checks ----
+
+fn is_globally_muted(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i32, user_id: const u8[:]) -> bool {
+    let scope = if ch_type == 2 { "group" } else { "private" };
+    let st, e = kboot_orm::db_prepare(db, "SELECT 1 FROM global_mute_members WHERE app_key = ? AND scope = ? AND user_id = ? LIMIT 1");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, scope);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+}
+
+fn is_group_send_muted(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:], user_id: const u8[:]) -> bool {
+    var g = store::GroupRecord { .. };
+    if !store::find_group(db, app_key, group_id, g) { return false; }
+    let st, e = kboot_orm::db_prepare(db, "SELECT role, is_mute, is_allow FROM group_members WHERE app_key = ? AND group_id = ? AND member_id = ? LIMIT 1");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, group_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+    let role = kboot_orm::sqlite_col_int(st, 0);
+    let m_mute = kboot_orm::sqlite_col_int(st, 1);
+    let m_allow = kboot_orm::sqlite_col_int(st, 2);
+    if m_mute != 0 { return true; }
+    if g.is_mute != 0 && role == 0 && m_allow == 0 { return true; }
+    return false;
+}
+
+// ---- Custom Interceptors & Event Subscription Webhooks ----
+
+fn matcher_ok(pattern: const u8[:], value: const u8[:]) -> bool {
+    if pattern.len == 0 || pattern == "*" { return true; }
+    return pattern == value;
+}
+
+// Returns true if a custom interceptor blocks the message.
+fn check_interceptors(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i32,
+                      msg_type: const u8[:], sender_id: const u8[:], target_id: const u8[:],
+                      msg_content: const u8[:]) -> bool {
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT i.id, i.interceptor_type, i.conf_json FROM interceptors i WHERE i.app_key = ? ORDER BY i.sort ASC, i.id ASC");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    var ch_str: u8[>..] = []; format(ch_str, ch_type);
+    var conf: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        let iid = kboot_orm::sqlite_col_int(st, 0);
+        let itype = kboot_orm::sqlite_col_int(st, 1);
+        store::col_str(st, 2, conf);
+
+        // Check conditions (if any exist, at least one must match)
+        let stc, ec = kboot_orm::db_prepare(db,
+            "SELECT channel_type_matcher, msg_type_matcher, sender_id_matcher, receiver_id_matcher FROM interceptor_conditions WHERE app_key = ? AND interceptor_id = ?");
+        var has_cond = false;
+        var matched = false;
+        if ec.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(stc, 1, app_key);
+            let _ = kboot_orm::sqlite_bind_int(stc, 2, iid);
+            var cm: u8[>..] = []; var mm: u8[>..] = []; var sm: u8[>..] = []; var rm: u8[>..] = [];
+            while kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW {
+                has_cond = true;
+                store::col_str(stc, 0, cm); store::col_str(stc, 1, mm);
+                store::col_str(stc, 2, sm); store::col_str(stc, 3, rm);
+                if matcher_ok(cm[..], ch_str[..]) && matcher_ok(mm[..], msg_type) &&
+                   matcher_ok(sm[..], sender_id) && matcher_ok(rm[..], target_id) {
+                    matched = true;
+                    break;
+                }
+            }
+            kboot_orm::sqlite_finalize(stc);
+        }
+        if has_cond && !matched { continue; }
+        // Local keyword/block interceptor (interceptor_type == 1: block if block_keyword matches or always block if block_all=true)
+        if itype == 1 {
+            var kw: u8[>..] = [];
+            if json_util::body_str(conf[..], "block_keyword", kw) && kw.len > 0 {
+                if find(msg_content, kw[..]) >= 0 { return true; }
+            } else if json_util::body_bool(conf[..], "block_all", false) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn parse_http_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&, path_out: u8[>..]&) -> bool {
+    host_out.clear();
+    path_out.clear();
+    port_out = 80;
+    if !starts_with(url, "http://") { return false; }
+    let rest = url[7..];
+    let sl = find(rest, "/");
+    var hostport = if sl >= 0 { rest[..sl] } else { rest };
+    if sl >= 0 { path_out.append(rest[sl..]); } else { path_out.push('/'); }
+    let col = find(hostport, ":");
+    if col >= 0 {
+        host_out.append(hostport[..col]);
+        let pv, ok = parse_int(hostport[col + 1..]);
+        if !ok || pv <= 0 || pv > 65535 { return false; }
+        port_out = pv as! i32;
+    } else {
+        host_out.append(hostport);
+    }
+    return host_out.len > 0;
+}
+
+fn deliver_event_webhook(db: const kboot_orm::Db&, app_key: const u8[:], event_type: const u8[:],
+                         payload_json: const u8[:]) {
+    var cfg: u8[>..] = [];
+    if !store::get_app_config(db, app_key, "event_sub_config", cfg) || cfg.len == 0 { return; }
+    var url: u8[>..] = [];
+    if !json_util::body_str(cfg[..], "event_sub_url", url) || url.len == 0 { return; }
+    var auth: u8[>..] = [];
+    json_util::body_str_def(cfg[..], "event_sub_auth", "", auth);
+
+    var host: u8[>..] = []; var path: u8[>..] = []; var port: i32 = 80;
+    if !parse_http_url(url[..], host, port, path) { return; }
+
+    var body: u8[>..] = [];
+    body.push('{');
+    json_util::jb_str(body, "app_key", app_key, false);
+    json_util::jb_str(body, "event_type", event_type, true);
+    json_util::jb_i64(body, "timestamp", kboot_ddd::now_ms(), true);
+    json_util::jb_raw(body, "payload", payload_json, true);
+    body.push('}');
+
+    var hdrs: u8[>..] = [];
+    if auth.len > 0 { format(hdrs, "Authorization: ", auth[..], "\r\n"); }
+    var rh: u8[>..] = []; var rb: u8[>..] = [];
+    let _ = kboot_http::client_request(host[..], port, "POST", path[..],
+        "application/json", hdrs[..], body[..], 1000, rh, rb);
+}
+
+// ---- Message Extensions (msg_exset / del_msg_exset / qry_msg_exset) ----
+
+fn set_msg_ext(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],
+               key: const u8[:], val: const u8[:], user_id: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT OR REPLACE INTO msg_exts(app_key, msg_id, ext_key, ext_val, user_id, updated_time) VALUES(?, ?, ?, ?, ?, ?)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, val);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, user_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 6, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn del_msg_ext(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],
+               key: const u8[:], user_id: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "DELETE FROM msg_exts WHERE app_key = ? AND msg_id = ? AND ext_key = ? AND user_id = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, user_id);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn qry_msg_ext_for_id_pb(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], out: u8[>..]&) {
+    out.clear();
+    pb::put_bytes(out, 1, msg_id);
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT ext_key, ext_val, user_id, updated_time FROM msg_exts WHERE app_key = ? AND msg_id = ? ORDER BY updated_time ASC");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
+    var ek: u8[>..] = []; var ev: u8[>..] = []; var uid: u8[>..] = [];
+    var item: u8[>..] = []; var upb: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        store::col_str(st, 0, ek); store::col_str(st, 1, ev); store::col_str(st, 2, uid);
+        let ts = kboot_orm::sqlite_col_int(st, 3);
+        store::encode_user_pb_by_id(db, app_key, uid[..], upb);
+        item.clear();
+        pb::put_bytes(item, 1, ek[..]);
+        pb::put_bytes(item, 2, ev[..]);
+        pb::put_i64(item, 3, ts);
+        pb::put_bytes(item, 4, upb[..]);
+        pb::put_bytes(out, 2, item[..]);
+    }
+}
+
+// ---- Favorite Messages ----
+
+fn add_favorite_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], msg_id: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT OR IGNORE INTO favorite_msgs(app_key, user_id, msg_id, created_time) VALUES(?, ?, ?, ?)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, msg_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn del_favorite_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], msg_id: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db, "DELETE FROM favorite_msgs WHERE app_key = ? AND user_id = ? AND msg_id = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, msg_id);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn qry_favorite_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], limit: i64, out: u8[>..]&) {
+    out.clear();
+    let lim = if limit > 0 && limit <= 100 { limit } else { 50 };
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT msg_id, created_time FROM favorite_msgs WHERE app_key = ? AND user_id = ? ORDER BY created_time DESC LIMIT ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, lim);
+    var mid: u8[>..] = []; var dpb: u8[>..] = []; var fitem: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        store::col_str(st, 0, mid);
+        let ct = kboot_orm::sqlite_col_int(st, 1);
+        if store::load_latest_msg_down_pb(db, app_key, user_id, mid[..], dpb) {
+            fitem.clear();
+            pb::put_bytes(fitem, 1, dpb[..]);
+            pb::put_i64(fitem, 2, ct);
+            pb::put_bytes(out, 1, fitem[..]);
+        }
+    }
+}
+
+// ---- Top Messages ----
+
+fn set_top_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+               target_id: const u8[:], ch_type: i32, msg_id: const u8[:]) {
+    var cid: u8[>..] = [];
+    store::make_conver_id(user_id, target_id, ch_type, cid);
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT OR REPLACE INTO top_msgs(app_key, conver_id, channel_type, msg_id, operator_id, created_time) VALUES(?, ?, ?, ?, ?, ?)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, cid[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, ch_type);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, user_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 6, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn del_top_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+               target_id: const u8[:], ch_type: i32) {
+    var cid: u8[>..] = [];
+    store::make_conver_id(user_id, target_id, ch_type, cid);
+    let st, e = kboot_orm::db_prepare(db,
+        "DELETE FROM top_msgs WHERE app_key = ? AND conver_id = ? AND channel_type = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, cid[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, ch_type);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn get_top_msg_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                  target_id: const u8[:], ch_type: i32, out: u8[>..]&) {
+    out.clear();
+    var cid: u8[>..] = [];
+    store::make_conver_id(user_id, target_id, ch_type, cid);
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT msg_id, operator_id, created_time FROM top_msgs WHERE app_key = ? AND conver_id = ? AND channel_type = ? LIMIT 1");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, cid[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, ch_type);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return; }
+    var mid: u8[>..] = []; store::col_str(st, 0, mid);
+    var op: u8[>..] = []; store::col_str(st, 1, op);
+    let ct = kboot_orm::sqlite_col_int(st, 2);
+    var dpb: u8[>..] = []; var opb: u8[>..] = [];
+    if store::load_latest_msg_down_pb(db, app_key, user_id, mid[..], dpb) {
+        pb::put_bytes(out, 1, dpb[..]);
+    }
+    store::encode_user_pb_by_id(db, app_key, op[..], opb);
+    pb::put_bytes(out, 2, opb[..]);
+    pb::put_i64(out, 3, ct);
+}
+
+// ---- Conversation Tags ----
+
+fn create_user_conver_tag(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                          tag: const u8[:], tag_name: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT OR REPLACE INTO user_conver_tags(app_key, user_id, tag, tag_name, tag_type, tag_order) VALUES(?, ?, ?, ?, 0, 0)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, tag);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, tag_name);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn del_user_conver_tag(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], tag: const u8[:]) {
+    let st1, e1 = kboot_orm::db_prepare(db, "DELETE FROM user_conver_tags WHERE app_key = ? AND user_id = ? AND tag = ?");
+    if e1.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st1, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st1, 2, user_id);
+        let _ = kboot_orm::sqlite_bind_text(st1, 3, tag);
+        let _ = kboot_orm::sqlite_step(st1);
+        kboot_orm::sqlite_finalize(st1);
+    }
+    let st2, e2 = kboot_orm::db_prepare(db, "DELETE FROM conver_tag_rels WHERE app_key = ? AND user_id = ? AND tag = ?");
+    if e2.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st2, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st2, 2, user_id);
+        let _ = kboot_orm::sqlite_bind_text(st2, 3, tag);
+        let _ = kboot_orm::sqlite_step(st2);
+        kboot_orm::sqlite_finalize(st2);
+    }
+}
+
+fn tag_add_conver(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                  tag: const u8[:], target_id: const u8[:], ch_type: i32) {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT OR IGNORE INTO conver_tag_rels(app_key, user_id, tag, target_id, channel_type, sub_channel, created_time) VALUES(?, ?, ?, ?, ?, '', ?)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, tag);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, target_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 5, ch_type);
+    let _ = kboot_orm::sqlite_bind_int(st, 6, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn tag_del_conver(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                  tag: const u8[:], target_id: const u8[:], ch_type: i32) {
+    let st, e = kboot_orm::db_prepare(db,
+        "DELETE FROM conver_tag_rels WHERE app_key = ? AND user_id = ? AND tag = ? AND target_id = ? AND channel_type = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, tag);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, target_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 5, ch_type);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn qry_user_conver_tags_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT tag, tag_name, tag_type, tag_order FROM user_conver_tags WHERE app_key = ? AND user_id = ? ORDER BY tag_order ASC, tag ASC");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    var t: u8[>..] = []; var tn: u8[>..] = []; var tpb: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        store::col_str(st, 0, t); store::col_str(st, 1, tn);
+        tpb.clear();
+        pb::put_bytes(tpb, 1, t[..]);
+        pb::put_bytes(tpb, 2, tn[..]);
+        pb::put_i32(tpb, 3, kboot_orm::sqlite_col_int(st, 2) as! i32);
+        pb::put_i32(tpb, 4, kboot_orm::sqlite_col_int(st, 3) as! i32);
+        pb::put_bytes(out, 1, tpb[..]);
+    }
+}
+
+// ---- Read Receipts & Read Detail ----
+
+fn record_msg_read(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], reader_id: const u8[:]) {
+    let now = kboot_ddd::now_ms();
+    let st1, e1 = kboot_orm::db_prepare(db,
+        "INSERT OR IGNORE INTO user_msg_reads(app_key, msg_id, user_id, read_time) VALUES(?, ?, ?, ?)");
+    if e1.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st1, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st1, 2, msg_id);
+        let _ = kboot_orm::sqlite_bind_text(st1, 3, reader_id);
+        let _ = kboot_orm::sqlite_bind_int(st1, 4, now);
+        let _ = kboot_orm::sqlite_step(st1);
+        kboot_orm::sqlite_finalize(st1);
+    }
+    let st2, e2 = kboot_orm::db_prepare(db,
+        "UPDATE messages SET is_read = 1, read_count = (SELECT COUNT(1) FROM user_msg_reads r WHERE r.app_key = messages.app_key AND r.msg_id = messages.msg_id) WHERE app_key = ? AND msg_id = ?");
+    if e2.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st2, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st2, 2, msg_id);
+        let _ = kboot_orm::sqlite_step(st2);
+        kboot_orm::sqlite_finalize(st2);
+    }
+}
+
+fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id: const u8[:],
+                      ch_type: i32, msg_id: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var read_cnt: i32 = 0;
+    var mem_cnt: i32 = 0;
+    var item: u8[>..] = []; var upb: u8[>..] = [];
+    var r_uids: u8[>..] = [];
+
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT user_id, read_time FROM user_msg_reads WHERE app_key = ? AND msg_id = ? ORDER BY read_time ASC");
+    if e.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
+        var uid: u8[>..] = [];
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            store::col_str(st, 0, uid);
+            let rt = kboot_orm::sqlite_col_int(st, 1);
+            if r_uids.len > 0 { r_uids.push('\n'); }
+            r_uids.append(uid[..]);
+            store::encode_user_pb_by_id(db, app_key, uid[..], upb);
+            item.clear();
+            pb::put_bytes(item, 1, upb[..]);
+            pb::put_i64(item, 2, rt);
+            pb::put_bytes(out, 3, item[..]);
+            read_cnt += 1;
+        }
+        kboot_orm::sqlite_finalize(st);
+    }
+
+    if ch_type == 2 {
+        let stm, em = kboot_orm::db_prepare(db, "SELECT member_id FROM group_members WHERE app_key = ? AND group_id = ?");
+        if em.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(stm, 1, app_key);
+            let _ = kboot_orm::sqlite_bind_text(stm, 2, target_id);
+            var mid: u8[>..] = [];
+            while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
+                store::col_str(stm, 0, mid);
+                mem_cnt += 1;
+                // Check if mid is in r_uids
+                var found = false;
+                var pos: i64 = 0;
+                while pos < r_uids.len {
+                    let nl = find(r_uids[pos..], "\n");
+                    let end = if nl < 0 { r_uids.len } else { pos + nl };
+                    if r_uids[pos..end] == mid[..] { found = true; break; }
+                    if nl < 0 { break; }
+                    pos = end + 1;
+                }
+                if !found {
+                    store::encode_user_pb_by_id(db, app_key, mid[..], upb);
+                    item.clear();
+                    pb::put_bytes(item, 1, upb[..]);
+                    pb::put_bytes(out, 4, item[..]);
+                }
+            }
+            kboot_orm::sqlite_finalize(stm);
+        }
+    } else {
+        mem_cnt = 1;
+    }
+    pb::put_i32(out, 1, read_cnt);
+    pb::put_i32(out, 2, mem_cnt);
+}
+
+// ---- User Status Subscriptions ----
+
+fn sub_user_status(db: const kboot_orm::Db&, app_key: const u8[:], sub_id: const u8[:], target_id: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT OR REPLACE INTO user_status_subs(app_key, subscriber_id, target_id, updated_time) VALUES(?, ?, ?, ?)");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, sub_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, target_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn unsub_user_status(db: const kboot_orm::Db&, app_key: const u8[:], sub_id: const u8[:], target_id: const u8[:]) {
+    let st, e = kboot_orm::db_prepare(db,
+        "DELETE FROM user_status_subs WHERE app_key = ? AND subscriber_id = ? AND target_id = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, sub_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, target_id);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
+fn list_status_subscribers(db: const kboot_orm::Db&, app_key: const u8[:], target_id: const u8[:], out_nl: u8[>..]&) {
+    out_nl.clear();
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT subscriber_id FROM user_status_subs WHERE app_key = ? AND target_id = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, target_id);
+    var sid: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        store::col_str(st, 0, sid);
+        if sid.len > 0 {
+            if out_nl.len > 0 { out_nl.push('\n'); }
+            out_nl.append(sid[..]);
+        }
+    }
+}
+
+// ---- RTC Room Signaling State Machine (Formally verified in RtcRoomLifecycle.tla) ----
+// Room states: 0 = DESTROYED, 1 = ACTIVE
+// Member states: 0 = NONE/LEFT, 1 = INVITED, 2 = JOINED
+
+fn rtc_create(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:],
+              room_type: i32, owner_id: const u8[:], ext: const u8[:]) -> i32 {
+    let now = kboot_ddd::now_ms();
+    // Check if an active room already exists (NoDuplicateActiveRoom)
+    let stc, ec = kboot_orm::db_prepare(db, "SELECT state FROM rtc_rooms WHERE app_key = ? AND room_id = ? LIMIT 1");
+    if ec.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(stc, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(stc, 2, room_id);
+        let exists_active = (kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW) && (kboot_orm::sqlite_col_int(stc, 0) == 1);
+        kboot_orm::sqlite_finalize(stc);
+        if exists_active { return 16002; } // RTCROOM_ROOMHASEXIST
+    }
+    let st1, e1 = kboot_orm::db_prepare(db,
+        "INSERT OR REPLACE INTO rtc_rooms(app_key, room_id, room_type, owner_id, state, ext, created_time, updated_time) VALUES(?, ?, ?, ?, 1, ?, ?, ?)");
+    if !e1.is_ok() { return 16006; }
+    let _ = kboot_orm::sqlite_bind_text(st1, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st1, 2, room_id);
+    let _ = kboot_orm::sqlite_bind_int(st1, 3, room_type);
+    let _ = kboot_orm::sqlite_bind_text(st1, 4, owner_id);
+    let _ = kboot_orm::sqlite_bind_text(st1, 5, ext);
+    let _ = kboot_orm::sqlite_bind_int(st1, 6, now);
+    let _ = kboot_orm::sqlite_bind_int(st1, 7, now);
+    let _ = kboot_orm::sqlite_step(st1);
+    kboot_orm::sqlite_finalize(st1);
+
+    // Clear stale members from any previously destroyed room with same id and insert creator as JOINED (2)
+    let st_clr, e_clr = kboot_orm::db_prepare(db, "DELETE FROM rtc_room_members WHERE app_key = ? AND room_id = ?");
+    if e_clr.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st_clr, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st_clr, 2, room_id);
+        let _ = kboot_orm::sqlite_step(st_clr);
+        kboot_orm::sqlite_finalize(st_clr);
+    }
+    let st2, e2 = kboot_orm::db_prepare(db,
+        "INSERT INTO rtc_room_members(app_key, room_id, user_id, member_state, rtc_state, updated_time) VALUES(?, ?, ?, 2, 1, ?)");
+    if e2.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st2, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st2, 2, room_id);
+        let _ = kboot_orm::sqlite_bind_text(st2, 3, owner_id);
+        let _ = kboot_orm::sqlite_bind_int(st2, 4, now);
+        let _ = kboot_orm::sqlite_step(st2);
+        kboot_orm::sqlite_finalize(st2);
+    }
+    return 0;
+}
+
+fn rtc_room_is_active(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:]) -> bool {
+    let st, e = kboot_orm::db_prepare(db, "SELECT state FROM rtc_rooms WHERE app_key = ? AND room_id = ? LIMIT 1");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, room_id);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_col_int(st, 0) == 1;
+}
+
+fn rtc_invite(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], target_uid: const u8[:]) -> i32 {
+    if !rtc_room_is_active(db, app_key, room_id) { return 16001; }
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT INTO rtc_room_members(app_key, room_id, user_id, member_state, rtc_state, updated_time) VALUES(?, ?, ?, 1, 0, ?) ON CONFLICT(app_key, room_id, user_id) DO UPDATE SET member_state = CASE WHEN rtc_room_members.member_state < 1 THEN 1 ELSE rtc_room_members.member_state END, updated_time = excluded.updated_time");
+    if !e.is_ok() { return 16007; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, room_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, target_uid);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_step(st);
+    return 0;
+}
+
+fn rtc_accept_or_join(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], user_id: const u8[:]) -> i32 {
+    if !rtc_room_is_active(db, app_key, room_id) { return 16001; }
+    // OnlyInvitedOrCreatorCanJoin: verify member row exists with state >= 1
+    let stc, ec = kboot_orm::db_prepare(db,
+        "SELECT member_state FROM rtc_room_members WHERE app_key = ? AND room_id = ? AND user_id = ? LIMIT 1");
+    if !ec.is_ok() { return 16004; }
+    let _ = kboot_orm::sqlite_bind_text(stc, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(stc, 2, room_id);
+    let _ = kboot_orm::sqlite_bind_text(stc, 3, user_id);
+    let allowed = (kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW) && (kboot_orm::sqlite_col_int(stc, 0) >= 1);
+    kboot_orm::sqlite_finalize(stc);
+    if !allowed { return 16004; } // RTCROOM_NOTMEMBER
+
+    let st, e = kboot_orm::db_prepare(db,
+        "UPDATE rtc_room_members SET member_state = 2, rtc_state = 1, updated_time = ? WHERE app_key = ? AND room_id = ? AND user_id = ?");
+    if !e.is_ok() { return 16007; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_int(st, 1, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_text(st, 2, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, room_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, user_id);
+    let _ = kboot_orm::sqlite_step(st);
+    return 0;
+}
+
+fn rtc_leave_or_hangup(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], user_id: const u8[:]) -> i32 {
+    if !rtc_room_is_active(db, app_key, room_id) { return 16001; }
+    let now = kboot_ddd::now_ms();
+    let st1, e1 = kboot_orm::db_prepare(db,
+        "UPDATE rtc_room_members SET member_state = 0, rtc_state = 0, updated_time = ? WHERE app_key = ? AND room_id = ? AND user_id = ?");
+    if e1.is_ok() {
+        let _ = kboot_orm::sqlite_bind_int(st1, 1, now);
+        let _ = kboot_orm::sqlite_bind_text(st1, 2, app_key);
+        let _ = kboot_orm::sqlite_bind_text(st1, 3, room_id);
+        let _ = kboot_orm::sqlite_bind_text(st1, 4, user_id);
+        let _ = kboot_orm::sqlite_step(st1);
+        kboot_orm::sqlite_finalize(st1);
+    }
+    // Check remaining JOINED or INVITED members; if 0 active joined members remain, destroy room (EmptyRoomTerminatesCleanly)
+    let stc, ec = kboot_orm::db_prepare(db,
+        "SELECT COUNT(1) FROM rtc_room_members WHERE app_key = ? AND room_id = ? AND member_state = 2");
+    var joined_cnt: i64 = 0;
+    if ec.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(stc, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(stc, 2, room_id);
+        if kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW { joined_cnt = kboot_orm::sqlite_col_int(stc, 0); }
+        kboot_orm::sqlite_finalize(stc);
+    }
+    if joined_cnt == 0 {
+        let st2, e2 = kboot_orm::db_prepare(db, "UPDATE rtc_rooms SET state = 0, updated_time = ? WHERE app_key = ? AND room_id = ?");
+        if e2.is_ok() {
+            let _ = kboot_orm::sqlite_bind_int(st2, 1, now);
+            let _ = kboot_orm::sqlite_bind_text(st2, 2, app_key);
+            let _ = kboot_orm::sqlite_bind_text(st2, 3, room_id);
+            let _ = kboot_orm::sqlite_step(st2);
+            kboot_orm::sqlite_finalize(st2);
+        }
+        let st3, e3 = kboot_orm::db_prepare(db, "UPDATE rtc_room_members SET member_state = 0, rtc_state = 0, updated_time = ? WHERE app_key = ? AND room_id = ?");
+        if e3.is_ok() {
+            let _ = kboot_orm::sqlite_bind_int(st3, 1, now);
+            let _ = kboot_orm::sqlite_bind_text(st3, 2, app_key);
+            let _ = kboot_orm::sqlite_bind_text(st3, 3, room_id);
+            let _ = kboot_orm::sqlite_step(st3);
+            kboot_orm::sqlite_finalize(st3);
+        }
+    }
+    return 0;
+}
+
+fn rtc_qry_pb(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT room_type, owner_id, state, ext FROM rtc_rooms WHERE app_key = ? AND room_id = ? LIMIT 1");
+    if !e.is_ok() { return false; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, room_id);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW {
+        kboot_orm::sqlite_finalize(st);
+        return false;
+    }
+    let rtype = kboot_orm::sqlite_col_int(st, 0) as! i32;
+    var owner: u8[>..] = []; store::col_str(st, 1, owner);
+    let state = kboot_orm::sqlite_col_int(st, 2);
+    var ext: u8[>..] = []; store::col_str(st, 3, ext);
+    kboot_orm::sqlite_finalize(st);
+    if state != 1 { return false; }
+
+    pb::put_i32(out, 1, rtype);
+    pb::put_bytes(out, 2, room_id);
+    var opb: u8[>..] = []; store::encode_user_pb_by_id(db, app_key, owner[..], opb);
+    pb::put_bytes(out, 3, opb[..]);
+    pb::put_bytes(out, 5, ext[..]);
+
+    let stm, em = kboot_orm::db_prepare(db,
+        "SELECT user_id, member_state, updated_time FROM rtc_room_members WHERE app_key = ? AND room_id = ? AND member_state > 0");
+    if em.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(stm, 1, app_key);
+        let _ = kboot_orm::sqlite_bind_text(stm, 2, room_id);
+        var uid: u8[>..] = []; var upb: u8[>..] = []; var mpb: u8[>..] = [];
+        while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
+            store::col_str(stm, 0, uid);
+            let ms = kboot_orm::sqlite_col_int(stm, 1) as! i32;
+            let ut = kboot_orm::sqlite_col_int(stm, 2);
+            store::encode_user_pb_by_id(db, app_key, uid[..], upb);
+            mpb.clear();
+            pb::put_bytes(mpb, 1, upb[..]);
+            pb::put_i32(mpb, 2, ms);
+            pb::put_i64(mpb, 3, ut);
+            pb::put_bytes(out, 4, mpb[..]);
+        }
+        kboot_orm::sqlite_finalize(stm);
+    }
+    return true;
+}

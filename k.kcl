@@ -2,15 +2,21 @@ package {
     name = "kchat"
     version = "0.2.0"
     license = "MIT"
-    description = "KChat — 100% Pure-K native GPUI desktop IM client built with kgpui for pure-K im-server."
+    description = "KChat — 100% Self-Contained Pure-K IM Platform (kact-managed backend services + kgpui native desktop client)."
     edition = "2026"
 }
 toolchain { version = ">=0.8.3" }
 
 dependencies {
-    kgpui = { git = "kense-labs/kgpui" ref = "main" }
-    gfx   = { git = "kense-labs/k-gfx" ref = "main" }
-    ui    = { git = "kense-labs/k-ui" ref = "main" }
+    kgpui            = { git = "kense-labs/kgpui" ref = "main" }
+    gfx              = { git = "kense-labs/k-gfx" ref = "main" }
+    ui               = { git = "kense-labs/k-ui" ref = "main" }
+    kboot_ddd        = { git = "kense-labs/kboot-ddd" ref = "main" }
+    kboot_config     = { git = "kense-labs/kboot-config" ref = "main" }
+    kboot_validation = { git = "kense-labs/kboot-validation" ref = "main" }
+    kboot_http       = { git = "kense-labs/kboot-http" ref = "main" }
+    kboot_orm        = { git = "kense-labs/kboot-orm" ref = "main" }
+    kboot_realtime   = { git = "kense-labs/kboot-realtime" ref = "main" }
 }
 dev_dependencies {}
 
@@ -19,15 +25,31 @@ test { directory = "." }
 
 tasks {
     dev = {
-        desc = "Launch pure-K KChat native desktop app (auto-starts pure-K im-server via kact if needed)"
+        desc = "Start all self-contained KChat backend services via kact and launch the pure-K desktop client"
         run = ["bash scripts/dev.sh {{ARGS}}"]
     }
     desktop = {
-        desc = "Launch pure-K KChat native desktop app only (without starting im-server)"
+        desc = "Launch pure-K KChat native desktop client only (without starting kact services)"
         run = ["bash scripts/dev.sh --no-backend {{ARGS}}"]
     }
+    up = {
+        desc = "Start all KChat services via kact (foreground supervisor)"
+        run = ["make up"]
+    }
+    down = {
+        desc = "Stop all KChat kact services"
+        run = ["make down"]
+    }
+    status = {
+        desc = "Show status of all KChat kact services"
+        run = ["make status"]
+    }
+    ci = {
+        desc = "Run kact CI readiness check for all KChat services"
+        run = ["make ci"]
+    }
     build = {
-        desc = "Build pure-K KChat native desktop binary"
+        desc = "Build self-contained KChat server and desktop client binaries"
         run = ["make build"]
     }
     test = {
@@ -35,7 +57,7 @@ tasks {
         run = ["make test"]
     }
     e2e = {
-        desc = "Run live pure-K KChat <-> pure-K im-server end-to-end parity test"
+        desc = "Run live end-to-end tests against self-contained kact-managed KChat services"
         run = ["make e2e"]
     }
     smoke = {
@@ -43,7 +65,7 @@ tasks {
         run = ["make smoke"]
     }
     check = {
-        desc = "Typecheck all KChat modules and tests"
+        desc = "Typecheck all KChat client, server, and test modules"
         run = ["make check"]
     }
 }

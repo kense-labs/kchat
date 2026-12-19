@@ -1,38 +1,47 @@
 # KChat
 
-100% Pure-K native GPUI desktop IM client built with [`kgpui`](https://github.com/kense-labs/kgpui) for the pure-K [`im-server`](../im-server).
+100% Self-Contained Pure-K IM Platform — **all backend services managed by `kact`** + **native Metal GPUI desktop client built with `kgpui`**.
 
-## Architecture & Dependencies
+Zero Rust/Go/Node dependencies, zero `vendor/` copies, and zero cross-repo relative paths. Every dependency is declared in [`k.kcl`](k.kcl) and pinned in [`k.lock`](k.lock) from GitHub (`kense-labs/*`).
 
-Zero Rust/Go/Node dependencies and zero `vendor/` copies. All dependencies are declared in [`k.kcl`](k.kcl) and pinned in [`k.lock`](k.lock):
+## Self-Contained Services (`kact.kcl`)
+
+All services are built and supervised inside this repository by [`kact.kcl`](kact.kcl):
+
+| Resource | Role | Port / Probe |
+| :--- | :--- | :--- |
+| `kchat-server-build` | Builds `build/kchat-server` and initializes SQLite WAL `./data/kchat.db` | build step |
+| `kchat-client-build` | Builds native pure-K desktop client `build/kchat` | build step |
+| `connectmanager` | Binary Protobuf3+XOR WebSocket (`/im`), `/jim/*`, `/files/*` | `:9003/health` |
+| `apigateway` | Server API Gateway (`/apigateway/*`) | `:9001/health` |
+| `navigator` | IM Navigator (`/navigator/*`) | `:9002/health` |
+| `admingateway` | Admin Gateway (`/admingateway/*`) | `:8090/health` |
+
+## Dependencies (`k.kcl` / `k.lock`)
 
 - `kgpui` (`github.com/kense-labs/kgpui`) — pure-K GPUI layout, elements, state & test harness
-- `gfx` (`github.com/kense-labs/k-gfx`) — SDL3 GPU / Metal & audio backend
-- `ui` (`github.com/kense-labs/k-ui`) — immediate-mode UI bridge for `kgpui.desktop`
-- K stdlib (`http.client`, `net`, `json`, `base64`, `time`, `os`) — native HTTP/HTTPS (TLS 1.2/1.3) and RFC 6455 binary WebSocket + Protobuf3/XOR client
-
-## Highlights
-
-- **Pure-K Full Stack**: `src/pb.k` (Protobuf3 + 8-byte XOR), `src/api.k` (HTTP/HTTPS client), `src/ws.k` (non-blocking RFC 6455 binary WS), `src/model.k` (domain state machine), `src/theme.k` (6 accent palettes + Light/Dark + ZH/EN), `src/ui.k` (declarative `kgpui::Elements` views), and `main.k` (`desktop::Host` Metal entry + `--smoke`).
-- **Full `im-server` Feature Parity**:
-  - Organization resolution (`100001`), registration, login, Navigator server discovery, profile & password update
-  - Private & group messaging, reply quotes, edit, recall, delete, emoji reactions, favorites, pinned messages, read receipts & read detail, conversation pin/mute/tags/clear/delete
-  - Contacts directory with online presence, user search & add/remove friend, group creation/invite/announcement/mute/admin
-  - Native file upload (`/jim/file_cred` -> `/files/upload`) and feedback submission
-  - RTC voice/video call room signaling (`rtc_create`, `rtc_invite`, `rtc_accept`, `rtc_qry`, `rtc_hangup`)
+- `gfx` (`github.com/kense-labs/k-gfx`) & `ui` (`github.com/kense-labs/k-ui`) — SDL3 GPU/Metal & UI backend
+- `kboot_ddd`, `kboot_config`, `kboot_validation`, `kboot_http`, `kboot_orm`, `kboot_realtime` (`github.com/kense-labs/kboot-*`) — pure-K HTTP/1.1 reactor, SQLite3 WAL ORM, and WebSocket runtime
 
 ## Quick Start
 
 ```bash
-# Resolve & verify locked GitHub dependencies
+# Lock & verify GitHub dependencies
 k lock
 
-# Build & launch desktop client (auto-starts pure-K im-server via kact)
+# Start all backend services via kact and launch the KChat desktop client
 k task dev
 
-# Run unit tests, headless UI tests, Metal GPU smoke, and live E2E tests
-k task check
-k task test
-k task smoke
+# Run automated client smoke test with live kact services
+k task dev -- --smoke
+
+# Run live 12-stage end-to-end test against kact services
 k task e2e
+
+# Other tasks
+k task check   # typecheck all client, server, and test modules
+k task test    # unit + headless kgpui UI tests
+k task up      # run kact supervisor in foreground
+k task status  # show kact service readiness
+k task down    # stop kact services
 ```

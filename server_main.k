@@ -1,0 +1,153 @@
+// KChat Self-Contained Pure-K IM Backend Server Entrypoint.
+// Subcommands:
+//   kchat-server init    [--db ./data/kchat.db]
+//   kchat-server connect [--port 9003] [--db ./data/kchat.db]
+//   kchat-server api     [--port 9001] [--db ./data/kchat.db] [--ws-internal http://127.0.0.1:9003]
+//   kchat-server nav     [--port 9002] [--db ./data/kchat.db] [--ws-port 9003]
+//   kchat-server admin   [--port 8090] [--db ./data/kchat.db] [--api-url http://127.0.0.1:9001] [--ws-port 9003]
+
+import std;
+import os;
+import kboot_ddd;
+import kboot_orm;
+import server.reactor;
+import server.json_util;
+import server.pb;
+import server.crypto_im;
+import server.schema;
+import server.store;
+import server.ws_hub;
+import server.navigator;
+import server.api_gateway;
+import server.admin_gateway;
+import server.jim_gateway;
+
+fn parse_port_from_url(url: const u8[:], def: i32) -> i32 {
+    let last_colon = rfind(url, ":");
+    if last_colon < 0 || last_colon + 1 >= url.len { return def; }
+    var tail = url[last_colon + 1..];
+    let slash = find(tail, "/");
+    if slash >= 0 { tail = tail[..slash]; }
+    let v, ok = parse_int(tail);
+    return if ok && v > 0 && v <= 65535 { v as! i32 } else { def };
+}
+
+fn ensure_parent_dir(db_path: const u8[:]) {
+    let sl = rfind(db_path, "/");
+    if sl > 0 {
+        let _ = make_dir_all(db_path[..sl]);
+    }
+}
+
+fn main() {
+    var cmd: u8[>..] = [];
+    if arg_count() > 1 { arg(1, cmd); } else { cmd.append("connect"); }
+
+    var port: i32 = 0;
+    var ws_port: i32 = 9003;
+    var api_port: i32 = 9001;
+    var host: u8[>..] = []; host.append("0.0.0.0");
+    var db_path: u8[>..] = []; db_path.append("./data/kchat.db");
+
+    var ai: i64 = 2;
+    var a: u8[>..] = [];
+    var v: u8[>..] = [];
+    while ai < arg_count() {
+        a.clear();
+        arg(ai, a);
+        if (a[..] == "--port" || a[..] == "-p") && ai + 1 < arg_count() {
+            ai += 1; v.clear(); arg(ai, v);
+            let pv, ok = parse_int(v[..]);
+            if ok && pv > 0 { port = pv as! i32; }
+        } else if a[..] == "--host" && ai + 1 < arg_count() {
+            ai += 1; host.clear(); arg(ai, host);
+        } else if a[..] == "--db" && ai + 1 < arg_count() {
+            ai += 1; db_path.clear(); arg(ai, db_path);
+        } else if a[..] == "--ws-port" && ai + 1 < arg_count() {
+            ai += 1; v.clear(); arg(ai, v);
+            let pv, ok = parse_int(v[..]);
+            if ok && pv > 0 { ws_port = pv as! i32; }
+        } else if a[..] == "--ws-internal" && ai + 1 < arg_count() {
+            ai += 1; v.clear(); arg(ai, v);
+            ws_port = parse_port_from_url(v[..], 9003);
+        } else if a[..] == "--api-url" && ai + 1 < arg_count() {
+            ai += 1; v.clear(); arg(ai, v);
+            api_port = parse_port_from_url(v[..], 9001);
+        }
+        ai += 1;
+    }
+
+    ensure_parent_dir(db_path[..]);
+    var db, eopen = kboot_orm::db_open_sqlite(db_path[..], false);
+    if kboot_ddd::is_err(eopen) {
+        write_stderr(str("fatal: failed opening sqlite db ", db_path[..], ": ", eopen.message[..], "\n"));
+        exit(1);
+    }
+    defer kboot_orm::db_close(db);
+
+    let emig = schema::migrate_all(db);
+    if kboot_ddd::is_err(emig) {
+        write_stderr(str("fatal: schema migration failed: ", emig.message[..], "\n"));
+        exit(1);
+    }
+
+    if cmd[..] == "init" {
+        write_stdout(str("[kchat-server] initialized SQLite WAL database at ", db_path[..], "\n"));
+        return;
+    }
+
+    if cmd[..] == "connect" {
+        if port <= 0 { port = 9003; }
+        var hub = ws_hub::ImWsHub { .. };
+        defer ws_hub::close_all(hub);
+        write_stdout(str("[kchat-server:connect] listening on http://", host[..], ":", port,
+                         " (ws=/im, jim=/jim/*, files=/files/*)\n"));
+        let rc = reactor::serve(host[..], port, 5) { is_tick, req, resp, now =>
+            if is_tick {
+                ws_hub::poll_all(hub, db, now);
+            } else {
+                jim_gateway::dispatch(hub, db, port, req, resp);
+            }
+        };
+        exit(rc);
+    }
+
+    if cmd[..] == "api" {
+        if port <= 0 { port = 9001; }
+        write_stdout(str("[kchat-server:api] listening on http://", host[..], ":", port,
+                         " (/apigateway/*, ws_push_port=", ws_port, ")\n"));
+        let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
+            if !is_tick {
+                api_gateway::dispatch(db, ws_port, req, resp);
+            }
+        };
+        exit(rc);
+    }
+
+    if cmd[..] == "nav" {
+        if port <= 0 { port = 9002; }
+        write_stdout(str("[kchat-server:nav] listening on http://", host[..], ":", port,
+                         " (/navigator/*, ws_port=", ws_port, ")\n"));
+        let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
+            if !is_tick {
+                navigator::dispatch(db, ws_port, req, resp);
+            }
+        };
+        exit(rc);
+    }
+
+    if cmd[..] == "admin" {
+        if port <= 0 { port = 8090; }
+        write_stdout(str("[kchat-server:admin] listening on http://", host[..], ":", port,
+                         " (/admingateway/*)\n"));
+        let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
+            if !is_tick {
+                admin_gateway::dispatch(db, api_port, ws_port, req, resp);
+            }
+        };
+        exit(rc);
+    }
+
+    write_stderr(str("unknown subcommand: ", cmd[..], " (expected: init | connect | api | nav | admin)\n"));
+    exit(2);
+}

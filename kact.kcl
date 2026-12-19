@@ -1,0 +1,61 @@
+args {
+    api_port = "9001"
+    nav_port = "9002"
+    ws_port = "9003"
+    admin_port = "8090"
+    db_path = "./data/kchat.db"
+}
+
+workspace {
+    name = "kchat"
+    ignore = [".git", ".kact", ".k-state", "build", "data"]
+}
+
+settings {
+    max_parallel_updates = 4
+    ci_timeout_sec = 120
+}
+
+local_resource "kchat-server-build" {
+    cmd = "make build-server && ./build/kchat-server init --db ${arg.db_path}"
+    deps = ["server_main.k", "server", "k.kcl", "k.lock"]
+    labels = ["build", "server"]
+}
+
+local_resource "kchat-client-build" {
+    cmd = "make build-client"
+    deps = ["main.k", "src", "k.kcl", "k.lock"]
+    labels = ["build", "client"]
+}
+
+local_resource "connectmanager" {
+    cmd = "test -x ./build/kchat-server"
+    serve_cmd = "exec ./build/kchat-server connect --port ${arg.ws_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port}"
+    readiness_url = "http://127.0.0.1:${arg.ws_port}/health"
+    resource_deps = ["kchat-server-build"]
+    labels = ["im", "ws"]
+}
+
+local_resource "apigateway" {
+    cmd = "test -x ./build/kchat-server"
+    serve_cmd = "exec ./build/kchat-server api --port ${arg.api_port} --db ${arg.db_path} --ws-internal http://127.0.0.1:${arg.ws_port}"
+    readiness_url = "http://127.0.0.1:${arg.api_port}/health"
+    resource_deps = ["connectmanager"]
+    labels = ["im", "api"]
+}
+
+local_resource "navigator" {
+    cmd = "test -x ./build/kchat-server"
+    serve_cmd = "exec ./build/kchat-server nav --port ${arg.nav_port} --db ${arg.db_path} --ws-port ${arg.ws_port}"
+    readiness_url = "http://127.0.0.1:${arg.nav_port}/health"
+    resource_deps = ["connectmanager"]
+    labels = ["im", "nav"]
+}
+
+local_resource "admingateway" {
+    cmd = "test -x ./build/kchat-server"
+    serve_cmd = "exec ./build/kchat-server admin --port ${arg.admin_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port} --ws-port ${arg.ws_port}"
+    readiness_url = "http://127.0.0.1:${arg.admin_port}/health"
+    resource_deps = ["apigateway", "navigator"]
+    labels = ["im", "admin"]
+}
