@@ -1,0 +1,35 @@
+[package]
+name = "kchat"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "KChat desktop IM client built with KUI and GPUI for pure-K im-server"
+
+[[bin]]
+name = "kchat"
+path = "src/main.rs"
+
+[features]
+default = ["native"]
+native = ["kui/native", "dep:gpui_platform", "gpui_platform/font-kit", "gpui_platform/runtime_shaders"]
+test-support = ["kui/test-support", "gpui/test-support"]
+
+[dependencies]
+kui = { package = "kense-kui", path = "../KUI/registry", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+base64 = "0.22"
+chrono = "0.4"
+async-channel = "2"
+rfd = "0.15"
+open = "5"
+web-time = "1"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false, features = ["test-support"] }
+
+[patch.crates-io]
+gpui-pre-web = { path = "../KUI/vendor/gpui-pre-web" }

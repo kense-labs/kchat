@@ -1,0 +1,39 @@
+package {
+    name = "kchat"
+    version = "0.1.0"
+    license = "MIT"
+    description = "KChat — Native GPUI desktop IM client built with KUI for pure-K im-server."
+    edition = "2026"
+}
+toolchain { version = ">=0.8.3" }
+
+tasks {
+    dev = {
+        desc = "Launch KChat native desktop app (auto-starts pure-K im-server via kact if needed)"
+        run = ["bash scripts/dev.sh {{ARGS}}"]
+    }
+    desktop = {
+        desc = "Launch KChat native desktop app only (without starting im-server)"
+        run = ["bash scripts/dev.sh --no-backend {{ARGS}}"]
+    }
+    build = {
+        desc = "Build KChat release desktop binary"
+        run = ["make release"]
+    }
+    test = {
+        desc = "Run KChat unit and GPUI render matrix tests"
+        run = ["make test"]
+    }
+    e2e = {
+        desc = "Run live KChat <-> pure-K im-server end-to-end parity test"
+        run = ["make e2e"]
+    }
+    smoke = {
+        desc = "Run headless GPUI smoke check"
+        run = ["make smoke"]
+    }
+    clippy = {
+        desc = "Run strict clippy checks (native + test-support)"
+        run = ["make clippy"]
+    }
+}
