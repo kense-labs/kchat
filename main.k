@@ -8,6 +8,7 @@ import kgpui.desktop;
 import gfx;
 import ui;
 import src.interfaces.theme;
+import src.interfaces.brand;
 import src.application.chat_state;
 import src.infrastructure.ws_client;
 import src.interfaces.ui;
@@ -46,6 +47,12 @@ fn main() {
     assert(host.open("KChat", 1120, 740, smoke));
     var images = desktop::Images { .. };
     defer host.close(images);
+
+    // Rasterize & upload the official Kense OS KenseMark vector logo (128x128 Retina crisp RGBA)
+    var kense_logo_rgba: u8[>..] = [];
+    let kense_logo_asset = kgpui::Asset { brand::ASSET_KENSE_LOGO_LIGHT, 1, 128, 128 };
+    let has_kense_logo = brand::rasterize_kense_mark(128, kgpui::Color { 255, 255, 255 }, kense_logo_rgba) &&
+                         desktop::upload_asset(images, kense_logo_asset, kense_logo_rgba[..]);
 
     // Built-in FiraCode (Regular + Bold) embedded directly into the binary via embed_file,
     // plus system CJK fallback so Chinese & English/code both render crisply via kgpui glyph atlas.
@@ -172,12 +179,16 @@ fn main() {
         }
 
         // 3) Dispatch UI click & shortcut actions
-        for raw_act in host.actions {
-            let resolved = elements.element_action(tree, raw_act);
-            let act = if resolved > 0 { resolved } else { raw_act };
-            if kchat_ui::handle_action(st, wsc, active_field, act) {
-                changed = true;
+        if host.actions.len > 0 {
+            for raw_act in host.actions {
+                let resolved = elements.element_action(tree, raw_act);
+                let act = if resolved > 0 { resolved } else { raw_act };
+                if kchat_ui::handle_action(st, wsc, active_field, act) {
+                    changed = true;
+                }
             }
+            // Clear generic button focus so Space/Return while typing never re-triggers clicked buttons
+            host.state.focus = 0;
         }
 
         // 4) Rebuild layout & paint when dirty
@@ -188,6 +199,22 @@ fn main() {
         }
         if host.dirty {
             assert(elements.paint_elements(tree, host.state, scene));
+            if has_kense_logo {
+                let target_logo_id: i64 = if !st.session.active { 7 } else { 101 };
+                for n in tree.nodes {
+                    if n.id == target_logo_id && n.bounds.w > 8 && n.bounds.h > 8 {
+                        let inset = 7.0 * ui_dpi;
+                        let inner = kgpui::Rect {
+                            n.bounds.x + inset,
+                            n.bounds.y + inset,
+                            n.bounds.w - inset * 2.0,
+                            n.bounds.h - inset * 2.0,
+                        };
+                        let _ = scene.image_asset(host.viewport, inner, kense_logo_asset, kgpui::Fit.Contain);
+                        break;
+                    }
+                }
+            }
             assert(elements.describe_elements(tree, host.state, semantics));
         }
 

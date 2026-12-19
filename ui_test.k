@@ -7,6 +7,28 @@ import src.application.chat_state;
 import src.infrastructure.ws_client;
 import src.interfaces.ui;
 
+fn click_node(drv: kgpui::TestDriver&, app: kgpui::App<i64>&, tree: kgpui::Tree&,
+              keymap: kgpui::Keymap&, contexts: kgpui::KeyContexts&, router: kgpui::KeyRouter&,
+              elements: kgpui::Elements&, node_id: i64) -> i64 {
+    var found = false;
+    var r = kgpui::Rect { .. };
+    for n in tree.nodes {
+        if n.id == node_id {
+            r = n.bounds;
+            found = true;
+            break;
+        }
+    }
+    assert(found && r.w > 0 && r.h > 0);
+    let _ = drv.simulate_click(app, tree, keymap, contexts, router, r.x + r.w / 2, r.y + r.h / 2) { sig =>
+        kgpui::EventReply { .. }
+    };
+    assert(drv.actions.len > 0);
+    let raw = drv.actions[0];
+    let resolved = elements.element_action(tree, raw);
+    return if resolved > 0 { resolved } else { raw };
+}
+
 fn main() {
     var app = kgpui::App<i64> { .. };
     var tree = kgpui::Tree { .. };
@@ -21,37 +43,73 @@ fn main() {
     var wsc = ws_client::WsClient { .. };
     var active_field: i32 = kchat_ui::FLD_ACCOUNT;
 
-    // 1) Auth screen render & form validation
+    // 1) Auth screen render & clickable brand telemetry cards (id=81, 82, 83)
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(!chat_state::validate_auth_form(st));
-    assert(st.err_account.len > 0);
-    assert(st.err_password.len > 0);
+    let tab3_act = click_node(drv, app, tree, keymap, contexts, router, elements, 83);
+    assert(tab3_act == kchat_ui::ACT_BRAND_TAB_BASE + 2);
+    assert(kchat_ui::handle_action(st, wsc, active_field, tab3_act));
+    assert(st.brand_tab == 2);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Invalid URL validation
+    // Click Show/Hide Password button (id=311) & Server Config accordion (id=201)
+    let show_act = click_node(drv, app, tree, keymap, contexts, router, elements, 311);
+    assert(show_act == kchat_ui::ACT_TOGGLE_SHOW_PWD);
+    assert(kchat_ui::handle_action(st, wsc, active_field, show_act));
+    assert(st.show_password);
+
+    let srv_cfg_act = click_node(drv, app, tree, keymap, contexts, router, elements, 201);
+    assert(srv_cfg_act == kchat_ui::ACT_TOGGLE_SRV_CFG);
+    assert(kchat_ui::handle_action(st, wsc, active_field, srv_cfg_act));
+    assert(st.show_server_cfg);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+
+    // Click Submit (id=39) with empty inputs -> validation errors + auto-focus Account
+    active_field = kchat_ui::FLD_PASSWORD;
+    let submit_act = click_node(drv, app, tree, keymap, contexts, router, elements, 39);
+    assert(submit_act == kchat_ui::ACT_AUTH_SUBMIT);
+    assert(kchat_ui::handle_action(st, wsc, active_field, submit_act));
+    assert(st.err_account.len > 0 && st.err_password.len > 0);
+    assert(active_field == kchat_ui::FLD_ACCOUNT);
+
+    // Invalid URL validation + live recovery on typing
     st.in_server.clear();
     st.in_server.append("ftp://invalid");
     assert(!chat_state::validate_auth_form(st));
     assert(st.err_server.len > 0);
-
-    // Type valid credentials via UI text handler
     st.in_server.clear();
     st.in_server.append("http://127.0.0.1:9000");
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_ACCOUNT, "alice_k"));
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_PASSWORD, "pass1234"));
+
+    // Live per-field validation as user types invalid -> valid credentials
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_ACCOUNT, "a"));
+    assert(st.err_account.len > 0);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_ACCOUNT, "lice_k"));
+    assert(st.err_account.len == 0);
+
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_PASSWORD, "12"));
+    assert(st.err_password.len > 0);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_PASSWORD, "34Ab!9"));
+    assert(st.err_password.len == 0);
+    assert(chat_state::password_strength(st.in_password[..]) >= 2);
     assert(chat_state::validate_auth_form(st));
 
-    // Register mode password mismatch check + backspace edit
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_AUTH_MODE_REG));
+    // Click Register tab (id=14) -> password mismatch check + backspace live recovery
+    let reg_act = click_node(drv, app, tree, keymap, contexts, router, elements, 14);
+    assert(reg_act == kchat_ui::ACT_AUTH_MODE_REG);
+    assert(kchat_ui::handle_action(st, wsc, active_field, reg_act));
     assert(st.auth_mode == chat_state::AUTH_REGISTER);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_CONFIRM, "pass12349"));
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_CONFIRM, "1234Ab!9x"));
+    assert(st.err_confirm.len > 0);
     assert(!chat_state::validate_auth_form(st));
     assert(kchat_ui::handle_backspace(st, kchat_ui::FLD_CONFIRM));
+    assert(st.err_confirm.len == 0);
     assert(chat_state::validate_auth_form(st));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // 2) Seed authenticated demo state and verify full workspace navigation + actions
-    chat_state::seed_demo_state(st);
-    assert(chat_state::total_unread(st) == 2);
+    // Click Enter Demo Workspace button (id=85) directly from Auth BrandPanel
+    let demo_act = click_node(drv, app, tree, keymap, contexts, router, elements, 85);
+    assert(demo_act == kchat_ui::ACT_ENTER_DEMO);
+    assert(kchat_ui::handle_action(st, wsc, active_field, demo_act));
+    assert(st.session.active && chat_state::total_unread(st) == 2);
 
     // Render Chats + Inspector + RTC modal + Create Group modal
     st.inspector_open = true;
@@ -59,21 +117,7 @@ fn main() {
     assert(tree.nodes.len > 20);
 
     // Verify simulated click on Contacts navigation button via layout bounds
-    var found_nav = false;
-    var r = kgpui::Rect { .. };
-    for n in tree.nodes {
-        if n.id == 103 {
-            r = n.bounds;
-            found_nav = true;
-            break;
-        }
-    }
-    assert(found_nav && r.w > 0 && r.h > 0);
-    let _ = drv.simulate_click(app, tree, keymap, contexts, router, r.x + r.w / 2, r.y + r.h / 2) { sig =>
-        kgpui::EventReply { .. }
-    };
-    assert(drv.actions.len > 0);
-    let clicked_act = elements.element_action(tree, drv.actions[0]);
+    let clicked_act = click_node(drv, app, tree, keymap, contexts, router, elements, 103);
     assert(clicked_act == kchat_ui::ACT_NAV_CONTACTS);
     assert(kchat_ui::handle_action(st, wsc, active_field, clicked_act));
     assert(st.nav == chat_state::NAV_CONTACTS);

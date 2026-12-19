@@ -158,6 +158,9 @@ root struct KChatState {
     zh:              bool    = true,
     reduced_motion:  bool    = false,
     show_server_cfg: bool    = false,
+    show_password:   bool    = false,
+    brand_tab:       i32     = 0,
+    gateway_online:  i32     = 0, // 0=unchecked, 1=online, -1=offline
 
     // Live WS status
     ws_connected:    bool      = false,
@@ -329,50 +332,112 @@ fn set_user_online(st: KChatState&, uid: const u8[:], online: bool) {
     st.online_entries.push(e);
 }
 
-fn validate_auth_form(st: KChatState&) -> bool {
-    st.err_server.clear();
-    st.err_org.clear();
-    st.err_account.clear();
-    st.err_password.clear();
-    st.err_confirm.clear();
-    st.auth_error.clear();
+fn is_valid_account_chars(acc: const u8[:]) -> bool {
+    for b in acc {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                 (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' || b == '@';
+        if !ok { return false; }
+    }
+    return true;
+}
 
+fn password_strength(pwd: const u8[:]) -> i32 {
+    if pwd.len < 4 { return 0; }
+    var has_lo = false;
+    var has_up = false;
+    var has_num = false;
+    var has_sym = false;
+    for b in pwd {
+        if b >= 'a' && b <= 'z' { has_lo = true; }
+        else if b >= 'A' && b <= 'Z' { has_up = true; }
+        else if b >= '0' && b <= '9' { has_num = true; }
+        else { has_sym = true; }
+    }
+    var score: i32 = 1;
+    if pwd.len >= 8 && ((has_lo && has_num) || (has_up && has_lo)) { score = 2; }
+    if pwd.len >= 10 && has_num && (has_up || has_sym) { score = 3; }
+    return score;
+}
+
+fn validate_account_field(st: KChatState&) -> bool {
+    st.err_account.clear();
+    let acc = trim(st.in_account[..]);
+    if acc.len < 2 {
+        set128(st.err_account, message::tr(st.zh, "Account min 2 chars", "账号至少需要 2 位字符"));
+        return false;
+    }
+    if acc.len > 32 {
+        set128(st.err_account, message::tr(st.zh, "Account max 32 chars", "账号最多 32 位字符"));
+        return false;
+    }
+    if !is_valid_account_chars(acc) {
+        set128(st.err_account, message::tr(st.zh, "Only letters, digits, _ - . @ allowed", "仅支持字母、数字及 _ - . @"));
+        return false;
+    }
+    return true;
+}
+
+fn validate_password_field(st: KChatState&) -> bool {
+    st.err_password.clear();
+    if st.in_password.len < 4 {
+        set128(st.err_password, message::tr(st.zh, "Password min 4 chars", "密码至少需要 4 位字符"));
+        return false;
+    }
+    return true;
+}
+
+fn validate_confirm_field(st: KChatState&) -> bool {
+    st.err_confirm.clear();
+    if st.auth_mode == AUTH_REGISTER && st.in_confirm[..] != st.in_password[..] {
+        set128(st.err_confirm, message::tr(st.zh, "Passwords do not match", "两次输入的密码不一致"));
+        return false;
+    }
+    return true;
+}
+
+fn validate_server_field(st: KChatState&) -> bool {
+    st.err_server.clear();
     let srv = trim(st.in_server[..]);
     if srv.len == 0 {
-        set128(st.err_server, message::tr(st.zh, "Server URL is required", "请输入服务器地址"));
-    } else if !starts_with(srv, "http://") && !starts_with(srv, "https://") {
-        set128(st.err_server, message::tr(st.zh, "Must start with http:// or https://", "需以 http:// 或 https:// 开头"));
+        set128(st.err_server, message::tr(st.zh, "Gateway URL is required", "请输入 kfik 网关地址"));
+        return false;
     }
+    if !starts_with(srv, "http://") && !starts_with(srv, "https://") {
+        set128(st.err_server, message::tr(st.zh, "Must start with http:// or https://", "需以 http:// 或 https:// 开头"));
+        return false;
+    }
+    return true;
+}
 
+fn validate_org_field(st: KChatState&) -> bool {
+    st.err_org.clear();
     let org = trim(st.in_org[..]);
     if org.len == 0 {
         set128(st.err_org, message::tr(st.zh, "Org ID is required", "请输入组织号"));
+        return false;
     }
+    return true;
+}
 
-    let acc = trim(st.in_account[..]);
-    if acc.len < 2 {
-        set128(st.err_account, message::tr(st.zh, "Account min 2 chars", "账号至少 2 位字符"));
-    }
-
-    if st.in_password.len < 4 {
-        set128(st.err_password, message::tr(st.zh, "Password min 4 chars", "密码至少 4 位"));
-    }
-
-    if st.auth_mode == AUTH_REGISTER && st.in_confirm[..] != st.in_password[..] {
-        set128(st.err_confirm, message::tr(st.zh, "Passwords do not match", "两次密码不一致"));
-    }
-
-    return st.err_server.len == 0 && st.err_org.len == 0 &&
-           st.err_account.len == 0 && st.err_password.len == 0 && st.err_confirm.len == 0;
+fn validate_auth_form(st: KChatState&) -> bool {
+    st.auth_error.clear();
+    let ok_srv = validate_server_field(st);
+    let ok_org = validate_org_field(st);
+    let ok_acc = validate_account_field(st);
+    let ok_pwd = validate_password_field(st);
+    let ok_cfm = validate_confirm_field(st);
+    return ok_srv && ok_org && ok_acc && ok_pwd && ok_cfm;
 }
 
 fn check_server_health(st: KChatState&) -> bool {
     var err: u8[>..] = [];
     if api_client::health_check(trim(st.in_server[..]), err) {
-        set128(st.server_status, message::tr(st.zh, "Server reachable", "服务器已连通"));
+        st.gateway_online = 1;
+        set128(st.server_status, message::tr(st.zh, "kfik Gateway Online (:9000)", "kfik 网关已连通 (:9000)"));
         return true;
     }
-    set128(st.server_status, err[..]);
+    st.gateway_online = -1;
+    set128(st.server_status, message::tr(st.zh, "Gateway unreachable (start kact dev)", "网关未响应，请先运行 kact dev"));
     return false;
 }
 
