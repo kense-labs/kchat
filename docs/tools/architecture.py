@@ -65,7 +65,7 @@ def build_technical_overview() -> str:
         # Row 2: Admin + Core Real-time & Application plane (skeleton core hubs)
         f'<rect x="30" y="240" width="136" height="52" rx="6" fill="{CARD}" stroke="{INK}" stroke-width="0.9"/>',
         f'<text x="98" y="261" font-size="12.5" fill="{INK}" text-anchor="middle">kchat-admin</text>',
-        f'<text x="98" y="279" font-size="11" fill="{MUTED}" text-anchor="middle">:8090 · Console</text>',
+        f'<text x="98" y="279" font-size="11" fill="{MUTED}" text-anchor="middle">:9004 · Console</text>',
         f'<rect x="182" y="240" width="136" height="52" rx="6" fill="{INK}"/>',
         f'<text x="250" y="261" font-size="12.5" fill="{CARD}" text-anchor="middle">KChatWsHub</text>',
         f'<text x="250" y="279" font-size="11" fill="{CARD}" text-anchor="middle">Protobuf3 · XOR</text>',

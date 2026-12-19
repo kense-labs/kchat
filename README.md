@@ -44,7 +44,7 @@ Both backend (`server/`) and desktop client (`src/`) enforce strict inward DDD d
 | `kchat-connect` | KChat WebSocket (`/kchat/ws`), client API (`/kchat/v1/*`), files (`/kchat/files/*`) | `:9003/health` |
 | `kchat-api` | KChat server-to-server API (`/kchat/api/*`) | `:9001/health` |
 | `kchat-nav` | KChat endpoint navigator (`/kchat/nav/*`) | `:9002/health` |
-| `kchat-admin` | KChat admin management API (`/kchat/admin/*`) | `:8090/health` |
+| `kchat-admin` | KChat admin management API (`/kchat/admin/*`) | `:9004/health` |
 | `kchat-gateway` | `kfik` unified edge gateway routing all external traffic (`gateway/kchat.acl`) | `:9000/health` |
 
 ## Dependencies (`k.kcl` / `k.lock`)

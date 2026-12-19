@@ -3,7 +3,7 @@ args {
     api_port = "9001"
     nav_port = "9002"
     ws_port = "9003"
-    admin_port = "8090"
+    admin_port = "9004"
     db_path = "./data/kchat.db"
 }
 

@@ -44,7 +44,7 @@ KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯�
 | `kchat-connect` | KChat WebSocket（`/kchat/ws`）、客户端接口（`/kchat/v1/*`）、文件服务（`/kchat/files/*`） | `:9003/health` |
 | `kchat-api` | KChat 服务端接口（`/kchat/api/*`） | `:9001/health` |
 | `kchat-nav` | KChat 接入导航服务（`/kchat/nav/*`） | `:9002/health` |
-| `kchat-admin` | KChat 管理后台接口（`/kchat/admin/*`） | `:8090/health` |
+| `kchat-admin` | KChat 管理后台接口（`/kchat/admin/*`） | `:9004/health` |
 | `kchat-gateway` | `kfik` 统一边缘网关，路由全部外部流量（`gateway/kchat.acl`） | `:9000/health` |
 
 ## 依赖声明（`k.kcl` / `k.lock`）

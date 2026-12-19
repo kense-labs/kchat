@@ -61,6 +61,6 @@ services "kchat-api" {
 
 services "kchat-admin" {
   load_balancer {
-    servers = [{ url = "http://127.0.0.1:8090" }]
+    servers = [{ url = "http://127.0.0.1:9004" }]
   }
 }

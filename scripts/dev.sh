@@ -50,7 +50,7 @@ fi
 
 if [ ! -x "$KCHAT_DIR/build/kchat" ]; then
     mkdir -p "$KCHAT_DIR/build"
-    k build --locked --offline main.k -o build/kchat
+    k build --locked main.k -o build/kchat
 fi
 
 ./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}

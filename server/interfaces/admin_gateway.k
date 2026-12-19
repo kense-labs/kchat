@@ -1,4 +1,4 @@
-// KChat Server Interfaces Layer: Admin Management Service (:8090, /kchat/admin/*).
+// KChat Server Interfaces Layer: Admin Management Service (:9004, /kchat/admin/*).
 
 namespace admin_gateway;
 

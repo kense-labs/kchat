@@ -4,7 +4,7 @@
 //   kchat-server connect [--port 9003] [--db ./data/kchat.db] [--gateway-port 9000]
 //   kchat-server api     [--port 9001] [--db ./data/kchat.db] [--ws-internal http://127.0.0.1:9003]
 //   kchat-server nav     [--port 9002] [--db ./data/kchat.db] [--gateway-port 9000]
-//   kchat-server admin   [--port 8090] [--db ./data/kchat.db] [--api-url http://127.0.0.1:9001] [--ws-port 9003]
+//   kchat-server admin   [--port 9004] [--db ./data/kchat.db] [--api-url http://127.0.0.1:9001] [--ws-port 9003]
 
 import std;
 import os;
@@ -138,7 +138,7 @@ fn main() {
     }
 
     if cmd[..] == "admin" {
-        if port <= 0 { port = 8090; }
+        if port <= 0 { port = 9004; }
         write_stdout(str("[kchat-admin] listening on http://", host[..], ":", port,
                          " (/kchat/admin/*)\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
