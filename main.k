@@ -28,6 +28,16 @@ fn parse_flag_demo() -> bool {
     return false;
 }
 
+fn try_load_font_file(paths: const (const u8[:])[:], buf: u8[>..]&) -> bool {
+    for p in paths {
+        buf.clear();
+        if read_file(p, buf) && buf.len > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn main() {
     let smoke = parse_flag_smoke();
     let demo = parse_flag_demo();
@@ -36,6 +46,32 @@ fn main() {
     assert(host.open("KChat", 1120, 740, smoke));
     var images = desktop::Images { .. };
     defer host.close(images);
+
+    // Load system Latin + CJK TrueType/TTC fonts so Chinese & English render crisply via kgpui glyph atlas.
+    var latin_bytes: u8[>..] = [];
+    var cjk_bytes: u8[>..] = [];
+    var faces: kgpui::TrueTypeFace[>..] = [];
+    let latin_paths = [
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ];
+    let cjk_paths = [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ];
+    if try_load_font_file(latin_paths[..], latin_bytes) {
+        let lf, lok = kgpui::truetype(latin_bytes[..], 0);
+        if lok { faces.push(lf); }
+    }
+    if try_load_font_file(cjk_paths[..], cjk_bytes) {
+        let cf, cok = kgpui::truetype(cjk_bytes[..], 0);
+        if cok { faces.push(cf); }
+    }
+    let fonts = desktop::Fonts { faces: faces[..], revision: 1, scale: 2, default_size: 14 };
 
     var tree = kgpui::Tree { .. };
     var elements = kgpui::Elements { .. };
@@ -134,12 +170,17 @@ fn main() {
             assert(elements.describe_elements(tree, host.state, semantics));
         }
 
-        assert(host.finish_frame(scene, images));
+        assert(host.finish_frame(scene, images, 0, fonts));
 
         // 5) Offscreen GPU smoke verification (Auth -> Demo Chats -> Contacts -> Workspace -> Settings -> Dark mode)
         if smoke {
             let pixels = gfx::read_pixels(gfx::screen());
             assert(pixels.len == 1120 * 740 * 4);
+            var dump_env: u8[>..] = [];
+            if env("KCHAT_DUMP_FRAMES", dump_env) && dump_env[..] == "1" {
+                let fpath = str("/tmp/kchat_frame_", smoke_frame, ".rgba");
+                let _ = write_file(fpath[..], pixels[..]);
+            }
             if smoke_frame == 0 {
                 // Verify Auth screen rendered non-empty light canvas
                 assert(pixels[0] == 250 && pixels[1] == 250 && pixels[2] == 250);
