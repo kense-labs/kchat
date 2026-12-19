@@ -1,4 +1,4 @@
-// KChat Client Interfaces Layer: KChat Visual Palette, 6 Accent Themes & Light/Dark Tokens.
+// KChat Client Interfaces Layer: Kense OS Zeron Palette, 6 Accent Themes & Avatar Colors.
 
 namespace theme;
 
@@ -14,23 +14,29 @@ const ACCENT_AMBER:   i32 = 5;
 
 struct Palette {
     dark:         bool         = false,
-    canvas:       kgpui::Color = kgpui::Color { 250, 250, 250 },
-    sidebar:      kgpui::Color = kgpui::Color { 244, 244, 245 },
+    canvas:       kgpui::Color = kgpui::Color { 245, 245, 245 },
+    sidebar:      kgpui::Color = kgpui::Color { 248, 248, 250 },
+    rail:         kgpui::Color = kgpui::Color { 20, 20, 19 },
+    rail_hover:   kgpui::Color = kgpui::Color { 38, 38, 42 },
+    rail_ink:     kgpui::Color = kgpui::Color { 245, 245, 247 },
+    rail_muted:   kgpui::Color = kgpui::Color { 161, 161, 170 },
     panel:        kgpui::Color = kgpui::Color { 255, 255, 255 },
     card:         kgpui::Color = kgpui::Color { 255, 255, 255 },
-    tray:         kgpui::Color = kgpui::Color { 244, 244, 245 },
-    chip:         kgpui::Color = kgpui::Color { 235, 235, 238 },
-    hover:        kgpui::Color = kgpui::Color { 236, 236, 240 },
+    tray:         kgpui::Color = kgpui::Color { 242, 243, 247 },
+    chip:         kgpui::Color = kgpui::Color { 234, 236, 242 },
+    hover:        kgpui::Color = kgpui::Color { 236, 238, 244 },
+    bubble_in:    kgpui::Color = kgpui::Color { 241, 242, 246 },
+    brand_soft:   kgpui::Color = kgpui::Color { 238, 240, 255 },
     line:         kgpui::Color = kgpui::Color { 228, 228, 231 },
-    line_strong:  kgpui::Color = kgpui::Color { 200, 200, 206 },
-    strong:       kgpui::Color = kgpui::Color { 9, 9, 11 },
+    line_strong:  kgpui::Color = kgpui::Color { 204, 206, 214 },
+    strong:       kgpui::Color = kgpui::Color { 20, 20, 19 },
     ink:          kgpui::Color = kgpui::Color { 24, 24, 27 },
     muted:        kgpui::Color = kgpui::Color { 113, 113, 122 },
     faint:        kgpui::Color = kgpui::Color { 161, 161, 170 },
-    primary:      kgpui::Color = kgpui::Color { 24, 24, 27 },
+    primary:      kgpui::Color = kgpui::Color { 78, 96, 255 },
     on_primary:   kgpui::Color = kgpui::Color { 255, 255, 255 },
-    green_ink:    kgpui::Color = kgpui::Color { 21, 128, 61 },
-    amber_ink:    kgpui::Color = kgpui::Color { 180, 83, 9 },
+    green_ink:    kgpui::Color = kgpui::Color { 22, 163, 74 },
+    amber_ink:    kgpui::Color = kgpui::Color { 217, 119, 6 },
     danger:       kgpui::Color = kgpui::Color { 220, 38, 38 },
 }
 
@@ -44,7 +50,7 @@ fn hex(v: i64) -> kgpui::Color {
 
 fn accent_color(accent: i32, dark: bool) -> kgpui::Color {
     if accent == ACCENT_BLUE {
-        return if dark { hex(0x3b82f6) } else { hex(0x2563eb) };
+        return if dark { hex(0x6373ff) } else { hex(0x4e60ff) };
     }
     if accent == ACCENT_VIOLET {
         return if dark { hex(0x8b5cf6) } else { hex(0x7c3aed) };
@@ -58,37 +64,57 @@ fn accent_color(accent: i32, dark: bool) -> kgpui::Color {
     if accent == ACCENT_AMBER {
         return if dark { hex(0xf59e0b) } else { hex(0xd97706) };
     }
-    return if dark { kgpui::gray(245) } else { kgpui::gray(18) };
+    return if dark { kgpui::gray(242) } else { hex(0x141413) };
 }
 
 fn accent_label(accent: i32) -> const u8[:] {
-    if accent == ACCENT_BLUE { return "Blue"; }
+    if accent == ACCENT_BLUE { return "Kense Blue"; }
     if accent == ACCENT_VIOLET { return "Violet"; }
     if accent == ACCENT_TEAL { return "Teal"; }
     if accent == ACCENT_ROSE { return "Rose"; }
     if accent == ACCENT_AMBER { return "Amber"; }
-    return "Neutral";
+    return "Ink";
+}
+
+fn avatar_color(name: const u8[:]) -> kgpui::Color {
+    var h: u32 = 2166136261;
+    for b in name {
+        h = (h ^ b) * 16777619;
+    }
+    let idx = (h % 6) as i32;
+    if idx == 0 { return hex(0x4e60ff); }
+    if idx == 1 { return hex(0x0d9488); }
+    if idx == 2 { return hex(0x7c3aed); }
+    if idx == 3 { return hex(0xe11d48); }
+    if idx == 4 { return hex(0xd97706); }
+    return hex(0x2563eb);
 }
 
 fn palette(dark: bool, accent: i32) -> Palette {
     let prim = accent_color(accent, dark);
-    let on_prim = if accent == ACCENT_NEUTRAL && dark { kgpui::gray(12) } else { kgpui::gray(255) };
+    let on_prim = if accent == ACCENT_NEUTRAL && dark { kgpui::gray(14) } else { kgpui::gray(255) };
     if dark {
         return Palette {
             dark:        true,
-            canvas:      hex(0x09090b),
-            sidebar:     hex(0x111114),
-            panel:       hex(0x141418),
-            card:        hex(0x1b1b20),
-            tray:        hex(0x222228),
-            chip:        hex(0x2a2a32),
-            hover:       hex(0x26262e),
-            line:        hex(0x2c2c34),
-            line_strong: hex(0x3f3f4a),
-            strong:      hex(0xfafafa),
-            ink:         hex(0xe4e4e7),
-            muted:       hex(0xa1a1aa),
-            faint:       hex(0x71717a),
+            canvas:      hex(0x0b0b0f),
+            sidebar:     hex(0x131319),
+            rail:        hex(0x09090d),
+            rail_hover:  hex(0x20202a),
+            rail_ink:    hex(0xf4f4f6),
+            rail_muted:  hex(0x9898a6),
+            panel:       hex(0x16161d),
+            card:        hex(0x1b1b24),
+            tray:        hex(0x22222c),
+            chip:        hex(0x2b2b37),
+            hover:       hex(0x272733),
+            bubble_in:   hex(0x23232e),
+            brand_soft:  hex(0x1f2340),
+            line:        hex(0x2c2c38),
+            line_strong: hex(0x404052),
+            strong:      hex(0xfafafc),
+            ink:         hex(0xe7e7ee),
+            muted:       hex(0x9e9ead),
+            faint:       hex(0x707080),
             primary:     prim,
             on_primary:  on_prim,
             green_ink:   hex(0x4ade80),
@@ -98,23 +124,29 @@ fn palette(dark: bool, accent: i32) -> Palette {
     }
     return Palette {
         dark:        false,
-        canvas:      hex(0xfafafa),
-        sidebar:     hex(0xf4f4f5),
+        canvas:      hex(0xf5f5f5),
+        sidebar:     hex(0xf8f8fa),
+        rail:        hex(0x141413),
+        rail_hover:  hex(0x28282b),
+        rail_ink:    hex(0xfafafa),
+        rail_muted:  hex(0xa1a1aa),
         panel:       hex(0xffffff),
         card:        hex(0xffffff),
-        tray:        hex(0xf4f4f5),
-        chip:        hex(0xebebee),
-        hover:       hex(0xececf0),
+        tray:        hex(0xf2f3f7),
+        chip:        hex(0xeaecef),
+        hover:       hex(0xebedf2),
+        bubble_in:   hex(0xf1f2f6),
+        brand_soft:  hex(0xeef0ff),
         line:        hex(0xe4e4e7),
-        line_strong: hex(0xc8c8ce),
-        strong:      hex(0x09090b),
+        line_strong: hex(0xc8cad4),
+        strong:      hex(0x141413),
         ink:         hex(0x18181b),
         muted:       hex(0x71717a),
         faint:       hex(0xa1a1aa),
         primary:     prim,
         on_primary:  on_prim,
-        green_ink:   hex(0x15803d),
-        amber_ink:   hex(0xb45309),
+        green_ink:   hex(0x16a34a),
+        amber_ink:   hex(0xd97706),
         danger:      hex(0xdc2626),
     };
 }

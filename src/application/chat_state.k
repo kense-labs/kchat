@@ -154,9 +154,10 @@ root struct KChatState {
 
     // Appearance & preferences
     dark:            bool    = false,
-    accent:          i32     = message::ACCENT_NEUTRAL,
+    accent:          i32     = message::ACCENT_BLUE,
     zh:              bool    = true,
     reduced_motion:  bool    = false,
+    show_server_cfg: bool    = false,
 
     // Live WS status
     ws_connected:    bool      = false,

@@ -67,7 +67,14 @@ fn main() {
         let cf, cok = kgpui::truetype(cjk_bytes[..], 0);
         if cok { faces.push(cf); }
     }
-    let fonts = desktop::Fonts { faces: faces[..], revision: 1, scale: 2, default_size: 14 };
+    let raw_dpi = gfx::display_scale();
+    var ui_dpi: f32 = if raw_dpi > 1.0 { raw_dpi } else { 1.0 };
+    var dpi_env: u8[>..] = [];
+    if env("KCHAT_DPI", dpi_env) && dpi_env[..] == "2" { ui_dpi = 2.0; }
+    // On Retina 2x (physical viewport 2240x1480), fonts are sized directly in physical pixels (scale=1)
+    // for 1:1 native glyph sharpness; on 1x displays supersample at scale=2 for crisp anti-aliasing.
+    var font_scale: i64 = if ui_dpi >= 1.5 { 1 } else { 2 };
+    var fonts = desktop::Fonts { faces: faces[..], revision: 1, scale: font_scale, default_size: 14.0 * ui_dpi };
 
     var tree = kgpui::Tree { .. };
     var elements = kgpui::Elements { .. };
@@ -85,8 +92,10 @@ fn main() {
     }
 
     let dim0 = gfx::screen_size();
-    host.viewport = kgpui::Rect { 0, 0, dim0.x, dim0.y };
-    assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
+    var last_w: f32 = dim0.x;
+    var last_h: f32 = dim0.y;
+    host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
+    assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
 
     // Shortcuts: Cmd/Ctrl+K (action 212) -> Command Palette, F5 (action 214) -> Refresh
     let bindings = [
@@ -104,6 +113,23 @@ fn main() {
         }
 
         var changed = false;
+        let cur_dim = gfx::screen_size();
+        let cur_raw_dpi = gfx::display_scale();
+        let cur_dpi: f32 = if cur_raw_dpi > 1.0 { cur_raw_dpi } else { 1.0 };
+        if cur_dim.x != last_w || cur_dim.y != last_h || (!smoke && cur_dpi != ui_dpi) {
+            last_w = cur_dim.x;
+            last_h = cur_dim.y;
+            if !smoke && cur_dpi != ui_dpi {
+                ui_dpi = cur_dpi;
+                font_scale = if ui_dpi >= 1.5 { 1 } else { 2 };
+                fonts = desktop::Fonts { faces: faces[..], revision: fonts.revision + 1, scale: font_scale, default_size: 14.0 * ui_dpi };
+            }
+            changed = true;
+        }
+        if !smoke && !st.session.active && gfx::key_pressed("Tab") {
+            active_field = kchat_ui::next_auth_field(st, active_field);
+            changed = true;
+        }
 
         // 1) Non-blocking WebSocket event pump
         if chat_state::pump_ws(st, wsc, 0) {
@@ -156,9 +182,8 @@ fn main() {
 
         // 4) Rebuild layout & paint when dirty
         if changed {
-            let dim0 = gfx::screen_size();
-    host.viewport = kgpui::Rect { 0, 0, dim0.x, dim0.y };
-    assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
+            host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
+            assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
             host.dirty = true;
         }
         if host.dirty {
@@ -171,15 +196,16 @@ fn main() {
         // 5) Offscreen GPU smoke verification (Auth -> Demo Chats -> Contacts -> Workspace -> Settings -> Dark mode)
         if smoke {
             let pixels = gfx::read_pixels(gfx::screen());
-            assert(pixels.len == 1120 * 740 * 4);
+            let expected_len = (last_w as i64) * (last_h as i64) * 4;
+            assert(pixels.len == expected_len);
             var dump_env: u8[>..] = [];
             if env("KCHAT_DUMP_FRAMES", dump_env) && dump_env[..] == "1" {
                 let fpath = str("/tmp/kchat_frame_", smoke_frame, ".rgba");
                 let _ = write_file(fpath[..], pixels[..]);
             }
             if smoke_frame == 0 {
-                // Verify Auth screen rendered non-empty light canvas
-                assert(pixels[0] == 250 && pixels[1] == 250 && pixels[2] == 250);
+                // Verify Auth screen rendered clean Zeron light canvas (#F5F5F5)
+                assert(pixels[0] == 245 && pixels[1] == 245 && pixels[2] == 245);
                 // If kact backend is running, verify live server health & org resolution from the client
                 var srv_env: u8[>..] = [];
                 let _ = env("KCHAT_REQUIRE_LIVE", srv_env);
@@ -188,25 +214,25 @@ fn main() {
                 }
                 chat_state::seed_demo_state(st);
                 st.nav = chat_state::NAV_CHATS;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, kchat_ui::FLD_COMPOSER));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, kchat_ui::FLD_COMPOSER, ui_dpi));
                 host.dirty = true;
             } else if smoke_frame == 1 {
                 st.nav = chat_state::NAV_CONTACTS;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
                 host.dirty = true;
             } else if smoke_frame == 2 {
                 st.nav = chat_state::NAV_WORKSPACE;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
                 host.dirty = true;
             } else if smoke_frame == 3 {
                 st.nav = chat_state::NAV_SETTINGS;
                 st.dark = true;
                 st.accent = theme::ACCENT_BLUE;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
                 host.dirty = true;
             } else if smoke_frame == 4 {
-                // Verify dark theme switched sidebar interior pixel (6, 6) to dark surface (0x111114)
-                let off = 4 * (6 * 1120 + 6);
+                // Verify dark theme switched rail interior pixel (6, 6) to dark surface (#09090d)
+                let off = 4 * (6 * (last_w as i64) + 6);
                 assert(pixels[off] < 32 && pixels[off + 1] < 32 && pixels[off + 2] < 32);
                 break;
             }
