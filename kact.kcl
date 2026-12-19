@@ -25,7 +25,7 @@ local_resource "kchat-server-build" {
 
 local_resource "kchat-client-build" {
     cmd = "make build-client"
-    deps = ["main.k", "src", "k.kcl", "k.lock"]
+    deps = ["main.k", "src", "assets", "k.kcl", "k.lock"]
     labels = ["build", "client"]
 }
 

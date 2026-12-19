@@ -47,26 +47,22 @@ fn main() {
     var images = desktop::Images { .. };
     defer host.close(images);
 
-    // Load system Latin + CJK TrueType/TTC fonts so Chinese & English render crisply via kgpui glyph atlas.
-    var latin_bytes: u8[>..] = [];
+    // Built-in FiraCode (Regular + Bold) embedded directly into the binary via embed_file,
+    // plus system CJK fallback so Chinese & English/code both render crisply via kgpui glyph atlas.
     var cjk_bytes: u8[>..] = [];
     var faces: kgpui::TrueTypeFace[>..] = [];
-    let latin_paths = [
-        "/System/Library/Fonts/SFNS.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ];
+    let fira_reg, fok_reg = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
+    assert(fok_reg);
+    faces.push(fira_reg);
+    let fira_bold, fok_bold = kgpui::truetype(embed_file("assets/fonts/FiraCode-Bold.ttf"), 0);
+    assert(fok_bold);
+    faces.push(fira_bold);
     let cjk_paths = [
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     ];
-    if try_load_font_file(latin_paths[..], latin_bytes) {
-        let lf, lok = kgpui::truetype(latin_bytes[..], 0);
-        if lok { faces.push(lf); }
-    }
     if try_load_font_file(cjk_paths[..], cjk_bytes) {
         let cf, cok = kgpui::truetype(cjk_bytes[..], 0);
         if cok { faces.push(cf); }
