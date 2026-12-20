@@ -16,7 +16,7 @@ build-server:
 
 build-client:
 	@mkdir -p build
-	$(K) build --locked main.k -o build/kchat
+	$(K) build --locked main.k -O2 -o build/kchat
 
 up:
 	$(KACT) up --port $(KACT_PORT)

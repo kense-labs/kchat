@@ -51,7 +51,7 @@ fi
 if [ ! -x "$KCHAT_DIR/build/kchat" ] || [ -n "$(find "$KCHAT_DIR/main.k" "$KCHAT_DIR/src" "$KCHAT_DIR/assets" -type f -newer "$KCHAT_DIR/build/kchat" 2>/dev/null | head -n 1)" ]; then
     echo "[kchat:dev] building updated KChat client..."
     mkdir -p "$KCHAT_DIR/build"
-    k build --locked main.k -o build/kchat
+    k build --locked main.k -O2 -o build/kchat
 fi
 
 ./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}

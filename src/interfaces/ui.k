@@ -723,6 +723,109 @@ fn dp(v: f32, dpi: f32) -> f32 {
     return v * dpi;
 }
 
+// Live pointer motion. Headless tests leave this disabled so hover stays an
+// instant fill swap driven by kgpui paint. The desktop loop enables it and
+// rebuilds for 180ms cubic ease-out transitions.
+struct Motion {
+    enabled:  bool,
+    hover:    i64,
+    prev:     i64,
+    capture:  i64,
+    t:        f32 = 1,
+    prev_t:   f32,
+    start_ms: i64,
+    caret_on: bool = true,
+    reduced:  bool,
+}
+
+var ui_motion = Motion { t: 1, caret_on: true, .. };
+
+fn mix_ch(a: u8, b: u8, t: f32) -> u8 {
+    let v = a + (b - a) * t;
+    if v <= 0 { return 0; }
+    if v >= 255 { return 255; }
+    return (v + 0.5) as! u8;
+}
+
+fn mix_color(a: kgpui::Color, b: kgpui::Color, t: f32) -> kgpui::Color {
+    var tt = t;
+    if tt < 0 { tt = 0; }
+    if tt > 1 { tt = 1; }
+    return kgpui::Color { mix_ch(a.r, b.r, tt), mix_ch(a.g, b.g, tt), mix_ch(a.b, b.b, tt) };
+}
+
+fn hover_amount(id: i64) -> f32 {
+    if ui_motion.hover == id { return ui_motion.t; }
+    if ui_motion.prev == id { return ui_motion.prev_t; }
+    return 0;
+}
+
+fn paint_tone(el: kgpui::Element, id: i64, rest: kgpui::Color, hover: kgpui::Color, press: kgpui::Color) -> kgpui::Element {
+    if !ui_motion.enabled {
+        return el.bg(kgpui::rgba(rest)).hover(kgpui::rgba(hover)).pressed(kgpui::rgba(press));
+    }
+    var fill = rest;
+    if ui_motion.capture == id && ui_motion.hover == id {
+        fill = press;
+    } else {
+        fill = mix_color(rest, hover, hover_amount(id));
+    }
+    // Match hover fill to the displayed color so kgpui's instant hover swap
+    // cannot jump ahead of the 180ms transition.
+    return el.bg(kgpui::rgba(fill)).hover(kgpui::rgba(fill)).pressed(kgpui::rgba(press));
+}
+
+fn tick_motion(hover: i64, capture: i64, now_ms: i64, reduced: bool, focused: bool) -> bool {
+    var dirty = false;
+    ui_motion.enabled = true;
+    ui_motion.reduced = reduced;
+    if hover != ui_motion.hover {
+        ui_motion.prev = ui_motion.hover;
+        ui_motion.prev_t = if reduced { 0 } else { ui_motion.t };
+        ui_motion.hover = hover;
+        ui_motion.t = if reduced { 1 } else { 0 };
+        ui_motion.start_ms = now_ms;
+        dirty = true;
+    }
+    if capture != ui_motion.capture {
+        ui_motion.capture = capture;
+        dirty = true;
+    }
+    if reduced {
+        if ui_motion.t != 1 || ui_motion.prev != 0 || ui_motion.prev_t != 0 {
+            ui_motion.t = 1;
+            ui_motion.prev = 0;
+            ui_motion.prev_t = 0;
+            dirty = true;
+        }
+    } else if ui_motion.t < 1 || ui_motion.prev_t > 0 {
+        var phase: f32 = 0;
+        if now_ms > ui_motion.start_ms {
+            phase = (now_ms - ui_motion.start_ms) / 180.0;
+        }
+        if phase > 1 { phase = 1; }
+        let u = 1 - phase;
+        let eased = 1 - u * u * u;
+        if eased != ui_motion.t { dirty = true; }
+        ui_motion.t = eased;
+        ui_motion.prev_t = if ui_motion.prev > 0 { 1 - eased } else { 0 };
+        if eased >= 1 {
+            ui_motion.t = 1;
+            ui_motion.prev = 0;
+            ui_motion.prev_t = 0;
+        }
+    }
+    var caret = true;
+    if focused && !reduced {
+        caret = ((now_ms / 530) % 2) == 0;
+    }
+    if caret != ui_motion.caret_on {
+        ui_motion.caret_on = caret;
+        dirty = true;
+    }
+    return dirty;
+}
+
 fn first_initial(name: const u8[:], out: u8[>..]&) {
     out.clear();
     if name.len == 0 { out.push('K'); return; }
@@ -732,7 +835,6 @@ fn first_initial(name: const u8[:], out: u8[>..]&) {
         out.push(ch);
         return;
     }
-    // Extract first UTF-8 scalar (e.g., 3-byte CJK char)
     var n: i64 = 1;
     if (b0 & 0xe0) == 0xc0 { n = 2; }
     else if (b0 & 0xf0) == 0xe0 { n = 3; }
@@ -742,20 +844,19 @@ fn first_initial(name: const u8[:], out: u8[>..]&) {
 }
 
 fn btn_base(id: i64, action: i64, primary: bool, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
-    let fill = if primary { p.primary } else { p.tray };
+    let fill = if primary { p.primary } else { p.chip };
     let hv = if primary { p.primary_hover } else { p.hover };
-    let pr = if primary { p.primary_pressed } else { p.chip };
+    let pr = if primary { p.primary_pressed } else { p.line_strong };
     let fg = if primary { p.on_primary } else { p.ink };
-    return kgpui::div(id)
-        .h(dp(36, dpi))
-        .px(dp(12, dpi))
-        .rounded(dp(8, dpi))
-        .bg(kgpui::rgba(fill))
-        .hover(kgpui::rgba(hv))
-        .pressed(kgpui::rgba(pr))
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(36, dpi))
+                .px(dp(12, dpi))
+                .rounded(dp(8, dpi)),
+            id, fill, hv, pr)
         .outline(kgpui::rgba(if primary { p.primary } else { p.line }), dp(1, dpi))
         .foreground(fg, dp(13, dpi))
-        .font_weight(if primary { 600 } else { 400 })
+        .font_weight(if primary { 600 } else { 500 })
         .focus_ring(p.primary)
         .on_click(action);
 }
@@ -772,61 +873,114 @@ fn btn_full(id: i64, action: i64, primary: bool, p: const theme::Palette&, dpi: 
     return btn_base(id, action, primary, p, dpi).w_full();
 }
 
+fn btn_full_danger(id: i64, action: i64, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(36, dpi))
+                .w_full()
+                .px(dp(12, dpi))
+                .rounded(dp(8, dpi)),
+            id, p.chip, p.hover, p.line_strong)
+        .outline(kgpui::rgba(p.line), dp(1, dpi))
+        .foreground(p.danger, dp(13, dpi))
+        .font_weight(500)
+        .on_click(action);
+}
+
 fn btn_sm(id: i64, action: i64, primary: bool, width: f32, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
     let fill = if primary { p.primary } else { p.chip };
     let hv = if primary { p.primary_hover } else { p.hover };
-    let pr = if primary { p.primary_pressed } else { p.tray };
-    let fg = if primary { p.on_primary } else { p.ink };
-    return kgpui::div(id)
-        .h(dp(26, dpi))
-        .w(dp(width, dpi))
-        .px(dp(6, dpi))
-        .rounded(dp(6, dpi))
-        .bg(kgpui::rgba(fill))
-        .hover(kgpui::rgba(hv))
-        .pressed(kgpui::rgba(pr))
-        .outline(kgpui::rgba(if primary { p.primary } else { p.line }), dp(1, dpi))
+    let pr = if primary { p.primary_pressed } else { p.line_strong };
+    let fg = if primary { p.on_primary } else { p.muted };
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(24, dpi))
+                .w(dp(width, dpi))
+                .px(dp(6, dpi))
+                .rounded(dp(6, dpi)),
+            id, fill, hv, pr)
         .foreground(fg, dp(11, dpi))
+        .font_weight(500)
         .focus_ring(p.primary)
         .on_click(action);
 }
 
+fn btn_quiet(id: i64, action: i64, active: bool, width: f32, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
+    let rest = if active { p.chip } else { p.card };
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(22, dpi))
+                .w(dp(width, dpi))
+                .px(dp(4, dpi))
+                .rounded(dp(6, dpi)),
+            id, rest, p.hover, p.chip)
+        .foreground(if active { p.ink } else { p.faint }, dp(11, dpi))
+        .font_weight(if active { 600 } else { 500 })
+        .on_click(action);
+}
+
+fn btn_text(id: i64, action: i64, width: f32, danger: bool, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(32, dpi))
+                .w(dp(width, dpi))
+                .px(dp(8, dpi))
+                .rounded(dp(8, dpi)),
+            id, p.card, p.hover, p.chip)
+        .foreground(if danger { p.danger } else { p.ink }, dp(13, dpi))
+        .font_weight(500)
+        .on_click(action);
+}
+
+fn btn_ghost(id: i64, action: i64, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(28, dpi))
+                .px(dp(10, dpi))
+                .rounded(dp(8, dpi)),
+            id, p.canvas, p.hover, p.chip)
+        .foreground(p.muted, dp(12, dpi))
+        .font_weight(500)
+        .on_click(action);
+}
+
 fn rail_btn(id: i64, action: i64, active: bool, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
-    let fill = if active { p.primary } else { p.rail };
-    let fg = if active { p.on_primary } else { p.rail_muted };
-    return kgpui::div(id)
-        .h(dp(36, dpi))
-        .w_full()
-        .px(dp(4, dpi))
-        .rounded(dp(8, dpi))
-        .bg(kgpui::rgba(fill))
-        .hover(kgpui::rgba(if active { p.primary_hover } else { p.rail_hover }))
-        .pressed(kgpui::rgba(if active { p.primary_pressed } else { p.rail_hover }))
-        .foreground(fg, dp(12, dpi))
-        .font_weight(if active { 600 } else { 400 })
+    let fill = if active { p.chip } else { p.rail };
+    let hv = if active { p.hover } else { p.rail_hover };
+    let fg = if active { p.strong } else { p.rail_muted };
+    return paint_tone(
+            kgpui::div(id)
+                .h(dp(52, dpi))
+                .w_full()
+                .px(dp(4, dpi))
+                .rounded(dp(8, dpi)),
+            id, fill, hv, p.chip)
+        .foreground(fg, dp(11, dpi))
+        .font_weight(if active { 600 } else { 500 })
         .on_click(action);
 }
 
 fn seg_btn(id: i64, action: i64, active: bool, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
     let fill = if active { p.card } else { p.tray };
+    let hv = if active { p.card } else { p.hover };
     let fg = if active { p.strong } else { p.muted };
-    var el = kgpui::div(id)
-        .h(dp(32, dpi))
-        .flex_1()
-        .rounded(dp(7, dpi))
-        .bg(kgpui::rgba(fill))
-        .hover(kgpui::rgba(if active { p.card } else { p.hover }))
-        .foreground(fg, dp(13, dpi))
-        .font_weight(if active { 600 } else { 400 })
+    var el = paint_tone(
+            kgpui::div(id)
+                .h(dp(28, dpi))
+                .flex_1()
+                .rounded(dp(6, dpi)),
+            id, fill, hv, p.chip)
+        .foreground(fg, dp(12, dpi))
+        .font_weight(if active { 600 } else { 500 })
         .on_click(action);
     if active {
-        el = el.outline(kgpui::rgba(p.line), dp(1, dpi)).shadow_xs();
+        el = el.outline(kgpui::rgba(p.line), dp(1, dpi));
     }
     return el;
 }
 
 fn field_label(id: i64, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
-    return kgpui::div(id).h(dp(18, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)).font_weight(600);
+    return kgpui::div(id).h(dp(18, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)).font_weight(500);
 }
 
 fn input_el_state(id: i64, field_id: i32, active_field: i32, has_val: bool, has_err: bool, is_valid: bool,
@@ -834,18 +988,18 @@ fn input_el_state(id: i64, field_id: i32, active_field: i32, has_val: bool, has_
     let focused = active_field == field_id;
     let border = if has_err { p.danger }
                  else if focused { p.primary }
-                 else if is_valid && has_val { p.green_ink }
                  else { p.line_strong };
     let bw = if has_err || focused { 2 } else { 1 };
     let fg = if has_val { p.ink } else { p.faint };
+    let _ = is_valid;
     return kgpui::div(id)
         .h(dp(40, dpi))
         .w_full()
         .px(dp(12, dpi))
-        .rounded(dp(10, dpi))
+        .rounded(dp(8, dpi))
         .text_left()
-        .bg(kgpui::rgba(p.panel))
-        .hover(kgpui::rgba(p.panel))
+        .bg(kgpui::rgba(p.tray))
+        .hover(kgpui::rgba(p.tray))
         .outline(kgpui::rgba(border), dp(bw, dpi))
         .foreground(fg, dp(14, dpi))
         .on_click(ACT_FIELD_BASE + field_id);
@@ -856,22 +1010,22 @@ fn input_el(id: i64, field_id: i32, active_field: i32, has_val: bool, p: const t
 }
 
 fn tech_card_btn(id: i64, action: i64, active: bool, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
-    let bg_col = if active { theme::hex(0x1b2348) } else { theme::hex(0x14192c) };
-    let hv_col = if active { theme::hex(0x212b56) } else { theme::hex(0x1b223a) };
-    let bd_col = if active { p.primary } else { theme::hex(0x252d4a) };
-    return kgpui::div(id)
-        .h(dp(48, dpi))
-        .w_full()
-        .px(dp(14, dpi))
-        .rounded(dp(10, dpi))
-        .text_left()
-        .bg(kgpui::rgba(bg_col))
-        .hover(kgpui::rgba(hv_col))
-        .pressed(kgpui::rgba(theme::hex(0x243060)))
-        .outline(kgpui::rgba(bd_col), dp(1, dpi))
-        .foreground(if active { theme::hex(0xffffff) } else { theme::hex(0xd0d6ec) }, dp(12, dpi))
-        .font_weight(if active { 600 } else { 400 })
+    let bg_col = if active { p.card } else { p.canvas };
+    var el = paint_tone(
+            kgpui::div(id)
+                .h(dp(36, dpi))
+                .w_full()
+                .px(dp(12, dpi))
+                .rounded(dp(8, dpi))
+                .text_left(),
+            id, bg_col, p.hover, p.chip)
+        .foreground(if active { p.strong } else { p.muted }, dp(13, dpi))
+        .font_weight(if active { 600 } else { 500 })
         .on_click(action);
+    if active {
+        el = el.outline(kgpui::rgba(p.line), dp(1, dpi));
+    }
+    return el;
 }
 
 fn mask_password(raw: const u8[:], out: u8[>..]&) {
@@ -881,437 +1035,430 @@ fn mask_password(raw: const u8[:], out: u8[>..]&) {
 
 fn format_input_display(val: const u8[:], placeholder: const u8[:], focused: bool, out: u8[>..]&) {
     out.clear();
+    let show_caret = focused && ui_motion.caret_on;
     if val.len > 0 {
         out.append(val);
-        if focused { out.append("|"); }
+        if show_caret { out.append("|"); }
     } else if focused {
-        out.append("| ");
+        if show_caret { out.append("|"); }
         out.append(placeholder);
     } else {
         out.append(placeholder);
     }
 }
 
+fn bubble_width(text: const u8[:]) -> f32 {
+    var w: f32 = 36;
+    var i: i64 = 0;
+    while i < text.len {
+        let b = text[i];
+        if b < 0x80 {
+            w += 8;
+            i += 1;
+        } else if (b & 0xe0) == 0xc0 {
+            w += 14;
+            i += 2;
+        } else if (b & 0xf0) == 0xe0 {
+            w += 14;
+            i += 3;
+        } else {
+            w += 16;
+            i += 4;
+        }
+        if i > text.len { i = text.len; }
+    }
+    if w < 72 { w = 72; }
+    if w > 420 { w = 420; }
+    return w;
+}
+
+fn bubble_el(id: i64, outgoing: bool, recalled: bool, text: const u8[:], p: const theme::Palette&, dpi: f32) -> kgpui::Element {
+    let fill = if recalled { p.tray } else if outgoing { p.primary } else { p.bubble_in };
+    let fg = if recalled { p.muted } else if outgoing { p.on_primary } else { p.ink };
+    return kgpui::div(id)
+        .min_h(dp(36, dpi))
+        .w(dp(bubble_width(text), dpi))
+        .max_w(dp(420, dpi))
+        .px(dp(12, dpi))
+        .py(dp(8, dpi))
+        .rounded(dp(12, dpi))
+        .text_left()
+        .whitespace_normal()
+        .bg(kgpui::rgba(fill))
+        .foreground(fg, dp(14, dpi));
+}
+
 // ---- Main Declarative View Renderer (DPI-Aware for macOS Retina 2x & 1x) ----
 
 fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                 viewport: kgpui::Rect, st: const chat_state::KChatState&, active_field: i32,
-                dpi: f32 = 1.0) -> bool {
+                dpi: f32 = 1.0, faces: const kgpui::TrueTypeFace[:] = [],
+                font_size: f32 = 14.0, font_scale: i64 = 1) -> bool {
     let p = theme::palette(st.dark, st.accent);
     let zh = st.zh;
 
     return ui.render_elements(tree, state, viewport) { draft =>
         if !st.session.active {
-            // ---- AUTH SCREEN (Zeron Split-Panel Brand + Progressive Disclosure) ----
             let _ = draft.container(-1,
                 kgpui::div(1).column(0).w_full().h_full().bg(kgpui::rgba(p.canvas)),
                 "KChat Auth") { body, root =>
 
-                // Subtle top-right utility bar (Theme & Language)
                 let _ = body.container(root,
-                    kgpui::div(2).row(8).justify_end().items_center().padding(dp(24, dpi), dp(16, dpi)).h(dp(56, dpi)).w_full(),
+                    kgpui::div(2).row(8).justify_end().items_center().padding(dp(20, dpi), dp(16, dpi)).h(dp(52, dpi)).w_full(),
                     "AuthTopBar") { top, tp =>
-                    let _ = top.child(tp,
-                        kgpui::div(15).h(dp(30, dpi)).w(dp(74, dpi)).rounded(dp(8, dpi))
-                            .bg(kgpui::rgba(p.card)).hover(kgpui::rgba(p.hover))
-                            .outline(kgpui::rgba(p.line), dp(1, dpi))
-                            .foreground(p.muted, dp(12, dpi)).on_click(ACT_TOGGLE_THEME),
+                    let _ = top.child(tp, btn_ghost(15, ACT_TOGGLE_THEME, p, dpi).w(dp(64, dpi)),
                         if st.dark { theme::tr(zh, "Light", "浅色") } else { theme::tr(zh, "Dark", "深色") });
-                    let _ = top.child(tp,
-                        kgpui::div(16).h(dp(30, dpi)).w(dp(64, dpi)).rounded(dp(8, dpi))
-                            .bg(kgpui::rgba(p.card)).hover(kgpui::rgba(p.hover))
-                            .outline(kgpui::rgba(p.line), dp(1, dpi))
-                            .foreground(p.muted, dp(12, dpi)).on_click(ACT_TOGGLE_LANG),
+                    let _ = top.child(tp, btn_ghost(16, ACT_TOGGLE_LANG, p, dpi).w(dp(56, dpi)),
                         if zh { "EN" } else { "中文" });
                 };
 
-                // Centered High-Tech Kense OS Split Auth Card (880pt wide)
                 let _ = body.container(root,
-                    kgpui::div(3).column(0).items_center().justify_center().flex_1().w_full().padding(dp(24, dpi), dp(10, dpi)),
+                    kgpui::div(3).column(0).items_center().justify_center().flex_1().w_full().padding(dp(24, dpi), dp(8, dpi)),
                     "AuthCenter") { ctr, cp =>
                     let _ = ctr.container(cp,
-                        kgpui::div(4).row(0).w(dp(880, dpi)).padding(dp(6, dpi), dp(6, dpi)).rounded(dp(18, dpi))
-                            .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)).shadow_xl(),
+                        kgpui::div(4).row(0).w(dp(800, dpi)).min_h(dp(520, dpi)).rounded(dp(12, dpi))
+                            .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)).overflow_hidden(),
                         "AuthSplitCard") { split, sp =>
 
-                        // Left High-Tech Kense OS Brand Panel (Oklab deep obsidian-to-indigo gradient + official KenseMark slot id=7)
-                        let brand_bg = kgpui::linear_gradient(
-                            145,
-                            kgpui::rgba(theme::hex(0x0b0e1a)),
-                            kgpui::rgba(theme::hex(0x161d3a)),
-                            0, 1, true
-                        );
                         let _ = split.container(sp,
-                            kgpui::div(5).column(dp(12, dpi)).padding(dp(28, dpi), dp(26, dpi)).w(dp(372, dpi))
-                                .rounded(dp(13, dpi)).bg(brand_bg)
-                                .outline(kgpui::rgba(theme::hex(0x283258)), dp(1, dpi)),
+                            kgpui::div(5).column(dp(14, dpi)).padding(dp(36, dpi), dp(32, dpi)).w(dp(320, dpi)).h_full()
+                                .bg(kgpui::rgba(p.canvas))
+                                .outline(kgpui::rgba(p.line), dp(1, dpi)),
                             "BrandPanel") { bp, bpp =>
-                            // Official Kense OS Lockup: KenseMark vector logo (id=7) + KENSE OS eyebrow + KChat title
-                            let _ = bp.container(bpp, kgpui::div(6).row(dp(12, dpi)).items_center().h(dp(48, dpi)).w_full(), "BrandRow") { br, brp =>
-                                // Node id=7 is the vector KenseMark overlay target (painted in main.k via scene.image_asset)
+                            let _ = bp.container(bpp, kgpui::div(6).row(dp(10, dpi)).items_center().h(dp(36, dpi)).w_full(), "BrandRow") { br, brp =>
                                 let _ = br.child(brp,
-                                    kgpui::div(7).w(dp(46, dpi)).h(dp(46, dpi)).rounded(dp(12, dpi))
-                                        .bg(kgpui::rgba(theme::hex(0x171f42)))
-                                        .outline(kgpui::rgba(p.primary), dp(1.5, dpi)),
+                                    kgpui::div(7).w(dp(28, dpi)).h(dp(28, dpi)),
                                     "");
-                                let _ = br.container(brp, kgpui::div(71).column(dp(2, dpi)).flex_1(), "BrandText") { bt, btp =>
-                                    let _ = bt.child(btp,
-                                        kgpui::div(72).h(dp(14, dpi)).w_full().text_left()
-                                            .foreground(theme::hex(0x8899ff), dp(10, dpi)).font_weight(600),
-                                        "KENSE OS");
-                                    let _ = bt.child(btp,
-                                        kgpui::div(10).h(dp(28, dpi)).w_full().text_left()
-                                            .foreground(theme::hex(0xffffff), dp(22, dpi)).font_weight(700),
-                                        "KChat");
-                                };
+                                let _ = br.child(brp,
+                                    kgpui::div(72).flex_1().h(dp(20, dpi)).text_left()
+                                        .foreground(p.muted, dp(12, dpi)).font_weight(600),
+                                    "KENSE OS");
                             };
-
-                            // Electric precision accent bar
                             let _ = bp.child(bpp,
-                                kgpui::div(73).w(dp(42, dpi)).h(dp(3, dpi)).rounded_full().bg(kgpui::rgba(p.primary)),
-                                "");
-
+                                kgpui::div(10).h(dp(32, dpi)).w_full().text_left()
+                                    .foreground(p.strong, dp(24, dpi)).font_weight(600),
+                                "KChat");
                             let _ = bp.child(bpp,
-                                kgpui::div(11).h(dp(22, dpi)).w_full().text_left().foreground(theme::hex(0xa8b2d1), dp(12, dpi)),
-                                theme::tr(zh, "Pure-K Native Realtime Messaging Platform", "纯 K 原生实时通讯平台 · 高安全低延迟"));
+                                kgpui::div(11).min_h(dp(44, dpi)).w_full().text_left().whitespace_normal()
+                                    .foreground(p.muted, dp(14, dpi)),
+                                theme::tr(zh, "Team messaging for Kense OS. Pick up a conversation after you sign in.", "面向团队的即时消息。登录后即可继续会话。"));
 
-                            // 3 Interactive Clickable Tech Telemetry Cards
                             let _ = bp.container(bpp, kgpui::div(8).column(dp(8, dpi)).w_full(), "BrandHighlights") { bh, bhp =>
                                 let _ = bh.child(bhp, tech_card_btn(81, ACT_BRAND_TAB_BASE + 0, st.brand_tab == 0, p, dpi),
-                                    theme::tr(zh, "01  BINARY CORE · Protobuf3 + 8B XOR", "01  实时内核 · Protobuf3 + 8B XOR"));
+                                    theme::tr(zh, "Realtime conversations", "实时会话"));
                                 let _ = bh.child(bhp, tech_card_btn(82, ACT_BRAND_TAB_BASE + 1, st.brand_tab == 1, p, dpi),
-                                    theme::tr(zh, "02  KFIK GATEWAY · KBoot DDD :9000", "02  统一网关 · kfik :9000 + KBoot"));
+                                    theme::tr(zh, "Unified gateway", "统一网关"));
                                 let _ = bh.child(bhp, tech_card_btn(83, ACT_BRAND_TAB_BASE + 2, st.brand_tab == 2, p, dpi),
-                                    theme::tr(zh, "03  METAL ENGINE · kgpui + FiraCode", "03  原生引擎 · Metal GPU + FiraCode"));
+                                    theme::tr(zh, "Native desktop client", "原生桌面客户端"));
                             };
 
-                            // Dynamic Telemetry Readout (changes when user clicks cards 01/02/03)
                             let readout_txt = if st.brand_tab == 0 {
-                                theme::tr(zh, "WIRE: kchat1v1 · WS /kchat/ws · 0-copy frames", "协议: kchat1v1 · 通道 /kchat/ws · 零拷贝二进制")
+                                theme::tr(zh, "Direct and group chats stay in sync over the live connection.", "单聊与群聊通过实时连接保持同步。")
                             } else if st.brand_tab == 1 {
                                 if st.gateway_online == 1 {
-                                    theme::tr(zh, "ONLINE: kfik :9000 -> connect/api/nav/admin", "在线: kfik :9000 已连通四层微服务")
+                                    theme::tr(zh, "Gateway is reachable. You can sign in.", "网关已连通，可以登录。")
                                 } else if st.gateway_online == -1 {
-                                    theme::tr(zh, "OFFLINE: run `kact dev` to start :9000", "离线: 请在终端运行 kact dev 启动网关")
+                                    theme::tr(zh, "Gateway is offline. Start local services, then retry.", "网关未连通。请先启动本地服务后再试。")
                                 } else {
-                                    theme::tr(zh, "EDGE: kfik :9000 · click 02 or button to ping", "网关: kfik :9000 · 点击 02 或下方按钮检测")
+                                    theme::tr(zh, "Check the local gateway before signing in.", "登录前可先检测本地网关。")
                                 }
                             } else {
-                                theme::tr(zh, "RENDER: Metal GPU · Retina HiDPI · Zero Electron", "渲染: Metal GPU · Retina HiDPI · 零 Electron")
+                                theme::tr(zh, "A native window with system fonts and Retina text.", "原生窗口，使用系统字体与 Retina 文本。")
                             };
                             let _ = bp.child(bpp,
-                                kgpui::div(86).h(dp(34, dpi)).w_full().px(dp(12, dpi)).rounded(dp(8, dpi)).text_left().truncate()
-                                    .bg(kgpui::rgba(theme::hex(0x0a0d18)))
-                                    .outline(kgpui::rgba(theme::hex(0x232d52)), dp(1, dpi))
-                                    .foreground(theme::hex(0x8fa4ff), dp(11, dpi)),
+                                kgpui::div(86).min_h(dp(36, dpi)).w_full().px(dp(10, dpi)).py(dp(8, dpi)).rounded(dp(8, dpi)).text_left()
+                                    .whitespace_normal()
+                                    .bg(kgpui::rgba(p.card))
+                                    .outline(kgpui::rgba(p.line), dp(1, dpi))
+                                    .foreground(p.muted, dp(12, dpi)),
                                 readout_txt);
 
-                            // Flexible spacer
                             let _ = bp.child(bpp, kgpui::div(9).flex_1().w_full(), "");
 
-                            // Clickable Gateway Status Ping Pill
                             let gw_color = if st.gateway_online == 1 { p.green_ink }
                                            else if st.gateway_online == -1 { p.danger }
-                                           else { theme::hex(0x94a3b8) };
+                                           else { p.faint };
                             let gw_lbl = if st.gateway_online == 1 {
-                                str("● kfik ", if st.in_server.len > 0 { st.in_server[..] } else { "http://127.0.0.1:9000" }, theme::tr(zh, " · Online", " · 已连通"))
+                                str(theme::tr(zh, "Gateway online", "网关已连通"))
                             } else if st.gateway_online == -1 {
-                                str("● kfik ", theme::tr(zh, "Offline · Click to retry", "未连通 · 点击重试"))
+                                str(theme::tr(zh, "Gateway offline · Retry", "网关未连通 · 重试"))
                             } else {
-                                str("● kfik · ", if st.in_server.len > 0 { st.in_server[..] } else { "http://127.0.0.1:9000" }, theme::tr(zh, " (Ping)", " (点击测速)"))
+                                str(theme::tr(zh, "Check gateway", "检测网关"))
                             };
                             let _ = bp.child(bpp,
-                                kgpui::div(84).h(dp(30, dpi)).w_full().px(dp(10, dpi)).rounded(dp(8, dpi)).text_left().truncate()
-                                    .bg(kgpui::rgba(theme::hex(0x111629))).hover(kgpui::rgba(theme::hex(0x1a2240)))
-                                    .pressed(kgpui::rgba(theme::hex(0x232d52)))
-                                    .foreground(gw_color, dp(11, dpi)).on_click(ACT_AUTH_CHECK_SRV),
+                                paint_tone(
+                                    kgpui::div(84).h(dp(28, dpi)).w_full().px(dp(4, dpi)).rounded(dp(8, dpi)).text_left().truncate(),
+                                    84, p.canvas, p.hover, p.chip)
+                                    .foreground(gw_color, dp(12, dpi)).on_click(ACT_AUTH_CHECK_SRV),
                                 gw_lbl[..]);
 
-                            // 1-Click Demo Workspace Button
                             let _ = bp.child(bpp,
-                                kgpui::div(85).h(dp(38, dpi)).w_full().rounded(dp(10, dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x1e2648))).hover(kgpui::rgba(p.primary))
-                                    .pressed(kgpui::rgba(theme::hex(0x3a4be0)))
-                                    .outline(kgpui::rgba(theme::hex(0x344278)), dp(1, dpi))
-                                    .foreground(theme::hex(0xffffff), dp(13, dpi)).font_weight(600)
+                                paint_tone(
+                                    kgpui::div(85).h(dp(36, dpi)).w_full().rounded(dp(8, dpi)),
+                                    85, p.card, p.hover, p.chip)
+                                    .outline(kgpui::rgba(p.line), dp(1, dpi))
+                                    .foreground(p.ink, dp(13, dpi)).font_weight(500)
                                     .on_click(ACT_ENTER_DEMO),
-                                theme::tr(zh, "Launch Interactive Demo Workspace ->", "一键进入演示工作区 (Demo) ->"));
+                                theme::tr(zh, "Open demo workspace", "打开演示工作区"));
                         };
 
-                        // Right Form Panel (Kense Zeron Precision Form + Live Validation)
                         let _ = split.container(sp,
-                            kgpui::div(20).column(dp(10, dpi)).padding(dp(34, dpi), dp(30, dpi)).flex_1().bg(kgpui::rgba(p.card)),
+                            kgpui::div(20).column(dp(10, dpi)).padding(dp(40, dpi), dp(36, dpi)).flex_1().bg(kgpui::rgba(p.card)),
                             "AuthCard") { fc, card =>
 
-                            // Segmented Login / Register Switcher
                             let _ = fc.container(card,
-                                kgpui::div(12).row(dp(4, dpi)).items_center().padding(dp(4, dpi), dp(4, dpi)).h(dp(40, dpi)).w_full()
-                                    .rounded(dp(10, dpi)).bg(kgpui::rgba(p.tray)),
+                                kgpui::div(12).row(dp(4, dpi)).items_center().padding(dp(3, dpi), dp(3, dpi)).h(dp(36, dpi)).w_full()
+                                    .rounded(dp(8, dpi)).bg(kgpui::rgba(p.tray)),
                                 "AuthMode") { mr, mparent =>
                                 let _ = mr.child(mparent, seg_btn(13, ACT_AUTH_MODE_LOGIN, st.auth_mode == chat_state::AUTH_LOGIN, p, dpi),
-                                    theme::tr(zh, "Sign In", "账号登录"));
+                                    theme::tr(zh, "Sign in", "登录"));
                                 let _ = mr.child(mparent, seg_btn(14, ACT_AUTH_MODE_REG, st.auth_mode == chat_state::AUTH_REGISTER, p, dpi),
-                                    theme::tr(zh, "Register", "注册新账号"));
+                                    theme::tr(zh, "Register", "注册"));
                             };
 
                             let _ = fc.child(card,
-                                kgpui::div(18).h(dp(28, dpi)).w_full().text_left().foreground(p.strong, dp(20, dpi)).font_weight(700),
+                                kgpui::div(18).h(dp(30, dpi)).w_full().text_left().foreground(p.strong, dp(22, dpi)).font_weight(600),
                                 if st.auth_mode == chat_state::AUTH_REGISTER {
-                                    theme::tr(zh, "Create KChat Account", "创建 KChat 账号")
+                                    theme::tr(zh, "Create account", "创建账号")
                                 } else {
-                                    theme::tr(zh, "Sign In to KChat", "欢迎回到 KChat")
+                                    theme::tr(zh, "Welcome back", "欢迎回来")
                                 });
                             let _ = fc.child(card,
-                                kgpui::div(19).h(dp(18, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)),
-                                theme::tr(zh, "Tab to switch · Enter to submit · Live validation", "支持 Tab 切换 · Enter 提交 · 实时表单校验"));
+                                kgpui::div(19).h(dp(18, dpi)).w_full().text_left().foreground(p.faint, dp(12, dpi)),
+                                if st.auth_mode == chat_state::AUTH_REGISTER {
+                                    theme::tr(zh, "Create an account to join this organization.", "创建账号后即可加入当前组织。")
+                                } else {
+                                    theme::tr(zh, "Sign in with your organization account.", "使用组织账号登录以继续会话。")
+                                });
 
-                            // 1) Account Field with Live Validation Badge
                             let acc_valid = st.in_account.len >= 2 && st.err_account.len == 0;
-                            let _ = fc.container(card, kgpui::div(270).row(dp(6, dpi)).items_center().h(dp(18, dpi)).w_full(), "AccLabelRow") { alr, alp =>
-                                let _ = alr.child(alp, kgpui::div(27).flex_1().h(dp(18, dpi)).text_left().foreground(p.muted, dp(12, dpi)).font_weight(600),
-                                    theme::tr(zh, "Account", "账号"));
-                                if acc_valid {
-                                    let _ = alr.child(alp, kgpui::div(271).h(dp(16, dpi)).w(dp(72, dpi)).foreground(p.green_ink, dp(11, dpi)).font_weight(600),
-                                        theme::tr(zh, "✓ Valid", "✓ 可用"));
-                                } else if st.err_account.len > 0 {
-                                    let _ = alr.child(alp, kgpui::div(271).h(dp(16, dpi)).w(dp(72, dpi)).foreground(p.danger, dp(11, dpi)).font_weight(600),
-                                        theme::tr(zh, "× Invalid", "× 有误"));
-                                }
-                            };
+                            let _ = fc.child(card, field_label(27, p, dpi), theme::tr(zh, "Account", "账号"));
                             var disp_acc: u8[>..] = [];
-                            format_input_display(st.in_account[..], theme::tr(zh, "2-32 chars (letters, digits, _ - .)", "2-32 位字母/数字/下划线..."), active_field == FLD_ACCOUNT, disp_acc);
+                            format_input_display(st.in_account[..], theme::tr(zh, "Account name", "账号"), active_field == FLD_ACCOUNT, disp_acc);
                             let _ = fc.child(card, input_el_state(28, FLD_ACCOUNT, active_field, st.in_account.len > 0, st.err_account.len > 0, acc_valid, p, dpi), disp_acc[..]);
                             if st.err_account.len > 0 {
-                                let _ = fc.child(card, kgpui::div(29).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                    str("× ", st.err_account[..]));
+                                let _ = fc.child(card, kgpui::div(29).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                    st.err_account[..]);
                             }
 
-                            // 2) Password Field with Show/Hide Toggle + Strength Indicator
                             let pwd_valid = st.in_password.len >= 4 && st.err_password.len == 0;
                             let pwd_str = chat_state::password_strength(st.in_password[..]);
                             let _ = fc.container(card, kgpui::div(300).row(dp(6, dpi)).items_center().h(dp(18, dpi)).w_full(), "PwdLabelRow") { plr, plp =>
-                                let _ = plr.child(plp, kgpui::div(30).flex_1().h(dp(18, dpi)).text_left().foreground(p.muted, dp(12, dpi)).font_weight(600),
+                                let _ = plr.child(plp, kgpui::div(30).flex_1().h(dp(18, dpi)).text_left().foreground(p.muted, dp(12, dpi)).font_weight(500),
                                     theme::tr(zh, "Password", "密码"));
                                 if st.auth_mode == chat_state::AUTH_REGISTER && pwd_str > 0 {
                                     let str_col = if pwd_str == 3 { p.green_ink } else if pwd_str == 2 { p.amber_ink } else { p.danger };
-                                    let str_lbl = if pwd_str == 3 { theme::tr(zh, "Strong", "强度: 强") }
-                                                  else if pwd_str == 2 { theme::tr(zh, "Medium", "强度: 中") }
-                                                  else { theme::tr(zh, "Weak", "强度: 弱") };
-                                    let _ = plr.child(plp, kgpui::div(301).h(dp(16, dpi)).w(dp(76, dpi)).foreground(str_col, dp(11, dpi)).font_weight(600), str_lbl);
-                                } else if pwd_valid {
-                                    let _ = plr.child(plp, kgpui::div(301).h(dp(16, dpi)).w(dp(72, dpi)).foreground(p.green_ink, dp(11, dpi)).font_weight(600),
-                                        theme::tr(zh, "✓ Ready", "✓ 已填"));
+                                    let str_lbl = if pwd_str == 3 { theme::tr(zh, "Strong", "强") }
+                                                  else if pwd_str == 2 { theme::tr(zh, "Medium", "中") }
+                                                  else { theme::tr(zh, "Weak", "弱") };
+                                    let _ = plr.child(plp, kgpui::div(301).h(dp(16, dpi)).w(dp(48, dpi)).foreground(str_col, dp(12, dpi)).font_weight(500), str_lbl);
                                 }
                             };
                             var pm: u8[>..] = [];
                             if st.show_password { pm.append(st.in_password[..]); } else { mask_password(st.in_password[..], pm); }
                             var disp_pwd: u8[>..] = [];
-                            format_input_display(pm[..], theme::tr(zh, "Min 4 characters...", "输入密码 (至少 4 位)..."), active_field == FLD_PASSWORD, disp_pwd);
+                            format_input_display(pm[..], theme::tr(zh, "Password", "密码"), active_field == FLD_PASSWORD, disp_pwd);
                             let _ = fc.container(card, kgpui::div(310).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "PwdInputRow") { pir, pip =>
                                 let _ = pir.child(pip, input_el_state(31, FLD_PASSWORD, active_field, pm.len > 0, st.err_password.len > 0, pwd_valid, p, dpi).flex_1(), disp_pwd[..]);
                                 let _ = pir.child(pip, btn_w(311, ACT_TOGGLE_SHOW_PWD, false, 64, p, dpi).h(dp(40, dpi)),
                                     if st.show_password { theme::tr(zh, "Hide", "隐藏") } else { theme::tr(zh, "Show", "显示") });
                             };
                             if st.err_password.len > 0 {
-                                let _ = fc.child(card, kgpui::div(32).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                    str("× ", st.err_password[..]));
+                                let _ = fc.child(card, kgpui::div(32).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                    st.err_password[..]);
                             }
 
-                            // 3) Confirm Password (Register Mode)
                             if st.auth_mode == chat_state::AUTH_REGISTER {
                                 let cfm_valid = st.in_confirm.len >= 4 && st.in_confirm[..] == st.in_password[..];
-                                let _ = fc.container(card, kgpui::div(330).row(dp(6, dpi)).items_center().h(dp(18, dpi)).w_full(), "CfmLabelRow") { clr, clp =>
-                                    let _ = clr.child(clp, kgpui::div(33).flex_1().h(dp(18, dpi)).text_left().foreground(p.muted, dp(12, dpi)).font_weight(600),
-                                        theme::tr(zh, "Confirm Password", "确认密码"));
-                                    if cfm_valid {
-                                        let _ = clr.child(clp, kgpui::div(331).h(dp(16, dpi)).w(dp(76, dpi)).foreground(p.green_ink, dp(11, dpi)).font_weight(600),
-                                            theme::tr(zh, "✓ Match", "✓ 一致"));
-                                    }
-                                };
+                                let _ = fc.child(card, field_label(33, p, dpi), theme::tr(zh, "Confirm password", "确认密码"));
                                 var cm: u8[>..] = [];
                                 if st.show_password { cm.append(st.in_confirm[..]); } else { mask_password(st.in_confirm[..], cm); }
                                 var disp_cfm: u8[>..] = [];
-                                format_input_display(cm[..], theme::tr(zh, "Repeat password...", "再次输入密码..."), active_field == FLD_CONFIRM, disp_cfm);
+                                format_input_display(cm[..], theme::tr(zh, "Repeat password", "再次输入密码"), active_field == FLD_CONFIRM, disp_cfm);
                                 let _ = fc.child(card, input_el_state(34, FLD_CONFIRM, active_field, cm.len > 0, st.err_confirm.len > 0, cfm_valid, p, dpi), disp_cfm[..]);
                                 if st.err_confirm.len > 0 {
-                                    let _ = fc.child(card, kgpui::div(35).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                        str("× ", st.err_confirm[..]));
+                                    let _ = fc.child(card, kgpui::div(35).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                        st.err_confirm[..]);
                                 }
                             }
 
-                            // 4) Progressive disclosure: Collapsible Server & Organization config
                             let srv_toggle_lbl = str(
-                                if st.show_server_cfg { "[-] " } else { "[+] " },
-                                theme::tr(zh, "Server & Org · ", "服务器与组织 · "),
+                                if st.show_server_cfg { theme::tr(zh, "Hide server settings", "收起服务器设置") } else { theme::tr(zh, "Server settings", "服务器设置") },
+                                "  ·  ",
                                 if st.in_org.len > 0 { st.in_org[..] } else { "100001" }
                             );
                             let _ = fc.child(card,
-                                kgpui::div(201).h(dp(28, dpi)).w_full().text_left().px(dp(6, dpi)).rounded(dp(6, dpi))
-                                    .hover(kgpui::rgba(p.tray)).pressed(kgpui::rgba(p.chip)).foreground(p.muted, dp(12, dpi))
+                                paint_tone(
+                                    kgpui::div(201).h(dp(28, dpi)).w_full().text_left().px(dp(2, dpi)).rounded(dp(6, dpi)),
+                                    201, p.card, p.hover, p.chip)
+                                    .foreground(p.muted, dp(12, dpi))
                                     .on_click(ACT_TOGGLE_SRV_CFG),
                                 srv_toggle_lbl[..]);
 
                             if st.show_server_cfg || st.err_server.len > 0 || st.err_org.len > 0 {
                                 let _ = fc.container(card,
-                                    kgpui::div(202).column(dp(8, dpi)).padding(dp(12, dpi), dp(12, dpi)).w_full().rounded(dp(10, dpi))
-                                        .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                    kgpui::div(202).column(dp(8, dpi)).padding(dp(12, dpi), dp(12, dpi)).w_full().rounded(dp(8, dpi))
+                                        .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.line), dp(1, dpi)),
                                     "ServerCfgBox") { sc, scp =>
                                     var disp_srv: u8[>..] = [];
                                     format_input_display(st.in_server[..], "http://127.0.0.1:9000", active_field == FLD_SERVER, disp_srv);
-                                    let _ = sc.child(scp, field_label(21, p, dpi), theme::tr(zh, "kfik Gateway URL", "kfik 网关地址"));
+                                    let _ = sc.child(scp, field_label(21, p, dpi), theme::tr(zh, "Gateway URL", "网关地址"));
                                     let _ = sc.child(scp, input_el_state(22, FLD_SERVER, active_field, st.in_server.len > 0, st.err_server.len > 0, st.err_server.len == 0 && st.in_server.len > 0, p, dpi), disp_srv[..]);
                                     if st.err_server.len > 0 {
-                                        let _ = sc.child(scp, kgpui::div(23).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)), str("× ", st.err_server[..]));
+                                        let _ = sc.child(scp, kgpui::div(23).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)), st.err_server[..]);
                                     }
 
                                     let _ = sc.container(scp, kgpui::div(203).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "OrgCheckRow") { ocr, ocp =>
                                         var disp_org: u8[>..] = [];
                                         format_input_display(st.in_org[..], "100001", active_field == FLD_ORG, disp_org);
                                         let _ = ocr.child(ocp, input_el_state(25, FLD_ORG, active_field, st.in_org.len > 0, st.err_org.len > 0, st.err_org.len == 0 && st.in_org.len > 0, p, dpi).flex_1(), disp_org[..]);
-                                        let _ = ocr.child(ocp, btn_w(40, ACT_AUTH_CHECK_SRV, false, 108, p, dpi),
-                                            theme::tr(zh, "Test Link", "检测连通"));
+                                        let _ = ocr.child(ocp, btn_w(40, ACT_AUTH_CHECK_SRV, false, 96, p, dpi).h(dp(40, dpi)),
+                                            theme::tr(zh, "Check", "检测"));
                                     };
                                     if st.err_org.len > 0 {
-                                        let _ = sc.child(scp, kgpui::div(26).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)), str("× ", st.err_org[..]));
+                                        let _ = sc.child(scp, kgpui::div(26).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)), st.err_org[..]);
                                     }
                                 };
                             }
 
                             if st.auth_error.len > 0 {
                                 let _ = fc.child(card,
-                                    kgpui::div(36).h(dp(30, dpi)).w_full().px(dp(10, dpi)).rounded(dp(8, dpi)).text_left()
+                                    kgpui::div(36).min_h(dp(32, dpi)).w_full().px(dp(10, dpi)).py(dp(6, dpi)).rounded(dp(8, dpi)).text_left()
                                         .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.danger), dp(1, dpi))
                                         .foreground(p.danger, dp(12, dpi)),
-                                    str("× ", st.auth_error[..]));
+                                    st.auth_error[..]);
                             }
                             if st.server_status.len > 0 {
                                 let st_col = if st.gateway_online == 1 { p.green_ink } else { p.danger };
                                 let _ = fc.child(card,
-                                    kgpui::div(37).h(dp(22, dpi)).w_full().text_left().foreground(st_col, dp(12, dpi)),
+                                    kgpui::div(37).h(dp(20, dpi)).w_full().text_left().foreground(st_col, dp(12, dpi)),
                                     st.server_status[..]);
                             }
 
-                            // Primary Full-Width CTA with accent-accurate hover & pressed states
                             let _ = fc.child(card,
-                                kgpui::div(39).h(dp(44, dpi)).w_full().rounded(dp(10, dpi))
-                                    .bg(kgpui::rgba(p.primary)).hover(kgpui::rgba(p.primary_hover))
-                                    .pressed(kgpui::rgba(p.primary_pressed))
+                                paint_tone(
+                                    kgpui::div(39).h(dp(40, dpi)).w_full().rounded(dp(8, dpi)),
+                                    39, p.primary, p.primary_hover, p.primary_pressed)
                                     .foreground(p.on_primary, dp(14, dpi)).font_weight(600)
                                     .focus_ring(p.primary).on_click(ACT_AUTH_SUBMIT),
                                 if st.auth_mode == chat_state::AUTH_REGISTER {
-                                    theme::tr(zh, "Create Account & Enter KChat", "注册并进入 KChat")
+                                    theme::tr(zh, "Create account", "创建账号")
                                 } else {
-                                    theme::tr(zh, "Sign In to KChat", "登录 KChat")
+                                    theme::tr(zh, "Sign in", "登录")
                                 });
                         };
                     };
                 };
             };
         } else {
-            // ---- MAIN WORKSPACE (Zeron 3-Column Floating Panel Layout) ----
             let _ = draft.container(-1,
-                kgpui::div(1).row(0).w_full().h_full().bg(kgpui::rgba(p.canvas)),
+                kgpui::div(1).column(0).w_full().h_full().bg(kgpui::rgba(p.canvas)).relative(),
                 "KChat Workspace") { shell, root =>
 
-                // Column 1: Compact Deep-Ink App Rail (78pt)
                 let _ = shell.container(root,
-                    kgpui::div(100).column(8).items_center().padding(dp(10, dpi), dp(14, dpi)).w(dp(78, dpi)).h_full()
-                        .bg(kgpui::rgba(p.rail)),
-                    "NavRail") { nav, np =>
-                    // Official KenseMark brand badge (node id=101 painted via scene.image_asset)
-                    let _ = nav.child(np,
-                        kgpui::div(101).w(dp(42, dpi)).h(dp(42, dpi)).rounded(dp(11, dpi))
-                            .bg(kgpui::rgba(theme::hex(0x171f42)))
-                            .outline(kgpui::rgba(p.primary), dp(1.5, dpi)),
-                        "");
-                    let unread = chat_state::total_unread(st);
-                    let chats_lbl = if unread > 0 {
-                        str(theme::tr(zh, "Chats", "消息"), " ", unread)
-                    } else {
-                        str(theme::tr(zh, "Chats", "消息"))
-                    };
-                    let _ = nav.child(np, rail_btn(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, p, dpi), chats_lbl[..]);
-                    let _ = nav.child(np, rail_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, p, dpi),
-                        theme::tr(zh, "People", "通讯录"));
-                    let _ = nav.child(np, rail_btn(104, ACT_NAV_WORKSPACE, st.nav == chat_state::NAV_WORKSPACE, p, dpi),
-                        theme::tr(zh, "Apps", "工作台"));
-
-                    // Push utility controls cleanly to the bottom
-                    let _ = nav.child(np, kgpui::div(109).flex_1().w_full(), "");
-
-                    let _ = nav.child(np, rail_btn(105, ACT_NAV_SETTINGS, st.nav == chat_state::NAV_SETTINGS, p, dpi),
-                        theme::tr(zh, "Prefs", "设置"));
-                    let _ = nav.child(np, rail_btn(106, ACT_TOGGLE_THEME, false, p, dpi),
-                        if st.dark { theme::tr(zh, "Light", "浅色") } else { theme::tr(zh, "Dark", "深色") });
-                    let _ = nav.child(np, rail_btn(107, ACT_TOGGLE_LANG, false, p, dpi), if zh { "EN" } else { "中文" });
-                    let _ = nav.child(np, rail_btn(108, ACT_LOGOUT, false, p, dpi), theme::tr(zh, "Exit", "退出"));
+                    kgpui::div(111).row(dp(10, dpi)).items_center().padding(dp(16, dpi), dp(0, dpi)).h(dp(44, dpi)).w_full()
+                        .bg(kgpui::rgba(p.canvas)),
+                    "TopBar") { tb, tbp =>
+                    let _ = tb.child(tbp, kgpui::div(101).w(dp(20, dpi)).h(dp(20, dpi)), "");
+                    let _ = tb.child(tbp,
+                        kgpui::div(112).h(dp(22, dpi)).w(dp(72, dpi)).text_left().foreground(p.strong, dp(15, dpi)).font_weight(600),
+                        "KChat");
+                    var me_init: u8[>..] = [];
+                    first_initial(st.session.nickname[..], me_init);
+                    let _ = tb.child(tbp, kgpui::div(119).flex_1().h(dp(22, dpi)), "");
+                    if st.toast_text.len > 0 {
+                        let _ = tb.child(tbp,
+                            paint_tone(
+                                kgpui::div(113).w(dp(220, dpi)).h(dp(26, dpi)).px(dp(10, dpi)).rounded(dp(8, dpi)).text_left().truncate(),
+                                113, p.card, p.hover, p.chip)
+                                .outline(kgpui::rgba(p.line), dp(1, dpi))
+                                .foreground(p.ink, dp(12, dpi)).on_click(ACT_CLEAR_TOAST),
+                            str(st.toast_text[..], "  ×"));
+                    }
+                    let _ = tb.child(tbp, btn_ghost(114, ACT_OPEN_CMD, p, dpi).w(dp(72, dpi)),
+                        theme::tr(zh, "Search", "搜索"));
+                    let _ = tb.child(tbp, btn_ghost(115, ACT_REFRESH, p, dpi).w(dp(56, dpi)),
+                        theme::tr(zh, "Sync", "同步"));
+                    let _ = tb.child(tbp,
+                        kgpui::div(116).w(dp(24, dpi)).h(dp(24, dpi)).rounded_full()
+                            .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(11, dpi)).font_weight(600),
+                        me_init[..]);
+                    let _ = tb.child(tbp,
+                        kgpui::div(117).h(dp(20, dpi)).w(dp(88, dpi)).text_left().truncate().foreground(p.ink, dp(13, dpi)).font_weight(500),
+                        st.session.nickname[..]);
                 };
 
-                // Right Area: Floating Zeron Workspace Frame
                 let _ = shell.container(root,
-                    kgpui::div(110).column(dp(8, dpi)).padding(dp(10, dpi), dp(10, dpi)).flex_1().h_full().bg(kgpui::rgba(p.canvas)),
-                    "MainCol") { mc, mp =>
+                    kgpui::div(110).row(0).flex_1().w_full().h_full(),
+                    "BodyRow") { body, bp =>
 
-                    // Compact Floating Top Header
-                    let _ = mc.container(mp,
-                        kgpui::div(111).row(10).items_center().padding(dp(14, dpi), dp(6, dpi)).h(dp(46, dpi)).w_full()
-                            .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
-                        "TopBar") { tb, tbp =>
-                        var me_init: u8[>..] = [];
-                        first_initial(st.session.nickname[..], me_init);
-                        let _ = tb.child(tbp,
-                            kgpui::div(116).w(dp(28, dpi)).h(dp(28, dpi)).rounded_full()
-                                .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(12, dpi)).font_weight(700),
-                            me_init[..]);
-                        let _ = tb.child(tbp,
-                            kgpui::div(112).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(14, dpi)).font_weight(600),
-                            str(st.session.nickname[..], "  ·  ", st.ws_status_text[..]));
-                        if st.toast_text.len > 0 {
-                            let _ = tb.child(tbp,
-                                kgpui::div(113).w(dp(240, dpi)).h(dp(26, dpi)).px(dp(10, dpi)).rounded(dp(6, dpi)).text_left().truncate()
-                                    .bg(kgpui::rgba(p.brand_soft)).hover(kgpui::rgba(p.hover))
-                                    .outline(kgpui::rgba(p.primary), dp(1, dpi))
-                                    .foreground(p.primary, dp(12, dpi)).on_click(ACT_CLEAR_TOAST),
-                                str(st.toast_text[..], "  ×"));
-                        }
-                        let _ = tb.child(tbp, btn_sm(114, ACT_OPEN_CMD, false, 68, p, dpi), "Cmd+K");
-                        let _ = tb.child(tbp, btn_sm(115, ACT_REFRESH, false, 60, p, dpi), theme::tr(zh, "Sync", "刷新"));
+                    let _ = body.container(bp,
+                        kgpui::div(100).column(dp(6, dpi)).items_center().padding(dp(8, dpi), dp(8, dpi)).w(dp(80, dpi)).h_full()
+                            .bg(kgpui::rgba(p.rail)),
+                        "NavRail") { nav, np =>
+                        let unread = chat_state::total_unread(st);
+                        let chats_active = st.nav == chat_state::NAV_CHATS;
+                        let _ = nav.container(np,
+                            rail_btn(102, ACT_NAV_CHATS, chats_active, p, dpi).row(dp(4, dpi)).items_center().justify_center(),
+                            "RailChats") { rb, rbp =>
+                            let _ = rb.child(rbp,
+                                kgpui::div(13011).h(dp(16, dpi)).w(dp(36, dpi))
+                                    .foreground(if chats_active { p.strong } else { p.rail_muted }, dp(11, dpi)).font_weight(if chats_active { 600 } else { 500 }),
+                                theme::tr(zh, "Chats", "消息"));
+                            if unread > 0 {
+                                let _ = rb.child(rbp,
+                                    kgpui::div(13010).h(dp(16, dpi)).w(dp(18, dpi)).rounded_full()
+                                        .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(10, dpi)).font_weight(600),
+                                    str(unread));
+                            }
+                        };
+                        let _ = nav.child(np, rail_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, p, dpi),
+                            theme::tr(zh, "People", "通讯录"));
+                        let _ = nav.child(np, rail_btn(104, ACT_NAV_WORKSPACE, st.nav == chat_state::NAV_WORKSPACE, p, dpi),
+                            theme::tr(zh, "Apps", "工作台"));
+                        let _ = nav.child(np, kgpui::div(109).flex_1().w_full(), "");
+                        let _ = nav.child(np, rail_btn(105, ACT_NAV_SETTINGS, st.nav == chat_state::NAV_SETTINGS, p, dpi),
+                            theme::tr(zh, "Prefs", "设置"));
+                        let _ = nav.child(np, rail_btn(108, ACT_LOGOUT, false, p, dpi), theme::tr(zh, "Exit", "退出"));
                     };
 
-                    // Section Content
+                    let _ = body.container(bp,
+                        kgpui::div(118).column(0).flex_1().h_full().padding(dp(8, dpi), dp(8, dpi)),
+                        "MainCol") { mc, mp =>
+                        let _ = mc.container(mp,
+                            kgpui::div(120).column(0).flex_1().w_full().h_full().relative()
+                                .rounded(dp(12, dpi)).overflow_hidden()
+                                .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                            "AppContent") { ac, acp =>
+
                     if st.nav == chat_state::NAV_CHATS {
-                        let _ = mc.container(mp, kgpui::div(200).row(dp(10, dpi)).flex_1().w_full(), "ChatsView") { cv, cvp =>
-                            // Column 2: Floating Conversation Sidebar (296pt)
+                        let _ = ac.container(acp, kgpui::div(200).row(0).flex_1().w_full(), "ChatsView") { cv, cvp =>
                             let _ = cv.container(cvp,
-                                kgpui::div(201).column(dp(10, dpi)).padding(dp(12, dpi), dp(12, dpi)).w(dp(296, dpi)).h_full()
-                                    .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                kgpui::div(201).column(dp(10, dpi)).padding(dp(14, dpi), dp(12, dpi)).w(dp(280, dpi)).h_full()
+                                    .bg(kgpui::rgba(p.card)),
                                 "ConvSidebar") { sb, sbp =>
-                                // Sidebar Header
-                                let _ = sb.container(sbp, kgpui::div(208).row(8).items_center().h(dp(30, dpi)).w_full(), "ConvHead") { chd, chdp =>
+                                let _ = sb.container(sbp, kgpui::div(208).row(8).items_center().h(dp(28, dpi)).w_full(), "ConvHead") { chd, chdp =>
                                     let _ = chd.child(chdp,
-                                        kgpui::div(209).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(16, dpi)).font_weight(700),
+                                        kgpui::div(209).flex_1().h(dp(22, dpi)).text_left().foreground(p.strong, dp(16, dpi)).font_weight(600),
                                         theme::tr(zh, "Messages", "消息"));
-                                    let _ = chd.child(chdp, btn_sm(210, ACT_OPEN_CREATE_GRP, true, 66, p, dpi),
-                                        theme::tr(zh, "+ New", "+ 群聊"));
+                                    let _ = chd.child(chdp, btn_sm(210, ACT_OPEN_CREATE_GRP, true, 64, p, dpi).h(dp(28, dpi)),
+                                        theme::tr(zh, "New", "新建"));
                                 };
 
-                                // Search box
                                 var disp_srch: u8[>..] = [];
-                                format_input_display(st.in_search[..], theme::tr(zh, "Search chats...", "搜索会话..."), active_field == FLD_SEARCH, disp_srch);
+                                format_input_display(st.in_search[..], theme::tr(zh, "Search", "搜索会话"), active_field == FLD_SEARCH, disp_srch);
                                 let _ = sb.child(sbp, input_el(202, FLD_SEARCH, active_field, st.in_search.len > 0, p, dpi).h(dp(34, dpi)), disp_srch[..]);
 
-                                // Segmented filter pills
                                 let _ = sb.container(sbp,
                                     kgpui::div(203).row(3).items_center().padding(dp(3, dpi), dp(3, dpi)).h(dp(34, dpi)).w_full()
                                         .rounded(dp(8, dpi)).bg(kgpui::rgba(p.tray)),
                                     "Filters") { fr, fp =>
-                                    let _ = fr.child(fp, seg_btn(204, ACT_FILTER_BASE + 0, st.conv_filter == 0, p, dpi).h(dp(28, dpi)), theme::tr(zh, "All", "全部"));
-                                    let _ = fr.child(fp, seg_btn(205, ACT_FILTER_BASE + 1, st.conv_filter == 1, p, dpi).h(dp(28, dpi)), theme::tr(zh, "Unread", "未读"));
-                                    let _ = fr.child(fp, seg_btn(206, ACT_FILTER_BASE + 2, st.conv_filter == 2, p, dpi).h(dp(28, dpi)), theme::tr(zh, "Groups", "群聊"));
-                                    let _ = fr.child(fp, seg_btn(207, ACT_FILTER_BASE + 3, st.conv_filter == 3, p, dpi).h(dp(28, dpi)), theme::tr(zh, "Pinned", "置顶"));
+                                    let _ = fr.child(fp, seg_btn(204, ACT_FILTER_BASE + 0, st.conv_filter == 0, p, dpi), theme::tr(zh, "All", "全部"));
+                                    let _ = fr.child(fp, seg_btn(205, ACT_FILTER_BASE + 1, st.conv_filter == 1, p, dpi), theme::tr(zh, "Unread", "未读"));
+                                    let _ = fr.child(fp, seg_btn(206, ACT_FILTER_BASE + 2, st.conv_filter == 2, p, dpi), theme::tr(zh, "Groups", "群聊"));
+                                    let _ = fr.child(fp, seg_btn(207, ACT_FILTER_BASE + 3, st.conv_filter == 3, p, dpi), theme::tr(zh, "Pinned", "置顶"));
                                 };
 
-                                // Two-line Conversation Cards with Avatar + Unread Badge
                                 var shown: i64 = 0;
                                 for i in st.conversations.len {
                                     let c = st.conversations[i];
@@ -1320,41 +1467,48 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                     if st.conv_filter == chat_state::FILTER_GROUPS && c.channel_type != 2 { ok = false; }
                                     if st.conv_filter == chat_state::FILTER_PINNED && !c.is_top { ok = false; }
                                     if st.in_search.len > 0 && find(c.title[..], st.in_search[..]) < 0 { ok = false; }
-                                    if ok && shown < 10 {
+                                    if ok && shown < 12 {
                                         let is_sel = st.has_active_conv &&
                                                      st.active_target[..] == c.target_id[..] &&
                                                      st.active_ch_type == c.channel_type;
                                         var av_init: u8[>..] = [];
                                         first_initial(c.title[..], av_init);
                                         let av_bg = theme::avatar_color(c.title[..]);
-                                        let row_bg = if is_sel { p.brand_soft } else { p.card };
-                                        let row_bd = if is_sel { p.primary } else { p.card };
+                                        let row_bg = if is_sel { p.tray } else { p.card };
                                         let _ = sb.container(sbp,
-                                            kgpui::div(1000 + i * 5).row(dp(10, dpi)).items_center().h(dp(60, dpi)).w_full()
-                                                .px(dp(10, dpi)).rounded(dp(10, dpi))
-                                                .bg(kgpui::rgba(row_bg)).hover(kgpui::rgba(p.hover))
-                                                .outline(kgpui::rgba(row_bd), dp(1, dpi))
+                                            paint_tone(
+                                                kgpui::div(1000 + i * 5).row(dp(10, dpi)).items_center().h(dp(58, dpi)).w_full()
+                                                    .px(dp(8, dpi)).rounded(dp(8, dpi)),
+                                                1000 + i * 5, row_bg, p.hover, p.chip)
                                                 .on_click(ACT_SELECT_CONV_BASE + i),
                                             "ConvItem") { ci, cip =>
                                             let _ = ci.child(cip,
-                                                kgpui::div(1001 + i * 5).w(dp(38, dpi)).h(dp(38, dpi)).rounded_full()
-                                                    .bg(kgpui::rgba(av_bg)).foreground(p.on_primary, dp(15, dpi)).font_weight(700),
+                                                kgpui::div(1001 + i * 5).w(dp(36, dpi)).h(dp(36, dpi)).rounded_full()
+                                                    .bg(kgpui::rgba(av_bg)).foreground(kgpui::Color { 255, 255, 255 }, dp(14, dpi)).font_weight(600),
                                                 av_init[..]);
-                                            let _ = ci.container(cip, kgpui::div(1002 + i * 5).column(dp(3, dpi)).flex_1(), "ConvMeta") { cm, cmp =>
+                                            let _ = ci.container(cip, kgpui::div(1002 + i * 5).column(dp(2, dpi)).flex_1(), "ConvMeta") { cm, cmp =>
                                                 let _ = cm.container(cmp, kgpui::div(1003 + i * 5).row(dp(6, dpi)).items_center().h(dp(20, dpi)).w_full(), "ConvTop") { ct, ctp =>
                                                     let _ = ct.child(ctp,
                                                         kgpui::div(1004 + i * 5).flex_1().h(dp(20, dpi)).text_left().truncate()
                                                             .foreground(p.strong, dp(13, dpi)).font_weight(600),
                                                         c.title[..]);
+                                                    var conv_time: u8[>..] = [];
+                                                    chat_state::format_time_short(c.sort_time, conv_time);
+                                                    if conv_time.len > 0 {
+                                                        let _ = ct.child(ctp,
+                                                            kgpui::div(1700 + i).h(dp(16, dpi)).w(dp(40, dpi))
+                                                                .foreground(p.faint, dp(11, dpi)),
+                                                            conv_time[..]);
+                                                    }
                                                     if c.unread_count > 0 {
                                                         let _ = ct.child(ctp,
-                                                            kgpui::div(1500 + i).h(dp(18, dpi)).w(dp(24, dpi)).rounded_full()
-                                                                .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(11, dpi)).font_weight(700),
+                                                            kgpui::div(1500 + i).h(dp(18, dpi)).w(dp(22, dpi)).rounded_full()
+                                                                .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(11, dpi)).font_weight(600),
                                                             str(c.unread_count));
                                                     } else if c.is_top {
                                                         let _ = ct.child(ctp,
-                                                            kgpui::div(1500 + i).h(dp(18, dpi)).w(dp(34, dpi)).rounded(dp(4, dpi))
-                                                                .bg(kgpui::rgba(p.chip)).foreground(p.muted, dp(10, dpi)),
+                                                            kgpui::div(1500 + i).h(dp(16, dpi)).w(dp(28, dpi))
+                                                                .foreground(p.faint, dp(11, dpi)),
                                                             theme::tr(zh, "Pin", "置顶"));
                                                     }
                                                 };
@@ -1369,64 +1523,71 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 }
                                 if shown == 0 {
                                     let _ = sb.child(sbp,
-                                        kgpui::div(1699).h(dp(44, dpi)).w_full().rounded(dp(10, dpi))
-                                            .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi))
+                                        kgpui::div(1699).h(dp(44, dpi)).w_full().rounded(dp(8, dpi))
+                                            .bg(kgpui::rgba(p.tray))
                                             .foreground(p.muted, dp(12, dpi)),
                                         theme::tr(zh, "No matching conversations", "暂无匹配的会话"));
                                 }
                             };
 
-                            // Column 3: Floating Active Chat Stage
+                            let _ = cv.child(cvp, kgpui::div(219).w(dp(1, dpi)).h_full().bg(kgpui::rgba(p.line)), "");
+
                             let _ = cv.container(cvp,
-                                kgpui::div(220).column(0).flex_1().h_full().rounded(dp(12, dpi)).overflow_hidden()
-                                    .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                kgpui::div(220).column(0).flex_1().h_full().overflow_hidden()
+                                    .bg(kgpui::rgba(p.card)),
                                 "ChatStage") { cs, csp =>
                                 if !st.has_active_conv {
                                     let _ = cs.container(csp, kgpui::div(221).column(8).items_center().justify_center().flex_1().w_full(), "EmptyChat") { ec, ecp =>
                                         let _ = ec.child(ecp, kgpui::div(2211).h(dp(28, dpi)).w(dp(360, dpi)).foreground(p.strong, dp(16, dpi)).font_weight(600),
-                                            theme::tr(zh, "Select a conversation", "选择一个会话开始沟通"));
+                                            theme::tr(zh, "Select a conversation", "选择一个会话"));
                                         let _ = ec.child(ecp, kgpui::div(2212).h(dp(20, dpi)).w(dp(360, dpi)).foreground(p.muted, dp(13, dpi)),
-                                            theme::tr(zh, "Encrypted real-time messaging via kfik", "通过 kfik 统一网关进行实时二进制加密通信"));
+                                            theme::tr(zh, "Pick a chat on the left, or start a new group.", "从左侧选择会话，或新建一个群聊。"));
                                     };
                                 } else {
-                                    // Conversation Header
                                     var act_init: u8[>..] = [];
                                     first_initial(st.active_title[..], act_init);
                                     let act_av = theme::avatar_color(st.active_title[..]);
                                     let _ = cs.container(csp,
-                                        kgpui::div(222).row(dp(10, dpi)).items_center().h(dp(58, dpi)).w_full()
-                                            .padding(dp(16, dpi), dp(8, dpi)).bg(kgpui::rgba(p.card))
-                                            .outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                        kgpui::div(222).row(dp(10, dpi)).items_center().h(dp(56, dpi)).w_full()
+                                            .padding(dp(16, dpi), dp(8, dpi)).bg(kgpui::rgba(p.card)),
                                         "ChatHeader") { ch, chp =>
                                         let _ = ch.child(chp,
-                                            kgpui::div(2221).w(dp(34, dpi)).h(dp(34, dpi)).rounded_full()
-                                                .bg(kgpui::rgba(act_av)).foreground(p.on_primary, dp(14, dpi)).font_weight(700),
+                                            kgpui::div(2221).w(dp(32, dpi)).h(dp(32, dpi)).rounded_full()
+                                                .bg(kgpui::rgba(act_av)).foreground(kgpui::Color { 255, 255, 255 }, dp(13, dpi)).font_weight(600),
                                             act_init[..]);
-                                        let _ = ch.container(chp, kgpui::div(2222).column(dp(2, dpi)).flex_1(), "ChatTitleCol") { ctc, ctcp =>
+                                        let _ = ch.container(chp, kgpui::div(2222).column(dp(1, dpi)).flex_1(), "ChatTitleCol") { ctc, ctcp =>
                                             let _ = ctc.child(ctcp,
-                                                kgpui::div(223).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(15, dpi)).font_weight(700),
+                                                kgpui::div(223).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(15, dpi)).font_weight(600),
                                                 st.active_title[..]);
+                                            let peer_online = st.active_ch_type != 2 && chat_state::is_user_online(st, st.active_target[..]);
                                             let _ = ctc.child(ctcp,
-                                                kgpui::div(2231).h(dp(16, dpi)).w_full().text_left().foreground(p.green_ink, dp(11, dpi)),
-                                                theme::tr(zh, "● Active · Protobuf3 + XOR", "● 在线 · Protobuf3 + XOR 加密通道"));
+                                                kgpui::div(2231).h(dp(16, dpi)).w_full().text_left()
+                                                    .foreground(if peer_online { p.green_ink } else { p.faint }, dp(12, dpi)),
+                                                if st.active_ch_type == 2 {
+                                                    theme::tr(zh, "Group", "群聊")
+                                                } else if peer_online {
+                                                    theme::tr(zh, "Online", "在线")
+                                                } else {
+                                                    theme::tr(zh, "Direct message", "单聊")
+                                                });
                                         };
-                                        let _ = ch.child(chp, btn_sm(224, ACT_RTC_AUDIO, false, 56, p, dpi), theme::tr(zh, "Voice", "语音"));
-                                        let _ = ch.child(chp, btn_sm(225, ACT_RTC_VIDEO, false, 56, p, dpi), theme::tr(zh, "Video", "视频"));
-                                        let _ = ch.child(chp, btn_sm(226, ACT_CONV_TOP, false, 56, p, dpi), theme::tr(zh, "Pin", "置顶"));
-                                        let _ = ch.child(chp, btn_sm(227, ACT_TOGGLE_INSPECTOR, st.inspector_open, 58, p, dpi),
+                                        let _ = ch.child(chp, btn_sm(224, ACT_RTC_AUDIO, false, 52, p, dpi).h(dp(28, dpi)), theme::tr(zh, "Voice", "语音"));
+                                        let _ = ch.child(chp, btn_sm(225, ACT_RTC_VIDEO, false, 52, p, dpi).h(dp(28, dpi)), theme::tr(zh, "Video", "视频"));
+                                        let _ = ch.child(chp, btn_sm(227, ACT_TOGGLE_INSPECTOR, st.inspector_open, 52, p, dpi).h(dp(28, dpi)),
                                             theme::tr(zh, "Info", "详情"));
                                     };
 
                                     if st.top_msg_text.len > 0 {
                                         let _ = cs.child(csp,
                                             kgpui::div(228).h(dp(30, dpi)).w_full().px(dp(16, dpi)).text_left().truncate()
-                                                .bg(kgpui::rgba(p.brand_soft)).foreground(p.primary, dp(12, dpi)),
-                                            str(theme::tr(zh, "Pinned: ", "置顶消息: "), st.top_msg_text[..]));
+                                                .bg(kgpui::rgba(p.tray)).foreground(p.muted, dp(12, dpi)),
+                                            str(theme::tr(zh, "Pinned: ", "置顶："), st.top_msg_text[..]));
                                     }
 
-                                    // Message Bubble Feed (Latest 9 messages, Left Incoming / Right Outgoing + Reactions & Reply)
+                                    let _ = cs.child(csp, kgpui::div(229).h(dp(1, dpi)).w_full().bg(kgpui::rgba(p.line)), "");
+
                                     let _ = cs.container(csp,
-                                        kgpui::div(230).column(dp(10, dpi)).padding(dp(18, dpi), dp(14, dpi)).flex_1().w_full().overflow_hidden(),
+                                        kgpui::div(230).column(dp(12, dpi)).justify_end().padding(dp(20, dpi), dp(16, dpi)).flex_1().w_full().overflow_hidden(),
                                         "MessageList") { ml, mlp =>
                                         var match_total: i64 = 0;
                                         for i in st.messages.len {
@@ -1434,186 +1595,210 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 match_total += 1;
                                             }
                                         }
-                                        let skip_before: i64 = if match_total > 9 { match_total - 9 } else { 0 };
+                                        let skip_before: i64 = if match_total > 12 { match_total - 12 } else { 0 };
                                         var seen_m: i64 = 0;
+                                        var last_sender_send: bool = false;
+                                        var last_sender_len: i64 = 0;
+                                        var grouped_run: bool = false;
                                         for i in st.messages.len {
                                             let m = st.messages[i];
                                             if m.conv_target[..] == st.active_target[..] && m.channel_type == st.active_ch_type {
                                                 let should_draw = seen_m >= skip_before;
                                                 seen_m += 1;
                                                 if !should_draw { continue; }
+                                                grouped_run = last_sender_len > 0 && last_sender_send == m.is_send;
+                                                last_sender_send = m.is_send;
+                                                last_sender_len = 1;
                                                 let body_txt = if m.is_recalled {
                                                     str(theme::tr(zh, "Message recalled", "消息已撤回"))
                                                 } else {
-                                                    str(m.text[..], if m.is_edited { " (edited)" } else { "" })
+                                                    str(m.text[..], if m.is_edited { theme::tr(zh, " (edited)", "（已编辑）") } else { "" })
                                                 };
                                                 let rcnt = chat_state::count_reactions(st, m.msg_id[..]);
                                                 let reacted = chat_state::user_reacted(st, m.msg_id[..]);
-                                                let react_lbl = if rcnt > 0 { str("+1 ", rcnt) } else { str("+1") };
+                                                let react_lbl = if rcnt > 0 { str(rcnt) } else { str("+1") };
+                                                var msg_time: u8[>..] = [];
+                                                chat_state::format_time_short(m.msg_time, msg_time);
                                                 if m.is_send {
-                                                    // Outgoing: right-aligned accent bubble + actions
                                                     let _ = ml.container(mlp,
-                                                        kgpui::div(2000 + i * 12).row(dp(6, dpi)).justify_end().items_center().w_full(),
+                                                        kgpui::div(2000 + i * 12).column(dp(4, dpi)).items_end().w_full(),
                                                         "OutMsgRow") { mr, mrp =>
-                                                        if !m.is_recalled && m.msg_id.len > 0 {
-                                                            let _ = mr.child(mrp, btn_sm(2002 + i * 12, ACT_MSG_REACT_BASE + i, reacted, if rcnt > 0 { 46 } else { 34 }, p, dpi), react_lbl[..]);
-                                                            let _ = mr.child(mrp, btn_sm(2009 + i * 12, ACT_MSG_REPLY_BASE + i, false, 42, p, dpi), theme::tr(zh, "Reply", "回复"));
-                                                            let _ = mr.child(mrp, btn_sm(2010 + i * 12, ACT_MSG_FAV_BASE + i, false, 42, p, dpi), theme::tr(zh, "Save", "收藏"));
-                                                            let _ = mr.child(mrp, btn_sm(2003 + i * 12, ACT_MSG_PIN_BASE + i, false, 42, p, dpi), theme::tr(zh, "Pin", "置顶"));
-                                                            let _ = mr.child(mrp, btn_sm(2004 + i * 12, ACT_MSG_RECALL_BASE + i, false, 42, p, dpi), theme::tr(zh, "Undo", "撤回"));
-                                                        }
-                                                        if m.is_read && !m.is_recalled {
+                                                        if m.reply_preview.len > 0 && !m.is_recalled {
                                                             let _ = mr.child(mrp,
-                                                                kgpui::div(2005 + i * 12).h(dp(18, dpi)).w(dp(34, dpi)).foreground(p.faint, dp(11, dpi)),
-                                                                theme::tr(zh, "Read", "已读"));
+                                                                kgpui::div(2011 + i * 12).h(dp(18, dpi)).max_w(dp(420, dpi)).px(dp(8, dpi)).rounded(dp(6, dpi)).text_left().truncate()
+                                                                    .bg(kgpui::rgba(p.tray)).foreground(p.muted, dp(11, dpi)),
+                                                                str(theme::tr(zh, "Reply: ", "回复："), m.reply_preview[..]));
                                                         }
-                                                        let bbl_w: f32 = if st.inspector_open { 210 } else { 320 };
-                                                        let _ = mr.container(mrp, kgpui::div(2007 + i * 12).column(dp(3, dpi)).w(dp(bbl_w, dpi)), "OutBubbleCol") { bc, bcp =>
-                                                            if m.reply_preview.len > 0 && !m.is_recalled {
-                                                                let _ = bc.child(bcp,
-                                                                    kgpui::div(2011 + i * 12).h(dp(18, dpi)).w_full().px(dp(10, dpi)).rounded(dp(6, dpi)).text_left().truncate()
-                                                                        .bg(kgpui::rgba(p.tray)).foreground(p.muted, dp(11, dpi)),
-                                                                    str("> ", m.reply_preview[..]));
-                                                            }
-                                                            let _ = bc.child(bcp,
-                                                                kgpui::div(2001 + i * 12).h(dp(38, dpi)).w_full().px(dp(14, dpi))
-                                                                    .rounded(dp(12, dpi)).text_left().truncate()
-                                                                    .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(13, dpi)),
-                                                                body_txt[..]);
-                                                        };
+                                                        let _ = mr.child(mrp, bubble_el(2001 + i * 12, true, m.is_recalled, body_txt[..], p, dpi), body_txt[..]);
+                                                        if !m.is_recalled && m.msg_id.len > 0 {
+                                                            let _ = mr.container(mrp, kgpui::div(12000 + i).row(dp(2, dpi)).items_center().justify_end().h(dp(22, dpi)), "OutActs") { ar, arp =>
+                                                                if msg_time.len > 0 {
+                                                                    let _ = ar.child(arp,
+                                                                        kgpui::div(12200 + i).h(dp(16, dpi)).w(dp(40, dpi)).foreground(p.faint, dp(11, dpi)),
+                                                                        msg_time[..]);
+                                                                }
+                                                                if m.is_read {
+                                                                    let _ = ar.child(arp,
+                                                                        kgpui::div(2005 + i * 12).h(dp(16, dpi)).w(dp(32, dpi)).foreground(p.faint, dp(11, dpi)),
+                                                                        theme::tr(zh, "Read", "已读"));
+                                                                }
+                                                                let _ = ar.child(arp, btn_quiet(2002 + i * 12, ACT_MSG_REACT_BASE + i, reacted, if rcnt > 0 { 28 } else { 32 }, p, dpi), react_lbl[..]);
+                                                                let _ = ar.child(arp, btn_quiet(2009 + i * 12, ACT_MSG_REPLY_BASE + i, false, 36, p, dpi), theme::tr(zh, "Reply", "回复"));
+                                                                let _ = ar.child(arp, btn_quiet(2010 + i * 12, ACT_MSG_FAV_BASE + i, false, 36, p, dpi), theme::tr(zh, "Save", "收藏"));
+                                                                let _ = ar.child(arp, btn_quiet(2003 + i * 12, ACT_MSG_PIN_BASE + i, false, 36, p, dpi), theme::tr(zh, "Pin", "置顶"));
+                                                                let _ = ar.child(arp, btn_quiet(2004 + i * 12, ACT_MSG_RECALL_BASE + i, false, 36, p, dpi), theme::tr(zh, "Undo", "撤回"));
+                                                            };
+                                                        }
                                                     };
                                                 } else {
-                                                    // Incoming: left-aligned avatar + sender + neutral bubble
                                                     var s_init: u8[>..] = [];
                                                     first_initial(m.sender_name[..], s_init);
                                                     let s_bg = theme::avatar_color(m.sender_name[..]);
                                                     let _ = ml.container(mlp,
-                                                        kgpui::div(2000 + i * 12).row(dp(8, dpi)).items_center().w_full(),
+                                                        kgpui::div(2000 + i * 12).row(dp(8, dpi)).items_start().w_full(),
                                                         "InMsgRow") { mr, mrp =>
-                                                        let _ = mr.child(mrp,
-                                                            kgpui::div(2006 + i * 12).w(dp(32, dpi)).h(dp(32, dpi)).rounded_full()
-                                                                .bg(kgpui::rgba(s_bg)).foreground(p.on_primary, dp(13, dpi)).font_weight(700),
-                                                            s_init[..]);
-                                                        let bbl_w: f32 = if st.inspector_open { 210 } else { 320 };
-                                                        let _ = mr.container(mrp, kgpui::div(2007 + i * 12).column(dp(3, dpi)).w(dp(bbl_w, dpi)), "InBubbleCol") { bc, bcp =>
-                                                            let _ = bc.child(bcp,
-                                                                kgpui::div(2008 + i * 12).h(dp(16, dpi)).w_full().text_left().foreground(p.muted, dp(11, dpi)).font_weight(600),
-                                                                m.sender_name[..]);
+                                                        if grouped_run {
+                                                            let _ = mr.child(mrp, kgpui::div(2006 + i * 12).w(dp(32, dpi)).h(dp(32, dpi)), "");
+                                                        } else {
+                                                            let _ = mr.child(mrp,
+                                                                kgpui::div(2006 + i * 12).w(dp(32, dpi)).h(dp(32, dpi)).rounded_full()
+                                                                    .bg(kgpui::rgba(s_bg)).foreground(kgpui::Color { 255, 255, 255 }, dp(13, dpi)).font_weight(600),
+                                                                s_init[..]);
+                                                        }
+                                                        let _ = mr.container(mrp, kgpui::div(2007 + i * 12).column(dp(4, dpi)).flex_1(), "InBubbleCol") { bc, bcp =>
+                                                            if !grouped_run {
+                                                                let _ = bc.child(bcp,
+                                                                    kgpui::div(2008 + i * 12).h(dp(16, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)).font_weight(500),
+                                                                    m.sender_name[..]);
+                                                            }
                                                             if m.reply_preview.len > 0 && !m.is_recalled {
                                                                 let _ = bc.child(bcp,
-                                                                    kgpui::div(2011 + i * 12).h(dp(18, dpi)).w_full().px(dp(10, dpi)).rounded(dp(6, dpi)).text_left().truncate()
+                                                                    kgpui::div(2011 + i * 12).h(dp(18, dpi)).max_w(dp(420, dpi)).px(dp(8, dpi)).rounded(dp(6, dpi)).text_left().truncate()
                                                                         .bg(kgpui::rgba(p.tray)).foreground(p.muted, dp(11, dpi)),
-                                                                    str("> ", m.reply_preview[..]));
+                                                                    str(theme::tr(zh, "Reply: ", "回复："), m.reply_preview[..]));
                                                             }
-                                                            let _ = bc.child(bcp,
-                                                                kgpui::div(2001 + i * 12).h(dp(38, dpi)).w_full().px(dp(14, dpi))
-                                                                    .rounded(dp(12, dpi)).text_left().truncate()
-                                                                    .bg(kgpui::rgba(p.bubble_in)).foreground(p.ink, dp(13, dpi)),
-                                                                body_txt[..]);
+                                                            let _ = bc.child(bcp, bubble_el(2001 + i * 12, false, m.is_recalled, body_txt[..], p, dpi), body_txt[..]);
+                                                            if !m.is_recalled && m.msg_id.len > 0 {
+                                                                let _ = bc.container(bcp, kgpui::div(12100 + i).row(dp(2, dpi)).items_center().h(dp(22, dpi)), "InActs") { ar, arp =>
+                                                                    if msg_time.len > 0 {
+                                                                        let _ = ar.child(arp,
+                                                                            kgpui::div(12300 + i).h(dp(16, dpi)).w(dp(40, dpi)).text_left().foreground(p.faint, dp(11, dpi)),
+                                                                            msg_time[..]);
+                                                                    }
+                                                                    let _ = ar.child(arp, btn_quiet(2002 + i * 12, ACT_MSG_REACT_BASE + i, reacted, if rcnt > 0 { 28 } else { 32 }, p, dpi), react_lbl[..]);
+                                                                    let _ = ar.child(arp, btn_quiet(2009 + i * 12, ACT_MSG_REPLY_BASE + i, false, 36, p, dpi), theme::tr(zh, "Reply", "回复"));
+                                                                    let _ = ar.child(arp, btn_quiet(2010 + i * 12, ACT_MSG_FAV_BASE + i, false, 36, p, dpi), theme::tr(zh, "Save", "收藏"));
+                                                                    let _ = ar.child(arp, btn_quiet(2003 + i * 12, ACT_MSG_PIN_BASE + i, false, 36, p, dpi), theme::tr(zh, "Pin", "置顶"));
+                                                                };
+                                                            }
                                                         };
-                                                        if !m.is_recalled && m.msg_id.len > 0 {
-                                                            let _ = mr.child(mrp, btn_sm(2002 + i * 12, ACT_MSG_REACT_BASE + i, reacted, if rcnt > 0 { 46 } else { 34 }, p, dpi), react_lbl[..]);
-                                                            let _ = mr.child(mrp, btn_sm(2009 + i * 12, ACT_MSG_REPLY_BASE + i, false, 42, p, dpi), theme::tr(zh, "Reply", "回复"));
-                                                            let _ = mr.child(mrp, btn_sm(2010 + i * 12, ACT_MSG_FAV_BASE + i, false, 42, p, dpi), theme::tr(zh, "Save", "收藏"));
-                                                            let _ = mr.child(mrp, btn_sm(2003 + i * 12, ACT_MSG_PIN_BASE + i, false, 42, p, dpi), theme::tr(zh, "Pin", "置顶"));
-                                                        }
                                                     };
                                                 }
                                             }
                                         }
                                     };
 
-                                    // Active Reply Quote Banner (above Composer)
-                                    if st.has_reply {
+                                    if st.modal == chat_state::MODAL_NONE {
+                                        if st.has_reply {
+                                            let _ = cs.container(csp,
+                                                kgpui::div(238).row(dp(8, dpi)).items_center().h(dp(32, dpi)).w_full().px(dp(16, dpi))
+                                                    .bg(kgpui::rgba(p.tray)),
+                                                "ReplyBar") { rb, rbp =>
+                                                let _ = rb.child(rbp,
+                                                    kgpui::div(2381).flex_1().h(dp(20, dpi)).text_left().truncate().foreground(p.muted, dp(12, dpi)),
+                                                    str(theme::tr(zh, "Replying to: ", "正在回复："), st.reply_preview[..]));
+                                                let _ = rb.child(rbp, btn_sm(2382, ACT_CANCEL_REPLY, false, 28, p, dpi), "×");
+                                            };
+                                        }
+
+                                        var disp_comp: u8[>..] = [];
+                                        format_input_display(st.in_composer[..], theme::tr(zh, "Write a message", "输入消息"), active_field == FLD_COMPOSER, disp_comp);
+                                        let _ = cs.child(csp, kgpui::div(239).h(dp(1, dpi)).w_full().bg(kgpui::rgba(p.line)), "");
                                         let _ = cs.container(csp,
-                                            kgpui::div(238).row(dp(8, dpi)).items_center().h(dp(32, dpi)).w_full().px(dp(16, dpi))
-                                                .bg(kgpui::rgba(p.brand_soft)).outline(kgpui::rgba(p.line), dp(1, dpi)),
-                                            "ReplyBar") { rb, rbp =>
-                                            let _ = rb.child(rbp,
-                                                kgpui::div(2381).flex_1().h(dp(20, dpi)).text_left().truncate().foreground(p.primary, dp(12, dpi)),
-                                                str(theme::tr(zh, "Replying to: ", "正在回复: "), st.reply_preview[..]));
-                                            let _ = rb.child(rbp, btn_sm(2382, ACT_CANCEL_REPLY, false, 28, p, dpi), "×");
+                                            kgpui::div(240).row(dp(10, dpi)).items_center().padding(dp(16, dpi), dp(12, dpi)).h(dp(64, dpi)).w_full()
+                                                .bg(kgpui::rgba(p.card)),
+                                            "Composer") { comp, cp =>
+                                            let _ = comp.child(cp,
+                                                input_el(241, FLD_COMPOSER, active_field, st.in_composer.len > 0, p, dpi).flex_1(),
+                                                disp_comp[..]);
+                                            let _ = comp.child(cp, btn_w(242, ACT_SEND_MSG, true, 72, p, dpi).h(dp(40, dpi)),
+                                                theme::tr(zh, "Send", "发送"));
                                         };
                                     }
-
-                                    // Modern Bottom Composer Bar
-                                    var disp_comp: u8[>..] = [];
-                                    format_input_display(st.in_composer[..], theme::tr(zh, "Write a message... (Enter to send)", "输入消息... (按 Enter 发送)"), active_field == FLD_COMPOSER, disp_comp);
-                                    let _ = cs.container(csp,
-                                        kgpui::div(240).row(dp(10, dpi)).items_center().padding(dp(16, dpi), dp(12, dpi)).h(dp(64, dpi)).w_full()
-                                            .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)),
-                                        "Composer") { comp, cp =>
-                                        let _ = comp.child(cp,
-                                            input_el(241, FLD_COMPOSER, active_field, st.in_composer.len > 0, p, dpi).flex_1(),
-                                            disp_comp[..]);
-                                        let _ = comp.child(cp, btn_w(242, ACT_SEND_MSG, true, 88, p, dpi).h(dp(40, dpi)),
-                                            theme::tr(zh, "Send", "发送"));
-                                    };
                                 }
                             };
 
-                            // Optional Inspector Drawer (Status + Editable Group Announcement)
                             if st.inspector_open && st.has_active_conv {
                                 let is_muted = chat_state::active_conv_muted(st);
                                 let is_pinned = chat_state::active_conv_pinned(st);
                                 var ins_init: u8[>..] = [];
                                 first_initial(st.active_title[..], ins_init);
                                 let _ = cv.container(cvp,
-                                    kgpui::div(260).column(dp(10, dpi)).padding(dp(14, dpi), dp(14, dpi)).w(dp(248, dpi)).h_full()
-                                        .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                    kgpui::div(260).column(dp(10, dpi)).padding(dp(16, dpi), dp(16, dpi)).w(dp(240, dpi)).h_full()
+                                        .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
                                     "Inspector") { ins, ip =>
                                     let _ = ins.container(ip, kgpui::div(2601).row(dp(10, dpi)).items_center().h(dp(44, dpi)).w_full(), "InsHead") { ih, ihp =>
                                         let _ = ih.child(ihp,
                                             kgpui::div(2602).w(dp(36, dpi)).h(dp(36, dpi)).rounded_full()
-                                                .bg(kgpui::rgba(theme::avatar_color(st.active_title[..]))).foreground(p.on_primary, dp(14, dpi)).font_weight(700),
+                                                .bg(kgpui::rgba(theme::avatar_color(st.active_title[..]))).foreground(kgpui::Color { 255, 255, 255 }, dp(14, dpi)).font_weight(600),
                                             ins_init[..]);
                                         let _ = ih.container(ihp, kgpui::div(2603).column(dp(2, dpi)).flex_1(), "InsTitleCol") { itc, itcp =>
-                                            let _ = itc.child(itcp, kgpui::div(261).h(dp(20, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(14, dpi)).font_weight(700),
+                                            let _ = itc.child(itcp, kgpui::div(261).h(dp(20, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(14, dpi)).font_weight(600),
                                                 st.active_title[..]);
-                                            let _ = itc.child(itcp, kgpui::div(2611).h(dp(16, dpi)).w_full().text_left().foreground(p.muted, dp(11, dpi)),
-                                                if st.active_ch_type == 2 { theme::tr(zh, "Group Channel", "群聊频道") } else { theme::tr(zh, "Direct Chat", "加密单聊") });
+                                            let _ = itc.child(itcp, kgpui::div(2611).h(dp(16, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)),
+                                                if st.active_ch_type == 2 { theme::tr(zh, "Group", "群聊") } else { theme::tr(zh, "Direct message", "单聊") });
                                         };
                                     };
                                     let _ = ins.child(ip, btn_full(2620, ACT_CONV_TOP, is_pinned, p, dpi),
-                                        if is_pinned { theme::tr(zh, "✓ Pinned Chat", "✓ 已置顶会话") } else { theme::tr(zh, "Pin Conversation", "置顶此会话") });
+                                        if is_pinned { theme::tr(zh, "Pinned", "已置顶") } else { theme::tr(zh, "Pin conversation", "置顶会话") });
                                     let _ = ins.child(ip, btn_full(262, ACT_CONV_MUTE, is_muted, p, dpi),
-                                        if is_muted { theme::tr(zh, "✓ Muted", "✓ 已开启免打扰") } else { theme::tr(zh, "Mute Alerts", "开启免打扰") });
-                                    let _ = ins.child(ip, btn_full(263, ACT_CONV_CLEAR, false, p, dpi), theme::tr(zh, "Clear History", "清空聊天记录"));
-                                    let _ = ins.child(ip, btn_full(264, ACT_CONV_DEL, false, p, dpi), theme::tr(zh, "Delete Chat", "删除此会话"));
+                                        if is_muted { theme::tr(zh, "Muted", "已免打扰") } else { theme::tr(zh, "Mute", "免打扰") });
+                                    let _ = ins.child(ip, btn_full_danger(263, ACT_CONV_CLEAR, p, dpi), theme::tr(zh, "Clear history", "清空记录"));
+                                    let _ = ins.child(ip, btn_full_danger(264, ACT_CONV_DEL, p, dpi), theme::tr(zh, "Delete chat", "删除会话"));
                                     if st.active_ch_type == 2 {
-                                        let _ = ins.child(ip, field_label(265, p, dpi), theme::tr(zh, "Group Announcement", "群公告"));
+                                        let _ = ins.child(ip, field_label(265, p, dpi), theme::tr(zh, "Announcement", "群公告"));
                                         var disp_ann: u8[>..] = [];
-                                        format_input_display(st.in_announcement[..], theme::tr(zh, "Edit notice...", "输入群公告..."), active_field == FLD_ANNOUNCE, disp_ann);
+                                        format_input_display(st.in_announcement[..], theme::tr(zh, "Edit notice", "输入群公告"), active_field == FLD_ANNOUNCE, disp_ann);
                                         let _ = ins.child(ip, input_el(266, FLD_ANNOUNCE, active_field, st.in_announcement.len > 0, p, dpi).h(dp(34, dpi)), disp_ann[..]);
-                                        let _ = ins.child(ip, btn_full(267, ACT_SAVE_ANNOUNCE, true, p, dpi), theme::tr(zh, "Save Notice", "更新群公告"));
+                                        let _ = ins.child(ip, btn_full(267, ACT_SAVE_ANNOUNCE, true, p, dpi), theme::tr(zh, "Save notice", "保存公告"));
                                     }
                                 };
                             }
                         };
                     } else if st.nav == chat_state::NAV_CONTACTS {
-                        // ---- CONTACTS VIEW ----
-                        let _ = mc.container(mp,
+                        let _ = ac.container(acp,
                             kgpui::div(300).column(dp(12, dpi)).padding(dp(20, dpi), dp(18, dpi)).flex_1().w_full()
-                                .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                .bg(kgpui::rgba(p.card)),
                             "ContactsView") { cv, cvp =>
-                            let _ = cv.container(cvp, kgpui::div(301).row(dp(8, dpi)).items_center().h(dp(38, dpi)).w_full(), "ContactsTabs") { trw, tp =>
-                                let _ = trw.child(tp, btn_w(302, ACT_CTAB_BASE + 0, st.contacts_tab == chat_state::TAB_FRIENDS, 118, p, dpi),
-                                    str(theme::tr(zh, "Friends", "好友"), " (", st.friends.len, ")"));
-                                let _ = trw.child(tp, btn_w(303, ACT_CTAB_BASE + 1, st.contacts_tab == chat_state::TAB_GROUPS, 118, p, dpi),
-                                    str(theme::tr(zh, "Groups", "群组"), " (", st.groups.len, ")"));
-                                let _ = trw.child(tp, btn_w(304, ACT_CTAB_BASE + 2, st.contacts_tab == chat_state::TAB_SEARCH, 118, p, dpi),
-                                    theme::tr(zh, "Find & Add", "查找添加"));
-                                let _ = trw.child(tp, btn_w(305, ACT_OPEN_CREATE_GRP, true, 120, p, dpi),
-                                    theme::tr(zh, "+ New Group", "+ 创建群聊"));
+                            let _ = cv.container(cvp, kgpui::div(301).row(dp(8, dpi)).items_center().h(dp(32, dpi)).w_full(), "ContactsHead") { hd, hp =>
+                                let _ = hd.child(hp, kgpui::div(306).w(dp(4, dpi)).h(dp(18, dpi)).rounded(dp(2, dpi)).bg(kgpui::rgba(p.primary)), "");
+                                let _ = hd.child(hp, kgpui::div(307).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(18, dpi)).font_weight(600),
+                                    theme::tr(zh, "People", "通讯录"));
+                                let _ = hd.child(hp, btn_w(305, ACT_OPEN_CREATE_GRP, true, 96, p, dpi),
+                                    theme::tr(zh, "New group", "创建群聊"));
+                            };
+                            let _ = cv.child(cvp,
+                                kgpui::div(3016).h(dp(18, dpi)).w_full().text_left().foreground(p.faint, dp(12, dpi)),
+                                theme::tr(zh, "Friends, groups, and people search.", "好友、群组，以及按账号查找联系人。"));
+                            let _ = cv.container(cvp,
+                                kgpui::div(308).row(dp(3, dpi)).items_center().padding(dp(3, dpi), dp(3, dpi)).h(dp(36, dpi)).w_full()
+                                    .rounded(dp(8, dpi)).bg(kgpui::rgba(p.tray)),
+                                "ContactsTabs") { trw, tp =>
+                                let _ = trw.child(tp, seg_btn(302, ACT_CTAB_BASE + 0, st.contacts_tab == chat_state::TAB_FRIENDS, p, dpi),
+                                    str(theme::tr(zh, "Friends", "好友"), "  ", st.friends.len));
+                                let _ = trw.child(tp, seg_btn(303, ACT_CTAB_BASE + 1, st.contacts_tab == chat_state::TAB_GROUPS, p, dpi),
+                                    str(theme::tr(zh, "Groups", "群组"), "  ", st.groups.len));
+                                let _ = trw.child(tp, seg_btn(304, ACT_CTAB_BASE + 2, st.contacts_tab == chat_state::TAB_SEARCH, p, dpi),
+                                    theme::tr(zh, "Find people", "查找添加"));
                             };
 
                             if st.contacts_tab == chat_state::TAB_FRIENDS {
                                 if st.friends.len == 0 {
                                     let _ = cv.child(cvp,
-                                        kgpui::div(5099).h(dp(56, dpi)).w_full().rounded(dp(10, dpi))
-                                            .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi))
+                                        kgpui::div(5099).h(dp(56, dpi)).w_full().rounded(dp(8, dpi))
+                                            .bg(kgpui::rgba(p.tray))
                                             .foreground(p.muted, dp(13, dpi)),
-                                        theme::tr(zh, "No contacts yet — click Find & Add to search users", "暂无好友，点击上方「查找添加」搜索并添加联系人"));
+                                        theme::tr(zh, "No contacts yet. Use Find people to add someone.", "暂无好友。可通过「查找添加」搜索联系人。"));
                                 }
                                 for i in st.friends.len {
                                     if i < 10 {
@@ -1625,18 +1810,22 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                         var fi: u8[>..] = [];
                                         first_initial(nm, fi);
                                         let _ = cv.container(cvp,
-                                            kgpui::div(5000 + i * 5).row(dp(10, dpi)).items_center().h(dp(52, dpi)).w_full().px(dp(14, dpi)).rounded(dp(10, dpi))
-                                                .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                            paint_tone(
+                                                kgpui::div(5000 + i * 8).row(dp(10, dpi)).items_center().h(dp(56, dpi)).w_full().px(dp(12, dpi)).rounded(dp(8, dpi)),
+                                                5000 + i * 8, p.card, p.hover, p.chip),
                                             "FriendRow") { fr, fp =>
                                             let _ = fr.child(fp,
-                                                kgpui::div(5004 + i * 5).w(dp(34, dpi)).h(dp(34, dpi)).rounded_full()
-                                                    .bg(kgpui::rgba(theme::avatar_color(nm))).foreground(p.on_primary, dp(13, dpi)).font_weight(700),
+                                                kgpui::div(5004 + i * 8).w(dp(36, dpi)).h(dp(36, dpi)).rounded_full()
+                                                    .bg(kgpui::rgba(theme::avatar_color(nm))).foreground(kgpui::Color { 255, 255, 255 }, dp(13, dpi)).font_weight(600),
                                                 fi[..]);
-                                            let _ = fr.child(fp, kgpui::div(5001 + i * 5).flex_1().h(dp(24, dpi)).text_left().foreground(p.ink, dp(14, dpi)),
-                                                str(nm, "  ·  ", if onl { theme::tr(zh, "● Online", "● 在线") } else { theme::tr(zh, "○ Offline", "○ 离线") }));
-                                            let _ = fr.child(fp, btn_w(5002 + i * 5, ACT_FRIEND_CHAT_BASE + i, true, 88, p, dpi),
+                                            let _ = fr.container(fp, kgpui::div(5005 + i * 8).column(dp(2, dpi)).flex_1(), "FriendMeta") { fm, fmp =>
+                                                let _ = fm.child(fmp, kgpui::div(5001 + i * 8).h(dp(20, dpi)).w_full().text_left().foreground(p.ink, dp(14, dpi)).font_weight(500), nm);
+                                                let _ = fm.child(fmp, kgpui::div(5006 + i * 8).h(dp(16, dpi)).w_full().text_left().foreground(if onl { p.green_ink } else { p.faint }, dp(12, dpi)),
+                                                    if onl { theme::tr(zh, "Online", "在线") } else { theme::tr(zh, "Offline", "离线") });
+                                            };
+                                            let _ = fr.child(fp, btn_w(5002 + i * 8, ACT_FRIEND_CHAT_BASE + i, true, 80, p, dpi),
                                                 theme::tr(zh, "Message", "发消息"));
-                                            let _ = fr.child(fp, btn_w(5003 + i * 5, ACT_FRIEND_DEL_BASE + i, false, 72, p, dpi),
+                                            let _ = fr.child(fp, btn_text(5003 + i * 8, ACT_FRIEND_DEL_BASE + i, 64, true, p, dpi),
                                                 theme::tr(zh, "Remove", "删除"));
                                         };
                                     }
@@ -1644,10 +1833,10 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                             } else if st.contacts_tab == chat_state::TAB_GROUPS {
                                 if st.groups.len == 0 {
                                     let _ = cv.child(cvp,
-                                        kgpui::div(6099).h(dp(56, dpi)).w_full().rounded(dp(10, dpi))
-                                            .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi))
+                                        kgpui::div(6099).h(dp(56, dpi)).w_full().rounded(dp(8, dpi))
+                                            .bg(kgpui::rgba(p.tray))
                                             .foreground(p.muted, dp(13, dpi)),
-                                        theme::tr(zh, "No groups yet — click + New Group to create one", "暂无群聊，点击右上角「+ 创建群聊」"));
+                                        theme::tr(zh, "No groups yet. Create one to get started.", "暂无群聊。创建一个即可开始。"));
                                 }
                                 for i in st.groups.len {
                                     if i < 10 {
@@ -1655,64 +1844,74 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                         var gi: u8[>..] = [];
                                         first_initial(g.group_name[..], gi);
                                         let _ = cv.container(cvp,
-                                            kgpui::div(6000 + i * 4).row(dp(10, dpi)).items_center().h(dp(52, dpi)).w_full().px(dp(14, dpi)).rounded(dp(10, dpi))
-                                                .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                            paint_tone(
+                                                kgpui::div(6000 + i * 8).row(dp(10, dpi)).items_center().h(dp(56, dpi)).w_full().px(dp(12, dpi)).rounded(dp(8, dpi)),
+                                                6000 + i * 8, p.card, p.hover, p.chip),
                                             "GroupRow") { gr, gp =>
                                             let _ = gr.child(gp,
-                                                kgpui::div(6003 + i * 4).w(dp(34, dpi)).h(dp(34, dpi)).rounded(dp(9, dpi))
-                                                    .bg(kgpui::rgba(theme::avatar_color(g.group_name[..]))).foreground(p.on_primary, dp(13, dpi)).font_weight(700),
+                                                kgpui::div(6003 + i * 8).w(dp(36, dpi)).h(dp(36, dpi)).rounded(dp(8, dpi))
+                                                    .bg(kgpui::rgba(theme::avatar_color(g.group_name[..]))).foreground(kgpui::Color { 255, 255, 255 }, dp(13, dpi)).font_weight(600),
                                                 gi[..]);
-                                            let _ = gr.child(gp, kgpui::div(6001 + i * 4).flex_1().h(dp(24, dpi)).text_left().foreground(p.ink, dp(14, dpi)),
-                                                str(g.group_name[..], "  ·  ", g.member_count, theme::tr(zh, " members", " 位成员")));
-                                            let _ = gr.child(gp, btn_w(6002 + i * 4, ACT_GROUP_OPEN_BASE + i, true, 96, p, dpi),
-                                                theme::tr(zh, "Open Chat", "进入群聊"));
+                                            let _ = gr.container(gp, kgpui::div(6004 + i * 8).column(dp(2, dpi)).flex_1(), "GroupMeta") { gm, gmp =>
+                                                let _ = gm.child(gmp, kgpui::div(6001 + i * 8).h(dp(20, dpi)).w_full().text_left().foreground(p.ink, dp(14, dpi)).font_weight(500),
+                                                    g.group_name[..]);
+                                                let _ = gm.child(gmp, kgpui::div(6005 + i * 8).h(dp(16, dpi)).w_full().text_left().foreground(p.faint, dp(12, dpi)),
+                                                    str(g.member_count, theme::tr(zh, " members", " 位成员")));
+                                            };
+                                            let _ = gr.child(gp, btn_w(6002 + i * 8, ACT_GROUP_OPEN_BASE + i, true, 88, p, dpi),
+                                                theme::tr(zh, "Open", "进入"));
                                         };
                                     }
                                 }
                             } else {
                                 var disp_us: u8[>..] = [];
-                                format_input_display(st.in_user_search[..], theme::tr(zh, "Search username...", "输入用户名搜索..."), active_field == FLD_USER_SEARCH, disp_us);
+                                format_input_display(st.in_user_search[..], theme::tr(zh, "Search by account", "输入账号搜索"), active_field == FLD_USER_SEARCH, disp_us);
                                 let _ = cv.container(cvp, kgpui::div(310).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "UserSearchBar") { sb, sp =>
                                     let _ = sb.child(sp, input_el(311, FLD_USER_SEARCH, active_field, st.in_user_search.len > 0, p, dpi).flex_1(), disp_us[..]);
-                                    let _ = sb.child(sp, btn_w(312, ACT_SEARCH_USERS, true, 88, p, dpi), theme::tr(zh, "Search", "搜索"));
+                                    let _ = sb.child(sp, btn_w(312, ACT_SEARCH_USERS, true, 80, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Search", "搜索"));
                                 };
                                 if st.search_results.len == 0 {
                                     let _ = cv.child(cvp,
-                                        kgpui::div(6599).h(dp(50, dpi)).w_full().rounded(dp(10, dpi))
-                                            .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi))
+                                        kgpui::div(6599).h(dp(50, dpi)).w_full().rounded(dp(8, dpi))
+                                            .bg(kgpui::rgba(p.tray))
                                             .foreground(p.muted, dp(12, dpi)),
-                                        theme::tr(zh, "Enter an account ID above and press Enter or Search", "在上方输入账号并按 Enter 或点击搜索"));
+                                        theme::tr(zh, "Enter an account and press Search.", "输入账号后点击搜索。"));
                                 }
                                 for i in st.search_results.len {
                                     if i < 10 {
                                         let u = st.search_results[i];
                                         let _ = cv.container(cvp,
-                                            kgpui::div(6500 + i * 3).row(dp(8, dpi)).items_center().h(dp(46, dpi)).w_full().px(dp(14, dpi)).rounded(dp(10, dpi))
-                                                .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                            paint_tone(
+                                                kgpui::div(6500 + i * 3).row(dp(8, dpi)).items_center().h(dp(48, dpi)).w_full().px(dp(12, dpi)).rounded(dp(8, dpi)),
+                                                6500 + i * 3, p.card, p.hover, p.chip),
                                             "SearchResRow") { sr, sp =>
                                             let _ = sr.child(sp, kgpui::div(6501 + i * 3).flex_1().h(dp(24, dpi)).text_left().foreground(p.ink, dp(13, dpi)),
-                                                str(if u.nickname.len > 0 { u.nickname[..] } else { u.user_id[..] }, " (", u.user_id[..], ")"));
-                                            let _ = sr.child(sp, btn_w(6502 + i * 3, ACT_USER_ADD_BASE + i, true, 96, p, dpi),
-                                                theme::tr(zh, "Add Friend", "加好友"));
+                                                str(if u.nickname.len > 0 { u.nickname[..] } else { u.user_id[..] }, "  ·  ", u.user_id[..]));
+                                            let _ = sr.child(sp, btn_w(6502 + i * 3, ACT_USER_ADD_BASE + i, true, 88, p, dpi),
+                                                theme::tr(zh, "Add", "添加"));
                                         };
                                     }
                                 }
                             }
                         };
                     } else if st.nav == chat_state::NAV_WORKSPACE {
-                        // ---- WORKSPACE VIEW (Interactive Tags + Saved Favorites + Validated Feedback) ----
-                        let _ = mc.container(mp,
-                            kgpui::div(400).column(dp(14, dpi)).padding(dp(22, dpi), dp(20, dpi)).flex_1().w_full()
-                                .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                        let _ = ac.container(acp,
+                            kgpui::div(400).column(dp(14, dpi)).padding(dp(20, dpi), dp(18, dpi)).flex_1().w_full()
+                                .bg(kgpui::rgba(p.card)),
                             "WorkspaceView") { wv, wvp =>
-                            let _ = wv.child(wvp, kgpui::div(401).h(dp(28, dpi)).w_full().text_left().foreground(p.strong, dp(18, dpi)).font_weight(700),
-                                theme::tr(zh, "Workspace · Tags & Favorites", "工作台 · 标签与收藏"));
+                            let _ = wv.container(wvp, kgpui::div(401).row(dp(8, dpi)).items_center().h(dp(28, dpi)).w_full(), "WsHead") { hd, hp =>
+                                let _ = hd.child(hp, kgpui::div(411).w(dp(4, dpi)).h(dp(18, dpi)).rounded(dp(2, dpi)).bg(kgpui::rgba(p.primary)), "");
+                                let _ = hd.child(hp, kgpui::div(412).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(18, dpi)).font_weight(600),
+                                    theme::tr(zh, "Workspace", "工作台"));
+                            };
+                            let _ = wv.child(wvp,
+                                kgpui::div(413).h(dp(18, dpi)).w_full().text_left().foreground(p.faint, dp(12, dpi)),
+                                theme::tr(zh, "Tags, saved messages, and feedback.", "会话标签、收藏消息与意见反馈。"));
 
-                            // Section 1: Conversation Tags with clickable Delete
-                            let _ = wv.container(wvp, kgpui::div(402).row(dp(10, dpi)).items_center().h(dp(36, dpi)).w_full(), "TagHeader") { th, thp =>
+                            let _ = wv.container(wvp, kgpui::div(402).row(dp(10, dpi)).items_center().h(dp(32, dpi)).w_full(), "TagHeader") { th, thp =>
                                 let _ = th.child(thp, kgpui::div(403).flex_1().h(dp(22, dpi)).text_left().foreground(p.strong, dp(14, dpi)).font_weight(600),
-                                    str(theme::tr(zh, "Conversation Tags", "会话标签"), " (", st.user_tags.len, ")"));
-                                let _ = th.child(thp, btn_w(404, ACT_OPEN_CREATE_TAG, true, 108, p, dpi), theme::tr(zh, "+ New Tag", "+ 新建标签"));
+                                    str(theme::tr(zh, "Tags", "会话标签"), "  ", st.user_tags.len));
+                                let _ = th.child(thp, btn_w(404, ACT_OPEN_CREATE_TAG, true, 96, p, dpi), theme::tr(zh, "New tag", "新建标签"));
                             };
                             let _ = wv.container(wvp, kgpui::div(410).row(dp(8, dpi)).items_center().h(dp(34, dpi)).w_full(), "TagChips") { tc, tcp =>
                                 if st.user_tags.len == 0 {
@@ -1724,26 +1923,26 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                             let tg = st.user_tags[i];
                                             let tlbl = if tg.tag_name.len > 0 { tg.tag_name[..] } else { tg.tag[..] };
                                             let _ = tc.child(tcp,
-                                                kgpui::div(7000 + i).h(dp(30, dpi)).w(dp(116, dpi)).px(dp(10, dpi)).rounded(dp(8, dpi)).truncate()
-                                                    .bg(kgpui::rgba(p.brand_soft)).hover(kgpui::rgba(p.hover))
-                                                    .outline(kgpui::rgba(p.primary), dp(1, dpi))
-                                                    .foreground(p.primary, dp(12, dpi)).font_weight(600)
+                                                paint_tone(
+                                                    kgpui::div(7000 + i).h(dp(28, dpi)).w(dp(108, dpi)).px(dp(10, dpi)).rounded(dp(8, dpi)).truncate(),
+                                                    7000 + i, p.tray, p.hover, p.chip)
+                                                    .outline(kgpui::rgba(p.line), dp(1, dpi))
+                                                    .foreground(p.ink, dp(12, dpi)).font_weight(500)
                                                     .on_click(ACT_TAG_DEL_BASE + i),
-                                                str("# ", tlbl, "  ×"));
+                                                str(tlbl, "  ×"));
                                         }
                                     }
                                 }
                             };
 
-                            // Section 2: Saved Favorite Messages
                             let _ = wv.child(wvp, kgpui::div(405).h(dp(22, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)).font_weight(600),
-                                str(theme::tr(zh, "Saved Favorites", "收藏消息"), " (", st.favorites.len, ")"));
+                                str(theme::tr(zh, "Saved messages", "收藏消息"), "  ", st.favorites.len));
                             if st.favorites.len == 0 {
                                 let _ = wv.child(wvp,
-                                    kgpui::div(4201).h(dp(44, dpi)).w_full().px(dp(14, dpi)).rounded(dp(10, dpi)).text_left()
-                                        .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi))
+                                    kgpui::div(4201).h(dp(44, dpi)).w_full().px(dp(14, dpi)).rounded(dp(8, dpi)).text_left()
+                                        .bg(kgpui::rgba(p.tray))
                                         .foreground(p.muted, dp(12, dpi)),
-                                    theme::tr(zh, "Click Save on any chat message to bookmark it here", "在聊天界面点击消息旁的「收藏」即可保存至此"));
+                                    theme::tr(zh, "Save a message in chat to keep it here.", "在聊天中收藏消息后会出现在这里。"));
                             } else {
                                 for i in st.favorites.len {
                                     if i < 4 {
@@ -1751,140 +1950,154 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                         var fpv: u8[>..] = [];
                                         message::parse_message_preview(fv.msg.msg_type[..], fv.msg.msg_content[..], fpv);
                                         let _ = wv.child(wvp,
-                                            kgpui::div(4210 + i).h(dp(42, dpi)).w_full().px(dp(14, dpi)).rounded(dp(10, dpi)).text_left().truncate()
-                                                .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi))
+                                            kgpui::div(4210 + i).h(dp(42, dpi)).w_full().px(dp(14, dpi)).rounded(dp(8, dpi)).text_left().truncate()
+                                                .bg(kgpui::rgba(p.tray))
                                                 .foreground(p.ink, dp(13, dpi)),
-                                            str("● ", if fv.msg.sender_id.len > 0 { fv.msg.sender_id[..] } else { "KChat" }, ": ", fpv[..]));
+                                            str(if fv.msg.sender_id.len > 0 { fv.msg.sender_id[..] } else { "KChat" }, "  ·  ", fpv[..]));
                                     }
                                 }
                             }
 
-                            // Section 3: Product Feedback with Validation
-                            let _ = wv.child(wvp, field_label(409, p, dpi), theme::tr(zh, "Product Feedback", "产品意见反馈"));
+                            let _ = wv.child(wvp, field_label(409, p, dpi), theme::tr(zh, "Feedback", "意见反馈"));
                             var disp_fb: u8[>..] = [];
-                            format_input_display(st.in_feedback[..], theme::tr(zh, "Share feedback with Kense team...", "输入意见反馈内容..."), active_field == FLD_FEEDBACK, disp_fb);
+                            format_input_display(st.in_feedback[..], theme::tr(zh, "Share feedback", "输入意见反馈"), active_field == FLD_FEEDBACK, disp_fb);
                             let _ = wv.container(wvp, kgpui::div(406).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "FeedbackBar") { fb, fbp =>
                                 let _ = fb.child(fbp, input_el_state(407, FLD_FEEDBACK, active_field, st.in_feedback.len > 0, st.err_feedback.len > 0, false, p, dpi).flex_1(), disp_fb[..]);
-                                let _ = fb.child(fbp, btn_w(408, ACT_SUBMIT_FEEDBACK, true, 96, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Submit", "提交反馈"));
+                                let _ = fb.child(fbp, btn_w(408, ACT_SUBMIT_FEEDBACK, true, 80, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Submit", "提交"));
                             };
                             if st.err_feedback.len > 0 {
-                                let _ = wv.child(wvp, kgpui::div(4081).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                    str("× ", st.err_feedback[..]));
+                                let _ = wv.child(wvp, kgpui::div(4081).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                    st.err_feedback[..]);
                             }
                         };
                     } else {
-                        // ---- SETTINGS VIEW (Session Telemetry + Profile + Password Security + Appearance) ----
-                        let _ = mc.container(mp,
-                            kgpui::div(500).column(dp(12, dpi)).padding(dp(22, dpi), dp(18, dpi)).flex_1().w_full()
-                                .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                        let _ = ac.container(acp,
+                            kgpui::div(500).column(dp(12, dpi)).padding(dp(20, dpi), dp(18, dpi)).flex_1().w_full()
+                                .bg(kgpui::rgba(p.card)),
                             "SettingsView") { sv, svp =>
-                            let _ = sv.child(svp, kgpui::div(501).h(dp(26, dpi)).w_full().text_left().foreground(p.strong, dp(18, dpi)).font_weight(700),
-                                theme::tr(zh, "Account, Security & Appearance", "账号、安全与外观设置"));
+                            let _ = sv.container(svp, kgpui::div(501).row(dp(8, dpi)).items_center().h(dp(28, dpi)).w_full(), "SetHead") { hd, hp =>
+                                let _ = hd.child(hp, kgpui::div(530).w(dp(4, dpi)).h(dp(18, dpi)).rounded(dp(2, dpi)).bg(kgpui::rgba(p.primary)), "");
+                                let _ = hd.child(hp, kgpui::div(531).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(18, dpi)).font_weight(600),
+                                    theme::tr(zh, "Settings", "设置"));
+                            };
+                            let _ = sv.child(svp,
+                                kgpui::div(532).h(dp(18, dpi)).w_full().text_left().foreground(p.faint, dp(12, dpi)),
+                                theme::tr(zh, "Profile, password, and appearance.", "账号资料、密码与外观。"));
 
-                            // Identity Telemetry Banner
                             var st_init: u8[>..] = [];
                             first_initial(st.session.nickname[..], st_init);
                             let _ = sv.container(svp,
-                                kgpui::div(5010).row(dp(12, dpi)).items_center().h(dp(58, dpi)).w_full().px(dp(14, dpi)).rounded(dp(10, dpi))
-                                    .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)),
+                                kgpui::div(5010).row(dp(12, dpi)).items_center().h(dp(64, dpi)).w_full().px(dp(14, dpi)).rounded(dp(8, dpi))
+                                    .bg(kgpui::rgba(p.tray)),
                                 "SessionCard") { sc, scp =>
                                 let _ = sc.child(scp,
-                                    kgpui::div(5011).w(dp(38, dpi)).h(dp(38, dpi)).rounded_full()
-                                        .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(15, dpi)).font_weight(700),
+                                    kgpui::div(5011).w(dp(40, dpi)).h(dp(40, dpi)).rounded_full()
+                                        .bg(kgpui::rgba(p.primary)).foreground(p.on_primary, dp(15, dpi)).font_weight(600),
                                     st_init[..]);
                                 let _ = sc.container(scp, kgpui::div(5012).column(dp(2, dpi)).flex_1(), "SessionMeta") { sm, smp =>
-                                    let _ = sm.child(smp, kgpui::div(5013).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)).font_weight(700),
-                                        str(st.session.nickname[..], "  (@", st.session.user_id[..], ")"));
-                                    let _ = sm.child(smp, kgpui::div(5014).h(dp(16, dpi)).w_full().text_left().truncate().foreground(p.muted, dp(11, dpi)),
-                                        str("Org ", st.session.org_id[..], "  ·  ", st.session.server_url[..], "  ·  ● ", st.ws_status_text[..]));
+                                    let _ = sm.child(smp, kgpui::div(5013).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)).font_weight(600),
+                                        str(st.session.nickname[..], "  ·  ", st.session.user_id[..]));
+                                    let _ = sm.child(smp,
+                                        kgpui::div(5014).h(dp(16, dpi)).w_full().text_left().truncate()
+                                            .foreground(if st.ws_connected { p.green_ink } else { p.muted }, dp(12, dpi)),
+                                        str(st.session.org_id[..], "  ·  ", st.ws_status_text[..]));
                                 };
                             };
 
-                            // Profile Nickname Form
-                            let _ = sv.child(svp, field_label(5019, p, dpi), theme::tr(zh, "Display Nickname", "显示昵称"));
+                            let _ = sv.child(svp, field_label(5019, p, dpi), theme::tr(zh, "Display name", "显示昵称"));
                             var disp_nk: u8[>..] = [];
-                            format_input_display(st.in_nick[..], theme::tr(zh, "Enter nickname...", "输入新昵称..."), active_field == FLD_NICK, disp_nk);
+                            format_input_display(st.in_nick[..], theme::tr(zh, "Nickname", "输入昵称"), active_field == FLD_NICK, disp_nk);
                             let _ = sv.container(svp, kgpui::div(502).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "NickRow") { nr, np =>
                                 let _ = nr.child(np, input_el_state(503, FLD_NICK, active_field, st.in_nick.len > 0, st.err_profile.len > 0, false, p, dpi).flex_1(), disp_nk[..]);
-                                let _ = nr.child(np, btn_w(504, ACT_SAVE_PROFILE, true, 112, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Save Profile", "保存资料"));
+                                let _ = nr.child(np, btn_w(504, ACT_SAVE_PROFILE, true, 96, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Save", "保存"));
                             };
                             if st.err_profile.len > 0 {
-                                let _ = sv.child(svp, kgpui::div(5041).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                    str("× ", st.err_profile[..]));
+                                let _ = sv.child(svp, kgpui::div(5041).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                    st.err_profile[..]);
                             }
 
-                            // Change Password Form (Validated)
-                            let _ = sv.child(svp, field_label(507, p, dpi), theme::tr(zh, "Change Password", "修改登录密码"));
+                            let _ = sv.child(svp, field_label(507, p, dpi), theme::tr(zh, "Password", "修改密码"));
                             var opm: u8[>..] = [];
                             var npm: u8[>..] = [];
                             mask_password(st.in_old_pass[..], opm);
                             mask_password(st.in_new_pass[..], npm);
                             var disp_op: u8[>..] = [];
                             var disp_np: u8[>..] = [];
-                            format_input_display(opm[..], theme::tr(zh, "Current password...", "当前密码..."), active_field == FLD_OLD_PASS, disp_op);
-                            format_input_display(npm[..], theme::tr(zh, "New password (min 4)...", "新密码 (至少 4 位)..."), active_field == FLD_NEW_PASS, disp_np);
+                            format_input_display(opm[..], theme::tr(zh, "Current password", "当前密码"), active_field == FLD_OLD_PASS, disp_op);
+                            format_input_display(npm[..], theme::tr(zh, "New password", "新密码"), active_field == FLD_NEW_PASS, disp_np);
                             let _ = sv.container(svp, kgpui::div(508).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "PassRow") { pwr, pwp =>
                                 let _ = pwr.child(pwp, input_el_state(5081, FLD_OLD_PASS, active_field, opm.len > 0, st.err_pass_change.len > 0 && st.in_old_pass.len == 0, false, p, dpi).flex_1(), disp_op[..]);
                                 let _ = pwr.child(pwp, input_el_state(5082, FLD_NEW_PASS, active_field, npm.len > 0, st.err_pass_change.len > 0 && st.in_new_pass.len < 4, st.in_new_pass.len >= 4, p, dpi).flex_1(), disp_np[..]);
-                                let _ = pwr.child(pwp, btn_w(5083, ACT_SAVE_PASS, true, 112, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Update Pass", "更新密码"));
+                                let _ = pwr.child(pwp, btn_w(5083, ACT_SAVE_PASS, true, 96, p, dpi).h(dp(40, dpi)), theme::tr(zh, "Update", "更新"));
                             };
                             if st.err_pass_change.len > 0 {
-                                let _ = sv.child(svp, kgpui::div(5084).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                    str("× ", st.err_pass_change[..]));
+                                let _ = sv.child(svp, kgpui::div(5084).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                    st.err_pass_change[..]);
                             }
 
-                            // Accent Color Swatches & Theme Controls
-                            let _ = sv.child(svp, field_label(506, p, dpi), theme::tr(zh, "Accent Color", "主题强调色"));
-                            let _ = sv.container(svp, kgpui::div(505).row(dp(8, dpi)).items_center().h(dp(38, dpi)).w_full(), "AccentRow") { ar, ap =>
+                            let _ = sv.child(svp, field_label(506, p, dpi), theme::tr(zh, "Accent", "强调色"));
+                            let _ = sv.container(svp, kgpui::div(505).row(dp(8, dpi)).items_center().h(dp(32, dpi)).w_full(), "AccentRow") { ar, ap =>
                                 for a in 6 {
                                     let _ = ar.child(ap, btn_flex(510 + a, ACT_ACCENT_BASE + a, st.accent == (a as! i32), p, dpi),
                                         theme::accent_label(a as! i32));
                                 }
                             };
-                            let _ = sv.container(svp, kgpui::div(520).row(dp(8, dpi)).items_center().h(dp(38, dpi)).w_full(), "PrefRow") { pr, pp =>
-                                let _ = pr.child(pp, btn_w(521, ACT_TOGGLE_THEME, false, 136, p, dpi),
-                                    if st.dark { theme::tr(zh, "Switch to Light", "切换浅色") } else { theme::tr(zh, "Switch to Dark", "切换深色") });
-                                let _ = pr.child(pp, btn_w(522, ACT_TOGGLE_LANG, false, 112, p, dpi),
+                            let _ = sv.container(svp, kgpui::div(520).row(dp(8, dpi)).items_center().h(dp(32, dpi)).w_full(), "PrefRow") { pr, pp =>
+                                let _ = pr.child(pp, btn_w(521, ACT_TOGGLE_THEME, false, 120, p, dpi),
+                                    if st.dark { theme::tr(zh, "Light mode", "浅色模式") } else { theme::tr(zh, "Dark mode", "深色模式") });
+                                let _ = pr.child(pp, btn_w(522, ACT_TOGGLE_LANG, false, 104, p, dpi),
                                     if zh { "English" } else { "简体中文" });
-                                let _ = pr.child(pp, btn_w(523, ACT_TOGGLE_MOTION, st.reduced_motion, 132, p, dpi),
-                                    theme::tr(zh, "Reduced Motion", "减少动效"));
+                                let _ = pr.child(pp, btn_w(523, ACT_TOGGLE_MOTION, st.reduced_motion, 120, p, dpi),
+                                    theme::tr(zh, "Reduce motion", "减少动效"));
                             };
                         };
                     }
 
-                    // Active Modal Overlay (Interactive Command Palette, RTC, Create Group / Tag with Validation)
                     if st.modal != chat_state::MODAL_NONE {
-                        let _ = mc.container(mp,
-                            kgpui::div(900).column(dp(6, dpi)).padding(dp(14, dpi), dp(10, dpi)).w_full()
-                                .rounded(dp(12, dpi)).bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.primary), dp(2, dpi)).shadow_md(),
+                        let _ = ac.container(acp,
+                            kgpui::div(900).absolute().left(dp(20, dpi)).right(dp(20, dpi)).bottom(dp(16, dpi))
+                                .column(dp(10, dpi)).padding(dp(16, dpi), dp(14, dpi))
+                                .rounded(dp(12, dpi))
+                                .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)),
                             "ModalBar") { md, mdp =>
+                            let modal_title = if st.modal == chat_state::MODAL_RTC_CALL {
+                                theme::tr(zh, "Call in progress", "通话进行中")
+                            } else if st.modal == chat_state::MODAL_CREATE_GRP {
+                                theme::tr(zh, "New group", "新建群聊")
+                            } else if st.modal == chat_state::MODAL_CREATE_TAG {
+                                theme::tr(zh, "New tag", "新建标签")
+                            } else {
+                                theme::tr(zh, "Jump to a conversation", "跳转到会话")
+                            };
+                            let _ = md.child(mdp,
+                                kgpui::div(9004).h(dp(18, dpi)).w_full().text_left().foreground(p.strong, dp(13, dpi)).font_weight(600),
+                                modal_title);
                             let _ = md.container(mdp, kgpui::div(9001).row(dp(8, dpi)).items_center().h(dp(40, dpi)).w_full(), "ModalRow") { mr, mrp =>
                                 if st.modal == chat_state::MODAL_RTC_CALL {
                                     let _ = mr.child(mrp, kgpui::div(901).flex_1().h(dp(26, dpi)).text_left().foreground(p.strong, dp(13, dpi)),
-                                        str(if st.rtc_room.room_type == 1 { "● Video Call: " } else { "● Voice Call: " },
-                                            st.rtc_room.peer_name[..], " (", st.rtc_room.room_id[..], ")"));
-                                    let _ = mr.child(mrp, btn_w(902, ACT_RTC_REFRESH, false, 84, p, dpi), theme::tr(zh, "Refresh", "刷新"));
-                                    let _ = mr.child(mrp, btn_w(903, ACT_RTC_HANGUP, true, 84, p, dpi), theme::tr(zh, "Hang Up", "挂断"));
+                                        str(if st.rtc_room.room_type == 1 { theme::tr(zh, "Video call  ", "视频通话  ") } else { theme::tr(zh, "Voice call  ", "语音通话  ") },
+                                            st.rtc_room.peer_name[..]));
+                                    let _ = mr.child(mrp, btn_w(902, ACT_RTC_REFRESH, false, 72, p, dpi), theme::tr(zh, "Refresh", "刷新"));
+                                    let _ = mr.child(mrp, btn_w(903, ACT_RTC_HANGUP, true, 72, p, dpi), theme::tr(zh, "Hang up", "挂断"));
                                 } else if st.modal == chat_state::MODAL_CREATE_GRP {
                                     var disp_gn: u8[>..] = [];
-                                    format_input_display(st.in_group_name[..], theme::tr(zh, "Group name (min 2 chars)...", "输入群名称 (至少 2 字)..."), active_field == FLD_GROUP_NAME, disp_gn);
+                                    format_input_display(st.in_group_name[..], theme::tr(zh, "Group name", "群名称"), active_field == FLD_GROUP_NAME, disp_gn);
                                     let _ = mr.child(mrp, input_el_state(904, FLD_GROUP_NAME, active_field, st.in_group_name.len > 0, st.err_modal.len > 0, st.in_group_name.len >= 2, p, dpi).flex_1(), disp_gn[..]);
-                                    let _ = mr.child(mrp, btn_w(905, ACT_SUBMIT_CREATE_GRP, true, 84, p, dpi), theme::tr(zh, "Create", "创建"));
-                                    let _ = mr.child(mrp, btn_w(906, ACT_MODAL_CLOSE, false, 78, p, dpi), theme::tr(zh, "Cancel", "取消"));
+                                    let _ = mr.child(mrp, btn_w(905, ACT_SUBMIT_CREATE_GRP, true, 72, p, dpi), theme::tr(zh, "Create", "创建"));
+                                    let _ = mr.child(mrp, btn_w(906, ACT_MODAL_CLOSE, false, 72, p, dpi), theme::tr(zh, "Cancel", "取消"));
                                 } else if st.modal == chat_state::MODAL_CREATE_TAG {
                                     var disp_tn: u8[>..] = [];
-                                    format_input_display(st.in_tag_name[..], theme::tr(zh, "Tag name...", "输入标签名..."), active_field == FLD_TAG_NAME, disp_tn);
+                                    format_input_display(st.in_tag_name[..], theme::tr(zh, "Tag name", "标签名"), active_field == FLD_TAG_NAME, disp_tn);
                                     let _ = mr.child(mrp, input_el_state(907, FLD_TAG_NAME, active_field, st.in_tag_name.len > 0, st.err_modal.len > 0, st.in_tag_name.len > 0, p, dpi).flex_1(), disp_tn[..]);
-                                    let _ = mr.child(mrp, btn_w(908, ACT_SUBMIT_CREATE_TAG, true, 84, p, dpi), theme::tr(zh, "Create", "创建"));
-                                    let _ = mr.child(mrp, btn_w(909, ACT_MODAL_CLOSE, false, 78, p, dpi), theme::tr(zh, "Cancel", "取消"));
+                                    let _ = mr.child(mrp, btn_w(908, ACT_SUBMIT_CREATE_TAG, true, 72, p, dpi), theme::tr(zh, "Create", "创建"));
+                                    let _ = mr.child(mrp, btn_w(909, ACT_MODAL_CLOSE, false, 72, p, dpi), theme::tr(zh, "Cancel", "取消"));
                                 } else {
-                                    // Interactive Command Palette (Cmd+K)
                                     var disp_cmd: u8[>..] = [];
-                                    format_input_display(st.in_cmd[..], theme::tr(zh, "Jump to conversation... (Enter)", "搜索并快速跳转会话... (按 Enter)"), active_field == FLD_CMD, disp_cmd);
+                                    format_input_display(st.in_cmd[..], theme::tr(zh, "Jump to a conversation", "搜索并跳转会话"), active_field == FLD_CMD, disp_cmd);
                                     let _ = mr.child(mrp, input_el(910, FLD_CMD, active_field, st.in_cmd.len > 0, p, dpi).flex_1(), disp_cmd[..]);
-                                    let _ = mr.child(mrp, btn_w(912, ACT_CMD_EXEC, true, 78, p, dpi), theme::tr(zh, "Jump", "跳转"));
-                                    let _ = mr.child(mrp, btn_w(913, ACT_OPEN_CREATE_GRP, false, 84, p, dpi), theme::tr(zh, "+ Group", "+ 群聊"));
-                                    let _ = mr.child(mrp, btn_w(911, ACT_MODAL_CLOSE, false, 72, p, dpi), theme::tr(zh, "Esc", "关闭"));
+                                    let _ = mr.child(mrp, btn_w(912, ACT_CMD_EXEC, true, 72, p, dpi), theme::tr(zh, "Jump", "跳转"));
+                                    let _ = mr.child(mrp, btn_w(913, ACT_OPEN_CREATE_GRP, false, 80, p, dpi), theme::tr(zh, "Group", "群聊"));
+                                    let _ = mr.child(mrp, btn_w(911, ACT_MODAL_CLOSE, false, 64, p, dpi), theme::tr(zh, "Close", "关闭"));
                                 }
                             };
                             if st.modal == chat_state::MODAL_CMD_PALETTE {
@@ -1893,7 +2106,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                     let q = trim(st.in_cmd[..]);
                                     for i in st.conversations.len {
                                         if c_shown < 4 && (q.len == 0 || find(st.conversations[i].title[..], q) >= 0) {
-                                            let _ = cr.child(crp, btn_sm(920 + i, ACT_SELECT_CONV_BASE + i, c_shown == 0, 128, p, dpi),
+                                            let _ = cr.child(crp, btn_sm(920 + i, ACT_SELECT_CONV_BASE + i, c_shown == 0, 120, p, dpi).h(dp(28, dpi)),
                                                 st.conversations[i].title[..]);
                                             c_shown += 1;
                                         }
@@ -1905,13 +2118,18 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 };
                             }
                             if st.err_modal.len > 0 {
-                                let _ = md.child(mdp, kgpui::div(9003).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(11, dpi)),
-                                    str("× ", st.err_modal[..]));
+                                let _ = md.child(mdp, kgpui::div(9003).h(dp(16, dpi)).w_full().text_left().foreground(p.danger, dp(12, dpi)),
+                                    st.err_modal[..]);
                             }
                         };
                     }
+                        };
+                    };
                 };
             };
+        }
+        if faces.len > 0 {
+            let _ = draft.measure_fonts(faces, font_size, font_scale);
         }
     };
 }

@@ -48,22 +48,41 @@ fn main() {
     var images = desktop::Images { .. };
     defer host.close(images);
 
-    // Rasterize & upload the official Kense OS KenseMark vector logo (128x128 Retina crisp RGBA)
-    var kense_logo_rgba: u8[>..] = [];
-    let kense_logo_asset = kgpui::Asset { brand::ASSET_KENSE_LOGO_LIGHT, 1, 128, 128 };
-    let has_kense_logo = brand::rasterize_kense_mark(128, kgpui::Color { 255, 255, 255 }, kense_logo_rgba) &&
-                         desktop::upload_asset(images, kense_logo_asset, kense_logo_rgba[..]);
+    // Rasterize & upload the official Kense OS KenseMark in both ink and inverse tints.
+    var kense_logo_light_rgba: u8[>..] = [];
+    var kense_logo_dark_rgba: u8[>..] = [];
+    let kense_logo_light = kgpui::Asset { brand::ASSET_KENSE_LOGO_LIGHT, 1, 128, 128 };
+    let kense_logo_dark = kgpui::Asset { brand::ASSET_KENSE_LOGO_DARK, 1, 128, 128 };
+    let has_kense_logo_light = brand::rasterize_kense_mark(128, kgpui::Color { 255, 255, 255 }, kense_logo_light_rgba) &&
+                               desktop::upload_asset(images, kense_logo_light, kense_logo_light_rgba[..]);
+    let has_kense_logo_dark = brand::rasterize_kense_mark(128, kgpui::Color { 23, 23, 23 }, kense_logo_dark_rgba) &&
+                              desktop::upload_asset(images, kense_logo_dark, kense_logo_dark_rgba[..]);
+    let has_kense_logo = has_kense_logo_light && has_kense_logo_dark;
 
-    // Built-in FiraCode (Regular + Bold) embedded directly into the binary via embed_file,
-    // plus system CJK fallback so Chinese & English/code both render crisply via kgpui glyph atlas.
+    // System UI sans (SF / Helvetica Neue) plus CJK fallback. FiraCode remains a last-resort
+    // embedded face so the client still boots if host fonts are unavailable.
+    var ui_bytes: u8[>..] = [];
     var cjk_bytes: u8[>..] = [];
     var faces: kgpui::TrueTypeFace[>..] = [];
-    let fira_reg, fok_reg = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
-    assert(fok_reg);
-    faces.push(fira_reg);
-    let fira_bold, fok_bold = kgpui::truetype(embed_file("assets/fonts/FiraCode-Bold.ttf"), 0);
-    assert(fok_bold);
-    faces.push(fira_bold);
+    let ui_paths = [
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/HelveticaNeue.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ];
+    if try_load_font_file(ui_paths[..], ui_bytes) {
+        let uf, uok = kgpui::truetype(ui_bytes[..], 0);
+        if uok { faces.push(uf); }
+    }
+    if faces.len == 0 {
+        let fira_reg, fok_reg = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
+        assert(fok_reg);
+        faces.push(fira_reg);
+        let fira_bold, fok_bold = kgpui::truetype(embed_file("assets/fonts/FiraCode-Bold.ttf"), 0);
+        assert(fok_bold);
+        faces.push(fira_bold);
+    }
     let cjk_paths = [
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -102,7 +121,7 @@ fn main() {
     var last_w: f32 = dim0.x;
     var last_h: f32 = dim0.y;
     host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
-    assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
+    assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
 
     // Shortcuts: Cmd/Ctrl+K (action 212) -> Command Palette, F5 (action 214) -> Refresh
     let bindings = [
@@ -216,26 +235,33 @@ fn main() {
             host.state.focus = 0;
         }
 
-        // 4) Rebuild layout & paint when dirty
+        // 4) Pointer transitions, caret blink, then rebuild when dirty
+        if !smoke {
+            let now_ms = (gfx::time() * 1000.0) as! i64;
+            if kchat_ui::tick_motion(host.state.hover, host.state.capture, now_ms, st.reduced_motion, true) {
+                changed = true;
+            }
+        }
         if changed {
             host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
-            assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
+            assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
             host.dirty = true;
         }
         if host.dirty {
             assert(elements.paint_elements(tree, host.state, scene));
             if has_kense_logo {
                 let target_logo_id: i64 = if !st.session.active { 7 } else { 101 };
+                let logo_asset = if st.dark { kense_logo_light } else { kense_logo_dark };
                 for n in tree.nodes {
                     if n.id == target_logo_id && n.bounds.w > 8 && n.bounds.h > 8 {
-                        let inset = 7.0 * ui_dpi;
+                        let inset = 2.0 * ui_dpi;
                         let inner = kgpui::Rect {
                             n.bounds.x + inset,
                             n.bounds.y + inset,
                             n.bounds.w - inset * 2.0,
                             n.bounds.h - inset * 2.0,
                         };
-                        let _ = scene.image_asset(host.viewport, inner, kense_logo_asset, kgpui::Fit.Contain);
+                        let _ = scene.image_asset(host.viewport, inner, logo_asset, kgpui::Fit.Contain);
                         break;
                     }
                 }
@@ -266,26 +292,26 @@ fn main() {
                 }
                 chat_state::seed_demo_state(st);
                 st.nav = chat_state::NAV_CHATS;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, kchat_ui::FLD_COMPOSER, ui_dpi));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, kchat_ui::FLD_COMPOSER, ui_dpi, faces[..], fonts.default_size, fonts.scale));
                 host.dirty = true;
             } else if smoke_frame == 1 {
                 st.nav = chat_state::NAV_CONTACTS;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
                 host.dirty = true;
             } else if smoke_frame == 2 {
                 st.nav = chat_state::NAV_WORKSPACE;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
                 host.dirty = true;
             } else if smoke_frame == 3 {
                 st.nav = chat_state::NAV_SETTINGS;
                 st.dark = true;
                 st.accent = theme::ACCENT_BLUE;
-                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi));
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
                 host.dirty = true;
             } else if smoke_frame == 4 {
-                // Verify dark theme switched rail interior pixel (6, 6) to dark surface (#09090d)
+                // Verify dark theme switched the Zeron canvas pixel (6, 6) to #1b1b1b
                 let off = 4 * (6 * (last_w as i64) + 6);
-                assert(pixels[off] < 32 && pixels[off + 1] < 32 && pixels[off + 2] < 32);
+                assert(pixels[off] < 40 && pixels[off + 1] < 40 && pixels[off + 2] < 40);
                 break;
             }
             smoke_frame += 1;

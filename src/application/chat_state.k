@@ -154,7 +154,7 @@ root struct KChatState {
 
     // Appearance & preferences
     dark:            bool    = false,
-    accent:          i32     = message::ACCENT_BLUE,
+    accent:          i32     = message::ACCENT_NEUTRAL,
     zh:              bool    = true,
     reduced_motion:  bool    = false,
     show_server_cfg: bool    = false,
@@ -1166,8 +1166,8 @@ fn seed_demo_state(st: KChatState&) {
     set128(st.session.user_id, "alice");
     set128(st.session.nickname, "Alice");
     set128(st.in_nick, "Alice");
-    set512(st.group_announce, "KChat Pure-K · KBoot DDD + kfik :9000");
-    set512(st.in_announcement, "KChat Pure-K · KBoot DDD + kfik :9000");
+    set512(st.group_announce, "欢迎来到 Kense Core。");
+    set512(st.in_announcement, "欢迎来到 Kense Core。");
     st.ws_connected = true;
     set128(st.ws_status_text, "已连接");
 
@@ -1175,13 +1175,13 @@ fn seed_demo_state(st: KChatState&) {
     var c1 = ConversationItem { channel_type: 1, sort_time: 1730000000000, unread_count: 2, is_top: true, .. };
     set128(c1.target_id, "bob");
     set128(c1.title, "Bob");
-    set256(c1.preview, "Hello KChat Pure-K!");
+    set256(c1.preview, "下午的发布说明我看过了。");
     st.conversations.push(c1);
 
     var c2 = ConversationItem { channel_type: 2, sort_time: 1729999900000, unread_count: 0, member_count: 4, .. };
     set128(c2.target_id, "grp_core");
     set128(c2.title, "Kense Core");
-    set256(c2.preview, "Release ready on pure K.");
+    set256(c2.preview, "Kense Core 本周可以发版。");
     st.conversations.push(c2);
 
     st.has_active_conv = true;
@@ -1196,7 +1196,7 @@ fn seed_demo_state(st: KChatState&) {
     set128(m1.sender_id, "bob");
     set128(m1.sender_name, "Bob");
     set64(m1.msg_type, message::MSG_TEXT);
-    m1.text.append("Hello KChat Pure-K!");
+    m1.text.append("下午的发布说明我看过了。");
     st.messages.push(m1);
 
     var m2 = ChatMessage { channel_type: 1, msg_time: 1730000010000, is_send: true, is_read: true, .. };
@@ -1205,7 +1205,7 @@ fn seed_demo_state(st: KChatState&) {
     set128(m2.sender_id, "alice");
     set128(m2.sender_name, "Alice");
     set64(m2.msg_type, message::MSG_TEXT);
-    m2.text.append("Welcome to pure-K kgpui desktop client.");
+    m2.text.append("好，我这边也同步给团队。");
     st.messages.push(m2);
 
     var m3 = ChatMessage { channel_type: 2, msg_time: 1729999900000, is_send: false, .. };
@@ -1214,7 +1214,7 @@ fn seed_demo_state(st: KChatState&) {
     set128(m3.sender_id, "bob");
     set128(m3.sender_name, "Bob");
     set64(m3.msg_type, message::MSG_TEXT);
-    m3.text.append("Release ready on pure K.");
+    m3.text.append("Kense Core 本周可以发版。");
     st.messages.push(m3);
 
     st.reactions.clear();
@@ -1249,7 +1249,7 @@ fn seed_demo_state(st: KChatState&) {
     set128(fv.msg.sender_id, "Bob");
     set64(fv.msg.msg_type, message::MSG_TEXT);
     var fpl: u8[>..] = [];
-    message::build_text_payload("Hello KChat Pure-K!", false, "", "", false, fpl);
+    message::build_text_payload("下午的发布说明我看过了。", false, "", "", false, fpl);
     set4096(fv.msg.msg_content, fpl[..]);
     st.favorites.push(fv);
 }
