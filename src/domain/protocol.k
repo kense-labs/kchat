@@ -477,7 +477,15 @@ fn decode_down_msg(raw: const u8[:], out: DownMsgPb&) {
 }
 
 fn decode_down_msgs_list(raw: const u8[:], out: DownMsgPb[>..]&) {
+    var mt: i64 = 0;
+    var fin = true;
+    decode_sync_msgs_resp(raw, out, mt, fin);
+}
+
+fn decode_sync_msgs_resp(raw: const u8[:], out: DownMsgPb[>..]&, max_t_out: i64&, is_finished_out: bool&) {
     out.clear();
+    max_t_out = 0;
+    is_finished_out = true;
     var pos: i64 = 0;
     while pos < raw.len {
         var fnm: i32 = 0; var wt: i32 = 0;
@@ -489,6 +497,12 @@ fn decode_down_msgs_list(raw: const u8[:], out: DownMsgPb[>..]&) {
                 decode_down_msg(sl, m);
                 out.push(m);
             }
+        } else if fnm == 2 && wt == WIRE_VARINT {
+            let v, ok = read_varint(raw, pos);
+            if ok { max_t_out = v as! i64; }
+        } else if fnm == 3 && wt == WIRE_VARINT {
+            let v, ok = read_varint(raw, pos);
+            if ok { is_finished_out = v != 0; }
         } else { if !skip_field(raw, pos, wt) { break; } }
     }
 }
@@ -501,11 +515,13 @@ struct ConversationPb {
     is_top:         bool       = false,
     undisturb:      bool       = false,
     unread_tag:     bool       = false,
+    latest_id:      u8[..128]  = "",
     latest_type:    u8[..64]   = "",
     latest_content: u8[..4096] = "",
     title:          u8[..128]  = "",
     member_count:   i32        = 0,
     is_mute:        bool       = false,
+    mention_type:   i32        = 0,
 }
 
 fn decode_conversation(raw: const u8[:], out: ConversationPb&) {
@@ -525,6 +541,7 @@ fn decode_conversation(raw: const u8[:], out: ConversationPb&) {
             let sl, ok = read_len_slice(raw, pos);
             if ok {
                 decode_down_msg(sl, dm);
+                out.latest_id = dm.msg_id;
                 set_s64(out.latest_type, dm.msg_type[..]);
                 set_s4096(out.latest_content, dm.msg_content[..]);
             }
@@ -545,6 +562,7 @@ fn decode_conversation(raw: const u8[:], out: ConversationPb&) {
                 out.is_mute = ginfo.is_mute != 0;
             }
         } else if fnm == 17 && wt == WIRE_VARINT { let v, ok = read_varint(raw, pos); if ok { out.unread_tag = v != 0; } }
+        else if fnm == 22 && wt == WIRE_VARINT { let v, ok = read_varint(raw, pos); if ok { out.mention_type = v as! i32; } }
         else { if !skip_field(raw, pos, wt) { break; } }
     }
     if out.title.len == 0 { set_s128(out.title, out.target_id[..]); }
@@ -568,10 +586,11 @@ fn decode_conversations_list(raw: const u8[:], out: ConversationPb[>..]&) {
 }
 
 struct MsgExtItemPb {
-    msg_id:  u8[..128] = "",
-    key:     u8[..64]  = "",
-    val:     u8[..64]  = "",
-    user_id: u8[..128] = "",
+    msg_id:   u8[..128] = "",
+    key:      u8[..64]  = "",
+    val:      u8[..64]  = "",
+    user_id:  u8[..128] = "",
+    nickname: u8[..128] = "",
 }
 
 fn decode_msg_exset_resp(raw: const u8[:], out: MsgExtItemPb[>..]&) {
@@ -605,7 +624,11 @@ fn decode_msg_exset_resp(raw: const u8[:], out: MsgExtItemPb[>..]&) {
                                 else if f == 2 && w == WIRE_LEN { let s, ok2 = read_len_slice(isl, ip); if ok2 { set_s64(item.val, s); } }
                                 else if f == 4 && w == WIRE_LEN {
                                     let s, ok2 = read_len_slice(isl, ip);
-                                    if ok2 { decode_user_info(s, uinfo); set_s128(item.user_id, uinfo.user_id[..]); }
+                                    if ok2 {
+                                        decode_user_info(s, uinfo);
+                                        set_s128(item.user_id, uinfo.user_id[..]);
+                                        set_s128(item.nickname, if uinfo.nickname.len > 0 { uinfo.nickname[..] } else { uinfo.user_id[..] });
+                                    }
                                 } else { if !skip_field(isl, ip, w) { break; } }
                             }
                             out.push(item);
@@ -790,12 +813,20 @@ fn enc_qry_convers(count: i32, out: u8[>..]&) {
     put_i32(out, 2, count);
 }
 
-fn enc_qry_hismsgs(target_id: const u8[:], ch_type: i32, start_time: i64, count: i32, out: u8[>..]&) {
+fn enc_qry_hismsgs(target_id: const u8[:], ch_type: i32, start_time: i64, count: i32, out: u8[>..]&, before_seq: i64 = 0) {
     out.clear();
     put_bytes(out, 1, target_id);
     put_i32_always(out, 2, ch_type);
     put_i64(out, 3, start_time);
     put_i32(out, 4, count);
+    // Exclusive cursor for older messages, including those sharing a millisecond.
+    put_i64(out, 6, before_seq);
+}
+
+fn enc_search_history(target: const u8[:], channel: i32, before: i64, term: const u8[:], category: i64, count: i32, out: u8[>..]&) {
+    enc_qry_hismsgs(target,channel,0,count,out,before);
+    put_bytes(out,7,term);
+    put_i64(out,8,category);
 }
 
 fn enc_conver_action(target_id: const u8[:], ch_type: i32, has_top: bool, is_top: bool, out: u8[>..]&) {
@@ -805,6 +836,15 @@ fn enc_conver_action(target_id: const u8[:], ch_type: i32, has_top: bool, is_top
     put_i32_always(c, 3, ch_type);
     if has_top { put_i32_always(c, 9, if is_top { 1 } else { 0 }); }
     put_bytes(out, 1, c[..]);
+}
+
+fn enc_mark_unread(target_id: const u8[:], ch_type: i32, out: u8[>..]&) {
+    out.clear();
+    var item: u8[>..] = [];
+    put_bytes(item,2,target_id);
+    put_i32_always(item,3,ch_type);
+    put_i32_always(item,17,1);
+    put_bytes(out,1,item[..]);
 }
 
 fn enc_undisturb(target_id: const u8[:], ch_type: i32, undisturb: bool, out: u8[>..]&) {
@@ -845,6 +885,29 @@ fn enc_del_msg(msg_id: const u8[:], out: u8[>..]&) {
     var m: u8[>..] = [];
     put_bytes(m, 1, msg_id);
     put_bytes(out, 4, m[..]);
+}
+
+fn enc_del_msgs_nl(mids_nl: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var pos: i64 = 0;
+    var m: u8[>..] = [];
+    while pos < mids_nl.len {
+        let nl = find(mids_nl[pos..], "\n");
+        let end = if nl < 0 { mids_nl.len } else { pos + nl };
+        let mid = mids_nl[pos..end];
+        if mid.len > 0 {
+            m.clear();
+            put_bytes(m, 1, mid);
+            put_bytes(out, 4, m[..]);
+        }
+        if nl < 0 { break; }
+        pos = end + 1;
+    }
+}
+
+fn enc_qry_merged(parent_mid: const u8[:], out: u8[>..]&) {
+    out.clear();
+    put_bytes(out, 1, parent_mid);
 }
 
 fn enc_mark_read_one(msg_id: const u8[:], out: u8[>..]&) {
@@ -892,6 +955,17 @@ fn enc_top_msg(target_id: const u8[:], ch_type: i32, msg_id: const u8[:], out: u
     put_bytes(out, 1, target_id);
     put_i32_always(out, 2, ch_type);
     put_bytes(out, 3, msg_id);
+}
+
+fn enc_typing(target_id: const u8[:], ch_type: i32, out: u8[>..]&) {
+    out.clear();
+    put_bytes(out, 1, target_id);
+    put_i32_always(out, 2, ch_type);
+}
+
+fn enc_sync_msgs(sync_time: i64, out: u8[>..]&) {
+    out.clear();
+    put_i64(out, 1, sync_time);
 }
 
 fn enc_user_conver_tag(tag: const u8[:], tag_name: const u8[:], out: u8[>..]&) {

@@ -73,6 +73,33 @@ k task dev
 # Run headless Metal GPU smoke check against live kact + kfik services
 k task dev -- --smoke
 
-# Run live 12-stage end-to-end test through kfik (:9000)
+# Run live 30-stage end-to-end test through kfik (:9000)
 k task e2e
+
+# Check history, group membership, contacts and search with TLC and 12 negative tests
+make check-models
 ```
+
+## Desktop client
+
+On macOS, run `make macos-app` to build the local client with its app icon at `build/KChat.app`. Start local services separately with `k task up`, or preview the client offline with `open build/KChat.app --args --demo`.
+
+Under Contacts, search by account and send a request. New friends shows incoming and outgoing requests. Only the recipient can accept. Private names update direct chats. Removing a friend removes the relationship on both sides and preserves chat history.
+
+Use + to name a group and select friends, or start a group from direct chat details with the current peer selected. Group details support invitations and notices. Owners and admins can publish notices. Use @ in the composer to select a member.
+
+Use the folder in the composer to browse and confirm one nonempty attachment up to 8 MiB with a name up to 128 bytes. Preview a PNG or JPEG before sending. On macOS use Cmd + V to paste a PNG or JPEG in the composer and confirm the preview. Esc cancels without losing the draft. New photos appear inline in direct and group chats. Click to open the original. Older images without thumbnails still open from file cards. Change your profile photo in Settings. Only the centered square crop, at most 144 pixels across, is uploaded. Save to `~/Downloads/KChat` from the attachment card. New downloads require access to the original message. A forward creates an independent copy. Recall cannot remove previously saved copies.
+
+Owners can assign or remove admins from the member list with confirmation. Owners and admins can mute ordinary members. Nonowners can leave with confirmation in chat details. Deleting a chat keeps group membership.
+
+Group portraits combine up to nine members in the conversation list, contacts, group details and forwarding picker. Missing profile pictures use initials.
+
+Use the magnifier or Cmd/Ctrl + F to search the current conversation by text, sender, direct contact alias or filename. Filter by photo, file or link. Photos are grouped by date. Select a thumbnail to locate the message. Local matches appear immediately. After a short pause a keyword or category also searches earlier visible history. Choose More matches for the next 30 results. Opening an older result fetches up to 25 nearby messages without marking the intervening history read. Use ↑ and ↓ to move through the results. Click a result or press Return to see it in context, then return to results or jump to the latest message. Clicking a quote or pin looks back up to five additional pages for the original. Click a bubble to copy text or forward to a recent chat, friend or joined group. Confirm the recipient before sending. Forwarding keeps your draft intact and strips reply and mention metadata. The desktop client has no voice or video calling controls.
+
+Right-click a conversation to pin, mute or mark it read or unread without switching chats. Right-click a message for its actions. Select a member’s avatar to open their contact details, or their name to mention them. In a group, type @ and part of a name. Use ↑ and ↓ to select a member, Return to insert the mention and Esc to dismiss the list. Workspace lets you scroll through loaded favorites and remove saved items.
+
+When a message arrives while the window is in the background, you are searching history or you have scrolled up, the unread count remains until you return to the latest messages. The new message button jumps to the end of the chat.
+
+Cmd/Ctrl + K, the left rail magnifier and sidebar search use the same list. The All tab also searches visible message text and filenames across conversations, showing the most recent match in up to 50 chats. Choose a result to browse matches in that chat. Search by name, alias or account to find recent chats, contacts and joined groups. Use ↑ and ↓ to select a row. Return opens the selected row or the first match. Unread and pinned filters only show existing chats. Click a bubble to reply, react, save or pin. Return sends, Shift + Return adds a line break, and Esc dismisses a menu or cancels a reply. Click to place the caret, use Shift + ← or → to extend the selection, or use Cmd/Ctrl + A, C, X and V to select all, copy, cut and paste. Editing a mention removes its notification target.
+
+Open Settings from the bottom-left menu. Profile contains the photo, nickname and sign-out controls. Security contains the password form. General contains dark mode, language, motion and accent colour. In Shortcuts, switch to Cmd/Ctrl + Enter to send and Enter to insert a new line. The desktop app stores these keyboard and appearance preferences in `~/.config/kchat/desktop.json` on this device.

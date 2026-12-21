@@ -27,23 +27,60 @@ struct AuthResult {
     user_id:       u8[..128] = "",
     nickname:      u8[..128] = "",
     avatar:        u8[..512] = "",
+    address:       u8[..64]  = "",
     authorization: u8[..512] = "",
-    kchat_token:      u8[..512] = "",
+    kchat_token:   u8[..512] = "",
+}
+
+struct WalletChallenge {
+    challenge_id: u8[..64]  = "",
+    poll_secret:  u8[..64]  = "",
+    nonce:        u8[..64]  = "",
+    message:      u8[..512] = "",
+    connect_url:  u8[..512] = "",
 }
 
 struct UserItem {
+    account: u8[..128] = "",
+    outgoing: bool = false,
+    role: i32 = 0,
+    is_mute: bool = false,
+    mute_until: i64 = 0,
+    is_allow: bool = false,
     user_id:      u8[..128] = "",
     nickname:     u8[..128] = "",
     avatar:       u8[..512] = "",
     display_name: u8[..128] = "",
+    greeting:     u8[..128] = "",
+}
+
+struct GroupFace {
+    uid: u8[..128] = "",
+    name: u8[..128] = "",
+    photo: u8[..128] = "",
 }
 
 struct GroupItem {
+    faces: GroupFace[..9] = [],
     group_id:       u8[..128] = "",
     group_name:     u8[..128] = "",
     group_portrait: u8[..512] = "",
+    owner_id:       u8[..128] = "",
+    announcement:   u8[..512] = "",
+    is_mute:        bool      = false,
     member_count:   i64       = 0,
     my_role:        i32       = 0,
+}
+
+struct SessionItem {
+    session_id:     u8[..64]  = "",
+    device_id:      u8[..64]  = "",
+    platform:       u8[..32]  = "",
+    label:          u8[..128] = "",
+    created_time:   i64       = 0,
+    last_active_ms: i64       = 0,
+    expires_time:   i64       = 0,
+    is_current:     bool      = false,
 }
 
 struct MiniAppItem {
@@ -219,9 +256,79 @@ fn parse_auth_body(body: const u8[:], out: AuthResult&) -> bool {
     if json_codec::data_str(body, "user_id", tmp) { cpy128(out.user_id, tmp[..]); }
     if json_codec::data_str(body, "nickname", tmp) { cpy128(out.nickname, tmp[..]); }
     if json_codec::data_str(body, "avatar", tmp) { cpy512(out.avatar, tmp[..]); }
+    if json_codec::data_str(body, "address", tmp) {
+        out.address.clear();
+        let n = if tmp.len > 64 { 64 } else { tmp.len };
+        out.address.append(tmp[..n]);
+    }
     if json_codec::data_str(body, "authorization", tmp) { cpy512(out.authorization, tmp[..]); }
     if json_codec::data_str(body, "kchat_token", tmp) { cpy512(out.kchat_token, tmp[..]); }
     return out.user_id.len > 0 && out.kchat_token.len > 0;
+}
+
+fn wallet_challenge(c: const ApiClient&, out: WalletChallenge&, err: u8[>..]&) -> bool {
+    out = WalletChallenge { .. };
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/auth/wallet/challenge", "{}", body, err) { return false; }
+    var tmp: u8[>..] = [];
+    if json_codec::data_str(body[..], "challenge_id", tmp) {
+        let n = if tmp.len > 64 { 64 } else { tmp.len };
+        out.challenge_id.append(tmp[..n]);
+    }
+    if json_codec::data_str(body[..], "poll_secret", tmp) {
+        let n = if tmp.len > 64 { 64 } else { tmp.len };
+        out.poll_secret.append(tmp[..n]);
+    }
+    if json_codec::data_str(body[..], "nonce", tmp) {
+        let n = if tmp.len > 64 { 64 } else { tmp.len };
+        out.nonce.append(tmp[..n]);
+    }
+    if json_codec::data_str(body[..], "message", tmp) { cpy512(out.message, tmp[..]); }
+    if json_codec::data_str(body[..], "connect_url", tmp) { cpy512(out.connect_url, tmp[..]); }
+    if out.challenge_id.len == 0 || out.message.len == 0 {
+        err.clear(); err.append("invalid wallet challenge response");
+        return false;
+    }
+    return true;
+}
+
+fn wallet_verify(c: const ApiClient&, challenge_id: const u8[:], address: const u8[:], signature: const u8[:], out: AuthResult&, err: u8[>..]&, device_id: const u8[:] = "", label: const u8[:] = "") -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "challenge_id", challenge_id, false);
+    json_codec::jb_str(payload, "address", address, true);
+    json_codec::jb_str(payload, "signature", signature, true);
+    if device_id.len > 0 { json_codec::jb_str(payload, "device_id", device_id, true); }
+    if label.len > 0 { json_codec::jb_str(payload, "label", label, true); }
+    payload.push('}');
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/auth/wallet/verify", payload[..], body, err) { return false; }
+    if !parse_auth_body(body[..], out) {
+        err.clear(); err.append("missing session in wallet verify response");
+        return false;
+    }
+    return true;
+}
+
+fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: const u8[:], status_out: u8[>..]&, out: AuthResult&, err: u8[>..]&, device_id: const u8[:] = "") -> bool {
+    status_out.clear();
+    out = AuthResult { .. };
+    var body: u8[>..] = [];
+    var path: u8[>..] = [];
+    format(path, "/kchat/v1/auth/wallet/poll?id=", challenge_id, "&secret=", poll_secret);
+    if device_id.len > 0 {
+        path.append("&device_id=");
+        path.append(device_id);
+    }
+    if !get_envelope(c, path[..], body, err) { return false; }
+    if !json_codec::data_str(body[..], "status", status_out) {
+        err.clear(); err.append("missing status in wallet poll response");
+        return false;
+    }
+    if status_out[..] == "authorized" {
+        return parse_auth_body(body[..], out);
+    }
+    return true;
 }
 
 fn login(c: const ApiClient&, account: const u8[:], password: const u8[:], out: AuthResult&, err: u8[>..]&) -> bool {
@@ -290,6 +397,118 @@ fn update_profile(c: const ApiClient&, nickname: const u8[:], avatar: const u8[:
     return post_envelope(c, "/kchat/v1/users/update", payload[..], body, err);
 }
 
+fn get_user_info(c: const ApiClient&, user_id: const u8[:], out: UserItem&, err: u8[>..]&) -> bool {
+    out = UserItem { .. };
+    var path: u8[>..] = [];
+    path.append("/kchat/v1/users/info?user_id=");
+    path.append(user_id);
+    var body: u8[>..] = [];
+    if !get_envelope(c, path[..], body, err) { return false; }
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(body[..], nodes, dec);
+    if perr.len > 0 || !root { return false; }
+    let data = json::member(root, "data");
+    if !data { return false; }
+    var tmp: u8[>..] = [];
+    json_codec::j_str_def(data, "user_id", "", tmp); cpy128(out.user_id, tmp[..]);
+    json_codec::j_str_def(data, "nickname", "", tmp); cpy128(out.nickname, tmp[..]);
+    json_codec::j_str_def(data, "avatar", "", tmp); cpy512(out.avatar, tmp[..]);
+    json_codec::j_str_def(data, "account", "", tmp); cpy128(out.account, tmp[..]);
+    return out.user_id.len > 0;
+}
+
+fn get_user_settings(c: const ApiClient&, out: u8[>..]&, err: u8[>..]&) -> bool {
+    out.clear();
+    var body: u8[>..] = [];
+    if !get_envelope(c, "/kchat/v1/users/settings/get", body, err) { return false; }
+    out.append(body[..]);
+    return true;
+}
+
+fn set_user_settings(c: const ApiClient&, settings_json: const u8[:], err: u8[>..]&) -> bool {
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/users/settings/set", settings_json, body, err);
+}
+
+fn block_user(c: const ApiClient&, user_id: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "user_id", user_id, false);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/users/block", payload[..], body, err);
+}
+
+fn unblock_user(c: const ApiClient&, user_id: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "user_id", user_id, false);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/users/unblock", payload[..], body, err);
+}
+
+fn list_blocked_users(c: const ApiClient&, out: UserItem[>..]&, err: u8[>..]&) -> bool {
+    var body: u8[>..] = [];
+    if !get_envelope(c, "/kchat/v1/users/blockusers/list", body, err) { return false; }
+    parse_users_items(body[..], out);
+    return true;
+}
+
+fn logout_server(c: const ApiClient&, err: u8[>..]&) -> bool {
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/auth/logout", "{}", body, err);
+}
+
+fn list_sessions(c: const ApiClient&, out: SessionItem[>..]&, err: u8[>..]&) -> bool {
+    out.clear();
+    var body: u8[>..] = [];
+    if !get_envelope(c, "/kchat/v1/auth/sessions", body, err) { return false; }
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(body[..], nodes, dec);
+    if perr.len > 0 || !root { return true; }
+    let data = json::member(root, "data");
+    if !data { return true; }
+    let arr = json::member(data, "items");
+    if !arr { return true; }
+    json::each(arr) { elem =>
+        var s = SessionItem { .. };
+        var tmp: u8[>..] = [];
+        json_codec::j_str_def(elem, "session_id", "", tmp);
+        let n0 = if tmp.len > 64 { 64 } else { tmp.len }; s.session_id.append(tmp[..n0]);
+        json_codec::j_str_def(elem, "device_id", "", tmp);
+        let n1 = if tmp.len > 64 { 64 } else { tmp.len }; s.device_id.append(tmp[..n1]);
+        json_codec::j_str_def(elem, "platform", "", tmp);
+        let n2 = if tmp.len > 32 { 32 } else { tmp.len }; s.platform.append(tmp[..n2]);
+        json_codec::j_str_def(elem, "label", "", tmp); cpy128(s.label, tmp[..]);
+        s.created_time = json_codec::j_i64(elem, "created_time", 0);
+        s.last_active_ms = json_codec::j_i64(elem, "last_active_ms", 0);
+        s.expires_time = json_codec::j_i64(elem, "expires_time", 0);
+        s.is_current = json_codec::j_bool(elem, "is_current", false);
+        if s.session_id.len > 0 { out.push(s); }
+    };
+    return true;
+}
+
+fn revoke_session(c: const ApiClient&, session_id: const u8[:], others_only: bool, err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "session_id", session_id, false);
+    json_codec::jb_bool(payload, "others_only", others_only, true);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/auth/sessions/revoke", payload[..], body, err);
+}
+
+fn refresh_token(c: const ApiClient&, new_tok_out: u8[>..]&, err: u8[>..]&) -> bool {
+    new_tok_out.clear();
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/auth/refresh", "{}", body, err) { return false; }
+    return json_codec::data_str(body[..], "kchat_token", new_tok_out) && new_tok_out.len > 0;
+}
+
 fn update_password(c: const ApiClient&, old_pass: const u8[:], new_pass: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
@@ -317,6 +536,13 @@ fn parse_users_items(body: const u8[:], out: UserItem[>..]&) {
         json_codec::j_str_def(elem, "nickname", "", tmp); cpy128(u.nickname, tmp[..]);
         json_codec::j_str_def(elem, "avatar", "", tmp); cpy512(u.avatar, tmp[..]);
         json_codec::j_str_def(elem, "display_name", "", tmp); cpy128(u.display_name, tmp[..]);
+        json_codec::j_str_def(elem,"account","",tmp); cpy128(u.account,tmp[..]);
+        json_codec::j_str_def(elem,"greeting","",tmp); cpy128(u.greeting,tmp[..]);
+        u.outgoing = json_codec::j_bool(elem,"outgoing",false);
+        u.role = json_codec::j_i64(elem, "role", 0) as! i32;
+        u.is_mute = json_codec::j_i64(elem, "is_mute", 0) != 0;
+        u.mute_until = json_codec::j_i64(elem, "mute_until", 0);
+        u.is_allow = json_codec::j_i64(elem, "is_allow", 0) != 0;
         if u.user_id.len > 0 { out.push(u); }
     };
 }
@@ -369,13 +595,30 @@ fn list_friends(c: const ApiClient&, out: UserItem[>..]&, err: u8[>..]&) -> bool
     return true;
 }
 
-fn apply_friend(c: const ApiClient&, friend_id: const u8[:], err: u8[>..]&) -> bool {
+fn list_requests(c: const ApiClient&, out: UserItem[>..]&, err: u8[>..]&) -> bool {
+    var body: u8[>..] = [];
+    if !get_envelope(c,"/kchat/v1/friends/applications",body,err) { return false; }
+    parse_users_items(body[..],out);
+    return true;
+}
+
+fn apply_friend(c: const ApiClient&, friend_id: const u8[:], err: u8[>..]&, greeting: const u8[:] = "") -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "friend_id", friend_id, false);
+    if greeting.len > 0 { json_codec::jb_str(payload, "greeting", greeting, true); }
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/friends/apply", payload[..], body, err);
+}
+
+fn cancel_friend_apply(c: const ApiClient&, friend_id: const u8[:], err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');
     json_codec::jb_str(payload, "friend_id", friend_id, false);
     payload.push('}');
     var body: u8[>..] = [];
-    return post_envelope(c, "/kchat/v1/friends/apply", payload[..], body, err);
+    return post_envelope(c, "/kchat/v1/friends/cancel", payload[..], body, err);
 }
 
 fn confirm_friend(c: const ApiClient&, sponsor_id: const u8[:], agree: bool, err: u8[>..]&) -> bool {
@@ -414,8 +657,21 @@ fn parse_group_node(node: json::Node?, out: GroupItem&) {
     json_codec::j_str_def(node, "group_id", "", tmp); cpy128(out.group_id, tmp[..]);
     json_codec::j_str_def(node, "group_name", "", tmp); cpy128(out.group_name, tmp[..]);
     json_codec::j_str_def(node, "group_portrait", "", tmp); cpy512(out.group_portrait, tmp[..]);
+    json_codec::j_str_def(node, "owner_id", "", tmp); cpy128(out.owner_id, tmp[..]);
+    json_codec::j_str_def(node, "announcement", "", tmp); cpy512(out.announcement, tmp[..]);
+    out.is_mute = json_codec::j_i64(node, "is_mute", 0) != 0;
     out.member_count = json_codec::j_i64(node, "member_count", 0);
     out.my_role = json_codec::j_i64(node, "my_role", 0) as! i32;
+    let faces = json::member(node,"faces");
+    if faces {
+        json::each(faces) { item =>
+            var face = GroupFace { .. };
+            json_codec::j_str_def(item,"id","",tmp); cpy128(face.uid,tmp[..]);
+            json_codec::j_str_def(item,"name","",tmp); cpy128(face.name,tmp[..]);
+            json_codec::j_str_def(item,"photo","",tmp); cpy128(face.photo,tmp[..]);
+            if face.uid.len > 0 && out.faces.len < 9 { out.faces.push(face); }
+        };
+    }
 }
 
 fn create_group(c: const ApiClient&, group_name: const u8[:], member_ids: const StrItem[:], out: GroupItem&, err: u8[>..]&) -> bool {
@@ -472,13 +728,59 @@ fn get_group_info(c: const ApiClient&, group_id: const u8[:], out: GroupItem&, e
     return out.group_id.len > 0;
 }
 
-fn list_group_members(c: const ApiClient&, group_id: const u8[:], out: UserItem[>..]&, err: u8[>..]&) -> bool {
+fn list_group_members(c: const ApiClient&, group_id: const u8[:], out: UserItem[>..]&, err: u8[>..]&, keyword: const u8[:] = "") -> bool {
     var path: u8[>..] = [];
     path.append("/kchat/v1/groups/members/list?group_id=");
     path.append(group_id);
+    if keyword.len > 0 {
+        path.append("&keyword=");
+        path.append(keyword);
+    }
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }
     parse_users_items(body[..], out);
+    return true;
+}
+
+fn set_member_mute(c: const ApiClient&, group_id: const u8[:], member_id: const u8[:], is_mute: bool, duration_sec: i64, err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "member_id", member_id, true);
+    json_codec::jb_i64(payload, "is_mute", if is_mute { 1 } else { 0 }, true);
+    json_codec::jb_i64(payload, "duration_sec", duration_sec, true);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/groups/management/setmembermute", payload[..], body, err);
+}
+
+fn set_member_display_name(c: const ApiClient&, group_id: const u8[:], member_id: const u8[:], display_name: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    if member_id.len > 0 { json_codec::jb_str(payload, "member_id", member_id, true); }
+    json_codec::jb_str(payload, "display_name", display_name, true);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/groups/members/setdisplayname", payload[..], body, err);
+}
+
+fn merge_forward(c: const ApiClient&, target_id: const u8[:], ch_type: i32, title: const u8[:], msg_ids: const StrItem[:], msg_id_out: u8[>..]&, err: u8[>..]&) -> bool {
+    msg_id_out.clear();
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "target_id", target_id, false);
+    json_codec::jb_i64(payload, "channel_type", ch_type, true);
+    json_codec::jb_str(payload, "title", title, true);
+    payload.append(",\"msg_ids\":[");
+    for i in msg_ids.len {
+        if i > 0 { payload.push(','); }
+        json::format_string(payload, msg_ids[i].val[..]);
+    }
+    payload.append("]}");
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/messages/merge_forward", payload[..], body, err) { return false; }
+    let _ = json_codec::data_str(body[..], "msg_id", msg_id_out);
     return true;
 }
 
@@ -514,13 +816,52 @@ fn dissolve_group(c: const ApiClient&, group_id: const u8[:], err: u8[>..]&) -> 
     return post_envelope(c, "/kchat/v1/groups/dissolve", payload[..], body, err);
 }
 
+fn update_group(c: const ApiClient&, group_id: const u8[:], group_name: const u8[:], group_portrait: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "group_name", group_name, true);
+    json_codec::jb_str(payload, "group_portrait", group_portrait, true);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/groups/update", payload[..], body, err);
+}
+
+fn kick_group_member(c: const ApiClient&, group_id: const u8[:], member_id: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "member_id", member_id, true);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/groups/members/del", payload[..], body, err);
+}
+
+fn transfer_group_owner(c: const ApiClient&, group_id: const u8[:], owner_id: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "group_id", group_id, false);
+    json_codec::jb_str(payload, "owner_id", owner_id, true);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/groups/management/chgowner", payload[..], body, err);
+}
+
 fn get_group_announcement(c: const ApiClient&, group_id: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
+    var role: i32 = -1;
+    var muted = false;
+    return group_settings(c,group_id,out,role,muted,err);
+}
+
+fn group_settings(c: const ApiClient&, group_id: const u8[:], out: u8[>..]&, role: i32&, muted: bool&, err: u8[>..]&) -> bool {
     out.clear();
     var path: u8[>..] = [];
     path.append("/kchat/v1/groups/getgrpannouncement?group_id=");
     path.append(group_id);
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }
+    role = json_codec::data_i64(body[..], "my_role", -1) as! i32;
+    muted = json_codec::data_i64(body[..], "is_mute", 0) != 0;
     let _ = json_codec::data_str(body[..], "content", out);
     return true;
 }

@@ -1,0 +1,195 @@
+// Unicode text on the wire. Color artwork stays in the local system font.
+namespace emoji;
+import std;
+import os;
+import kgpui;
+import kgpui.desktop;
+
+const ITEMS = [
+    "🙂","🥺","😍","😳","😎","😭","😌","🤐","😴","😫",
+    "😰","😡","😉","😁","🤫","🙁","🙄","😆","🥲","🫢",
+    "😊","😮","🤔","😒","😤","😄","😇","🤣","🤯","🤨",
+    "😵","😱","💀","😔","🤗","😅","😧","🥱","😬","😚",
+    "😏","😑","😢","😋","😘","😥","😀","😷","😲","😂",
+    "😨","😞","😩","🧐","🤦","😜","😐","😪","🤤","🥳",
+    "👍","👌","👏","🙏","🙌","✌","👋","💪","👊","🤞",
+    "😈","🤩","🥰","😻","😹","🙈","🐶","🐱","🐼","🐰",
+    "❤","💔","💕","💯","🔥","🌹","🌞","🌙","⭐","🌈",
+    "🎉","🎁","🎂","🍰","🍻","☕","🍉","🍎","🍔","🍕",
+    "💡","🚀","🏆","⚡","✅","❌","❓","💬","📌","⏰"
+];
+const TERMS = [
+    "微笑 smile","委屈 please","爱心喜欢 love","发呆惊讶 blush","酷墨镜 cool","大哭 cry","害羞安心 calm","闭嘴 zip","睡觉 sleep","大哭累 tired",
+    "冷汗 sweat","生气 angry","眨眼 wink","呲牙笑 grin","嘘 quiet","难过 sad","白眼 roll","大笑 laugh","含泪笑 tear","捂嘴惊讶 gasp",
+    "开心微笑 happy","惊讶 wow","思考疑问 think","无语 bored","生气气愤 angry","开心大笑 smile","天使 angel","笑哭 lol","震惊 shock","疑问 doubt",
+    "晕 dizzy","惊恐 scream","骷髅 skull","失落 sad","拥抱 hug","汗笑 sweat","担心 worry","困 yawn","尴尬 awkward","亲亲 kiss",
+    "坏笑 smirk","无语 blank","流泪 cry","美味 yum","飞吻 kiss","伤心泪 tear","笑 smile","口罩 mask","惊讶 surprise","笑哭 joy",
+    "害怕 scared","难过 sad","累 tired","观察 look","捂脸 facepalm","吐舌 wink","无语 neutral","困 sleep","流口水 hungry","庆祝 party",
+    "赞棒好 thumbs up like","好的 ok","鼓掌 clap","谢谢祈祷 thanks","举手庆祝 cheer","胜利耶 peace","再见 hi wave","加油肌肉 strong","拳头 fist","好运 luck",
+    "恶魔 devil","崇拜星星 star","喜欢爱 love","猫爱 cat","猫笑哭 cat","捂脸 monkey","狗 dog","猫 cat","熊猫 panda","兔子 rabbit",
+    "红心爱 heart","心碎 broken","心爱 love","满分 100","火 hot fire","玫瑰花 rose","太阳 sun","月亮 moon","星星 star","彩虹 rainbow",
+    "庆祝礼花 party","礼物 gift","生日蛋糕 cake","蛋糕 cake","啤酒干杯 beer","咖啡 coffee","西瓜 melon","苹果 apple","汉堡 burger","披萨 pizza",
+    "灯泡 idea","火箭 rocket","奖杯 trophy","闪电 lightning","对勾 ok","错误 no","问号 question","消息 chat","置顶 pin","闹钟 clock"
+];
+
+fn index_of(cluster: const u8[:]) -> i64 {
+    if cluster.len < 3 || (cluster[0] >= 0xe3 && cluster[0] < 0xf0) { return -1; }
+    for i in ITEMS.len { if cluster == ITEMS[i] { return i; } }
+    if cluster.len >= 6 && cluster[cluster.len-3] == 0xef && cluster[cluster.len-2] == 0xb8 && cluster[cluster.len-1] == 0x8f {
+        let base = cluster[..cluster.len-3];
+        for i in ITEMS.len { if base == ITEMS[i] { return i; } }
+    }
+    return -1;
+}
+
+fn be16(b: const u8[:], at: i64) -> i64 {
+    if at < 0 || at + 2 > b.len { return 0; }
+    return (b[at] as i64) * 256 + b[at+1];
+}
+fn be32(b: const u8[:], at: i64) -> i64 { return be16(b, at) * 65536 + be16(b, at + 2); }
+fn table(b: const u8[:], tag: const u8[:]) -> i64 {
+    let face = be32(b, 12);
+    for i in be16(b, face + 4) {
+        let p = face + 12 + i * 16;
+        if p + 16 > b.len { break; }
+        if b[p..p+4] == tag { return be32(b, p+8); }
+    }
+    return 0;
+}
+fn glyph(b: const u8[:], map: i64, cp: i64) -> i64 {
+    let groups = be32(b, map + 12);
+    if map + 16 + groups * 12 > b.len { return 0; }
+    for i in groups {
+        let p = map + 16 + i * 12;
+        if cp < be32(b,p) { break; }
+        if cp <= be32(b,p+4) { return cp - be32(b,p) + be32(b,p+8); }
+    }
+    return 0;
+}
+
+// Read only through the preferred 48-pixel strike of the system TTC, once.
+fn read_icons(images: desktop::Images&, icons: kgpui::Asset[>..]&) -> i64 {
+    icons.clear();
+    icons.resize(ITEMS.len, kgpui::Asset { .. });
+    let file = os_reader::open("/System/Library/Fonts/Apple Color Emoji.ttc");
+    if file == 0 { return 0; }
+    defer os_reader::close(file);
+    var b: u8[>..] = [];
+    while b.len < 2097152 {
+        if os_reader::read(file, b, 262144) <= 0 { return 0; }
+    }
+    let cmap = table(b[..], "cmap");
+    let sbix = table(b[..], "sbix");
+    if cmap == 0 || sbix == 0 { return 0; }
+    var map: i64 = 0;
+    for i in be16(b[..],cmap+2) {
+        let p = cmap + be32(b[..],cmap+8+i*8);
+        if be16(b[..], p) == 12 { map = p; break; }
+    }
+    if map == 0 { return 0; }
+    let strikes = be32(b[..], sbix+4);
+    if strikes < 2 || strikes > 64 { return 0; }
+    var strike: i64 = 0;
+    var previous: i64 = 0;
+    for i in (strikes-1) {
+        let p = sbix + be32(b[..],sbix+8+i*4);
+        let end = sbix + be32(b[..],sbix+12+i*4);
+        if end <= p || end > 67108864 { break; }
+        while b.len < end {
+            if os_reader::read(file, b, 524288) <= 0 { return 0; }
+        }
+        previous = strike;
+        strike = p;
+        if be16(b[..],p) >= 48 { break; }
+    }
+    if strike == 0 { return 0; }
+    var loaded: i64 = 0;
+    for i in ITEMS.len {
+        let cp, _ = kgpui::utf8_decode(ITEMS[i], 0);
+        let id = glyph(b[..], map, cp);
+        if id == 0 { continue; }
+        for offset in [strike, previous] {
+            if offset == 0 { continue; }
+            let slot = offset + 4 + id * 4;
+            let start = offset + be32(b[..],slot);
+            let end = offset + be32(b[..],slot+4);
+            if end > b.len || start + 8 >= end || b[start+4..start+8] != "png " { continue; }
+            var pixels: u8[>..<] = [];
+            let w,h,ok = kgpui::decode_png(pixels,b[start+8..end]);
+            if !ok { continue; }
+            let asset = kgpui::Asset { 31000 + i, 1, w, h };
+            if desktop::upload_asset(images, asset, pixels[..]) {
+                icons[i] = asset;
+                loaded += 1;
+                break;
+            }
+        }
+    }
+    return loaded;
+}
+
+// Use a full-width space for layout, retaining one cluster per color glyph.
+struct Slot { offset: i64, index: i64 }
+fn reserve_spaces(text: const u8[:], out: u8[>..]&, slots: Slot[>..]&) {
+    out.clear();
+    slots.clear();
+    var start: i64 = 0;
+    var pos: i64 = 0;
+    while pos < text.len {
+        if text[pos] < 0xe2 || (text[pos] > 0xe2 && text[pos] < 0xf0) { pos += 1; continue; }
+        let end = kgpui::next_grapheme(text, pos);
+        let idx = index_of(text[pos..end]);
+        if idx >= 0 {
+            out.append(text[start..pos]);
+            slots.push(Slot { out.len, idx });
+            out.append("　");
+            start = end;
+        }
+        pos = end;
+    }
+    if start > 0 { out.append(text[start..]); }
+}
+
+fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const desktop::Fonts&) -> i64 {
+    var commands: kgpui::Command[>..] = [];
+    var plain: u8[>..] = [];
+    var slots: Slot[>..] = [];
+    var drawn: i64 = 0;
+    for c in scene.commands {
+        commands.push(c);
+        match c.paint {
+            Text t => {
+                reserve_spaces(scene.bytes[t.start..t.start+t.length], plain, slots);
+                if slots.len == 0 { continue; }
+                let size = if t.size > 0 { t.size } else { fonts.default_size };
+                let scale = fonts.scale;
+                let r = c.rect;
+                var layout = kgpui::LabelLayout { .. };
+                if !layout.layout_weighted(fonts.faces, plain[..], size * scale, t.weight,
+                    if t.ellipsis { r.w * scale } else { -1.0 }, if t.rtl { kgpui::Direction.Rtl } else { kgpui::Direction.Ltr }) { continue; }
+                let left = r.x + kgpui::label_offset(r.w - layout.width / scale, t.left, t.right);
+                commands[commands.len-1].paint = kgpui::Paint.Text { scene.bytes.len, plain.len, t.size, t.left, t.ellipsis, t.rtl, t.weight, t.right };
+                scene.bytes.append(plain[..]);
+                let clip = kgpui::intersection(c.clip, r);
+                for slot in slots {
+                    let dx = layout.label_caret(slot.offset);
+                    if dx < 0 || (layout.truncated && slot.offset >= layout.visible) { continue; }
+                    let box = kgpui::Rect { left + dx / scale, r.y + (r.h - size) / 2, size, size };
+                    let mask = kgpui::intersection(clip, box);
+                    if mask.w <= 0 || mask.h <= 0 { continue; }
+                    if slot.index < icons.len && icons[slot.index].key != 0 {
+                        commands.push(kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[slot.index].key, 1 }, c.opacity });
+                        drawn += 1;
+                    } else {
+                        commands.push(kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity });
+                        scene.bytes.append(":)");
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    scene.commands.clear();
+    scene.commands.append(commands[..]);
+    return drawn;
+}

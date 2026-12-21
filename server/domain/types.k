@@ -17,6 +17,8 @@ const MSG_RECALL      = "kchat:recall";
 const MSG_RECALL_INFO = "kchat:recallinfo";
 const MSG_STREAM      = "kchat:stream";
 const MSG_ONLINE      = "kchat:online";
+const MSG_SYS         = "kchat:sys";
+const MSG_MERGE       = "kchat:merge";
 
 root struct AppInfo {
     id:             i64 = 0,

@@ -144,7 +144,7 @@ fn is_globally_muted(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i3
 fn is_group_send_muted(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:], user_id: const u8[:]) -> bool {
     var g = types::GroupRecord { .. };
     if !chat_repo::find_group(db, app_key, group_id, g) { return false; }
-    let st, e = kboot_orm::db_prepare(db, "SELECT role, is_mute, is_allow FROM group_members WHERE app_key = ? AND group_id = ? AND member_id = ? LIMIT 1");
+    let st, e = kboot_orm::db_prepare(db, "SELECT role, is_mute, is_allow, mute_until FROM group_members WHERE app_key = ? AND group_id = ? AND member_id = ? LIMIT 1");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -154,7 +154,10 @@ fn is_group_send_muted(db: const kboot_orm::Db&, app_key: const u8[:], group_id:
     let role = kboot_orm::sqlite_col_int(st, 0);
     let m_mute = kboot_orm::sqlite_col_int(st, 1);
     let m_allow = kboot_orm::sqlite_col_int(st, 2);
-    if m_mute != 0 { return true; }
+    let m_until = kboot_orm::sqlite_col_int(st, 3);
+    if role >= 2 { return false; }
+    let now = kboot_ddd::now_ms();
+    if m_mute != 0 && (m_until == 0 || m_until > now) { return true; }
     if g.is_mute != 0 && role == 0 && m_allow == 0 { return true; }
     return false;
 }
@@ -275,32 +278,50 @@ fn deliver_event_webhook(db: const kboot_orm::Db&, app_key: const u8[:], event_t
 
 // ---- Message Extensions (msg_exset / del_msg_exset / qry_msg_exset) ----
 
+fn bump_msg_updated_time(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], now: i64) {
+    let st, e = kboot_orm::db_prepare(db, "UPDATE messages SET updated_time = ? WHERE app_key = ? AND msg_id = ?");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_int(st, 1, now);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, msg_id);
+    let _ = kboot_orm::sqlite_step(st);
+}
+
 fn set_msg_ext(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],
-               key: const u8[:], val: const u8[:], user_id: const u8[:]) {
+               key: const u8[:], val: const u8[:], user_id: const u8[:]) -> bool {
+    if key.len == 0 || key.len > 32 || val.len > 64 { return false; }
+    let now = kboot_ddd::now_ms();
     let st, e = kboot_orm::db_prepare(db,
         "INSERT OR REPLACE INTO msg_exts(app_key, msg_id, ext_key, ext_val, user_id, updated_time) VALUES(?, ?, ?, ?, ?, ?)");
-    if !e.is_ok() { return; }
+    if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
     let _ = kboot_orm::sqlite_bind_text(st, 3, key);
     let _ = kboot_orm::sqlite_bind_text(st, 4, val);
     let _ = kboot_orm::sqlite_bind_text(st, 5, user_id);
-    let _ = kboot_orm::sqlite_bind_int(st, 6, kboot_ddd::now_ms());
-    let _ = kboot_orm::sqlite_step(st);
+    let _ = kboot_orm::sqlite_bind_int(st, 6, now);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE { return false; }
+    bump_msg_updated_time(db, app_key, msg_id, now);
+    return true;
 }
 
 fn del_msg_ext(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],
-               key: const u8[:], user_id: const u8[:]) {
+               key: const u8[:], user_id: const u8[:]) -> bool {
+    if key.len == 0 || key.len > 32 { return false; }
+    let now = kboot_ddd::now_ms();
     let st, e = kboot_orm::db_prepare(db,
         "DELETE FROM msg_exts WHERE app_key = ? AND msg_id = ? AND ext_key = ? AND user_id = ?");
-    if !e.is_ok() { return; }
+    if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
     let _ = kboot_orm::sqlite_bind_text(st, 3, key);
     let _ = kboot_orm::sqlite_bind_text(st, 4, user_id);
-    let _ = kboot_orm::sqlite_step(st);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE { return false; }
+    bump_msg_updated_time(db, app_key, msg_id, now);
+    return true;
 }
 
 fn qry_msg_ext_for_id_pb(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], out: u8[>..]&) {
@@ -517,25 +538,41 @@ fn qry_user_conver_tags_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_
 
 // ---- Read Receipts & Read Detail ----
 
+// The caller owns the transaction. A repeated receipt produces no second push.
+fn record_new_read(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],
+                   reader_id: const u8[:], sender: u8[>..]&, count: i32&) -> bool {
+    sender.clear();
+    let ins, e = kboot_orm::db_prepare(db,
+        "INSERT OR IGNORE INTO user_msg_reads(app_key,msg_id,user_id,read_time) SELECT ?1,?2,?3,?4 FROM messages m WHERE m.app_key=?1 AND m.msg_id=?2 AND m.is_delete=0 AND m.sender_id!=?3 AND ((m.channel_type!=2 AND m.target_id=?3) OR (m.channel_type=2 AND EXISTS (SELECT 1 FROM group_members g WHERE g.app_key=?1 AND g.group_id=m.target_id AND g.member_id=?3))) RETURNING msg_id");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(ins);
+    let _ = kboot_orm::sqlite_bind_text(ins, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(ins, 2, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(ins, 3, reader_id);
+    let _ = kboot_orm::sqlite_bind_int(ins, 4, kboot_ddd::now_ms());
+    let result = kboot_orm::sqlite_step(ins);
+    if result == kboot_orm::SQLITE_DONE { return true; }
+    if result != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_step(ins) != kboot_orm::SQLITE_DONE { return false; }
+    let now_r = kboot_ddd::now_ms();
+    let update, err = kboot_orm::db_prepare(db,
+        "UPDATE messages SET is_read=1,read_count=(SELECT COUNT(*) FROM user_msg_reads WHERE app_key=?1 AND msg_id=?2),updated_time=?3 WHERE app_key=?1 AND msg_id=?2 RETURNING sender_id,read_count");
+    if !err.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(update);
+    let _ = kboot_orm::sqlite_bind_text(update, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(update, 2, msg_id);
+    let _ = kboot_orm::sqlite_bind_int(update, 3, now_r);
+    if kboot_orm::sqlite_step(update) != kboot_orm::SQLITE_ROW { return false; }
+    chat_repo::col_str(update, 0, sender);
+    count = kboot_orm::sqlite_col_int(update, 1) as! i32;
+    return kboot_orm::sqlite_step(update) == kboot_orm::SQLITE_DONE;
+}
+
 fn record_msg_read(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], reader_id: const u8[:]) {
-    let now = kboot_ddd::now_ms();
-    let st1, e1 = kboot_orm::db_prepare(db,
-        "INSERT OR IGNORE INTO user_msg_reads(app_key, msg_id, user_id, read_time) VALUES(?, ?, ?, ?)");
-    if e1.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st1, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st1, 2, msg_id);
-        let _ = kboot_orm::sqlite_bind_text(st1, 3, reader_id);
-        let _ = kboot_orm::sqlite_bind_int(st1, 4, now);
-        let _ = kboot_orm::sqlite_step(st1);
-        kboot_orm::sqlite_finalize(st1);
-    }
-    let st2, e2 = kboot_orm::db_prepare(db,
-        "UPDATE messages SET is_read = 1, read_count = (SELECT COUNT(1) FROM user_msg_reads r WHERE r.app_key = messages.app_key AND r.msg_id = messages.msg_id) WHERE app_key = ? AND msg_id = ?");
-    if e2.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st2, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st2, 2, msg_id);
-        let _ = kboot_orm::sqlite_step(st2);
-        kboot_orm::sqlite_finalize(st2);
+    var sender: u8[>..] = [];
+    var count: i32 = 0;
+    if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() { return; }
+    if !record_new_read(db, app_key, msg_id, reader_id, sender, count) || !kboot_orm::db_exec(db, "COMMIT").is_ok() {
+        let _ = kboot_orm::db_exec(db, "ROLLBACK");
     }
 }
 
@@ -569,6 +606,14 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
     }
 
     if ch_type == 2 {
+        var sender_id: u8[>..] = [];
+        let sts, es = kboot_orm::db_prepare(db, "SELECT sender_id FROM messages WHERE app_key = ? AND msg_id = ? LIMIT 1");
+        if es.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(sts, 1, app_key);
+            let _ = kboot_orm::sqlite_bind_text(sts, 2, msg_id);
+            if kboot_orm::sqlite_step(sts) == kboot_orm::SQLITE_ROW { chat_repo::col_str(sts, 0, sender_id); }
+            kboot_orm::sqlite_finalize(sts);
+        }
         let stm, em = kboot_orm::db_prepare(db, "SELECT member_id FROM group_members WHERE app_key = ? AND group_id = ?");
         if em.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(stm, 1, app_key);
@@ -576,6 +621,7 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
             var mid: u8[>..] = [];
             while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
                 chat_repo::col_str(stm, 0, mid);
+                if sender_id.len > 0 && mid[..] == sender_id[..] { continue; }
                 mem_cnt += 1;
                 // Check if mid is in r_uids
                 var found = false;
@@ -705,8 +751,21 @@ fn rtc_room_is_active(db: const kboot_orm::Db&, app_key: const u8[:], room_id: c
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_col_int(st, 0) == 1;
 }
 
-fn rtc_invite(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], target_uid: const u8[:]) -> i32 {
+fn rtc_is_member(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], user_id: const u8[:]) -> bool {
+    let stc, ec = kboot_orm::db_prepare(db,
+        "SELECT member_state FROM rtc_room_members WHERE app_key = ? AND room_id = ? AND user_id = ? LIMIT 1");
+    if !ec.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(stc);
+    let _ = kboot_orm::sqlite_bind_text(stc, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(stc, 2, room_id);
+    let _ = kboot_orm::sqlite_bind_text(stc, 3, user_id);
+    return kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_col_int(stc, 0) >= 1;
+}
+
+fn rtc_invite(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], caller_uid: const u8[:], target_uid: const u8[:]) -> i32 {
     if !rtc_room_is_active(db, app_key, room_id) { return 16001; }
+    if target_uid.len == 0 || target_uid == caller_uid { return 16010; }
+    if !rtc_is_member(db, app_key, room_id, caller_uid) { return 16004; }
     let st, e = kboot_orm::db_prepare(db,
         "INSERT INTO rtc_room_members(app_key, room_id, user_id, member_state, rtc_state, updated_time) VALUES(?, ?, ?, 1, 0, ?) ON CONFLICT(app_key, room_id, user_id) DO UPDATE SET member_state = CASE WHEN rtc_room_members.member_state < 1 THEN 1 ELSE rtc_room_members.member_state END, updated_time = excluded.updated_time");
     if !e.is_ok() { return 16007; }

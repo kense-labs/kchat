@@ -185,6 +185,14 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     }
 
     if sub == "/accounts/add" {
+        var cur_role: i64 = 1;
+        let rst, re = kboot_orm::db_prepare(db, "SELECT role_type FROM accounts WHERE account = ? LIMIT 1");
+        if re.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(rst, 1, cur_account[..]);
+            if kboot_orm::sqlite_step(rst) == kboot_orm::SQLITE_ROW { cur_role = kboot_orm::sqlite_col_int(rst, 0); }
+            kboot_orm::sqlite_finalize(rst);
+        }
+        if cur_role != 0 { http_envelope::err_json(resp, 403, 17005, "superadmin required"); return; }
         var acc: u8[>..] = []; var pass: u8[>..] = [];
         let _ = json_codec::body_str(body, "account", acc);
         let _ = json_codec::body_str(body, "password", pass);
@@ -407,7 +415,11 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
                         json_codec::jb_str(kb, "ext", "banned", true);
                         kb.push('}');
                         var rh: u8[>..] = []; var rb: u8[>..] = [];
-                        let _ = kboot_http::client_request("127.0.0.1", ws_port, "POST", "/internal/kick", "application/json", "", kb[..], 1500, rh, rb);
+                        var isec: u8[>..] = [];
+                        id_gen::internal_api_secret(isec);
+                        var ihdr: u8[>..] = [];
+                        format(ihdr, "X-KChat-Internal-Secret: ", isec[..], "\r\n");
+                        let _ = kboot_http::client_request("127.0.0.1", ws_port, "POST", "/kchat/internal/kick", "application/json", ihdr[..], kb[..], 1500, rh, rb);
                     }
                 } else {
                     let st, e = kboot_orm::db_prepare(db, "DELETE FROM ban_users WHERE app_key = ? AND user_id = ?");
@@ -827,6 +839,32 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             }
         }
         http_envelope::ok_null(resp);
+        return;
+    }
+
+    if sub == "/apps/feedbacks/list" {
+        var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
+        var out: u8[>..] = []; out.append("{\"items\":[");
+        let st, e = kboot_orm::db_prepare(db, "SELECT id, user_id, content, created_time FROM feedbacks WHERE app_key = ? ORDER BY created_time DESC LIMIT 100");
+        var first = true;
+        if e.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
+            var uid: u8[>..] = []; var ct: u8[>..] = [];
+            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+                if !first { out.push(','); }
+                first = false;
+                chat_repo::col_str(st, 1, uid); chat_repo::col_str(st, 2, ct);
+                out.push('{');
+                json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
+                json_codec::jb_str(out, "user_id", uid[..], true);
+                json_codec::jb_str(out, "content", ct[..], true);
+                json_codec::jb_i64(out, "created_time", kboot_orm::sqlite_col_int(st, 3), true);
+                out.push('}');
+            }
+            kboot_orm::sqlite_finalize(st);
+        }
+        out.append("]}");
+        http_envelope::ok_json(resp, out[..]);
         return;
     }
 

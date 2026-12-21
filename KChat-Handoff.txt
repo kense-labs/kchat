@@ -1,0 +1,43 @@
+请直接接手 KChat 的现有工作，继续实现并验证 macOS 桌面即时通讯体验。用中文沟通，先看代码与实际渲染截图，再动手修复。不要只给方案，也不要要求我逐页截图或替你找差异。
+
+工作目录与边界
+
+项目在 /Volumes/GXF-Q-8T/kense/kchat，和 /Volumes/GXF-Q-8T/kense/kense 是同级目录。先读两处 AGENTS.md，进入 kchat 执行 git status --short 和 git diff --stat。交接时在 main，工作树里已有大量未提交改动和未跟踪源码，尤其是 composer.k、window_frame.k、preferences.k、gallery.k、emoji.k、附件、图标和模型文件。请保留这些工作，逐项检查，避免覆盖。未经授权不要切分支、建 worktree、重置、清理、提交或推送。不要修改 .build 或删除 .dev 数据。沿用 Pure K、kgpui、KBoot 和 DDD 分层，使用 --locked --offline，串行运行验证。
+
+全程不抢鼠标、不抢键盘和窗口焦点，不激活或切换我的应用，不对真实微信模拟点击、输入、发消息，不读写我的系统剪贴板。优先用离屏渲染、隐藏窗口、私有测试剪贴板和隔离测试账号。微信仅可在不打扰前台的情况下按窗口只读观察，避免保存或分享私人聊天内容。看不到的页面要标清未验证，不凭想象声称像素一致。除非我另行要求，不启动可见客户端，不关闭我正在使用的服务。
+
+目标与优先级
+
+1. 以 macOS 微信的核心聊天体验为视觉和交互参考，重点是单聊、群聊、联系人、全局搜索、聊天记录和设置。不要加入语音或视频通话入口。KChat 保留自己的扁平 Kense 标志、右上角三枚局部彩色切片，主题使用 Logo 背景蓝 #336FFF。不要改回微信绿。
+2. 先打开项目内 build/KChat-Review.html 的本地预览或直接读取 build/pair/frame*.png、retina*.png，对照源码检查。预览有 21 个场景、两种分辨率，都是演示数据。优先复查搜索、记录和设置，其次复查单聊详情、群成员、联系人资料、表情、转发和附件。按同尺寸逐项量边距、字重、分隔线、角标、行高和弹窗遮挡，并核对键盘、焦点、滚动位置、空态和错误态。每批改动后重新截图，留下可查看的结果。
+3. 对照基准使用 2982×2102 的 2× 内容区，排除窗口边框与阴影。导航栏宽 60 pt、会话栏宽 466 pt、标题栏高 48 pt、会话行高 65 pt、头像 36 pt、详情抽屉宽 251 pt。小窗口需自适应。用户提供的参考图若仍在本机，可在 /var/folders/t3/cjqzxlxs5yq7j1cwxw0tcth00000gn/T/ 下查找 codex-clipboard-Xc9S2h.png（单聊详情）、codex-clipboard-XtvO2q.png（聊天主界面）、codex-clipboard-HwBs52.png（表情面板）。临时文件可能已失效。不要外传原图。
+4. 复查真实可用性。重点测中文输入法候选框跟随句中光标、换行和缩放，选区替换和组合表情，群聊 @ 提醒与草稿隔离，搜索结果在消息重排时保持目标，后台或翻历史不提前已读，回到底部正确发送回执。覆盖单聊和群聊的图片文件收发、回复、转发、撤回、清空、群权限、好友申请、备注和删除。发现问题就修复并新增回归测试。以前讨论过钱包作为唯一登录方式，当前仍有账号密码界面，本轮先聚焦聊天，不要擅自迁移登录、连接钱包或发起签名。
+
+已完成的主要工作
+
+main.k 负责桌面事件、原生窗口、输入法定位、字体和离屏场景。src/interfaces/ui.k、brand.k、theme.k、window_frame.k、composer.k、gallery.k、emoji.k 负责布局、图标、光标选区、头像、附件与表情。src/application/chat_state.k 管理会话、草稿、群成员、搜索和回执。server/infrastructure/ws_hub.k 新增 qry_search_chats，按当前用户可见范围查消息和文件，每个会话取最新匹配，最多 50 个会话。全局搜索 Cmd/Ctrl + K 与会话内查找 Cmd/Ctrl + F 分离，支持上下键及回车。设置保存在 ~/.config/kchat/desktop.json，不要覆盖我的个人配置。
+
+已有群聊 @ 候选、群成员与公告、联系人资料、转发收件人快照、后台未读保护、阅读位置保持、图片粘贴预览及确认发送、按字素编辑、macOS 全内容窗口和苹方字体适配。已打包 build/KChat.app。不要把截图预览当成真实交互验证。上轮只对微信可见聊天和单聊详情等做了直接测量，其余页面缺完整参考。部分文字和图标仍有约 1–2 个物理像素的偏差。真实前台输入法、窗口拖动和跨屏缩放尚未人工验证。应继续排查这些差距。
+
+运行与验证
+
+在 kchat 目录逐条执行。先确认当前状态，复用本机服务。上次由 kact 在 10358 管理 5 项服务，网关仅监听本机 9000。服务若已停止，先阅读 Makefile、scripts/dev.sh 与 kact.kcl，确认不会影响其他项目后再启动。
+
+make KACT=../kense/.build/bin/kact status
+curl -fsS -o /dev/null http://127.0.0.1:9000/health
+k task check
+k task test
+k task dev -- --no-backend --e2e
+PATH=/opt/homebrew/opt/openjdk@21/bin:$PATH make check-models
+../kense/.build/bin/kact wait --port 10358 --timeout 120
+SDL_MAC_BACKGROUND_APP=1 KCHAT_REQUIRE_LIVE=1 KCHAT_DUMP_FRAMES=1 k task dev -- --no-backend --smoke
+SDL_MAC_BACKGROUND_APP=1 KCHAT_REQUIRE_LIVE=1 KCHAT_DPI=2 KCHAT_DUMP_FRAMES=1 k task dev -- --no-backend --smoke
+git diff --check
+
+两轮 smoke 会写同名 /tmp/kchat_frame_序号.rgba，先保存第一轮再跑第二轮。1× 为 1120×740，2× 为 2982×2102。build/pair/frame.swift 是本机转换示例，build/pair/review.py 可在更新 PNG 后重新生成预览。build/pair 是本机临时验证目录，不保证其他机器存在。不要把测试账号、凭据、私聊内容或临时脚本提交到仓库。
+
+交接前验证结果（2026-12-20）
+
+分层、网关、类型检查通过，协议测试 4/4、无头 UI 测试通过、真实网关端到端 30/30，4 个模型和 12 个反例检查通过。Metal 离屏两种分辨率各 39 个场景通过。独立测试账号保持同一 WebSocket 两小时，每分钟查询一次会话列表，121/121 次成功，最慢 9 毫秒。第 40、60、80、100、120 分钟各用已打包客户端跑两种分辨率，共 10 次通过。该数据只代表本机单连接，不代表并发压测。日志在 build/pair/drawer-check.log、models.log、soak.log、packaged-checkpoints.log。前一轮时长要求已经完成，无需为凑时间重复等待。
+
+请先给出自行检查后发现的具体差距，然后直接按优先级修改和验证。最终交付新版客户端路径、可复制的验证命令、通过与失败数量、截图预览链接和仍未验证的项目。不要把没有对照截图的页面宣称为像素级一致。

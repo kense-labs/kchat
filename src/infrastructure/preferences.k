@@ -1,0 +1,340 @@
+namespace preferences;
+
+import os;
+import std;
+import json;
+import src.domain.message;
+import src.domain.json_codec;
+
+// Device preferences only.
+struct Desktop {
+    dark: bool = true,
+    zh: bool = true,
+    reduced_motion: bool = false,
+    modified_return: bool = false,
+    accent: i32 = message::ACCENT_BLUE,
+    lang_manual: bool = false,
+    notify_sound: bool = true,
+    notify_dnd: bool = false,
+    theme_mode: i32 = 1,
+    font_size_level: i32 = 1,
+    compact_density: bool = false,
+    sidebar_width: i32 = 0,
+    notify_preview: bool = true,
+    notify_dock_badge: bool = true,
+    notify_mention_only: bool = false,
+    notify_sound_name: u8[..32] = "Glass",
+    device_id: u8[..64] = "",
+}
+
+struct OutboxEntry {
+    client_uid:  u8[..128]  = "",
+    target_id:   u8[..128]  = "",
+    channel:     i32        = 1,
+    msg_type:    u8[..64]   = "",
+    msg_content: u8[..4096] = "",
+    created_ms:  i64        = 0,
+}
+
+root struct SavedOutbox {
+    items: OutboxEntry[>..] = [],
+}
+
+struct DraftEntry {
+    target: u8[..128] = "",
+    channel: i32 = 1,
+    text: u8[..2048] = "",
+}
+
+root struct SavedDrafts {
+    drafts: DraftEntry[>..] = [],
+    recent_faces: i64[>..] = [],
+    saved_faces: i64[>..] = [],
+}
+
+struct SavedSession {
+    server_url:     u8[..512] = "",
+    org_id:         u8[..64]  = "",
+    app_key:        u8[..128] = "",
+    ws_host:        u8[..256] = "",
+    user_id:        u8[..128] = "",
+    nickname:       u8[..128] = "",
+    wallet_address: u8[..64]  = "",
+    avatar:         u8[..512] = "",
+    authorization:  u8[..512] = "",
+    kchat_token:    u8[..512] = "",
+}
+
+fn cpy64(dst: u8[..64]&, src: const u8[:]) { dst.clear(); let n = if src.len > 64 { 64 } else { src.len }; dst.append(src[..n]); }
+fn cpy128(dst: u8[..128]&, src: const u8[:]) { dst.clear(); let n = if src.len > 128 { 128 } else { src.len }; dst.append(src[..n]); }
+fn cpy256(dst: u8[..256]&, src: const u8[:]) { dst.clear(); let n = if src.len > 256 { 256 } else { src.len }; dst.append(src[..n]); }
+fn cpy512(dst: u8[..512]&, src: const u8[:]) { dst.clear(); let n = if src.len > 512 { 512 } else { src.len }; dst.append(src[..n]); }
+
+fn locale_prefers_zh(tag: const u8[:]) -> bool {
+    let t = trim(tag);
+    if t.len < 2 { return false; }
+    let c0 = if t[0] >= 'A' && t[0] <= 'Z' { t[0] + 32 } else { t[0] };
+    let c1 = if t[1] >= 'A' && t[1] <= 'Z' { t[1] + 32 } else { t[1] };
+    if c0 != 'z' || c1 != 'h' { return false; }
+    if t.len == 2 { return true; }
+    let sep = t[2];
+    return sep == '-' || sep == '_' || sep == '.';
+}
+
+fn env_locale(out: u8[>..]&) -> bool {
+    let keys = ["LC_ALL", "LC_MESSAGES", "LANG"];
+    for k in keys {
+        out.clear();
+        if env(k, out) && out.len > 0 {
+            let t = trim(out[..]);
+            if t.len > 0 && t != "C" && t != "POSIX" && !starts_with(t, "C.") {
+                return true;
+            }
+        }
+    }
+    out.clear();
+    return false;
+}
+
+fn directory() -> u8[>..] {
+    var home: u8[>..] = [];
+    if !env("HOME",home) || home.len == 0 { return home; }
+    home.append("/.config/kchat");
+    return home;
+}
+
+fn load(dir: const u8[:], out: Desktop&) -> bool {
+    if dir.len == 0 { return false; }
+    let path = str(dir,"/desktop.json");
+    if stat_kind(path,false) != 1 || stat_size(path,false) > 4096 { return false; }
+    var raw: u8[>..] = [];
+    if !read_file(path,raw) || json_codec::body_i64(raw[..],"version",0) != 1 { return false; }
+    let accent = json_codec::body_i64(raw[..],"accent",-1);
+    if accent < 0 || accent > message::ACCENT_AMBER { return false; }
+    let manual = json_codec::body_bool(raw[..],"lang_manual",false);
+    let dark_v = json_codec::body_bool(raw[..],"dark",out.dark);
+    let tm_raw = json_codec::body_i64(raw[..],"theme_mode",-1);
+    let tm: i32 = if tm_raw >= 0 && tm_raw <= 2 { tm_raw as! i32 } else if dark_v { 1 } else { 2 };
+    let fs_raw = json_codec::body_i64(raw[..],"font_size_level",1);
+    let fs: i32 = if fs_raw >= 0 && fs_raw <= 2 { fs_raw as! i32 } else { 1 };
+    let sw_raw = json_codec::body_i64(raw[..],"sidebar_width",0);
+    let sw: i32 = if sw_raw >= 240 && sw_raw <= 420 { sw_raw as! i32 } else { 0 };
+    var sname: u8[>..] = [];
+    if !json_codec::body_str(raw[..],"notify_sound_name",sname) || sname.len == 0 { sname.append("Glass"); }
+    var did: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..],"device_id",did);
+    out = Desktop {
+        dark: dark_v,
+        zh: if manual { json_codec::body_bool(raw[..],"zh",out.zh) } else { out.zh },
+        reduced_motion: json_codec::body_bool(raw[..],"reduced_motion",out.reduced_motion),
+        modified_return: json_codec::body_bool(raw[..],"modified_return",out.modified_return),
+        accent: accent as! i32,
+        lang_manual: manual,
+        notify_sound: json_codec::body_bool(raw[..],"notify_sound",out.notify_sound),
+        notify_dnd: json_codec::body_bool(raw[..],"notify_dnd",out.notify_dnd),
+        theme_mode: tm,
+        font_size_level: fs,
+        compact_density: json_codec::body_bool(raw[..],"compact_density",false),
+        sidebar_width: sw,
+        notify_preview: json_codec::body_bool(raw[..],"notify_preview",true),
+        notify_dock_badge: json_codec::body_bool(raw[..],"notify_dock_badge",true),
+        notify_mention_only: json_codec::body_bool(raw[..],"notify_mention_only",false),
+        ..
+    };
+    out.notify_sound_name.clear();
+    let sn = if sname.len > 32 { 32 } else { sname.len };
+    out.notify_sound_name.append(if sn > 0 { sname[..sn] } else { "Glass" });
+    cpy64(out.device_id, did[..]);
+    return true;
+}
+
+fn save(dir: const u8[:], prefs: Desktop) -> bool {
+    if dir.len == 0 || !make_dir_all(dir) { return false; }
+    var buf: u8[>..] = [];
+    buf.push('{');
+    json_codec::jb_i64(buf, "version", 1, false);
+    json_codec::jb_bool(buf, "dark", prefs.dark, true);
+    json_codec::jb_bool(buf, "zh", prefs.zh, true);
+    json_codec::jb_bool(buf, "lang_manual", prefs.lang_manual, true);
+    json_codec::jb_bool(buf, "reduced_motion", prefs.reduced_motion, true);
+    json_codec::jb_bool(buf, "modified_return", prefs.modified_return, true);
+    json_codec::jb_i64(buf, "accent", prefs.accent, true);
+    json_codec::jb_bool(buf, "notify_sound", prefs.notify_sound, true);
+    json_codec::jb_bool(buf, "notify_dnd", prefs.notify_dnd, true);
+    json_codec::jb_i64(buf, "theme_mode", prefs.theme_mode, true);
+    json_codec::jb_i64(buf, "font_size_level", prefs.font_size_level, true);
+    json_codec::jb_bool(buf, "compact_density", prefs.compact_density, true);
+    json_codec::jb_i64(buf, "sidebar_width", prefs.sidebar_width, true);
+    json_codec::jb_bool(buf, "notify_preview", prefs.notify_preview, true);
+    json_codec::jb_bool(buf, "notify_dock_badge", prefs.notify_dock_badge, true);
+    json_codec::jb_bool(buf, "notify_mention_only", prefs.notify_mention_only, true);
+    json_codec::jb_str(buf, "notify_sound_name", if prefs.notify_sound_name.len > 0 { prefs.notify_sound_name[..] } else { "Glass" }, true);
+    json_codec::jb_str(buf, "device_id", prefs.device_id[..], true);
+    buf.append("}\n");
+    return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
+}
+
+fn load_outbox(dir: const u8[:], out: SavedOutbox&) -> bool {
+    out.items.clear();
+    if dir.len == 0 { return false; }
+    let path = str(dir, "/outbox.json");
+    if stat_kind(path, false) != 1 || stat_size(path, false) > 131072 { return false; }
+    var raw: u8[>..] = [];
+    if !read_file(path, raw) { return false; }
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(raw[..], nodes, dec);
+    if perr.len > 0 || !root { return false; }
+    let arr = json::member(root, "items");
+    if !arr { return true; }
+    json::each(arr) { elem =>
+        var it = OutboxEntry { .. };
+        var tmp: u8[>..] = [];
+        json_codec::j_str_def(elem, "client_uid", "", tmp); cpy128(it.client_uid, tmp[..]);
+        json_codec::j_str_def(elem, "target_id", "", tmp); cpy128(it.target_id, tmp[..]);
+        it.channel = json_codec::j_i64(elem, "channel", 1) as! i32;
+        json_codec::j_str_def(elem, "msg_type", "", tmp); cpy64(it.msg_type, tmp[..]);
+        json_codec::j_str_def(elem, "msg_content", "", tmp);
+        let n = if tmp.len > 4096 { 4096 } else { tmp.len };
+        it.msg_content.append(tmp[..n]);
+        it.created_ms = json_codec::j_i64(elem, "created_ms", 0);
+        if it.client_uid.len > 0 && it.target_id.len > 0 && out.items.len < 64 { out.items.push(it); }
+    };
+    return true;
+}
+
+fn save_outbox(dir: const u8[:], src: const SavedOutbox&) -> bool {
+    if dir.len == 0 || !make_dir_all(dir) { return false; }
+    var buf: u8[>..] = [];
+    buf.append("{\"version\":1,\"items\":[");
+    for i in src.items.len {
+        if i > 0 { buf.push(','); }
+        buf.push('{');
+        json_codec::jb_str(buf, "client_uid", src.items[i].client_uid[..], false);
+        json_codec::jb_str(buf, "target_id", src.items[i].target_id[..], true);
+        json_codec::jb_i64(buf, "channel", src.items[i].channel, true);
+        json_codec::jb_str(buf, "msg_type", src.items[i].msg_type[..], true);
+        json_codec::jb_str(buf, "msg_content", src.items[i].msg_content[..], true);
+        json_codec::jb_i64(buf, "created_ms", src.items[i].created_ms, true);
+        buf.push('}');
+    }
+    buf.append("]}\n");
+    return write_file_atomic(str(dir, "/outbox.json"), buf[..]);
+}
+
+fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
+    out.drafts.clear();
+    out.recent_faces.clear();
+    out.saved_faces.clear();
+    if dir.len == 0 { return false; }
+    let path = str(dir, "/drafts.json");
+    if stat_kind(path, false) != 1 || stat_size(path, false) > 65536 { return false; }
+    var raw: u8[>..] = [];
+    if !read_file(path, raw) { return false; }
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(raw[..], nodes, dec);
+    if perr.len > 0 || !root { return false; }
+    let darr = json::member(root, "drafts");
+    if darr {
+        json::each(darr) { elem =>
+            var item = DraftEntry { .. };
+            var tmp: u8[>..] = [];
+            json_codec::j_str_def(elem, "target", "", tmp); cpy128(item.target, tmp[..]);
+            item.channel = json_codec::j_i64(elem, "channel", 1) as! i32;
+            json_codec::j_str_def(elem, "text", "", tmp);
+            let n = if tmp.len > 2048 { 2048 } else { tmp.len };
+            item.text.append(tmp[..n]);
+            if item.target.len > 0 && item.text.len > 0 && out.drafts.len < 64 { out.drafts.push(item); }
+        };
+    }
+    let rarr = json::member(root, "recent_faces");
+    if rarr {
+        json::each(rarr) { elem =>
+            let v, ok = json::as_i64(elem);
+            if ok && v >= 0 && v < 200 && out.recent_faces.len < 20 { out.recent_faces.push(v); }
+        };
+    }
+    let sarr = json::member(root, "saved_faces");
+    if sarr {
+        json::each(sarr) { elem =>
+            let v, ok = json::as_i64(elem);
+            if ok && v >= 0 && v < 200 && out.saved_faces.len < 64 { out.saved_faces.push(v); }
+        };
+    }
+    return true;
+}
+
+fn save_drafts(dir: const u8[:], src: const SavedDrafts&) -> bool {
+    if dir.len == 0 || !make_dir_all(dir) { return false; }
+    var buf: u8[>..] = [];
+    buf.append("{\"version\":1,\"drafts\":[");
+    for i in src.drafts.len {
+        if i > 0 { buf.push(','); }
+        buf.push('{');
+        json_codec::jb_str(buf, "target", src.drafts[i].target[..], false);
+        json_codec::jb_i64(buf, "channel", src.drafts[i].channel, true);
+        json_codec::jb_str(buf, "text", src.drafts[i].text[..], true);
+        buf.push('}');
+    }
+    buf.append("],\"recent_faces\":[");
+    for i in src.recent_faces.len {
+        if i > 0 { buf.push(','); }
+        format(buf, src.recent_faces[i]);
+    }
+    buf.append("],\"saved_faces\":[");
+    for i in src.saved_faces.len {
+        if i > 0 { buf.push(','); }
+        format(buf, src.saved_faces[i]);
+    }
+    buf.append("]}\n");
+    return write_file_atomic(str(dir, "/drafts.json"), buf[..]);
+}
+
+fn load_session(dir: const u8[:], out: SavedSession&) -> bool {
+    out = SavedSession { .. };
+    if dir.len == 0 { return false; }
+    let path = str(dir, "/session.json");
+    if stat_kind(path, false) != 1 || stat_size(path, false) > 8192 { return false; }
+    var raw: u8[>..] = [];
+    if !read_file(path, raw) || json_codec::body_i64(raw[..], "version", 0) != 1 { return false; }
+    var tmp: u8[>..] = [];
+    if json_codec::body_str(raw[..], "server_url", tmp) { cpy512(out.server_url, tmp[..]); }
+    if json_codec::body_str(raw[..], "org_id", tmp) { cpy64(out.org_id, tmp[..]); }
+    if json_codec::body_str(raw[..], "app_key", tmp) { cpy128(out.app_key, tmp[..]); }
+    if json_codec::body_str(raw[..], "ws_host", tmp) { cpy256(out.ws_host, tmp[..]); }
+    if json_codec::body_str(raw[..], "user_id", tmp) { cpy128(out.user_id, tmp[..]); }
+    if json_codec::body_str(raw[..], "nickname", tmp) { cpy128(out.nickname, tmp[..]); }
+    if json_codec::body_str(raw[..], "wallet_address", tmp) { cpy64(out.wallet_address, tmp[..]); }
+    if json_codec::body_str(raw[..], "avatar", tmp) { cpy512(out.avatar, tmp[..]); }
+    if json_codec::body_str(raw[..], "authorization", tmp) { cpy512(out.authorization, tmp[..]); }
+    if json_codec::body_str(raw[..], "kchat_token", tmp) { cpy512(out.kchat_token, tmp[..]); }
+    return out.server_url.len > 0 && out.app_key.len > 0 && out.user_id.len > 0 &&
+           out.authorization.len > 0 && out.kchat_token.len > 0;
+}
+
+fn save_session(dir: const u8[:], s: const SavedSession&) -> bool {
+    if dir.len == 0 || !make_dir_all(dir) { return false; }
+    var buf: u8[>..] = [];
+    buf.push('{');
+    json_codec::jb_i64(buf, "version", 1, false);
+    json_codec::jb_str(buf, "server_url", s.server_url[..], true);
+    json_codec::jb_str(buf, "org_id", s.org_id[..], true);
+    json_codec::jb_str(buf, "app_key", s.app_key[..], true);
+    json_codec::jb_str(buf, "ws_host", s.ws_host[..], true);
+    json_codec::jb_str(buf, "user_id", s.user_id[..], true);
+    json_codec::jb_str(buf, "nickname", s.nickname[..], true);
+    json_codec::jb_str(buf, "wallet_address", s.wallet_address[..], true);
+    json_codec::jb_str(buf, "avatar", s.avatar[..], true);
+    json_codec::jb_str(buf, "authorization", s.authorization[..], true);
+    json_codec::jb_str(buf, "kchat_token", s.kchat_token[..], true);
+    buf.append("}\n");
+    return write_file_atomic(str(dir, "/session.json"), buf[..]);
+}
+
+fn clear_session(dir: const u8[:]) -> bool {
+    if dir.len == 0 { return false; }
+    let path = str(dir, "/session.json");
+    if !file_exists(path) { return true; }
+    return delete_file(path);
+}

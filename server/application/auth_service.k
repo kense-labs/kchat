@@ -36,13 +36,56 @@ fn verify_user_token(token_str: const u8[:], app_key: const u8[:], secure_key: c
     if !token::parse_token(token_str, secure_key, tok) || tok.app_key[..] != app_key {
         return false;
     }
+    let now = kboot_ddd::now_ms();
+    let ttl = id_gen::token_ttl_ms();
+    if tok.token_time <= 0 || now - tok.token_time > ttl {
+        return false;
+    }
     uid_out.append(tok.user_id[..]);
+    return uid_out.len > 0;
+}
+
+fn verify_user_session(db: const kboot_orm::Db&, token_str: const u8[:], app_key: const u8[:],
+                       secure_key: const u8[:], uid_out: u8[>..]&, sid_out: u8[>..]&) -> bool {
+    uid_out.clear();
+    sid_out.clear();
+    var tok = token::KChatToken { .. };
+    if !token::parse_token(token_str, secure_key, tok) || tok.app_key[..] != app_key {
+        return false;
+    }
+    let now = kboot_ddd::now_ms();
+    let ttl = id_gen::token_ttl_ms();
+    if tok.token_time <= 0 || now - tok.token_time > ttl {
+        return false;
+    }
+    var thash: u8[>..] = [];
+    token::sha1_hex(token_str, thash);
+    if !chat_repo::check_session_active(db, app_key, tok.device_id[..], thash[..], now) {
+        return false;
+    }
+    uid_out.append(tok.user_id[..]);
+    if tok.device_id.len > 0 { sid_out.append(tok.device_id[..]); }
+    else { sid_out.append(thash[..]); }
     return uid_out.len > 0;
 }
 
 fn issue_user_token(app: const types::AppInfo&, user_id: const u8[:], user_type: i32,
                     now_ms: i64, tok_out: u8[>..]&) -> bool {
     return token::generate_token(app.app_key[..], user_id, "", now_ms, user_type, app.app_secure_key[..], tok_out);
+}
+
+fn issue_user_session(db: const kboot_orm::Db&, app: const types::AppInfo&, user_id: const u8[:],
+                      user_type: i32, device_id: const u8[:], platform: const u8[:],
+                      label: const u8[:], now_ms: i64, tok_out: u8[>..]&, sid_out: u8[>..]&) -> bool {
+    sid_out.clear();
+    id_gen::rand_alnum(16, sid_out);
+    if !token::generate_token(app.app_key[..], user_id, sid_out[..], now_ms, user_type, app.app_secure_key[..], tok_out) {
+        return false;
+    }
+    var thash: u8[>..] = [];
+    token::sha1_hex(tok_out[..], thash);
+    let exp = now_ms + id_gen::token_ttl_ms();
+    return chat_repo::create_session(db, app.app_key[..], sid_out[..], user_id, device_id, platform, label, thash[..], now_ms, exp);
 }
 
 fn verify_api_signature(db: const kboot_orm::Db&, app_key: const u8[:],

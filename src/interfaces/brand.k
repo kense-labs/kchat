@@ -1,29 +1,626 @@
-// KChat Client Interfaces Layer: Official Kense OS Geometric Mark (KenseMark) Vector Rasterizer.
-// Matches `kense/packages/kense-ui/src/icons.tsx` KenseMark (viewBox 0 0 100 100).
-
+// Native toolbar artwork in a 24-point coordinate system.
 namespace brand;
 
-import std;
+import math;
 import kgpui;
+import kgpui.desktop;
+import src.interfaces.theme;
 
-const ASSET_KENSE_LOGO_LIGHT: i64 = 9001; // White KenseMark for dark obsidian surfaces
-const ASSET_KENSE_LOGO_DARK:  i64 = 9002; // Ink KenseMark for light surfaces
+const HEAT_BTN_KEY: i64 = 15001;
+const HEAT_BTN_W:   i64 = 248;
+const HEAT_BTN_H:   i64 = 46;
+const HEAT_PAD:     i64 = 14;
+const HEAT_TEX_W:   i64 = 276;
+const HEAT_TEX_H:   i64 = 74;
 
-const KENSE_MARK_SVG_PATH = "M33.8 14.6V46.7L47.0 35.8L52.2 41.3L38.0 54.0H57.4L85.8 86.4H57.3L34.0 61.2V72.5L17.6 86.8H14.2V34.0Z M42.2 12.8H48.4L62.2 31.1L56.7 36.3L38.1 16.9L41.4 13.4Z M55.3 12.8H65.1L72.9 22.8L66.5 27.9L55.3 13.5Z M71.8 12.8H84.1L76.5 18.9L71.8 12.8Z";
+const AUTH_BG_KEY:    i64 = 15002;
+const AUTH_BG_W:      i64 = 560;
+const AUTH_BG_H:      i64 = 350;
 
-fn rasterize_kense_mark(size_px: i64, tint: kgpui::Color, out_rgba: u8[>..]&) -> bool {
-    out_rgba.clear();
-    if size_px < 8 || size_px > 512 { return false; }
-    var path = kgpui::SvgPath { .. };
-    let scale = (size_px as f32) / 100.0;
-    if !path.svg_path(KENSE_MARK_SVG_PATH, scale, kgpui::Point { 0, 0 }) {
-        return false;
+const STAGE_GLOW_KEY: i64 = 15003;
+const STAGE_GLOW_W:   i64 = 256;
+const STAGE_GLOW_H:   i64 = 160;
+
+const ICON_IDS = [160,550,551,552,553,554,555,202, 311, 102, 103, 105, 210, 224, 227, 243, 247, 249, 24040, 24041, 24042, 2701, 3061, 3065, 3066, 3067];
+
+fn path_data(id: i64) -> const u8[:] {
+    if id == 160 { return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM2 12H22M12 2Q17 12 12 22Q7 12 12 2Z"; }
+    if id == 208 { return "M14 4L20 10L16 14L17 18L13 14L6 21L10 14L6 10L10 11Z"; }
+    if id == 554 { return "M18 8A6 6 0 1 0 6 8V15L3 18H21L18 15ZM10 21H14"; }
+    if id == 555 { return "M4 6H20V10H4ZM4 14H20V18H4ZM7 8H7.5M7 16H7.5"; }
+    if id == 3061 { return "M14 8A4 4 0 1 1 6 8A4 4 0 1 1 14 8ZM2 20C2 12 18 12 18 20ZM17 10H23M20 7V13"; }
+    if id == 3065 { return "M5 9L12 16L19 9"; }
+    if id == 3066 || id == 3067 { return "M9 5L16 12L9 19"; }
+    if id == 2701 {
+        return "M8 12H16M12 8V16M5 1.5H19Q22.5 1.5 22.5 5V19Q22.5 22.5 19 22.5H5Q1.5 22.5 1.5 19V5Q1.5 1.5 5 1.5Z";
     }
-    var mask = kgpui::StrokeMask { .. };
-    if !mask.reset(size_px, size_px) || !mask.fill_svg(path) {
-        return false;
+    if id == 249 {
+        return "M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12ZM16 8V13.5C16 15.8 18 16.5 19.8 15.5C21.5 14.5 22 12 21.5 9.5C20.5 4.8 16.5 2 11.8 2C6.4 2 2 6.4 2 11.8C2 17.4 6.5 22 12.2 22C15 22 17.2 21.2 19 19.8";
     }
-    mask.tint(tint);
-    out_rgba.append(mask.rgba[..]);
-    return out_rgba.len == size_px * size_px * 4;
+    if id == 553 { return "M2 12L12 2L22 12H17V21H7V12Z"; }
+    if id == 550 { return "M17 7A5 5 0 1 1 7 7A5 5 0 1 1 17 7ZM3 21C3 11 21 11 21 21Z"; }
+    if id == 551 { return "M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9"; }
+    if id == 552 { return "M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21M12 6A2 2 0 1 1 8 6A2 2 0 1 1 12 6ZM18 12A2 2 0 1 1 14 12A2 2 0 1 1 18 12ZM10 18A2 2 0 1 1 6 18A2 2 0 1 1 10 18Z"; }
+    if id == 102 { return "M6 19C0 16 0 4 12 4C25 4 25 20 12 20L9 19.6L5 22Z"; }
+    if id == 103 { return "M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7ZM1 20C1 12 17 12 17 20ZM16 8H23M17 12H22M19 16H22"; }
+    if id == 105 { return "M3 6H21M3 12H21M3 18H21"; }
+    if id == 24042 { return "M12 21L3 12C-1 5 6 0 12 6C18 0 25 5 21 12Z"; }
+    if id == 202 || id == 311 || id == 24040 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
+    if id == 210 { return "M12 6V18M6 12H18"; }
+    if id == 224 { return "M16 16L22 22M18 10C18 20.7 2 20.7 2 10C2 -0.7 18 -0.7 18 10Z"; }
+    if id == 247 { return "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22"; }
+    if id == 227 { return "M3 12H3.8M11.6 12H12.4M20.2 12H21"; }
+    return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
+}
+
+fn is_accent_icon(id: i64) -> bool {
+    return id == 102 || id == 103 || id == 105 || id == 227 || (id >= 550 && id <= 555);
+}
+
+fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {
+    if active && is_accent_icon(id) {
+        let a: i64 = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_BLUE };
+        let theme_off: i64 = if dark { 0 } else { 10000 };
+        return kgpui::Asset { 16000 + theme_off + a * 1000 + id, 1, 72, 72 };
+    }
+    return kgpui::Asset { 10000 + id + (if active { 1000 } else { 0 }), 1, 72, 72 };
+}
+
+fn load_icons(images: desktop::Images&) -> bool {
+    for id in ICON_IDS {
+        var path = kgpui::SvgPath { .. };
+        if !path.svg_path(path_data(id), 3) { return false; }
+        for active in [false, true] {
+            let acc_count: i64 = if active && is_accent_icon(id) { 6 } else { 1 };
+            let dark_variants: i64 = if active && is_accent_icon(id) { 2 } else { 1 };
+            for dv in dark_variants {
+                let is_dark = dv == 0;
+                for acc in acc_count {
+                    var mask = kgpui::StrokeMask { .. };
+                    if !mask.reset(72, 72) { return false; }
+                    if active && id == 102 {
+                        if !mask.fill_svg(path) { return false; }
+                    } else if active && id == 103 {
+                        var body = kgpui::SvgPath { .. };
+                        var bars = kgpui::SvgPath { .. };
+                        if !body.svg_path("M13.5 7A4.5 4.5 0 1 1 4.5 7A4.5 4.5 0 1 1 13.5 7ZM0.5 20.5C0.5 11.5 17.5 11.5 17.5 20.5Z", 3) ||
+                           !bars.svg_path("M16 8H23M17 12H22M19 16H22", 3) { return false; }
+                        if !mask.fill_svg(body) || !mask.stroke_svg(bars, 5.2) { return false; }
+                    } else if !mask.stroke_svg(path, if id == 227 { 9.0 } else if id == 2701 { 2.0 } else if id == 208 { 4.2 } else if id >= 550 && id <= 555 { 4.6 } else if id == 103 { 4.5 } else if active && id == 105 { 6.6 } else { 5.0 }) { return false; }
+                    mask.tint(if id == 3061 { theme::hex(0xf6be8c) } else if id == 160 { kgpui::Color { 176, 182, 198 } } else if active { theme::accent_color(acc as! i32, is_dark) } else if id == 2701 { kgpui::Color { 104, 114, 138 } } else { kgpui::Color { 134, 144, 168 } });
+                    if !desktop::upload_asset(images, icon(id, active, acc as! i32, is_dark), mask.rgba[..]) { return false; }
+                }
+            }
+        }
+    }
+    // The edge of the mask overlaps the bubble by one point at either scale.
+    // Incoming bubble, outgoing text (all 6 accents), outgoing file.
+    for side in [0,1,2] {
+        var shape = kgpui::SvgPath { .. };
+        if !shape.svg_path(if side == 0 { "M6 0Q6 2 2 5Q0 6 2 7Q6 10 6 12H8V0Z" } else { "M2 0Q2 2 6 5Q8 6 6 7Q2 10 2 12H0V0Z" },4) { return false; }
+        for dark in [false,true] {
+            if side == 1 {
+                for acc in 6 {
+                    var mask = kgpui::StrokeMask { .. };
+                    if !mask.reset(32,48) || !mask.fill_svg(shape) { return false; }
+                    mask.tint(theme::accent_color(acc as! i32, dark));
+                    if !desktop::upload_asset(images, tail(true, dark, false, acc as! i32), mask.rgba[..]) { return false; }
+                }
+            } else {
+                var mask = kgpui::StrokeMask { .. };
+                if !mask.reset(32,48) || !mask.fill_svg(shape) { return false; }
+                mask.tint(if dark { kgpui::Color {26,31,45} } else { kgpui::Color {245,245,245} });
+                if !desktop::upload_asset(images,tail(side!=0,dark,side==2),mask.rgba[..]) { return false; }
+            }
+        }
+    }
+    var bell = kgpui::SvgPath { .. };
+    var mute = kgpui::StrokeMask { .. };
+    if !bell.svg_path("M3 2L22 21M6 10V14L4 18H15M7 5Q15 -1 18 8V14M10 21H14",3) ||
+        !mute.reset(72,72) || !mute.stroke_svg(bell,5) { return false; }
+    mute.tint(kgpui::Color {122,132,156});
+    if !desktop::upload_asset(images,icon(209,false),mute.rgba[..]) { return false; }
+    // Pure monochrome obsidian-silver Kense K glyph watermark for empty chat/contact stages.
+    var kmark = kgpui::SvgPath { .. };
+    if !kmark.svg_path("M33.8 14.6V46.7L47 35.8L52.2 41.3L38 54H57.4L85.8 86.4H57.3L34 61.2V72.5L17.6 86.8H14.2V34ZM42.2 12.8H48.4L62.2 31.1L56.7 36.3L38.1 16.9L41.4 13.4ZM55.3 12.8H65.1L72.9 22.8L66.5 27.9L55.3 13.5ZM71.8 12.8H84.1L76.5 18.9L71.8 12.8Z", 2) { return false; }
+    for dark in [false, true] {
+        var wm = kgpui::StrokeMask { .. };
+        if !wm.reset(200, 200) || !wm.fill_svg(kmark) { return false; }
+        wm.tint(if dark { theme::hex(0x2a3248) } else { theme::hex(0xd3d7e2) });
+        if !desktop::upload_asset(images, watermark(dark), wm.rgba[..]) { return false; }
+    }
+    var glow_buf: u8[>..] = [];
+    render_stage_glow(glow_buf);
+    if !desktop::upload_asset(images, stage_glow(), glow_buf[..]) { return false; }
+    return true;
+}
+
+fn stage_glow() -> kgpui::Asset {
+    return kgpui::Asset { STAGE_GLOW_KEY, 1, STAGE_GLOW_W, STAGE_GLOW_H };
+}
+
+// Pre-rendered once at startup (0% idle CPU): carries a quiet whisper of the Auth
+// screen's rose-amber & sapphire-cyan silk DNA onto post-login empty stages & Settings.
+fn render_stage_glow(out: u8[>..]&) {
+    let tw = STAGE_GLOW_W;
+    let th = STAGE_GLOW_H;
+    out.clear();
+    out.resize(tw * th * 4, 0);
+    let inv_w = 1.0 / tw;
+    let inv_h = 1.0 / th;
+    for ix in tw {
+        let u = (ix + 0.5) * inv_w;
+        let l_env = hf_smooth(0.46, 0.0, u);
+        let r_env = hf_smooth(0.54, 1.0, u);
+        let y_l0 = 0.58 + 0.14 * (sin(u * 4.6 + 0.4) as f32);
+        let y_l1 = 0.67 + 0.11 * (sin(u * 5.1 + 2.0) as f32);
+        let y_r0 = 0.38 + 0.14 * (sin((1.0 - u) * 4.8 + 0.9) as f32);
+        let y_r1 = 0.29 + 0.10 * (sin((1.0 - u) * 5.5 + 2.4) as f32);
+        let dx_c = (u - 0.5) * 1.45;
+        for iy in th {
+            let v = (iy + 0.5) * inv_h;
+            let dy_c = (v - 0.5) * 1.35;
+            let calm = 1.0 - 0.65 / (1.0 + (dx_c * dx_c + dy_c * dy_c) * 3.8);
+            // Seamless obsidian base (#121622) matching theme::palette(true).card
+            var r: f32 = 0.0706;
+            var g: f32 = 0.0863;
+            var b: f32 = 0.1333;
+
+            let d_l0 = v - y_l0;
+            let d_l1 = v - y_l1;
+            let d_r0 = v - y_r0;
+            let d_r1 = v - y_r1;
+            let w_veil = (l_env / (1.0 + d_l0 * d_l0 * 110.0) + l_env * 0.72 / (1.0 + d_l1 * d_l1 * 140.0)) * calm;
+            let w_edge = (l_env / (1.0 + d_l0 * d_l0 * 3200.0) + l_env * 0.7 / (1.0 + d_l1 * d_l1 * 3800.0)) * calm;
+            let c_veil = (r_env / (1.0 + d_r0 * d_r0 * 105.0) + r_env * 0.75 / (1.0 + d_r1 * d_r1 * 135.0)) * calm;
+            let c_edge = (r_env / (1.0 + d_r0 * d_r0 * 3400.0) + r_env * 0.7 / (1.0 + d_r1 * d_r1 * 4000.0)) * calm;
+
+            // Quiet 14-18% luminance whisper of Auth's warm rose-amber & cool sapphire-cyan silk
+            r += w_veil * 0.052 + w_edge * 0.085 + c_veil * 0.010 + c_edge * 0.030;
+            g += w_veil * 0.018 + w_edge * 0.040 + c_veil * 0.026 + c_edge * 0.068;
+            b += w_veil * 0.024 + w_edge * 0.042 + c_veil * 0.068 + c_edge * 0.115;
+
+            let grain = (hf_hash(ix, iy) - 0.5) * 0.005;
+            let off = (iy * tw + ix) * 4;
+            out[off]     = hf_byte(r + grain);
+            out[off + 1] = hf_byte(g + grain);
+            out[off + 2] = hf_byte(b + grain);
+            out[off + 3] = 255;
+        }
+    }
+}
+
+fn watermark(dark: bool) -> kgpui::Asset {
+    return kgpui::Asset { 14010 + (if dark { 1 } else { 0 }), 1, 200, 200 };
+}
+
+fn tail(outgoing: bool, dark: bool, file: bool, accent: i32 = theme::ACCENT_BLUE) -> kgpui::Asset {
+    if outgoing && !file {
+        let a = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_BLUE };
+        return kgpui::Asset { 14020 + (a as i64) * 2 + (if dark { 1 } else { 0 }), 1, 32, 48 };
+    }
+    return kgpui::Asset { 14001 + (if !outgoing { 0 } else if file { 4 } else { 2 }) + (if dark { 1 } else { 0 }),1,32,48 };
+}
+
+// Kense website FBM Silk-Caustic Heat-Flow capsule (`kense-pill--heat`) in pure K.
+fn hf_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn hf_fract(v: f32) -> f32 {
+    return v - (floor(v as f64) as f32);
+}
+
+fn hf_smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = hf_clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn hf_mix(a: f32, b: f32, t: f32) -> f32 {
+    return a + (b - a) * t;
+}
+
+fn hf_hash(x: f32, y: f32) -> f32 {
+    var px = hf_fract(x * 123.34);
+    var py = hf_fract(y * 456.21);
+    let d = px * (px + 45.32) + py * (py + 45.32);
+    px += d;
+    py += d;
+    return hf_fract(px * py);
+}
+
+fn hf_noise(x: f32, y: f32) -> f32 {
+    let ix = floor(x as f64) as f32;
+    let iy = floor(y as f64) as f32;
+    var fx = x - ix;
+    var fy = y - iy;
+    fx = fx * fx * (3.0 - 2.0 * fx);
+    fy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hf_hash(ix, iy);
+    let b = hf_hash(ix + 1.0, iy);
+    let c = hf_hash(ix, iy + 1.0);
+    let d = hf_hash(ix + 1.0, iy + 1.0);
+    return hf_mix(hf_mix(a, b, fx), hf_mix(c, d, fx), fy);
+}
+
+fn hf_fbm(x0: f32, y0: f32) -> f32 {
+    var x = x0;
+    var y = y0;
+    var v: f32 = 0.0;
+    var a: f32 = 0.54;
+    for _ in 4 {
+        v += a * hf_noise(x, y);
+        let nx = (0.82 * x + 0.57 * y) * 1.88 + 8.17;
+        let ny = (-0.57 * x + 0.82 * y) * 1.88 + 8.17;
+        x = nx;
+        y = ny;
+        a *= 0.5;
+    }
+    return v;
+}
+
+fn hf_byte(v: f32) -> u8 {
+    let c = hf_clamp(v, 0.0, 1.0) * 255.0 + 0.5;
+    if c <= 0.0 { return 0; }
+    if c >= 255.0 { return 255; }
+    return c as! u8;
+}
+
+fn render_heat_pill(t_sec: f32, ptr_x: f32, ptr_y: f32, hover: f32, pressed: bool, dark_bg: bool, out: u8[>..]&) {
+    let tw = HEAT_TEX_W;
+    let th = HEAT_TEX_H;
+    let wf = HEAT_BTN_W as f32;
+    let hf = HEAT_BTN_H as f32;
+    let margin = HEAT_PAD as f32;
+    let aspect = wf / hf;
+    let half_h = hf * 0.5;
+    let half_span = wf * 0.5 - half_h;
+    let t = t_sec * (0.42 + hover * 0.28);
+    let px_p = (ptr_x - 0.5) * aspect;
+    let py_p = (ptr_y - 0.5);
+    let shade: f32 = if pressed { 0.86 } else { 1.0 };
+    let shadow_peak: f32 = if dark_bg { 0.50 } else { 0.24 };
+
+    out.clear();
+    out.resize(tw * th * 4, 0);
+    for iy in th {
+        let fy = iy + 0.5 - margin;
+        let uv_y = 1.0 - fy / hf;
+        let py = uv_y - 0.5;
+        let dy_c = fy - half_h;
+        let abs_dy = if dy_c < 0.0 { -dy_c } else { dy_c };
+        let sh_dy = fy - (half_h + 5.0);
+        let abs_sh_dy = if sh_dy < 0.0 { -sh_dy } else { sh_dy };
+        for ix in tw {
+            let fx = ix + 0.5 - margin;
+            let dx_c = fx - wf * 0.5;
+            let abs_dx = if dx_c < 0.0 { -dx_c } else { dx_c };
+            let qx = if abs_dx > half_span { abs_dx - half_span } else { 0.0 };
+            let sdf = (sqrt((qx * qx + abs_dy * abs_dy) as f64) as f32) - (half_h - 0.5);
+
+            // Soft drop shadow outside/underneath the pill capsule
+            var sh_a: f32 = 0.0;
+            if sdf > -1.0 {
+                let sh_sdf = (sqrt((qx * qx + abs_sh_dy * abs_sh_dy) as f64) as f32) - (half_h - 3.5);
+                if sh_sdf < 11.0 {
+                    let s_d = if sh_sdf < 0.0 { 0.0 } else { sh_sdf };
+                    sh_a = shadow_peak * (exp((-(s_d * s_d) / 34.0) as f64) as f32);
+                }
+            }
+
+            let off = (iy * tw + ix) * 4;
+            if sdf >= 0.75 {
+                if sh_a > 0.002 {
+                    out[off]     = 0;
+                    out[off + 1] = 0;
+                    out[off + 2] = 0;
+                    out[off + 3] = hf_byte(sh_a);
+                }
+                continue;
+            }
+            let pill_a = hf_clamp(0.5 - sdf, 0.0, 1.0);
+
+            let uv_x = fx / wf;
+            let px = (uv_x - 0.5) * aspect;
+            let wx = hf_fbm(px * 0.95 + t * 0.45, py * 0.95 - t * 0.32);
+            let wy = hf_fbm(px * 1.15 - t * 0.28 + 4.7, py * 1.15 + t * 0.42 + 4.7);
+            let fpx = px * 0.72 + wx * 1.65 + 0.1 * t;
+            let fpy = py * 0.72 + wy * 1.65 - 0.55 * t;
+            let s1 = sin((fpx * 3.8 + wx * 1.8) as f64) as f32;
+            let s2 = sin((fpy * 4.4 - wy * 1.5 + t * 0.4) as f64) as f32;
+            let raw_c = s1 + s2;
+            let caustic = (if raw_c < 0.0 { -raw_c } else { raw_c }) * 0.5;
+            let c_pow = pow(hf_clamp(caustic, 0.0, 1.0) as f64, 1.55) as f32;
+            let field = c_pow * 0.62 + hf_fbm(fpx, fpy) * 0.34;
+
+            let dpx = px - px_p;
+            let dpy = py - py_p;
+            let ptr_heat = (exp((-(dpx * dpx + dpy * dpy) * 2.2) as f64) as f32) * (0.22 + hover * 0.48);
+
+            let edge_norm = (if sdf < 0.0 { -sdf } else { sdf }) / hf;
+            let rim = (exp((-edge_norm * 8.5) as f64) as f32) * (0.18 + hover * 0.24);
+            let cx = px * 0.55;
+            let center_len = sqrt((cx * cx + py * py) as f64) as f32;
+            let center_calm = hf_smooth(0.78, 0.14, center_len);
+            let heat = hf_clamp(field * (0.50 + hover * 0.32) + ptr_heat + rim - center_calm * 0.16, 0.0, 1.0);
+
+            let t1 = hf_smooth(0.08, 0.36, heat);
+            let t2 = hf_smooth(0.32, 0.58, heat);
+            let t3 = hf_smooth(0.54, 0.78, heat);
+            let t4 = hf_smooth(0.74, 0.98, heat);
+            var r = hf_mix(0.075, 0.16, t1);
+            var g = hf_mix(0.078, 0.24, t1);
+            var b = hf_mix(0.095, 0.44, t1);
+            r = hf_mix(r, 0.46, t2); g = hf_mix(g, 0.20, t2); b = hf_mix(b, 0.34, t2);
+            r = hf_mix(r, 0.86, t3); g = hf_mix(g, 0.48, t3); b = hf_mix(b, 0.22, t3);
+            r = hf_mix(r, 0.24, t4); g = hf_mix(g, 0.52, t4); b = hf_mix(b, 0.92, t4);
+
+            let grain = (hf_hash(ix, iy) - 0.5) * 0.032;
+            let top_spec = if sdf < 0.0 && sdf > -1.8 && dy_c < 0.0 { 0.18 * (1.0 - (-sdf) / 1.8) } else { 0.0 };
+            let edge_ring = if sdf < 0.0 && sdf > -1.1 { 0.09 } else { 0.0 };
+            let boost = top_spec + edge_ring;
+            let pr = hf_clamp((r + grain) * shade + boost, 0.0, 1.0);
+            let pg = hf_clamp((g + grain) * shade + boost, 0.0, 1.0);
+            let pb = hf_clamp((b + grain) * shade + boost, 0.0, 1.0);
+
+            // Porter-Duff source-over: pill over soft shadow
+            let out_a = pill_a + sh_a * (1.0 - pill_a);
+            if out_a > 0.001 {
+                let k = pill_a / out_a;
+                out[off]     = hf_byte(pr * k);
+                out[off + 1] = hf_byte(pg * k);
+                out[off + 2] = hf_byte(pb * k);
+                out[off + 3] = hf_byte(out_a);
+            }
+        }
+    }
+}
+
+fn upload_heat_pill(images: desktop::Images&, rev: i64&, t_sec: f32, ptr_x: f32, ptr_y: f32,
+                    hover: f32, pressed: bool, dark_bg: bool, buf: u8[>..]&) -> kgpui::Asset {
+    render_heat_pill(t_sec, ptr_x, ptr_y, hover, pressed, dark_bg, buf);
+    rev += 1;
+    let asset = kgpui::Asset { HEAT_BTN_KEY, rev, HEAT_TEX_W, HEAT_TEX_H };
+    let ok = desktop::upload_asset(images, asset, buf[..]);
+    assert(ok);
+    return asset;
+}
+
+// Live obsidian organza-silk aurora ("Connecting Humans & Intelligence":
+// rose-magenta + amber-gold folded silk left, electric sapphire + ice-cyan optical waves right).
+fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
+    let tw = AUTH_BG_W;
+    let th = AUTH_BG_H;
+    let need = tw * th * 4;
+    if out.len != need { out.resize(need, 0); }
+
+    let t = t_sec;
+    let px_shift = (ptr_x - 0.5) * 0.040;
+    let py_shift = (ptr_y - 0.5) * 0.026;
+    let inv_w = 1.0 / tw;
+    let inv_h = 1.0 / th;
+
+    // 14 interlaced organza silk folds:
+    // 0..2: left upper rose-magenta, 3..4: left lower amber-gold, 5..6: left faint top/bottom edge veils
+    // 7..9: right sapphire silk, 10..11: right ice-cyan filaments, 12..13: right faint top/bottom edge veils
+    var ry: f32[14] = [0.0; 14];
+    var r_veil: f32[14] = [0.0; 14];
+    var r_sharp: f32[14] = [0.0; 14];
+    var r_env: f32[14] = [0.0; 14];
+    var r_side: f32[14] = [0.0; 14];
+
+    for ix in tw {
+        let u = (ix + 0.5) * inv_w;
+        let ul = u + px_shift;
+        let ur = (1.0 - u) - px_shift;
+
+        // Keep center pure obsidian: left stream fades before u=0.47, right stream fades before u=0.53
+        let l_main = hf_smooth(0.47, 0.0, u);
+        let l_sub  = hf_smooth(0.42, 0.0, u);
+        let l_edge = hf_smooth(0.56, 0.04, u) * 0.34;
+        let r_main = hf_smooth(0.53, 1.0, u);
+        let r_sub  = hf_smooth(0.58, 1.0, u);
+        let r_edge = hf_smooth(0.44, 0.96, u) * 0.34;
+
+        // Left warm organza folds (organic crisscrossing S-curves)
+        ry[0] = 0.45 + 0.145 * (sin((ul * 5.2 - t * 0.44 + 0.30) as f64) as f32)
+                     + 0.048 * (sin((ul * 9.8 + t * 0.27) as f64) as f32) + py_shift;
+        ry[1] = 0.49 + 0.130 * (sin((ul * 4.7 - t * 0.39 + 1.15) as f64) as f32)
+                     - 0.040 * (cos((ul * 8.4 - t * 0.24) as f64) as f32) + py_shift * 1.15;
+        ry[2] = 0.40 + 0.155 * (sin((ul * 4.1 - t * 0.34 + 2.35) as f64) as f32)
+                     + 0.036 * (sin((ul * 9.1 + t * 0.31) as f64) as f32) + py_shift * 0.85;
+        ry[3] = 0.56 + 0.125 * (sin((ul * 5.6 - t * 0.46 + 2.05) as f64) as f32)
+                     - 0.044 * (sin((ul * 8.7 - t * 0.29) as f64) as f32) + py_shift * 1.25;
+        ry[4] = 0.60 + 0.110 * (sin((ul * 4.9 - t * 0.37 + 3.20) as f64) as f32)
+                     + 0.038 * (cos((ul * 10.2 + t * 0.22) as f64) as f32) + py_shift * 0.95;
+        ry[5] = 0.065 + 0.052 * (sin((ul * 5.2 - t * 0.28 + 0.65) as f64) as f32) + 0.08 * u * u;
+        ry[6] = 0.935 - 0.050 * (sin((ul * 5.0 - t * 0.30 + 2.10) as f64) as f32) - 0.07 * u * u;
+
+        // Right cool optical organza folds (counter-phase S-curves)
+        ry[7]  = 0.49 + 0.140 * (sin((ur * 5.0 - t * 0.48 + 0.85) as f64) as f32)
+                      + 0.046 * (cos((ur * 9.4 - t * 0.28) as f64) as f32) - py_shift;
+        ry[8]  = 0.54 + 0.128 * (sin((ur * 4.5 - t * 0.41 + 1.95) as f64) as f32)
+                      - 0.042 * (sin((ur * 8.1 + t * 0.25) as f64) as f32) - py_shift * 1.15;
+        ry[9]  = 0.59 + 0.135 * (sin((ur * 4.0 - t * 0.35 + 3.40) as f64) as f32)
+                      + 0.035 * (sin((ur * 9.0 - t * 0.22) as f64) as f32) - py_shift * 0.85;
+        ry[10] = 0.45 + 0.118 * (sin((ur * 5.8 - t * 0.45 + 2.65) as f64) as f32)
+                      + 0.040 * (sin((ur * 10.4 + t * 0.30) as f64) as f32) - py_shift * 1.25;
+        ry[11] = 0.51 + 0.105 * (sin((ur * 6.2 - t * 0.50 + 0.15) as f64) as f32)
+                      - 0.036 * (cos((ur * 11.0 - t * 0.26) as f64) as f32) - py_shift * 0.95;
+        ry[12] = 0.062 + 0.048 * (sin((ur * 4.9 - t * 0.27 + 1.75) as f64) as f32) + 0.075 * (1.0 - u) * (1.0 - u);
+        ry[13] = 0.938 - 0.052 * (sin((ur * 5.3 - t * 0.31 + 0.50) as f64) as f32) - 0.075 * (1.0 - u) * (1.0 - u);
+
+        // Travelling luminous shimmer gliding smoothly inward along each silk strand
+        for k in 7 {
+            let kf = k;
+            let sh_l = 0.68 + 0.32 * (sin((u * 6.5 - t * 0.78 + kf * 1.23) as f64) as f32);
+            let sh_r = 0.68 + 0.32 * (sin(((1.0 - u) * 6.7 - t * 0.84 + kf * 1.31) as f64) as f32);
+            let base_l = if k < 2 { l_main * 0.96 } else if k < 5 { l_sub * 0.88 } else { l_edge };
+            let base_r = if k < 2 { r_main * 0.98 } else if k < 5 { r_sub * 0.90 } else { r_edge };
+            r_env[k]     = base_l * sh_l;
+            r_env[k + 7] = base_r * sh_r;
+        }
+        // Veil width & razor-sharp filament falloff (asymmetric pleat direction via r_side)
+        r_veil[0]  = 210.0; r_sharp[0]  = 14500.0; r_side[0]  =  1.0;
+        r_veil[1]  = 260.0; r_sharp[1]  = 18500.0; r_side[1]  = -1.0;
+        r_veil[2]  = 180.0; r_sharp[2]  = 12000.0; r_side[2]  =  1.0;
+        r_veil[3]  = 240.0; r_sharp[3]  = 17500.0; r_side[3]  = -1.0;
+        r_veil[4]  = 290.0; r_sharp[4]  = 21000.0; r_side[4]  =  1.0;
+        r_veil[5]  = 340.0; r_sharp[5]  = 20000.0; r_side[5]  =  1.0;
+        r_veil[6]  = 340.0; r_sharp[6]  = 20000.0; r_side[6]  = -1.0;
+
+        r_veil[7]  = 210.0; r_sharp[7]  = 15500.0; r_side[7]  =  1.0;
+        r_veil[8]  = 250.0; r_sharp[8]  = 18500.0; r_side[8]  = -1.0;
+        r_veil[9]  = 185.0; r_sharp[9]  = 13000.0; r_side[9]  =  1.0;
+        r_veil[10] = 270.0; r_sharp[10] = 22000.0; r_side[10] = -1.0;
+        r_veil[11] = 310.0; r_sharp[11] = 25000.0; r_side[11] =  1.0;
+        r_veil[12] = 360.0; r_sharp[12] = 22000.0; r_side[12] =  1.0;
+        r_veil[13] = 360.0; r_sharp[13] = 22000.0; r_side[13] = -1.0;
+
+        // Whisper-subtle dark ambient glow far at the outer edges (no muddy brown wash!)
+        let neb_l = l_sub * (0.022 + 0.008 * (sin((t * 0.40 + u * 2.0) as f64) as f32));
+        let neb_r = r_sub * (0.028 + 0.009 * (cos((t * 0.37 + (1.0 - u) * 2.1) as f64) as f32));
+        let dx_c = (u - 0.5) * 1.55;
+
+        for iy in th {
+            let v = (iy + 0.5) * inv_h;
+            let dy_c = (v - 0.5) * 1.45;
+            let c_d2 = dx_c * dx_c + dy_c * dy_c;
+            // Deep velvety obsidian center behind Logo + tagline + MetaMask pill
+            let center_calm = 1.0 - 0.78 / (1.0 + c_d2 * 4.2);
+            let v_neb = 1.0 / (1.0 + (v - 0.5) * (v - 0.5) * 6.0);
+
+            // Deep obsidian floor (#090a0e)
+            var r: f32 = 0.036 + neb_l * v_neb * 1.20;
+            var g: f32 = 0.038 + neb_l * v_neb * 0.28 + neb_r * v_neb * 0.45;
+            var b: f32 = 0.052 + neb_l * v_neb * 0.58 + neb_r * v_neb * 1.65;
+
+            // Left warm organza: separated rose-magenta upper folds & luminous amber-gold lower folds
+            var rose_v: f32 = 0.0; var rose_e: f32 = 0.0;
+            var gold_v: f32 = 0.0; var gold_e: f32 = 0.0;
+            for k in 7 {
+                let d = v - ry[k];
+                let d2 = d * d;
+                let e = r_env[k];
+                // Asymmetric silk pleat: translucent veil trails on one side, crisp dark trough on the other
+                let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
+                let veil = e / (1.0 + d2 * w_mul);
+                let edge = e / (1.0 + d2 * r_sharp[k]);
+                if k < 3 || k == 5 {
+                    rose_v += veil;
+                    rose_e += edge;
+                } else {
+                    gold_v += veil;
+                    gold_e += edge;
+                }
+            }
+
+            // Right cool organza: royal sapphire body + crisp ice-cyan specular filaments
+            var saph_v: f32 = 0.0; var saph_e: f32 = 0.0;
+            var cyan_v: f32 = 0.0; var cyan_e: f32 = 0.0;
+            for k in 7..14 {
+                let d = v - ry[k];
+                let d2 = d * d;
+                let e = r_env[k];
+                let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
+                let veil = e / (1.0 + d2 * w_mul);
+                let edge = e / (1.0 + d2 * r_sharp[k]);
+                if k < 10 || k == 12 {
+                    saph_v += veil;
+                    saph_e += edge;
+                } else {
+                    cyan_v += veil;
+                    cyan_e += edge;
+                }
+            }
+
+            // Smoothly soften top-right behind language switcher pill (no hard rectangular seam)
+            let lang_quiet = 1.0 - 0.55 * hf_smooth(0.72, 0.90, u) * hf_smooth(0.20, 0.04, v);
+            let wm = center_calm * lang_quiet;
+
+            // Rose-magenta / plum-pink upper-left silk + crisp pink-white specular edge
+            r += (rose_v * 0.24 + rose_e * 0.62) * wm;
+            g += (rose_v * 0.075 + rose_e * 0.28) * wm;
+            b += (rose_v * 0.145 + rose_e * 0.42) * wm;
+
+            // Luminous peach-amber / gold lower-left silk + warm cream edge
+            r += (gold_v * 0.28 + gold_e * 0.72) * wm;
+            g += (gold_v * 0.145 + gold_e * 0.44) * wm;
+            b += (gold_v * 0.065 + gold_e * 0.22) * wm;
+
+            // Deep electric sapphire right silk + luminous sky-blue specular edge
+            r += (saph_v * 0.040 + saph_e * 0.24) * wm;
+            g += (saph_v * 0.105 + saph_e * 0.44) * wm;
+            b += (saph_v * 0.285 + saph_e * 0.78) * wm;
+
+            // Ice-cyan optical filaments
+            r += (cyan_v * 0.065 + cyan_e * 0.42) * wm;
+            g += (cyan_v * 0.155 + cyan_e * 0.64) * wm;
+            b += (cyan_v * 0.290 + cyan_e * 0.88) * wm;
+
+            // Filmic roll-off + micro dither
+            r = r / (1.0 + r * 0.58);
+            g = g / (1.0 + g * 0.58);
+            b = b / (1.0 + b * 0.58);
+            let grain = (hf_hash(ix, iy) - 0.5) * 0.007;
+
+            let off = (iy * tw + ix) * 4;
+            out[off]     = hf_byte(r + grain);
+            out[off + 1] = hf_byte(g + grain);
+            out[off + 2] = hf_byte(b + grain);
+            out[off + 3] = 255;
+        }
+    }
+
+    // Stamp 24 tiny pinpoint 1-2px starlight glints delicately along the silk streams (no big blurry bokeh!)
+    for m in 24 {
+        let mf = m;
+        let cool = (m % 3) != 0; // slightly more crisp starry glints on the cool "Intelligence" side
+        let speed: f32 = 0.018 + (mf % 5) * 0.005;
+        let prog = hf_fract(mf * 0.237 + t * speed);
+        let u = if cool { 0.96 - prog * 0.36 } else { 0.04 + prog * 0.36 };
+        let v_base = 0.28 + hf_fract(mf * 0.618 + 0.11) * 0.44;
+        let v = v_base + 0.028 * (sin((t * 0.60 + mf * 2.3) as f64) as f32) + (if cool { -py_shift } else { py_shift });
+        let fade = hf_smooth(0.0, 0.20, prog) * hf_smooth(1.0, 0.70, prog);
+        let twk = (0.45 + 0.55 * (sin((t * 2.1 + mf * 3.7) as f64) as f32)) * fade * 0.48;
+        if twk <= 0.04 { continue; }
+
+        let cx = u * tw;
+        let cy = v * th;
+        let rad: i64 = 2;
+        let x0 = (cx as! i64) - rad;
+        let y0 = (cy as! i64) - rad;
+        for dy in -rad..rad + 1 {
+            let py = y0 + rad + dy;
+            if py < 0 || py >= th { continue; }
+            for dx in -rad..rad + 1 {
+                let px = x0 + rad + dx;
+                if px < 0 || px >= tw { continue; }
+                let fx = px + 0.5 - cx;
+                let fy = py + 0.5 - cy;
+                let d2 = fx * fx + fy * fy;
+                let glow = twk / (1.0 + d2 * 6.8);
+                if glow < 0.025 { continue; }
+                let off = (py * tw + px) * 4;
+                let ar = if cool { glow * 0.62 } else { glow * 1.00 };
+                let ag = if cool { glow * 0.84 } else { glow * 0.78 };
+                let ab = if cool { glow * 1.00 } else { glow * 0.56 };
+                out[off]     = hf_byte((out[off] / 255.0) + ar);
+                out[off + 1] = hf_byte((out[off + 1] / 255.0) + ag);
+                out[off + 2] = hf_byte((out[off + 2] / 255.0) + ab);
+            }
+        }
+    }
+}
+
+fn upload_auth_bg(images: desktop::Images&, rev: i64&, t_sec: f32, ptr_x: f32, ptr_y: f32,
+                  buf: u8[>..]&) -> kgpui::Asset {
+    render_auth_bg(t_sec, ptr_x, ptr_y, buf);
+    rev += 1;
+    let asset = kgpui::Asset { AUTH_BG_KEY, rev, AUTH_BG_W, AUTH_BG_H };
+    let ok = desktop::upload_asset(images, asset, buf[..]);
+    assert(ok);
+    return asset;
 }

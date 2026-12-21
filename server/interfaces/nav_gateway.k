@@ -39,8 +39,13 @@ fn dispatch(db: const kboot_orm::Db&, gateway_port: i32, req: const kboot_http::
         return;
     }
     var user_id: u8[>..] = [];
-    if !auth_service::verify_user_token(token_str, app_key, app.app_secure_key[..], user_id) {
+    var sid: u8[>..] = [];
+    if !auth_service::verify_user_session(db, token_str, app_key, app.app_secure_key[..], user_id, sid) {
         http_envelope::err_json(resp, 200, 11005, "token auth fail");
+        return;
+    }
+    if chat_repo::is_user_banned(db, app_key, user_id[..]) {
+        http_envelope::err_json(resp, 403, 11010, "user banned");
         return;
     }
 

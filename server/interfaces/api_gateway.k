@@ -31,8 +31,12 @@ fn notify_ws_push(ws_port: i32, app_key: const u8[:], sender_id: const u8[:],
     body.push('}');
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
+    var isec: u8[>..] = [];
+    id_gen::internal_api_secret(isec);
+    var ihdr: u8[>..] = [];
+    format(ihdr, "X-KChat-Internal-Secret: ", isec[..], "\r\n");
     let _ = kboot_http::client_request("127.0.0.1", ws_port, "POST", "/kchat/internal/push",
-        "application/json", "", body[..], 1500, rh, rb);
+        "application/json", ihdr[..], body[..], 1500, rh, rb);
 }
 
 fn notify_ws_kick(ws_port: i32, app_key: const u8[:], user_id: const u8[:], ext: const u8[:]) {
@@ -45,15 +49,21 @@ fn notify_ws_kick(ws_port: i32, app_key: const u8[:], user_id: const u8[:], ext:
     body.push('}');
     var rh: u8[>..] = [];
     var rb: u8[>..] = [];
+    var isec: u8[>..] = [];
+    id_gen::internal_api_secret(isec);
+    var ihdr: u8[>..] = [];
+    format(ihdr, "X-KChat-Internal-Secret: ", isec[..], "\r\n");
     let _ = kboot_http::client_request("127.0.0.1", ws_port, "POST", "/kchat/internal/kick",
-        "application/json", "", body[..], 1500, rh, rb);
+        "application/json", ihdr[..], body[..], 1500, rh, rb);
 }
 
 fn query_ws_online(ws_port: i32, app_key: const u8[:], req_body: const u8[:], out: u8[>..]&) -> bool {
     if ws_port <= 0 { return false; }
     var rh: u8[>..] = [];
+    var isec: u8[>..] = [];
+    id_gen::internal_api_secret(isec);
     var extra: u8[>..] = [];
-    format(extra, "x-kchat-app: ", app_key, "\r\n");
+    format(extra, "x-kchat-app: ", app_key, "\r\nX-KChat-Internal-Secret: ", isec[..], "\r\n");
     let st = kboot_http::client_request("127.0.0.1", ws_port, "POST", "/kchat/internal/online",
         "application/json", extra[..], req_body, 1500, rh, out);
     return st == 200;
@@ -177,10 +187,12 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
 
     if sub == "/users/settings/get" {
         var uid: u8[>..] = []; let _ = kboot_http::req_query(req, "user_id", uid);
+        var sjson: u8[>..] = [];
+        let _ = chat_repo::user_settings_get(db, app_key, uid[..], sjson);
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "user_id", uid[..], false);
-        json_codec::jb_raw(data, "settings", "{}", true);
+        json_codec::jb_raw(data, "settings", sjson[..], true);
         data.push('}');
         http_envelope::ok_json(resp, data[..]);
         return;
@@ -536,8 +548,9 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let end = if nl < 0 { mems_nl.len } else { pos + nl };
             let mid = mems_nl[pos..end];
             if mid.len > 0 {
-                if owner.len == 0 { owner.append(mid); }
-                let _ = chat_repo::add_group_member(db, app_key, gid[..], mid, 0);
+                let is_owner = owner.len == 0;
+                if is_owner { owner.append(mid); }
+                let _ = chat_repo::add_group_member(db, app_key, gid[..], mid, if is_owner { 2 } else { 0 });
             }
             if nl < 0 { break; }
             pos = end + 1;

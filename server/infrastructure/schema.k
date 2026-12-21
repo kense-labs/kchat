@@ -38,6 +38,9 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE INDEX IF NOT EXISTS idx_conv_user_sort ON conversations(app_key, user_id, sort_time DESC);");
     ddl.append("CREATE TABLE IF NOT EXISTS user_conver_tags (app_key TEXT NOT NULL, user_id TEXT NOT NULL, tag TEXT NOT NULL, tag_name TEXT NOT NULL DEFAULT '', tag_type INTEGER NOT NULL DEFAULT 0, tag_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, tag));");
     ddl.append("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, conver_id TEXT NOT NULL, channel_type INTEGER NOT NULL, sub_channel TEXT NOT NULL DEFAULT '', msg_id TEXT NOT NULL, msg_seq INTEGER NOT NULL, sender_id TEXT NOT NULL, target_id TEXT NOT NULL, msg_type TEXT NOT NULL, msg_content TEXT NOT NULL, msg_time INTEGER NOT NULL, flags INTEGER NOT NULL DEFAULT 0, client_uid TEXT NOT NULL DEFAULT '', is_recall INTEGER NOT NULL DEFAULT 0, is_delete INTEGER NOT NULL DEFAULT 0, is_read INTEGER NOT NULL DEFAULT 0, read_count INTEGER NOT NULL DEFAULT 0, member_count INTEGER NOT NULL DEFAULT 0, exts_json TEXT NOT NULL DEFAULT '[]', UNIQUE(app_key, msg_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS history_clears (app_key TEXT NOT NULL, user_id TEXT NOT NULL, conver_id TEXT NOT NULL, channel_type INTEGER NOT NULL, through_seq INTEGER NOT NULL, PRIMARY KEY(app_key,user_id,conver_id,channel_type));");
+    ddl.append("CREATE TABLE IF NOT EXISTS hidden_messages (app_key TEXT NOT NULL, user_id TEXT NOT NULL, msg_id TEXT NOT NULL, PRIMARY KEY(app_key,user_id,msg_id));");
+    ddl.append("CREATE INDEX IF NOT EXISTS idx_msgs_conv_seq ON messages(app_key, conver_id, channel_type, msg_seq DESC);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_msgs_conv_time ON messages(app_key, conver_id, channel_type, msg_time DESC);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_msgs_app_time ON messages(app_key, msg_time DESC);");
     ddl.append("CREATE TABLE IF NOT EXISTS msg_exts (app_key TEXT NOT NULL, msg_id TEXT NOT NULL, ext_key TEXT NOT NULL, ext_val TEXT NOT NULL, user_id TEXT NOT NULL, updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, msg_id, ext_key, user_id));");
@@ -47,6 +50,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS user_msg_reads (app_key TEXT NOT NULL, msg_id TEXT NOT NULL, user_id TEXT NOT NULL, read_time INTEGER NOT NULL, PRIMARY KEY (app_key, msg_id, user_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS feedbacks (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, content TEXT NOT NULL, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS qr_logins (qr_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0, user_id TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL);");
+    ddl.append("CREATE TABLE IF NOT EXISTS wallet_challenges (challenge_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, nonce TEXT NOT NULL, message TEXT NOT NULL, poll_secret TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, wallet_address TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', auth_token TEXT NOT NULL DEFAULT '', expires_time INTEGER NOT NULL, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS conver_tag_rels (app_key TEXT NOT NULL, user_id TEXT NOT NULL, tag TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, sub_channel TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, tag, target_id, channel_type, sub_channel));");
     ddl.append("CREATE TABLE IF NOT EXISTS global_conver_tags (app_key TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, target_id, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS merged_msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, parent_msg_id TEXT NOT NULL, msg_id TEXT NOT NULL, msg_time INTEGER NOT NULL, sender_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, msg_type TEXT NOT NULL, msg_content TEXT NOT NULL);");
@@ -64,9 +68,30 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS rtc_room_members (app_key TEXT NOT NULL, room_id TEXT NOT NULL, user_id TEXT NOT NULL, member_state INTEGER NOT NULL DEFAULT 1, rtc_state INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, room_id, user_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS local_files (file_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, uploader_id TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL DEFAULT '', content_type TEXT NOT NULL DEFAULT 'application/octet-stream', size_bytes INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS conver_confs (app_key TEXT NOT NULL, user_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, conf_json TEXT NOT NULL DEFAULT '{}', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, target_id, channel_type));");
+    ddl.append("CREATE TABLE IF NOT EXISTS user_sessions (app_key TEXT NOT NULL, session_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'macos', label TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL DEFAULT 0, last_active_ms INTEGER NOT NULL DEFAULT 0, expires_time INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, session_id));");
 
+    let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
     let err = exec_ddl(db, ddl[..]);
     if !err.is_ok() { return err; }
+    // Safe idempotent column & index migrations for existing DBs
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE wallet_challenges ADD COLUMN poll_secret TEXT NOT NULL DEFAULT ''");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE friend_applications ADD COLUMN greeting TEXT NOT NULL DEFAULT ''");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE messages ADD COLUMN updated_time INTEGER NOT NULL DEFAULT 0");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE group_members ADD COLUMN mute_until INTEGER NOT NULL DEFAULT 0");
+    let _ = kboot_orm::db_exec(db, "ALTER TABLE conversations ADD COLUMN mention_type INTEGER NOT NULL DEFAULT 0");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_friend_apps_recipient ON friend_applications(app_key, recipient_id, status)");
+    let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_client_uid ON messages(app_key, sender_id, client_uid) WHERE client_uid != ''");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_fav_user_time ON favorite_msgs(app_key, user_id, created_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conv_user_top_sort ON conversations(app_key, user_id, is_delete, is_top, sort_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_msg_updated_time ON messages(app_key, updated_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_status_sub_target ON user_status_subs(app_key, target_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conv_user_updated ON conversations(app_key, user_id, updated_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conv_target_type ON conversations(app_key, target_id, channel_type)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_top_msgs_mid ON top_msgs(app_key, msg_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_wallet_ch_exp ON wallet_challenges(expires_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(app_key, user_id, revoked)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(app_key, token_hash)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_merged_parent ON merged_msgs(app_key, parent_msg_id)");
 
     let now = kboot_ddd::now_ms();
 
@@ -115,6 +140,26 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
             let _ = kboot_orm::sqlite_bind_int(st_app, 4, now);
             let _ = kboot_orm::sqlite_step(st_app);
             kboot_orm::sqlite_finalize(st_app);
+        }
+    }
+
+    // Seed default Kense OS Workspace Apps for 'kchat' (idempotent via UNIQUE(app_key, app_id))
+    let seed_apps = [
+        ["kense-os", "Kense OS", "https://kense-labs.github.io/KUI/"],
+        ["kui-kit", "KUI 组件库", "https://kense-labs.github.io/KUI/"],
+        ["klang-ref", "K 语言文档", "https://kense-labs.github.io/klang/README.zh-CN.html"],
+    ];
+    for si in 3 {
+        let sa, es = kboot_orm::db_prepare(db,
+            "INSERT OR IGNORE INTO applications(app_key, app_id, app_name, app_icon, app_url, app_order, created_time) VALUES('kchat', ?, ?, '', ?, ?, ?)");
+        if es.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(sa, 1, seed_apps[si][0]);
+            let _ = kboot_orm::sqlite_bind_text(sa, 2, seed_apps[si][1]);
+            let _ = kboot_orm::sqlite_bind_text(sa, 3, seed_apps[si][2]);
+            let _ = kboot_orm::sqlite_bind_int(sa, 4, si + 1);
+            let _ = kboot_orm::sqlite_bind_int(sa, 5, now);
+            let _ = kboot_orm::sqlite_step(sa);
+            kboot_orm::sqlite_finalize(sa);
         }
     }
 

@@ -12,11 +12,18 @@ import src.domain.protocol;
 import src.domain.json_codec;
 import src.domain.message;
 
-const EV_CONNECTED:     i32 = 1;
+const EV_CONTACTS:       i32 = 9;
+const EV_GROUP_UPDATE:   i32 = 10;
+const EV_MSG_META:       i32 = 11;
+const EV_TYPING:         i32 = 12;
+const EV_CONV_SYNC:      i32 = 13;
+const EV_CONNECTED:      i32 = 1;
 const EV_DISCONNECTED:  i32 = 2;
 const EV_INCOMING_MSG:  i32 = 3;
 const EV_ONLINE_STATUS: i32 = 4;
 const EV_PUBLISH_ACK:   i32 = 5;
+const EV_READ_RECEIPTS: i32 = 8;
+const EV_MESSAGE_UPDATE: i32 = 7;
 const EV_QUERY_ACK:     i32 = 6;
 
 struct WsEvent {
@@ -31,7 +38,8 @@ struct WsEvent {
     msg_seq:    i64           = 0,
     timestamp:  i64           = 0,
     tag:        u8[..128]     = "",
-    data:       u8[..16384]   = "",
+    data_start: i64           = 0,
+    data_end:   i64           = 0,
     down_msg:   protocol::DownMsgPb = protocol::DownMsgPb { .. },
 }
 
@@ -52,12 +60,6 @@ fn ws_set256(dst: u8[..256]&, src: const u8[:]) {
     dst.append(src[..n]);
 }
 
-fn ws_set16k(dst: u8[..16384]&, src: const u8[:]) {
-    dst.clear();
-    let n = if src.len > 16384 { 16384 } else { src.len };
-    dst.append(src[..n]);
-}
-
 root struct WsClient {
     sock:           i64              = -1,
     connected:      bool             = false,
@@ -70,11 +72,19 @@ root struct WsClient {
     obf:            u8[8]            = [0x4b, 0x43, 0x48, 0x41, 0x54, 0x2d, 0x4b, 0x31],
     next_idx:       i32              = 1,
     mask_seed:      u32              = 0x12345678,
-    last_ping_ms:   i64              = 0,
-    last_retry_ms:  i64              = 0,
+    last_ping_ms:      i64              = 0,
+    last_ping_sent_ms: i64              = 0,
+    last_rtt_ms:       i32              = 0,
+    last_retry_ms:     i64              = 0,
+    // Query bytes live until the next poll. Events carry offsets, never pointers into a growing buffer.
+    replies:        u8[>..]          = [],
     rx_buf:         u8[>..]          = [],
     pending_pub:    PendingTag[>..]  = [],
     pending_qry:    PendingTag[>..]  = [],
+}
+
+fn reply_data(c: const WsClient&, ev: const WsEvent&) -> const u8[:] {
+    return c.replies[ev.data_start..ev.data_end];
 }
 
 fn now_ms() -> i64 {
@@ -274,7 +284,6 @@ fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: c
     c.next_idx += 1;
     var pt = PendingTag { index: idx, .. };
     ws_set128(pt.value, client_uid);
-    c.pending_pub.push(pt);
 
     var up: u8[>..] = [];
     protocol::encode_up_msg(msg_type, msg_content, flags, client_uid, up);
@@ -282,7 +291,12 @@ fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: c
     protocol::encode_publish_body(idx, topic, target_id, now_ms(), up[..], body);
     var frame: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_PUBLISH, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
-    return write_ws_frame(c.sock, 2, frame[..], c.mask_seed);
+    if !write_ws_frame(c.sock, 2, frame[..], c.mask_seed) {
+        disconnect(c);
+        return false;
+    }
+    c.pending_pub.push(pt);
+    return true;
 }
 
 fn query(c: WsClient&, tag: const u8[:], topic: const u8[:], target_id: const u8[:], data: const u8[:]) -> bool {
@@ -291,16 +305,20 @@ fn query(c: WsClient&, tag: const u8[:], topic: const u8[:], target_id: const u8
     c.next_idx += 1;
     var pt = PendingTag { index: idx, .. };
     ws_set128(pt.value, tag);
-    c.pending_qry.push(pt);
 
     var body: u8[>..] = [];
     protocol::encode_query_body(idx, topic, target_id, now_ms(), data, body);
     var frame: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_QUERY, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
-    return write_ws_frame(c.sock, 2, frame[..], c.mask_seed);
+    if !write_ws_frame(c.sock, 2, frame[..], c.mask_seed) {
+        disconnect(c);
+        return false;
+    }
+    c.pending_qry.push(pt);
+    return true;
 }
 
-fn try_decode_frame(buf: u8[>..]&, opcode_out: u8&, payload_out: u8[>..]&) -> bool {
+fn try_decode_frame(buf: const u8[:], consumed: i64&, opcode_out: u8&, payload_out: u8[>..]&) -> bool {
     payload_out.clear();
     if buf.len < 2 { return false; }
     let b0 = buf[0];
@@ -325,18 +343,13 @@ fn try_decode_frame(buf: u8[>..]&, opcode_out: u8&, payload_out: u8[>..]&) -> bo
         for i in 4 { mask[i] = buf[off + i]; }
         off += 4;
     }
-    if buf.len < off + plen { return false; }
+    if plen < 0 || plen > buf.len - off { return false; }
     if masked {
         for i in plen { payload_out.push(buf[off + i] ^ mask[i & 3]); }
     } else if plen > 0 {
         payload_out.append(buf[off..off + plen]);
     }
-    let consumed = off + plen;
-    let rem = buf.len - consumed;
-    if rem > 0 {
-        for i in rem { buf[i] = buf[consumed + i]; }
-    }
-    buf.resize(rem, 0);
+    consumed += off + plen;
     opcode_out = opcode;
     return true;
 }
@@ -395,12 +408,38 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
             var tag_tmp: u8[>..] = [];
             let _ = take_pending(c.pending_qry, ack.index, tag_tmp);
             ws_set128(ev.tag, tag_tmp[..]);
-            ws_set16k(ev.data, ack.data[..]);
+            ev.data_start = c.replies.len;
+            c.replies.append(ack.data[..]);
+            ev.data_end = c.replies.len;
             events.push(ev);
         }
     } else if wf.cmd == protocol::CMD_PUBLISH {
         var pub_b = protocol::PublishBody { .. };
         if protocol::decode_publish_body(wf.body[..], pub_b) {
+            if pub_b.topic[..] == "contacts_changed" {
+                events.push(WsEvent { kind: EV_CONTACTS, .. });
+                return;
+            }
+            if pub_b.topic[..] == "group_changed" || pub_b.topic[..] == "msg_meta" || pub_b.topic[..] == "typing" || pub_b.topic[..] == "conv_sync" {
+                let kind = if pub_b.topic[..] == "group_changed" { EV_GROUP_UPDATE }
+                           else if pub_b.topic[..] == "msg_meta" { EV_MSG_META }
+                           else if pub_b.topic[..] == "conv_sync" { EV_CONV_SYNC }
+                           else { EV_TYPING };
+                var ev = WsEvent { kind: kind, .. };
+                ev.data_start = c.replies.len;
+                c.replies.append(pub_b.data[..]);
+                ev.data_end = c.replies.len;
+                events.push(ev);
+                return;
+            }
+            if pub_b.topic[..] == "read_receipts" {
+                var receipt = WsEvent { kind: EV_READ_RECEIPTS, .. };
+                receipt.data_start = c.replies.len;
+                c.replies.append(pub_b.data[..]);
+                receipt.data_end = c.replies.len;
+                events.push(receipt);
+                return;
+            }
             var dm = protocol::DownMsgPb { .. };
             protocol::decode_down_msg(pub_b.data[..], dm);
             if dm.msg_type[..] == message::MSG_ONLINE {
@@ -412,7 +451,7 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
                     events.push(ev);
                 }
             } else if dm.msg_id.len > 0 || dm.msg_content.len > 0 {
-                var ev = WsEvent { kind: EV_INCOMING_MSG, .. };
+                var ev = WsEvent { kind: if pub_b.topic[..] == "msg_update" { EV_MESSAGE_UPDATE } else { EV_INCOMING_MSG }, .. };
                 ev.down_msg = dm;
                 events.push(ev);
             }
@@ -421,12 +460,19 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
         var pong: u8[>..] = [];
         protocol::encode_ws_msg(protocol::CMD_PONG, protocol::QOS_NO_ACK, "", false, c.obf, pong);
         let _ = write_ws_frame(c.sock, 2, pong[..], c.mask_seed);
+    } else if wf.cmd == protocol::CMD_PONG {
+        if c.last_ping_sent_ms > 0 {
+            let rtt = mono_ms() - c.last_ping_sent_ms;
+            if rtt >= 0 && rtt < 60000 { c.last_rtt_ms = rtt as! i32; }
+            c.last_ping_sent_ms = 0;
+        }
     }
 }
 
 // Non-blocking (timeout_ms == 0) or short-wait poll of the WebSocket connection.
 fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     events.clear();
+    c.replies.clear();
     if c.sock <= 0 { return false; }
 
     // Periodic heartbeat every 20 seconds while connected.
@@ -442,24 +488,10 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
             return false;
         }
         c.last_ping_ms = now;
+        c.last_ping_sent_ms = now;
     }
 
-    // Drain already-buffered frames first.
-    var op: u8 = 0;
-    var pay: u8[>..] = [];
-    while try_decode_frame(c.rx_buf, op, pay) {
-        if op == 2 || op == 1 {
-            dispatch_im_frame(c, pay[..], events);
-        } else if op == 9 {
-            let _ = write_ws_frame(c.sock, 10, pay[..], c.mask_seed);
-        } else if op == 8 {
-            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
-            ev.reason.append("server closed");
-            events.push(ev);
-            disconnect(c);
-            return false;
-        }
-    }
+    if !drain_frames(c, events) { return false; }
     if events.len > 0 { return true; }
 
     let ready = net::poll_read(c.sock, timeout_ms);
@@ -475,6 +507,7 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     var reads = 0;
     while reads < 16 {
         let n = net::read_some(c.sock, c.rx_buf, 16384);
+        if n <= 0 && reads > 0 { break; }
         if n == 0 {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("EOF");
@@ -494,9 +527,18 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
         if net::poll_read(c.sock, 0) <= 0 { break; }
     }
 
-    while try_decode_frame(c.rx_buf, op, pay) {
+    return drain_frames(c, events);
+}
+
+// Shift only the trailing incomplete frame, once per batch.
+fn drain_frames(c: WsClient&, events: WsEvent[>..]&) -> bool {
+    var op: u8 = 0;
+    var pay: u8[>..] = [];
+    var consumed: i64 = 0;
+    while try_decode_frame(c.rx_buf[consumed..], consumed, op, pay) {
         if op == 2 || op == 1 {
             dispatch_im_frame(c, pay[..], events);
+            if c.sock <= 0 { return false; }
         } else if op == 9 {
             let _ = write_ws_frame(c.sock, 10, pay[..], c.mask_seed);
         } else if op == 8 {
@@ -506,6 +548,11 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
             disconnect(c);
             return false;
         }
+    }
+    if consumed > 0 {
+        let remaining = c.rx_buf.len - consumed;
+        for i in remaining { c.rx_buf[i] = c.rx_buf[consumed + i]; }
+        c.rx_buf.resize(remaining, 0);
     }
     return true;
 }

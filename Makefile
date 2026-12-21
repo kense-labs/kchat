@@ -16,7 +16,7 @@ build-server:
 
 build-client:
 	@mkdir -p build
-	$(K) build --locked main.k -O2 -o build/kchat
+	$(K) build --locked --offline main.k -O2 -o build/kchat
 
 up:
 	$(KACT) up --port $(KACT_PORT)
@@ -52,7 +52,7 @@ test: layers
 	$(K) --locked --offline --debug ui_test.k
 
 e2e: layers build-server
-	@($(KACT) up --port $(KACT_PORT) >/tmp/kchat_kact_e2e.log 2>&1 & UP_PID=$$!; \
+	@(set -e; $(KACT) up --port $(KACT_PORT) >/tmp/kchat_kact_e2e.log 2>&1 & UP_PID=$$!; \
 	  trap '$(KACT) down --port $(KACT_PORT) >/dev/null 2>&1 || true; kill $$UP_PID >/dev/null 2>&1 || true; wait $$UP_PID 2>/dev/null || true' EXIT; \
 	  sleep 2; $(KACT) wait --port $(KACT_PORT) --timeout 120; \
 	  KCHAT_LIVE_E2E=1 $(K) --locked --offline --debug e2e_live.k)
@@ -62,3 +62,14 @@ smoke: build-client
 
 clean:
 	rm -rf build .kact data/*.db*
+
+.PHONY: macos-app
+macos-app: build-client
+	mkdir -p build/KChat.app/Contents/MacOS build/KChat.app/Contents/Resources
+	cp build/kchat build/KChat.app/Contents/MacOS/
+	cp assets/KChat-Flat.icns build/KChat.app/Contents/Resources/KChat.icns
+	cp assets/Info.plist build/KChat.app/Contents/
+
+.PHONY: check-models
+check-models:
+	bash scripts/model-check.sh

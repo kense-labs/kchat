@@ -1,8 +1,13 @@
 // Deterministic headless UI tests for KChat built on `kgpui::TestDriver`.
 
 import std;
+import src.domain.thumbnail;
+import os;
+import src.infrastructure.preferences;
+import src.infrastructure.attachments;
 import kgpui;
 import src.interfaces.theme;
+import src.interfaces.composer;
 import src.application.chat_state;
 import src.infrastructure.ws_client;
 import src.interfaces.ui;
@@ -29,7 +34,612 @@ fn click_node(drv: kgpui::TestDriver&, app: kgpui::App<i64>&, tree: kgpui::Tree&
     return if resolved > 0 { resolved } else { raw };
 }
 
+fn check_chat_recovery() {
+    var st = chat_state::KChatState { .. };
+    var wsc = ws_client::WsClient { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    chat_state::select_conversation(st, wsc, "peer", 1);
+    st.in_composer.append("私聊");
+    st.has_reply = true;
+    st.reply_msg_id.append("ref");
+    let stale = str("recent:", st.view_epoch);
+    chat_state::select_conversation(st, wsc, "peer", 2);
+    assert(!st.has_reply && st.in_composer.len == 0);
+    st.in_composer.append("群聊");
+    st.history_busy = true;
+    chat_state::handle_query_ack(st, wsc, stale[..], 0, "");
+    assert(st.history_busy);
+    chat_state::select_conversation(st, wsc, "peer", 1);
+    assert(st.has_reply && st.reply_msg_id[..] == "ref" && st.in_composer[..] == "私聊");
+    assert(chat_state::send_composer(st, wsc));
+    assert(st.outbox.len == 1 && st.messages.len == 1 && st.messages[0].uncertain && st.in_composer.len == 0 && !st.has_reply);
+    chat_state::select_conversation(st, wsc, "peer", 2);
+    assert(st.in_composer[..] == "群聊" && !st.has_reply);
+    st.editing_msg_id.append("mine");
+    st.has_editing = true;
+    st.pending_edit = st.editing_msg_id;
+    st.edit_snapshot = st.in_composer;
+    chat_state::handle_query_ack(st, wsc, "modify_msg", 12001, "");
+    assert(st.has_editing && st.pending_edit.len == 0 && st.in_composer[..] == "群聊");
+    st.pending_edit = st.editing_msg_id;
+    st.edit_snapshot = st.in_composer;
+    st.in_composer.append("!");
+    chat_state::handle_query_ack(st, wsc, "modify_msg", 0, "");
+    assert(st.has_editing && st.in_composer[..] == "群聊!");
+    var incoming = ws_client::WsEvent { kind: ws_client::EV_INCOMING_MSG, .. };
+    incoming.down_msg.target_id.append("other");
+    incoming.down_msg.sender_id.append("other");
+    incoming.down_msg.channel_type = 1;
+    incoming.down_msg.msg_id.append("incoming");
+    chat_state::handle_ws_event(st, wsc, incoming);
+    chat_state::handle_ws_event(st, wsc, incoming);
+    assert(st.messages.len == 2 && chat_state::total_unread(st) == 1);
+    chat_state::logout(st, wsc);
+    assert(st.messages.len == 0 && st.drafts.len == 0 && st.outbox.len == 0 && st.in_composer.len == 0 && !st.has_editing);
+}
+
+fn test_files() {
+    var dir: u8[>..] = [];
+    assert(create_temp_dir("kchat-ui-",dir));
+    defer { let _ = remove_dir_all(dir[..]); }
+    var data: u8[>..] = [];
+    let prefs = preferences::Desktop { false,false,true,true,theme::ACCENT_BLUE,true };
+    var restored = preferences::Desktop { .. };
+    assert(!preferences::load(dir[..],restored));
+    assert(preferences::save(dir[..],prefs) && preferences::load(dir[..],restored));
+    assert(!restored.dark && !restored.zh && restored.lang_manual && restored.reduced_motion && restored.modified_return && restored.accent == prefs.accent);
+    // Auto-detected locale is preserved when lang_manual is false
+    let auto_prefs = preferences::Desktop { true,true,false,false,theme::ACCENT_BLUE,false };
+    var auto_restored = preferences::Desktop { zh: false, .. };
+    assert(preferences::save(dir[..],auto_prefs) && preferences::load(dir[..],auto_restored));
+    assert(!auto_restored.zh && !auto_restored.lang_manual);
+    assert(preferences::locale_prefers_zh("zh-Hans-CN") && preferences::locale_prefers_zh("zh_TW.UTF-8") && preferences::locale_prefers_zh("ZH"));
+    assert(!preferences::locale_prefers_zh("en-US") && !preferences::locale_prefers_zh("ja-JP") && !preferences::locale_prefers_zh(""));
+    assert(write_file_atomic(str(dir[..],"/desktop.json"),"{\"version\":1,\"accent\":-1}"));
+    assert(!preferences::load(dir[..],restored) && restored.modified_return);
+    data.resize(196611, 7);
+    data[65536] = 0;
+    var path: u8[>..] = [];
+    assert(!attachments::save_in(dir[..],"../escape",data[..],path));
+    assert(!attachments::save_in(dir[..],".hidden",data[..],path));
+    assert(attachments::save_in(dir[..],"测试.bin",data[..],path));
+    var content: u8[>..] = [];
+    assert(attachments::read_local(dir[..],"测试.bin",content) && content[..] == data[..]);
+    assert(attachments::save_in(dir[..],"测试.bin","second",path));
+    assert(ends_with(path[..],"/1-测试.bin"));
+    assert(attachments::read_local(dir[..],"测试.bin",content) && content[..] == data[..]);
+    data.resize(attachments::LIMIT+1,0);
+    assert(!attachments::save_in(dir[..],"oversize.bin",data[..],path));
+}
+
+fn bounds_of(tree: const kgpui::Tree&, id: i64) -> kgpui::Rect {
+    for n in tree.nodes { if n.id == id { return n.bounds; } }
+    assert(false);
+    return kgpui::Rect { .. };
+}
+
+// Reference coordinates are relative to the content area, excluding window chrome.
+fn check_chat_geometry(st: chat_state::KChatState&) {
+    var tree = kgpui::Tree { .. };
+    var state = kgpui::State { .. };
+    var ui = kgpui::Elements { .. };
+    let viewport = kgpui::Rect { 0,0,2982,2102 };
+    assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
+    let rail = bounds_of(tree,100);
+    let search = bounds_of(tree,202);
+    let row = bounds_of(tree,1000000000);
+    let head = bounds_of(tree,222);
+    let incoming = bounds_of(tree,100001);
+    let outgoing = bounds_of(tree,100017);
+    let face = bounds_of(tree,100022);
+    let composer = bounds_of(tree,240);
+    let send = bounds_of(tree,242);
+    assert(rail.w == 120 && bounds_of(tree,101).y == 96);
+    assert(search.x == 146 && search.y == 22 && search.w == 496 && search.h == 52);
+    assert(row.x == 120 && row.y == 166 && row.h == 128 && row.w == 620);
+    assert(head.x == 740 && head.h == 94);
+    assert(incoming.x == 876 && incoming.h == 74);
+    assert(face.w == 72 && face.h == 72 && face.x == 2866);
+    assert(outgoing.x+outgoing.w == 2842 && outgoing.h == 74);
+    assert(composer.x == 756 && composer.y == 1823 && composer.h == 262);
+    assert(send.w == 96 && send.h == 56);
+    // Emoji picker must never overlap ConvSidebar
+    st.faces_open = true;
+    assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
+    assert(bounds_of(tree,24001).x >= head.x);
+    st.faces_open = false;
+    assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
+    assert(kchat_ui::context_at(st,tree,outgoing.x+outgoing.w-12,outgoing.y+12,2.0));
+    assert(st.message_menu[..] == "msg-demo-2");
+    assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
+    let popup = bounds_of(tree,29100);
+    assert(popup.x+popup.w <= viewport.w && popup.y+popup.h <= viewport.h && popup.x >= 120 && popup.y > 0);
+    assert(bounds_of(tree,100017).y == outgoing.y && bounds_of(tree,100001).y == incoming.y);
+    assert(kchat_ui::context_at(st,tree,send.x+2,send.y+2,2.0));
+    assert(st.message_menu.len == 0 && st.menu_target.len == 0);
+    assert(!kchat_ui::context_at(st,tree,search.x+10,search.y+10,2.0));
+    st.inspector_open = true;
+    assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
+    let drawer = bounds_of(tree,260);
+    let peer = bounds_of(tree,2602);
+    let add = bounds_of(tree,2701);
+    let mute = bounds_of(tree,50262);
+    assert(drawer.x == 2480 && drawer.y == 96 && drawer.w == 502 && drawer.h == 2006);
+    assert(peer.x == 2518 && peer.y == 124 && add.x == 2614 && add.y == peer.y);
+    assert(bounds_of(tree,2607).y == 272 && bounds_of(tree,2608).y == 374 && bounds_of(tree,2612).y == 544);
+    assert(mute.x == 2874 && mute.y == 410 && mute.w == 56 && mute.h == 32);
+    assert(bounds_of(tree,222).w == head.w && bounds_of(tree,240).w == composer.w && bounds_of(tree,100017).x == outgoing.x);
+    assert(!kchat_ui::context_at(st,tree,outgoing.x+outgoing.w-12,outgoing.y+12,2.0));
+    st.inspector_open = false;
+    st.faces_open = true;
+    assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
+    let panel = bounds_of(tree,24001);
+    let trigger = bounds_of(tree,243);
+    assert(panel.w == 932 && panel.h == 932 && panel.x == head.x + 32);
+    st.faces_open = false;
+}
+
+fn check_photo_data() {
+    var blob: u8[>..] = [];
+    thumbnail::build("11112222333344445555666677778888",4,2,true,blob);
+    let w,h = thumbnail::dimensions(blob[..]);
+    assert(w == 2 && h == 2 && blob[4..] == "2222333366667777");
+    blob.push(0);
+    let bad,_ = thumbnail::dimensions(blob[..]);
+    assert(bad == 0);
+    thumbnail::build("bad",4,2,false,blob);
+    assert(blob.len == 0);
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    chat_state::set128(st.media_tag,"media:2");
+    chat_state::handle_query_ack(st,ws,"media:1",0,"stale");
+    assert(!st.media_ready && st.media_bytes.len == 0);
+    chat_state::handle_query_ack(st,ws,"media:2",1,"denied");
+    assert(st.media_ready && st.media_bytes.len == 0);
+}
+
+fn check_composer_edits() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    let field = kchat_ui::FLD_COMPOSER;
+    assert(kchat_ui::handle_text_input(st,field,"中👨‍👩‍👧‍👦é文"));
+    composer::move_cursor(st,false,false,false);
+    assert(kchat_ui::handle_backspace(st,field) && st.in_composer[..] == "中👨‍👩‍👧‍👦文");
+    assert(kchat_ui::handle_backspace(st,field) && st.in_composer[..] == "中文");
+    assert(kchat_ui::handle_text_input(st,field,"间") && st.in_composer[..] == "中间文");
+    composer::move_cursor(st,false,false,true);
+    assert(kchat_ui::handle_text_input(st,field,"英") && st.in_composer[..] == "中英文");
+    assert(composer::erase(st,true) && st.in_composer[..] == "中英");
+    composer::select_all(st);
+    var full: u8[>..] = [];
+    for i in 2048 { full.push('a'); }
+    assert(kchat_ui::handle_text_input(st,field,full[..]));
+    composer::move_cursor(st,false,false,true);
+    assert(!kchat_ui::handle_text_input(st,field,"中文") && st.in_composer.len == 2048);
+    assert(kchat_ui::handle_text_input(st,field,"b") && st.in_composer.len == 2048 && st.in_composer[2047] == 'b');
+    composer::select_all(st);
+    assert(kchat_ui::handle_backspace(st,field) && st.in_composer.len == 0);
+    st.active_ch_type = 2;
+    st.active_target = "team";
+    st.group_members.push(api_client::UserItem { user_id:"b",nickname:"Bob",.. });
+    assert(kchat_ui::handle_text_input(st,field,"请确认"));
+    composer::move_cursor(st,false,true,false);
+    assert(kchat_ui::handle_text_input(st,field,"@"));
+    assert(kchat_ui::choose_mention(st));
+    assert(st.in_composer[..] == "@Bob 请确认" && st.mentions.len == 1);
+    composer::move_cursor(st,false,true,false);
+    assert(kchat_ui::handle_text_input(st,field,"你好") && st.mentions[0].start == 6);
+    composer::move_cursor(st,true,false,false);
+    assert(composer::erase(st,true));
+    assert(st.in_composer[..] == "你好@ob 请确认" && st.mentions.len == 0);
+}
+
+fn check_history_navigation() {
+    var app = kgpui::App<i64> { .. };
+    var tree = kgpui::Tree { .. };
+    var keys = kgpui::Keymap { .. };
+    var contexts = kgpui::KeyContexts { .. };
+    var router = kgpui::KeyRouter { .. };
+    var drv = kgpui::TestDriver { .. };
+    var ui = kgpui::Elements { .. };
+    assert(drv.open_test_driver(app,1120,740,1));
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    var field: i32 = kchat_ui::FLD_COMPOSER;
+    chat_state::seed_demo_state(st);
+    st.in_composer.append("草稿");
+    for i in 26 {
+        var item = st.messages[1];
+        chat_state::set128(item.msg_id,str("item-",i));
+        item.text.clear();
+        item.text.append(if i == 12 { "HTTPS://example.test/Project" } else { "普通消息" });
+        st.messages.push(item);
+    }
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND));
+    assert(kchat_ui::handle_text_input(st,field,"project"));
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND_TAB+3));
+    assert(kchat_ui::history_match(st,st.messages[15]));
+    assert(!kchat_ui::history_match(st,st.messages[2]));
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    assert(ui.highlights.len == 1 && ui.highlights[0].end-ui.highlights[0].start == 7);
+    for n in tree.nodes { assert(n.id != 239 && n.id != 260); }
+    assert(click_node(drv,app,tree,keys,contexts,router,ui,27913) == kchat_ui::ACT_FIND_TAB+3);
+    let act = click_node(drv,app,tree,keys,contexts,router,ui,100000+16*15);
+    assert(act == kchat_ui::ACT_LOCATE+15);
+    assert(kchat_ui::handle_action(st,ws,field,act));
+    assert(!st.finding && st.located[..] == "item-12" && st.in_composer[..] == "草稿");
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    let list = bounds_of(tree,230);
+    let row = bounds_of(tree,100000+16*15);
+    assert(row.y+row.h/2 == list.y+list.h/2);
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_RESULTS));
+    assert(st.finding && st.find_tab == 3 && st.find_query[..] == "project");
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND_CLEAR));
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND_TAB));
+    assert(!kchat_ui::history_match(st,st.messages[2]));
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    let results = kgpui::scroll_handle(27905);
+    assert(kchat_ui::history_enter(st) == kchat_ui::ACT_LOCATE+28);
+    for i in 15 { assert(kchat_ui::move_history(st,1)); }
+    assert(kchat_ui::history_enter(st) == kchat_ui::ACT_LOCATE+14);
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    assert(results.offset(tree).y < 0);
+    let hpanel = bounds_of(tree,27905);
+    let hrow = bounds_of(tree,100000+16*14);
+    assert(hrow.y >= hpanel.y && hrow.y+hrow.h <= hpanel.y+hpanel.h+1);
+    for i in 14 { assert(kchat_ui::move_history(st,-1)); }
+    kchat_ui::position_history(st,tree);
+    assert(kchat_ui::history_enter(st) == kchat_ui::ACT_LOCATE+28);
+    assert(results.set_offset(tree,kgpui::Point { 0,-420 }));
+    st.find_offset = results.offset(tree).y;
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_LOCATE+20));
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_RESULTS));
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    assert(results.offset(tree).y == -420);
+    var snippet: u8[>..] = [];
+    st.messages[20].text.clear();
+    st.messages[20].text.append("你发来的文件我都看过了，具体的建议写在这里。\nReview");
+    kchat_ui::history_excerpt(st.messages[20],"review",snippet);
+    assert(starts_with(snippet[..],"…") && find(snippet[..],"Review") > 0);
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND_TAB+1));
+    for i in 18..27 {
+        st.messages[i].msg_type = "kchat:img";
+        st.messages[i].file_name = "image.png";
+        st.messages[i].msg_time = if i == 18 { 57599999 } else { 57600000 };
+    }
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    let photo = bounds_of(tree,6300000026);
+    assert(photo.w == photo.h && bounds_of(tree,6300000025).y == photo.y);
+    assert(bounds_of(tree,6300000019).y > photo.y);
+    assert(bounds_of(tree,6300000018).y > bounds_of(tree,6300000019).y+photo.h);
+    assert(click_node(drv,app,tree,keys,contexts,router,ui,6300000026) == kchat_ui::ACT_LOCATE+26);
+    var archived = st.messages[18];
+    archived.msg_id = "remote-image";
+    st.search_hits.push(archived);
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    assert(st.find_focus.len == 0 && kchat_ui::move_history(st,-1));
+    assert(st.find_focus[..] == "remote-image" && kchat_ui::history_enter(st) == kchat_ui::ACT_ARCHIVE);
+    assert(click_node(drv,app,tree,keys,contexts,router,ui,6300000000+st.messages.len) == kchat_ui::ACT_ARCHIVE);
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND_TAB));
+    st.messages[15].is_recalled = true;
+    assert(!kchat_ui::history_match(st,st.messages[15]));
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_FIND));
+    st.messages[1].quoted_id = st.messages[0].msg_id;
+    chat_state::set256(st.messages[1].reply_preview,"发布说明");
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_QUOTE+1));
+    assert(st.located[..] == "msg-demo-1");
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_LATEST));
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    assert(kgpui::scroll_handle(230).offset(tree).y == 0);
+    let messages = kgpui::scroll_handle(230);
+    assert(messages.set_offset(tree,kgpui::Point { 0,390 }));
+    let saved = messages.scroll_anchor(tree);
+    st.reading_older = true;
+    var incoming = ws_client::WsEvent { kind:ws_client::EV_INCOMING_MSG,.. };
+    incoming.down_msg.target_id = st.active_target;
+    incoming.down_msg.sender_id = st.active_target;
+    incoming.down_msg.channel_type = 1;
+    incoming.down_msg.msg_id = "fresh";
+    chat_state::handle_ws_event(st,ws,incoming);
+    assert(!chat_state::resume_reads(st,ws) && chat_state::pending_count(st) > 0);
+    assert(messages.restore_scroll(tree,saved));
+    assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+    let restored = messages.scroll_anchor(tree);
+    assert(restored.item == saved.item && restored.within == saved.within);
+    let newest = click_node(drv,app,tree,keys,contexts,router,ui,27924);
+    assert(newest == kchat_ui::ACT_LATEST && kchat_ui::handle_action(st,ws,field,newest));
+    kchat_ui::position_history(st,tree);
+    assert(messages.offset(tree).y == 0);
+    st.reading_older = false;
+    assert(chat_state::resume_reads(st,ws) && chat_state::pending_count(st) == 0);
+    st.top_msg_id = st.messages[20].msg_id;
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_PIN_LOCATION));
+    assert(st.located[..] == st.top_msg_id[..]);
+    let pinned = st.top_msg_id;
+    chat_state::remove_message(st,pinned[..]);
+    assert(st.located.len == 0 && st.top_msg_id.len == 0);
+    st.history_busy = true;
+    chat_state::locate(st,ws,"unloaded");
+    assert(st.seek_id.len > 0);
+    chat_state::select_conversation(st,ws,"grp_core",2);
+    assert(st.seek_id.len == 0 && st.located.len == 0 && !st.jump_pending);
+}
+
+fn check_group_directory() {
+    var app = kgpui::App<i64> { .. };
+    var tree = kgpui::Tree { .. };
+    var keys = kgpui::Keymap { .. };
+    var contexts = kgpui::KeyContexts { .. };
+    var router = kgpui::KeyRouter { .. };
+    var drv = kgpui::TestDriver { .. };
+    var ui = kgpui::Elements { .. };
+    assert(drv.open_test_driver(app,1120,740,1));
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    var field: i32 = kchat_ui::FLD_COMPOSER;
+    chat_state::seed_demo_state(st);
+    st.in_composer.append("保留草稿");
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_NAV_CONTACTS));
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_CTAB_BASE+chat_state::TAB_GROUPS));
+    assert(kchat_ui::handle_action(st,ws,field,kchat_ui::ACT_DIRECTORY_BASE));
+    for n in 4..10 {
+        if n > 4 {
+            var member = st.groups[0].faces[1];
+            chat_state::set128(member.uid,str("person-",n));
+            st.groups[0].faces.push(member);
+        }
+        assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
+        let outer = bounds_of(tree,323);
+        assert(outer.w == 72 && outer.h == 72);
+        for j in n {
+            let tile = bounds_of(tree,5020000000+j);
+            assert(tile.x >= outer.x && tile.x+tile.w <= outer.x+outer.w && tile.y >= outer.y && tile.y+tile.h <= outer.y+outer.h);
+        }
+    }
+    let action = click_node(drv,app,tree,keys,contexts,router,ui,5050000001);
+    assert(action == kchat_ui::ACT_GROUP_PERSON+1);
+    assert(kchat_ui::handle_action(st,ws,field,action));
+    assert(st.contacts_tab == chat_state::TAB_FRIENDS && st.directory_id[..] == "bob");
+    assert(st.in_composer[..] == "保留草稿");
+}
+
+fn check_chat_lookup() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    var wsc = ws_client::WsClient { .. };
+    var field = kchat_ui::FLD_SEARCH;
+    var app = kgpui::App<i64> { .. };
+    var tree = kgpui::Tree { .. };
+    var keymap = kgpui::Keymap { .. };
+    var contexts = kgpui::KeyContexts { .. };
+    var router = kgpui::KeyRouter { .. };
+    var drv = kgpui::TestDriver { .. };
+    var elements = kgpui::Elements { .. };
+    assert(drv.open_test_driver(app,1120,740,1));
+    var u = st.friends[0];
+    u.user_id = "grp_core";
+    u.display_name = "小蓝";
+    u.nickname = "Lin";
+    u.account = "blue17";
+    st.friends.push(u);
+    var group = st.groups[0];
+    group.group_id = "new";
+    group.group_name = "蓝色小组";
+    st.groups.push(group);
+    var hits: i64[>..] = [];
+    assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_MSG_FWD_BASE));
+    assert(st.recipients.len == 4 && st.recipients[2].target_id[..] == "grp_core" && st.recipients[2].channel_type == 1);
+    assert(st.recipients[3].channel_type == 2 && st.recipients[3].target_id[..] == "new");
+    assert(kchat_ui::handle_text_input(st,field,"BLUE17"));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,field));
+    let destination = click_node(drv,app,tree,keymap,contexts,router,elements,30000008);
+    assert(destination == kchat_ui::ACT_PICK_BASE+2 && kchat_ui::handle_action(st,wsc,field,destination));
+    assert(st.fwd_target[..] == "grp_core" && st.fwd_channel == 1 && st.conversations.len == 2);
+    let old = st.conversations[0];
+    st.conversations[0] = st.conversations[1];
+    st.conversations[1] = old;
+    assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_PICK_BASE));
+    assert(st.fwd_target[..] == "bob" && st.fwd_channel == 1);
+    st.conversations[1] = st.conversations[0];
+    st.conversations[0] = old;
+    assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_MODAL_CLOSE));
+    assert(st.recipients.len == 0);
+    st.in_search = "Core";
+    kchat_ui::extra_matches(st,true,hits);
+    assert(hits.len == 0 && kchat_ui::first_chat_result(st) == kchat_ui::ACT_SELECT_CONV_BASE+1);
+    st.in_search = "BOB";
+    kchat_ui::extra_matches(st,false,hits);
+    assert(hits.len == 0);
+    st.in_search = "BLUE17";
+    assert(kchat_ui::first_chat_result(st) == kchat_ui::ACT_FRIEND_CHAT_BASE+1);
+    st.in_search = "lin";
+    assert(kchat_ui::first_chat_result(st) == kchat_ui::ACT_FRIEND_CHAT_BASE+1);
+    st.in_search = "蓝";
+    st.conv_filter = chat_state::FILTER_UNREAD;
+    assert(kchat_ui::first_chat_result(st) == 0);
+    st.conv_filter = chat_state::FILTER_PINNED;
+    assert(kchat_ui::first_chat_result(st) == 0);
+    st.conv_filter = chat_state::FILTER_GROUPS;
+    assert(kchat_ui::first_chat_result(st) == kchat_ui::ACT_GROUP_OPEN_BASE+1);
+    st.conv_filter = chat_state::FILTER_ALL;
+    st.in_composer = "keep";
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,field));
+    assert(elements.highlights.len == 2);
+    assert(elements.highlights[0].start == 3 && elements.highlights[0].end == 6);
+    let person = click_node(drv,app,tree,keymap,contexts,router,elements,4100000016);
+    assert(person == kchat_ui::first_chat_result(st));
+    let chat = click_node(drv,app,tree,keymap,contexts,router,elements,4200000016);
+    assert(chat == kchat_ui::ACT_GROUP_OPEN_BASE+1);
+    assert(kchat_ui::move_search(st,1) && kchat_ui::first_chat_result(st) == person);
+    assert(kchat_ui::move_search(st,1) && kchat_ui::first_chat_result(st) == chat);
+    assert(kchat_ui::move_search(st,-1) && kchat_ui::first_chat_result(st) == person);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,field));
+    kchat_ui::position_history(st,tree);
+    assert(!st.search_reveal);
+    assert(st.conversations.len == 2 && st.in_composer[..] == "keep");
+    assert(kchat_ui::handle_action(st,wsc,field,person));
+    assert(st.active_ch_type == 1 && st.active_target[..] == "grp_core" && st.in_search.len == 0);
+    assert(field == kchat_ui::FLD_COMPOSER && st.drafts.len == 1);
+    assert(kchat_ui::handle_action(st,wsc,field,chat));
+    assert(st.active_ch_type == 2 && st.active_target[..] == "new" && st.conversations.len == 4);
+    assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_FRIEND_CHAT_BASE));
+    st.in_search = "发版";
+    st.lookup_term = st.in_search;
+    st.lookup_tag = "lookup:expired";
+    st.lookup_hits.push(st.messages[2]);
+    var disconnected = ws_client::WsEvent { kind:ws_client::EV_DISCONNECTED,.. };
+    chat_state::handle_ws_event(st,wsc,disconnected);
+    assert(st.lookup_term.len == 0 && st.lookup_hits.len == 0 && st.lookup_tag.len == 0);
+    assert(st.in_search[..] == "发版");
+    st.in_search = "发版";
+    st.lookup_term = st.in_search;
+    st.lookup_hits.push(st.messages[2]);
+    assert(kchat_ui::first_chat_result(st) == kchat_ui::ACT_LOOKUP);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,field));
+    let result = click_node(drv,app,tree,keymap,contexts,router,elements,4300000008);
+    assert(result == kchat_ui::ACT_LOOKUP);
+    st.in_search = "另一个搜索";
+    assert(!kchat_ui::handle_action(st,wsc,field,result));
+    st.in_search = "发版";
+    assert(kchat_ui::handle_action(st,wsc,field,result));
+    assert(st.active_ch_type == 2 && st.find_query[..] == "发版" && field == kchat_ui::FLD_FIND);
+    assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_FRIEND_CHAT_BASE));
+    assert(st.in_composer[..] == "keep");
+}
+
+fn check_desktop_regressions() {
+    var st = chat_state::KChatState { .. };
+    var wsc = ws_client::WsClient { .. };
+    chat_state::seed_demo_state(st);
+    // 1. Drawer mute switch must reflect undisturb, not group is_mute.
+    st.conversations[0].is_mute = false;
+    st.conversations[0].undisturb = true;
+    assert(chat_state::active_conv_muted(st));
+    st.conversations[0].undisturb = false;
+    st.conversations[0].is_mute = true;
+    assert(!chat_state::active_conv_muted(st));
+
+    // 2. Emoji VS16 (U+FE0F) maps cleanly to native emoji icon.
+    assert(emoji::index_of("❤") >= 0);
+    assert(emoji::index_of("❤️") == emoji::index_of("❤"));
+    assert(emoji::index_of("✌️") == emoji::index_of("✌"));
+
+    // 3. Mention boundary edits: appending text at m.end or deleting trailing space invalidates mention.
+    st.active_ch_type = 2;
+    st.active_target = "grp_core";
+    st.group_members.push(api_client::UserItem { user_id:"bob",nickname:"Bob",.. });
+    st.in_composer.clear();
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "@"));
+    assert(kchat_ui::choose_mention(st));
+    assert(st.in_composer[..] == "@Bob " && st.mentions.len == 1);
+    composer::move_cursor(st, false, false, false);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "不是他"));
+    assert(st.in_composer[..] == "@Bob不是他 " && st.mentions.len == 0);
+
+    st.in_composer.clear();
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "@"));
+    assert(kchat_ui::choose_mention(st));
+    assert(st.mentions.len == 1);
+    assert(kchat_ui::handle_backspace(st, kchat_ui::FLD_COMPOSER));
+    assert(st.in_composer[..] == "@Bob" && st.mentions.len == 0);
+
+    // 4. @所有人 followed by newline counts as mention_all.
+    assert(chat_state::has_mention_token("请@所有人\n开会", "@所有人"));
+    assert(!chat_state::has_mention_token("@所有人名", "@所有人"));
+
+    // 5. Scroll position & reading_older survive conversation switch without premature unread clear.
+    chat_state::seed_demo_state(st);
+    st.conversations[0].unread_count = 3;
+    chat_state::save_scroll(st, 280.0);
+    chat_state::select_conversation(st, wsc, "grp_core", 2);
+    chat_state::select_conversation(st, wsc, "bob", 1);
+    assert(st.reading_older && st.read_pending && st.scroll_restore_pending && st.scroll_restore_y == 280.0);
+    assert(st.conversations[0].unread_count == 3);
+
+    // 6. Live incoming message during global search keeps lookup_hits & Enter target intact.
+    st.in_search = "发版";
+    st.lookup_term = "发版";
+    st.lookup_hits.push(st.messages[2]);
+    var live_msg = ws_client::WsEvent { kind: ws_client::EV_INCOMING_MSG, .. };
+    live_msg.down_msg.target_id = "bob";
+    live_msg.down_msg.sender_id = "bob";
+    live_msg.down_msg.channel_type = 1;
+    live_msg.down_msg.msg_id = "msg-live-search";
+    chat_state::handle_ws_event(st, wsc, live_msg);
+    assert(st.lookup_hits.len == 1 && st.lookup_dirty);
+    assert(kchat_ui::first_chat_result(st) == kchat_ui::ACT_LOOKUP);
+
+    // 7. Recalled message clears active reply/edit and draft reply_id.
+    st.has_reply = true;
+    st.reply_msg_id = "msg-demo-1";
+    st.reply_preview = "preview";
+    var recall_ev = ws_client::WsEvent { kind: ws_client::EV_MESSAGE_UPDATE, .. };
+    recall_ev.down_msg.target_id = "bob";
+    recall_ev.down_msg.sender_id = "bob";
+    recall_ev.down_msg.channel_type = 1;
+    recall_ev.down_msg.msg_id = "msg-demo-1";
+    recall_ev.down_msg.msg_type = message::MSG_RECALL_INFO;
+    chat_state::handle_ws_event(st, wsc, recall_ev);
+    assert(!st.has_reply && st.reply_msg_id.len == 0);
+
+    // 8. Non-composer backspace removes whole grapheme cluster.
+    st.in_search = "a👨‍👩‍👧‍👦";
+    assert(kchat_ui::handle_backspace(st, kchat_ui::FLD_SEARCH));
+    assert(st.in_search[..] == "a");
+
+    // 9. Empty focused search input IME anchor stays at left inset (not past placeholder) & preedit advances caret cluster.
+    var ui = kgpui::Elements { .. };
+    var tree = kgpui::Tree { .. };
+    var state = kgpui::State { .. };
+    let vp = kgpui::Rect { 0, 0, 2982, 2102 };
+    st.in_search.clear();
+    assert(kchat_ui::render_kchat(ui, tree, state, vp, st, kchat_ui::FLD_SEARCH, 2.0));
+    let search_box = bounds_of(tree, 202);
+    let anchor = kchat_ui::input_anchor(ui, tree, kchat_ui::FLD_SEARCH, 2.0);
+    assert(anchor.x == search_box.x + 50.0);
+    st.in_composer = "你好";
+    st.preedit = "shijie";
+    st.preedit_start = 3;
+    assert(kchat_ui::composer_caret_cluster(st) == 5);
+    st.preedit.clear();
+
+    // 10. Group drawer mute-members switch (50272) aligns horizontally with mute (50262) & pin (502620).
+    chat_state::seed_demo_state(st);
+    st.active_ch_type = 2;
+    st.active_target = "grp_core";
+    st.group_role = 1;
+    st.inspector_open = true;
+    assert(kchat_ui::render_kchat(ui, tree, state, vp, st, kchat_ui::FLD_COMPOSER, 2.0));
+    assert(bounds_of(tree, 50272).x == bounds_of(tree, 50262).x);
+    assert(bounds_of(tree, 52620).x == bounds_of(tree, 50262).x);
+}
+
 fn main() {
+    check_desktop_regressions();
+    check_chat_lookup();
+    check_group_directory();
+    check_composer_edits();
+    check_history_navigation();
+    check_photo_data();
+    test_files();
+    check_chat_recovery();
+    var label: u8[>..] = [];
+    kchat_ui::avatar_label("小蓝", label);
+    assert(label[..] == "小蓝");
+    kchat_ui::avatar_label("小紫", label);
+    assert(label[..] == "小紫");
+    kchat_ui::avatar_label("Ada Lovelace", label);
+    assert(label[..] == "AL");
     var app = kgpui::App<i64> { .. };
     var tree = kgpui::Tree { .. };
     var keymap = kgpui::Keymap { .. };
@@ -41,80 +651,250 @@ fn main() {
 
     var st = chat_state::KChatState { .. };
     var wsc = ws_client::WsClient { .. };
-    var active_field: i32 = kchat_ui::FLD_ACCOUNT;
+    var active_field: i32 = kchat_ui::FLD_NONE;
 
-    // 1) Auth screen render & clickable brand telemetry cards (id=81, 82, 83)
+    // 1) Minimalist MetaMask-only Auth screen: centered Logo (id=7) + primary CTA (id=39)
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    let tab3_act = click_node(drv, app, tree, keymap, contexts, router, elements, 83);
-    assert(tab3_act == kchat_ui::ACT_BRAND_TAB_BASE + 2);
-    assert(kchat_ui::handle_action(st, wsc, active_field, tab3_act));
-    assert(st.brand_tab == 2);
+    // Verify legacy password/account/register/bloat nodes are absent
+    for n in tree.nodes {
+        assert(n.id != 13 && n.id != 14 && n.id != 31 && n.id != 34 && n.id != 81 && n.id != 85 && n.id != 201 && n.id != 311);
+    }
+    let logo_b = bounds_of(tree, 7);
+    let tag_b = bounds_of(tree, 10);
+    let cta_b = bounds_of(tree, 39);
+    let lang_b = bounds_of(tree, 16);
+    assert(logo_b.w == 84 && logo_b.h == 84 && tag_b.h == 24 && cta_b.w == 248 && cta_b.h == 46);
+    assert(logo_b.y < tag_b.y && tag_b.y < cta_b.y);
+    assert(lang_b.x > 900 && lang_b.y < 40 && lang_b.w > 100);
+    // Top-right language switcher toggles EN <-> 中文 and marks manual override
+    let en_act = click_node(drv, app, tree, keymap, contexts, router, elements, 162);
+    assert(en_act == kchat_ui::ACT_LANG_EN);
+    assert(kchat_ui::handle_action(st, wsc, active_field, en_act));
+    assert(!st.zh && st.lang_manual);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let zh_act = click_node(drv, app, tree, keymap, contexts, router, elements, 161);
+    assert(zh_act == kchat_ui::ACT_LANG_ZH);
+    assert(kchat_ui::handle_action(st, wsc, active_field, zh_act));
+    assert(st.zh && st.lang_manual);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Click Show/Hide Password button (id=311) & Server Config accordion (id=201)
-    let show_act = click_node(drv, app, tree, keymap, contexts, router, elements, 311);
-    assert(show_act == kchat_ui::ACT_TOGGLE_SHOW_PWD);
-    assert(kchat_ui::handle_action(st, wsc, active_field, show_act));
-    assert(st.show_password);
-
-    let srv_cfg_act = click_node(drv, app, tree, keymap, contexts, router, elements, 201);
-    assert(srv_cfg_act == kchat_ui::ACT_TOGGLE_SRV_CFG);
-    assert(kchat_ui::handle_action(st, wsc, active_field, srv_cfg_act));
-    assert(st.show_server_cfg);
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-
-    // Click Submit (id=39) with empty inputs -> validation errors + auto-focus Account
-    active_field = kchat_ui::FLD_PASSWORD;
+    // Invalid server URL fails validation cleanly when clicking Connect MetaMask
+    st.in_server.clear();
+    st.in_server.append("ftp://invalid");
     let submit_act = click_node(drv, app, tree, keymap, contexts, router, elements, 39);
     assert(submit_act == kchat_ui::ACT_AUTH_SUBMIT);
     assert(kchat_ui::handle_action(st, wsc, active_field, submit_act));
-    assert(st.err_account.len > 0 && st.err_password.len > 0);
-    assert(active_field == kchat_ui::FLD_ACCOUNT);
-
-    // Invalid URL validation + live recovery on typing
-    st.in_server.clear();
-    st.in_server.append("ftp://invalid");
-    assert(!chat_state::validate_auth_form(st));
-    assert(st.err_server.len > 0);
+    assert(st.err_server.len > 0 && !st.wallet_pending);
     st.in_server.clear();
     st.in_server.append("http://127.0.0.1:9000");
-
-    // Live per-field validation as user types invalid -> valid credentials
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_ACCOUNT, "a"));
-    assert(st.err_account.len > 0);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_ACCOUNT, "lice_k"));
-    assert(st.err_account.len == 0);
-
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_PASSWORD, "12"));
-    assert(st.err_password.len > 0);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_PASSWORD, "34Ab!9"));
-    assert(st.err_password.len == 0);
-    assert(chat_state::password_strength(st.in_password[..]) >= 2);
     assert(chat_state::validate_auth_form(st));
 
-    // Click Register tab (id=14) -> password mismatch check + backspace live recovery
-    let reg_act = click_node(drv, app, tree, keymap, contexts, router, elements, 14);
-    assert(reg_act == kchat_ui::ACT_AUTH_MODE_REG);
-    assert(kchat_ui::handle_action(st, wsc, active_field, reg_act));
-    assert(st.auth_mode == chat_state::AUTH_REGISTER);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_CONFIRM, "1234Ab!9x"));
-    assert(st.err_confirm.len > 0);
-    assert(!chat_state::validate_auth_form(st));
-    assert(kchat_ui::handle_backspace(st, kchat_ui::FLD_CONFIRM));
-    assert(st.err_confirm.len == 0);
-    assert(chat_state::validate_auth_form(st));
+    // Pending MetaMask state shows waiting text + copy/cancel actions and cancels cleanly
+    st.wallet_pending = true;
+    chat_state::set512(st.wallet_connect_url, "http://127.0.0.1:9000/kchat/v1/auth/wallet/connect?id=testcid");
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 281).h > 0);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 285) == kchat_ui::ACT_WALLET_COPY_URL);
+    let cancel_act = click_node(drv, app, tree, keymap, contexts, router, elements, 286);
+    assert(cancel_act == kchat_ui::ACT_WALLET_CANCEL);
+    assert(kchat_ui::handle_action(st, wsc, active_field, cancel_act));
+    assert(!st.wallet_pending && st.wallet_connect_url.len == 0);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Click Enter Demo Workspace button (id=85) directly from Auth BrandPanel
-    let demo_act = click_node(drv, app, tree, keymap, contexts, router, elements, 85);
-    assert(demo_act == kchat_ui::ACT_ENTER_DEMO);
-    assert(kchat_ui::handle_action(st, wsc, active_field, demo_act));
+    // Enter Demo Workspace for downstream chat/contacts/settings headless tests
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ENTER_DEMO));
     assert(st.session.active && chat_state::total_unread(st) == 2);
+
+    var stamp: u8[>..] = [];
+    chat_state::format_chat_time(57599000,57600000,true,true,stamp);
+    assert(stamp[..] == "昨天 23:59");
+    chat_state::format_chat_time(57600000,57600001,true,true,stamp);
+    assert(stamp[..] == "00:00");
+    chat_state::format_chat_time(57600000,57600000+172800000,true,false,stamp);
+    assert(stamp[..] == "星期五 00:00");
+    chat_state::format_chat_time(57600000,57600000+366*86400000,true,true,stamp);
+    assert(stamp[..] == "1970/1/2");
+    check_chat_geometry(st);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    // Pin and mute the intended row even if an arrival changes list order.
+    assert(kchat_ui::context_at(st,tree,130,148,1.0));
+    assert(st.menu_target[..] == "grp_core" && st.active_target[..] == "bob");
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let mark = click_node(drv,app,tree,keymap,contexts,router,elements,29101);
+    assert(mark == kchat_ui::ACT_ROW_READ);
+    let first_row = st.conversations[0];
+    st.conversations[0] = st.conversations[1];
+    st.conversations[1] = first_row;
+    assert(kchat_ui::handle_action(st,wsc,active_field,mark));
+    assert(st.conversations[0].unread_tag && !st.conversations[1].unread_tag && chat_state::total_unread(st) == 3);
+    st.conv_filter = chat_state::FILTER_UNREAD;
+    assert(kchat_ui::visible_conversation(st,0));
+    st.conv_filter = 0;
+    chat_state::sort_conversations(st);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(kchat_ui::context_at(st,tree,130,148,1.0));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,29102) == kchat_ui::ACT_ROW_PIN);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,29103) == kchat_ui::ACT_ROW_MUTE);
+    assert(kchat_ui::handle_action(st,wsc,active_field,mark));
+    assert(chat_state::total_unread(st) == 2 && !st.conversations[1].unread_tag);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let quick = click_node(drv,app,tree,keymap,contexts,router,elements,210);
+    assert(quick == kchat_ui::ACT_QUICK && kchat_ui::handle_action(st,wsc,active_field,quick));
+    assert(st.quick_open && kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,29002) == kchat_ui::ACT_OPEN_CREATE_GRP);
+    let add_friend = click_node(drv,app,tree,keymap,contexts,router,elements,29003);
+    assert(kchat_ui::handle_action(st,wsc,active_field,add_friend));
+    assert(!st.quick_open && st.contacts_tab == chat_state::TAB_SEARCH && active_field == kchat_ui::FLD_USER_SEARCH);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_CHATS));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let peer = click_node(drv,app,tree,keymap,contexts,router,elements,100006);
+    assert(peer == kchat_ui::ACT_PEER_PROFILE && kchat_ui::handle_action(st,wsc,active_field,peer));
+    assert(st.nav == chat_state::NAV_CONTACTS && st.directory_id[..] == "bob");
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_CHATS));
 
     // Render Chats + Inspector + Message Reply / Reaction / Favorite / Latest-N window
     st.inspector_open = true;
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, kchat_ui::FLD_COMPOSER));
     assert(tree.nodes.len > 20);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,262) == kchat_ui::ACT_CONV_MUTE);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,2620) == kchat_ui::ACT_CONV_TOP);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,275) == kchat_ui::ACT_PEER_PROFILE);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,270) == kchat_ui::ACT_START_GROUP);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,274) == kchat_ui::ACT_FIND);
+    let close_details = click_node(drv,app,tree,keymap,contexts,router,elements,227);
+    assert(close_details == kchat_ui::ACT_TOGGLE_INSPECTOR);
+    assert(kchat_ui::handle_action(st,wsc,active_field,close_details) && !st.inspector_open);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 247) == kchat_ui::ACT_ATTACH);
+    st.modal = chat_state::MODAL_ATTACHMENT;
+    assert(chat_state::browse_files(st,"assets"));
+    active_field = kchat_ui::FLD_PICKER;
+    assert(kchat_ui::handle_text_input(st,active_field,"flat-128.png"));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    for i in st.file_entries.len {
+        if st.file_entries[i].name[..] == "kchat-flat-128.png" {
+            let choose = click_node(drv, app, tree, keymap, contexts, router, elements, 36000000+i);
+            assert(choose == kchat_ui::ACT_LOCAL_FILE+i);
+            assert(kchat_ui::handle_action(st,wsc,active_field,choose));
+            break;
+        }
+    }
+    assert(st.attachment_image && st.attachment_bytes.len > 0);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,28010) == kchat_ui::ACT_FILE_CONFIRM);
+    let dismiss = click_node(drv,app,tree,keymap,contexts,router,elements,28005);
+    assert(kchat_ui::handle_action(st,wsc,active_field,dismiss));
+    assert(st.attachment_bytes.len == 0 && active_field == kchat_ui::FLD_COMPOSER);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    // Click the bubble itself to reveal actions. Search and emoji return focus to the draft.
+    let menu = click_node(drv, app, tree, keymap, contexts, router, elements, 100001);
+    assert(menu == kchat_ui::ACT_MENU_BASE);
+    assert(kchat_ui::handle_action(st, wsc, active_field, menu));
+    assert(st.message_menu[..] == "msg-demo-1");
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 100009) == kchat_ui::ACT_MSG_REPLY_BASE);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 19000000) == kchat_ui::ACT_COPY_BASE);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 18000000) == kchat_ui::ACT_MSG_FWD_BASE);
+    let search = click_node(drv, app, tree, keymap, contexts, router, elements, 202);
+    assert(kchat_ui::handle_action(st, wsc, active_field, search));
+    assert(active_field == kchat_ui::FLD_SEARCH && st.message_menu.len == 0);
+    assert(kchat_ui::handle_text_input(st, active_field, "Core"));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let clear = click_node(drv, app, tree, keymap, contexts, router, elements, 211);
+    assert(kchat_ui::handle_action(st, wsc, active_field, clear));
+    assert(st.in_search.len == 0 && active_field == kchat_ui::FLD_COMPOSER);
+    let faces = click_node(drv, app, tree, keymap, contexts, router, elements, 243);
+    assert(kchat_ui::handle_action(st, wsc, active_field, faces));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    // An unsupported music note must not invalidate the entire element tree.
+    let face, valid_face = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
+    assert(valid_face);
+    let fallback = [face];
+    var measured = kgpui::Elements { .. };
+    var measured_tree = kgpui::Tree { .. };
+    var measured_state = kgpui::State { .. };
+    let viewport = kgpui::Rect { 0, 0, 2240, 1480 };
+    assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
+    let empty_anchor = kchat_ui::input_anchor(measured, measured_tree, active_field, 2.0);
+    assert(empty_anchor.x > 600 && empty_anchor.y > 1100 && empty_anchor.h > 0);
+    st.in_composer.append("hello");
+    assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
+    let typed_anchor = kchat_ui::input_anchor(measured, measured_tree, active_field, 2.0);
+    assert(typed_anchor.x > empty_anchor.x);
+    composer::hit(st,measured,measured_tree,empty_anchor.x+1,empty_anchor.y+1,false);
+    assert(chat_state::cursor_at(st) == 0);
+    composer::move_cursor(st,true,false,true);
+    assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
+    let middle_anchor = kchat_ui::input_anchor(measured,measured_tree,active_field,2.0,composer::cluster_index(st));
+    assert(middle_anchor.x > empty_anchor.x && middle_anchor.x < typed_anchor.x && measured.highlights.len > 0);
+    composer::move_cursor(st,true,true,false);
+    st.in_composer.append("\n♪");
+    assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
+    let next_anchor = kchat_ui::input_anchor(measured, measured_tree, active_field, 2.0);
+    assert(next_anchor.y > typed_anchor.y && st.in_composer[..] == "hello\n♪");
+    st.in_composer.clear();
+    let insert = click_node(drv, app, tree, keymap, contexts, router, elements, 25000);
+    assert(kchat_ui::handle_action(st, wsc, active_field, insert));
+    assert(st.in_composer[..] == "🙂" && !st.faces_open);
+    assert(st.recent_faces.len == 1 && st.recent_faces[0] == 0);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_FACES));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(kgpui::scroll_handle(24011).max_offset(tree).y > 0);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,26000) == kchat_ui::ACT_FACE_BASE);
+    let lookup = click_node(drv,app,tree,keymap,contexts,router,elements,24040);
+    assert(kchat_ui::handle_action(st,wsc,active_field,lookup));
+    assert(active_field == kchat_ui::FLD_FACE_SEARCH && st.faces_open);
+    assert(kchat_ui::handle_text_input(st,active_field,"点赞"));
+    assert(kchat_ui::handle_backspace(st,active_field));
+    assert(kchat_ui::handle_backspace(st,active_field));
+    assert(kchat_ui::handle_text_input(st,active_field,"赞"));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,25060) == kchat_ui::ACT_FACE_BASE+60);
+    let saved = click_node(drv,app,tree,keymap,contexts,router,elements,24042);
+    assert(kchat_ui::handle_action(st,wsc,active_field,saved));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let manage = click_node(drv,app,tree,keymap,contexts,router,elements,24023);
+    assert(kchat_ui::handle_action(st,wsc,active_field,manage));
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_FACE_BASE+60));
+    assert(st.saved_faces.len == 1 && st.faces_open);
+    assert(kchat_ui::handle_action(st,wsc,active_field,saved));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let thumb = click_node(drv,app,tree,keymap,contexts,router,elements,25060);
+    assert(kchat_ui::handle_action(st,wsc,active_field,thumb));
+    assert(st.in_composer[..] == "🙂👍" && !st.faces_open && st.recent_faces[0] == 60);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 242) == kchat_ui::ACT_SEND_MSG);
+    st.in_composer.clear();
+
+    assert(chat_state::text_prefix("A中文", 5) == 4);
+    assert(kchat_ui::file_size_label(1572864)[..] == "1.5 MB");
+    var file = st.messages[1];
+    chat_state::set64(file.msg_type, "kchat:file");
+    chat_state::set128(file.file_name, "发布说明.pdf");
+    chat_state::set128(file.msg_id, "attachment");
+    file.file_size = 1572864;
+    st.messages.push(file);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 100001 + (st.messages.len - 1) * 16)
+        == kchat_ui::ACT_MENU_BASE + st.messages.len - 1);
+
+    // Long histories and conversation lists remain reachable beyond the first 12 rows.
+    for i in 16 {
+        var msg = st.messages[0];
+        chat_state::set128(msg.msg_id, str("history-", i));
+        st.messages.push(msg);
+        var conv = st.conversations[1];
+        chat_state::set128(conv.target_id, str("group-", i));
+        st.conversations.push(conv);
+    }
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kgpui::scroll_handle(212).max_offset(tree).y > 0);
+    assert(kgpui::scroll_handle(230).max_offset(tree).y > 0);
+    assert(tree.scroll_at(150, 250, 90));
+    assert(tree.scroll_at(580, 250, -90));
+    chat_state::seed_demo_state(st);
 
     // Reply + Cancel Reply + Send with Reply + Reaction + Favorite
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_REPLY_BASE + 0));
@@ -135,13 +915,15 @@ fn main() {
     let fav_before = st.favorites.len;
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_FAV_BASE + 1));
     assert(st.favorites.len == fav_before + 1);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_FAV_BASE + 1));
+    assert(st.favorites.len == fav_before && chat_state::favorite_index(st,"msg-demo-2") < 0);
 
-    // Interactive Cmd+K Command Palette search & jump to Kense Core
+    // Interactive Cmd+K sidebar search & jump to Kense Core
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CMD));
-    assert(st.modal == chat_state::MODAL_CMD_PALETTE && active_field == kchat_ui::FLD_CMD);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_CMD, "Core"));
+    assert(st.modal == chat_state::MODAL_NONE && active_field == kchat_ui::FLD_SEARCH);
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_SEARCH, "Core"));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CMD_EXEC));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::first_chat_result(st)));
     assert(st.modal == chat_state::MODAL_NONE && st.active_target[..] == "grp_core");
 
     // Create Group modal validation (too short -> err_modal, valid -> created)
@@ -151,10 +933,57 @@ fn main() {
     assert(st.err_modal.len > 0 && st.modal == chat_state::MODAL_CREATE_GRP);
     assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_GROUP_NAME, "I Squad"));
     assert(st.err_modal.len == 0);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let pick = click_node(drv, app, tree, keymap, contexts, router, elements, 30000000);
+    assert(pick == kchat_ui::ACT_PICK_BASE);
+    assert(kchat_ui::handle_action(st, wsc, active_field, pick));
+    assert(st.picked.len == 1);
     let grp_before = st.groups.len;
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_GRP));
     assert(st.modal == chat_state::MODAL_NONE && st.groups.len == grp_before + 1);
 
+    assert(st.group_members.len == 2 && chat_state::can_announce(st));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 224) == kchat_ui::ACT_FIND);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 249) == kchat_ui::ACT_MEMBERS);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MEMBERS));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let profile = click_node(drv,app,tree,keymap,contexts,router,elements,30000005);
+    assert(profile == kchat_ui::ACT_MEMBER_PROFILE+1);
+    assert(kchat_ui::handle_action(st,wsc,active_field,profile));
+    assert(st.modal == chat_state::MODAL_NONE && st.directory_id[..] == "bob" && st.mentions.len == 0);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_CHATS));
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_MEMBERS));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let mention = click_node(drv,app,tree,keymap,contexts,router,elements,30000006);
+    assert(mention == kchat_ui::ACT_PICK_BASE+1);
+    assert(kchat_ui::handle_action(st,wsc,active_field,mention));
+    assert(st.mentions.len == 1 && st.in_composer[..] == "@Bob ");
+    assert(kchat_ui::handle_backspace(st, active_field));
+    assert(kchat_ui::handle_backspace(st, active_field));
+    assert(st.mentions.len == 0);
+    st.in_composer.clear();
+    // Inline mention completion works without opening the full member picker.
+    assert(kchat_ui::handle_text_input(st,active_field,"hello@bob"));
+    assert(st.mention_start == -1);
+    st.in_composer.clear();
+    assert(kchat_ui::handle_text_input(st,active_field,"你好"));
+    assert(kchat_ui::handle_text_input(st,active_field,"@"));
+    assert(kchat_ui::handle_text_input(st,active_field,"bo"));
+    assert(kchat_ui::move_mention(st,-1) && st.mention_cursor == 0);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let candidate = click_node(drv,app,tree,keymap,contexts,router,elements,72004);
+    assert(candidate == kchat_ui::ACT_MENTION+1 && kchat_ui::handle_action(st,wsc,active_field,candidate));
+    assert(st.in_composer[..] == "你好@Bob " && st.mentions.len == 1 && st.mention_start == -1);
+    assert(kchat_ui::handle_backspace(st,active_field) && kchat_ui::handle_backspace(st,active_field));
+    assert(st.mentions.len == 0);
+    st.in_composer.clear();
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_TOGGLE_INSPECTOR));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,269) == kchat_ui::ACT_INVITE);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,70003) == kchat_ui::ACT_MEMBER_PROFILE+1);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,268) == kchat_ui::ACT_MEMBERS);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_TOGGLE_INSPECTOR));
     // TopBar toast dismiss
     assert(st.toast_text.len > 0);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CLEAR_TOAST));
@@ -167,24 +996,92 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, clicked_act));
     assert(st.nav == chat_state::NAV_CONTACTS);
 
-    // Contacts tabs: Friends -> Groups -> Search
+    assert(kchat_ui::handle_text_input(st,kchat_ui::FLD_DIRECTORY,"core"));
+    assert(kchat_ui::first_directory_result(st) == kchat_ui::ACT_OTHER_DIRECTORY);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let also_group = click_node(drv,app,tree,keymap,contexts,router,elements,4400000000);
+    assert(also_group == kchat_ui::ACT_OTHER_DIRECTORY);
+    assert(kchat_ui::handle_action(st,wsc,active_field,also_group));
+    assert(st.contacts_tab == chat_state::TAB_GROUPS && st.directory_id[..] == "grp_core");
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_CTAB_BASE));
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_SETTINGS));
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_SETTINGS_CLOSE));
+    assert(st.nav == chat_state::NAV_CONTACTS);
+    // Searching locally keeps the original friend index. Inspecting a profile never opens a chat.
+    for i in 18 {
+        var friend = st.friends[0];
+        chat_state::set128(friend.user_id, str("person-", i));
+        st.friends.push(friend);
+    }
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CTAB_BASE + 1));
+    assert(kgpui::scroll_handle(315).max_offset(tree).y > 0);
+    let filter = click_node(drv, app, tree, keymap, contexts, router, elements, 311);
+    assert(kchat_ui::handle_action(st, wsc, active_field, filter));
+    assert(active_field == kchat_ui::FLD_DIRECTORY);
+    assert(kchat_ui::handle_text_input(st, active_field, "PERSON-17"));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CTAB_BASE + 2));
+    let profile = click_node(drv, app, tree, keymap, contexts, router, elements, 2000000000 + 18 * 4);
+    assert(kchat_ui::handle_action(st, wsc, active_field, profile));
+    assert(st.directory_id[..] == "person-17" && st.nav == chat_state::NAV_CONTACTS);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 326) == kchat_ui::ACT_FRIEND_CHAT_BASE + 18);
+    let groups = click_node(drv, app, tree, keymap, contexts, router, elements, 303);
+    assert(kchat_ui::handle_action(st, wsc, active_field, groups));
+    assert(st.directory_id.len == 0 && st.directory_query.len == 0);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let group = click_node(drv, app, tree, keymap, contexts, router, elements, 2000000000);
+    assert(kchat_ui::handle_action(st, wsc, active_field, group));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 326) == kchat_ui::ACT_GROUP_OPEN_BASE);
+    assert(kchat_ui::handle_action(st, wsc, active_field, groups));
+    assert(st.contacts_tab == chat_state::TAB_COLLAPSED && st.directory_id.len == 0);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let add = click_node(drv, app, tree, keymap, contexts, router, elements, 304);
+    assert(kchat_ui::handle_action(st, wsc, active_field, add));
+    assert(active_field == kchat_ui::FLD_USER_SEARCH);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Workspace: Tag create + delete & Feedback validation
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_WORKSPACE));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK));
-    assert(st.err_feedback.len > 0);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_FEEDBACK, "Love the Kense OS design!"));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK));
-    assert(st.err_feedback.len == 0 && st.in_feedback.len == 0);
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    // Search, send one request and accept a different one via the rail badge.
+    assert(kchat_ui::handle_text_input(st,active_field,"river"));
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_SEARCH_USERS));
+    assert(st.search_results.len == 1);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,3000000006) == kchat_ui::ACT_USER_ADD_BASE);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_USER_ADD_BASE));
+    assert(st.requests.len == 1 && chat_state::incoming_count(st) == 0);
+    var incoming = st.friends[0];
+    chat_state::set128(incoming.user_id,"sky");
+    chat_state::set128(incoming.nickname,"晓蓝");
+    st.requests.push(incoming);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,13011) == kchat_ui::ACT_INBOX);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_INBOX));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,3000000014) == kchat_ui::ACT_ACCEPT_BASE+1);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_ACCEPT_BASE+1));
+    assert(st.directory_id[..] == "sky" && chat_state::incoming_count(st) == 0);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,334) == kchat_ui::ACT_NOTE_EDIT);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NOTE_EDIT));
+    assert(active_field == kchat_ui::FLD_NOTE && kchat_ui::handle_text_input(st,active_field,"同学"));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,332) == kchat_ui::ACT_NOTE_SAVE);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NOTE_SAVE));
+    assert(st.friends[st.friends.len-1].display_name[..] == "同学");
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,335) == kchat_ui::ACT_START_GROUP);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_START_GROUP));
+    assert(st.picked.len == 1);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_MODAL_CLOSE));
 
     // Settings: Profile & Password validation + Theme/Accent/Lang toggles
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(bounds_of(tree,500).w == 760 && bounds_of(tree,500).h == 620);
+    assert(bounds_of(tree,530).w == 190 && bounds_of(tree,540).h == 40);
+    assert(bounds_of(tree,591).w == 498 && bounds_of(tree,5011).w == 46);
+    assert(bounds_of(tree,502).w == 218);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,5011) == kchat_ui::ACT_PORTRAIT);
     st.in_nick.clear();
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PROFILE));
     assert(st.err_profile.len > 0);
@@ -192,35 +1089,350 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PROFILE));
     assert(st.err_profile.len == 0 && st.session.nickname[..] == "Alice Kense");
 
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
-    assert(st.err_pass_change.len > 0);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_OLD_PASS, "oldpass"));
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_NEW_PASS, "12"));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
-    assert(st.err_pass_change.len > 0);
-    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_NEW_PASS, "3456"));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
-    assert(st.err_pass_change.len == 0 && st.in_new_pass.len == 0);
+    assert(kchat_ui::handle_action(st,wsc,active_field,click_node(drv,app,tree,keymap,contexts,router,elements,543)));
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(kchat_ui::handle_action(st,wsc,active_field,click_node(drv,app,tree,keymap,contexts,router,elements,595)));
+    assert(st.modified_return && kchat_ui::newline_key(true,false,false) && !kchat_ui::newline_key(true,false,true));
+    assert(!kchat_ui::newline_key(false,false,false) && kchat_ui::newline_key(false,true,false));
+    let security = click_node(drv,app,tree,keymap,contexts,router,elements,541);
+    assert(kchat_ui::handle_action(st,wsc,active_field,security));
+    assert(st.settings_page == 1);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(bounds_of(tree,5081).y < bounds_of(tree,5082).y && bounds_of(tree,5082).y < bounds_of(tree,5083).y);
+    assert(!kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SAVE_PASS));
 
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_THEME));
-    assert(st.dark);
+    let general = click_node(drv,app,tree,keymap,contexts,router,elements,542);
+    assert(kchat_ui::handle_action(st,wsc,active_field,general));
+    assert(st.settings_page == 2);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,521) == kchat_ui::ACT_THEME_DARK);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,5215) == kchat_ui::ACT_THEME_AUTO);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,5216) == kchat_ui::ACT_THEME_LIGHT);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_THEME_AUTO) && st.theme_mode == 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_THEME_LIGHT) && st.theme_mode == 2 && !st.dark);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_THEME_DARK) && st.theme_mode == 1 && st.dark);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FONT_SIZE_BASE + 2) && st.font_size_level == 2);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FONT_SIZE_BASE + 1) && st.font_size_level == 1);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_DENSITY) && st.compact_density);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_DENSITY) && !st.compact_density);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ACCENT_BASE + 2));
     assert(st.accent == theme::ACCENT_VIOLET);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_LANG));
     assert(!st.zh);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Chat actions: RTC call & hangup
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_RTC_VIDEO));
-    assert(st.modal == chat_state::MODAL_RTC_CALL && st.rtc_room.active);
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_RTC_HANGUP));
-    assert(st.modal == chat_state::MODAL_NONE && !st.rtc_room.active);
 
-    // Logout clears session cleanly
+    // Sprint 3A: Internal pages UI/UX overhaul verification (Workspace, Settings, Contacts, Group Details, Localization)
+    chat_state::seed_demo_state(st);
+    active_field = kchat_ui::FLD_COMPOSER;
+
+    // Localized message preview (EN vs ZH) & accent labels
+    var pv_en: u8[>..] = [];
+    message::parse_message_preview(message::MSG_IMG, "", pv_en, false);
+    assert(pv_en[..] == "[Image]");
+    message::parse_message_preview(message::MSG_FILE, "", pv_en, false);
+    assert(pv_en[..] == "[File]");
+    message::parse_message_preview(message::MSG_RECALL, "", pv_en, false);
+    assert(pv_en[..] == "[Recalled]");
+    var pv_zh: u8[>..] = [];
+    message::parse_message_preview(message::MSG_IMG, "", pv_zh, true);
+    assert(pv_zh[..] == "[图片]");
+    assert(theme::accent_label(theme::ACCENT_BLUE, true) == "蓝色");
+    assert(theme::accent_label(theme::ACCENT_BLUE, false) == "Blue");
+
+    // Wallet avatar_label skips "0x" prefix + persistent SavedSession roundtrip & clear
+    var winit: u8[>..] = [];
+    kchat_ui::avatar_label("0x71c7656ec7", winit);
+    assert(winit[..] == "71");
+    let sdir = "/tmp/kchat-sess-test";
+    var s_in = preferences::SavedSession { .. };
+    preferences::cpy512(s_in.server_url, "http://127.0.0.1:9000");
+    preferences::cpy64(s_in.org_id, "100001");
+    preferences::cpy128(s_in.app_key, "kchat_app");
+    preferences::cpy256(s_in.ws_host, "http://127.0.0.1:9000");
+    preferences::cpy128(s_in.user_id, "u_0x71c7");
+    preferences::cpy128(s_in.nickname, "Roy");
+    preferences::cpy64(s_in.wallet_address, "0x71c7656ec7ab88b098defb751b7401b5f6d8976f");
+    preferences::cpy512(s_in.authorization, "auth-tok-1");
+    preferences::cpy512(s_in.kchat_token, "im-tok-1");
+    assert(preferences::save_session(sdir, s_in));
+    var s_out = preferences::SavedSession { .. };
+    assert(preferences::load_session(sdir, s_out));
+    assert(s_out.user_id[..] == "u_0x71c7" && s_out.authorization[..] == "auth-tok-1" && s_out.kchat_token[..] == "im-tok-1");
+    assert(preferences::clear_session(sdir));
+    assert(!preferences::load_session(sdir, s_out));
+
+    // NavRail excludes removed Workspace (104), bottom Search (114), and Sync (115) buttons; empty stage renders node 221
+    st.has_active_conv = false;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 221).w > 0 && bounds_of(tree, 221).h > 0);
+    for n in tree.nodes { assert(n.id != 104 && n.id != 114 && n.id != 115); }
+    st.has_active_conv = true;
+
+    // Contacts: accordion sits right below friend rows (not stranded at bottom) + Copy Peer Wallet
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CONTACTS));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 303).y > bounds_of(tree, 302).y && bounds_of(tree, 303).y < 360);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_DIRECTORY_BASE + 0));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let copy_peer = click_node(drv, app, tree, keymap, contexts, router, elements, 3251);
+    assert(copy_peer == kchat_ui::ACT_COPY_PEER_WALLET);
+    assert(kchat_ui::handle_action(st, wsc, active_field, copy_peer));
+    assert(st.pending_copy_text[..] == "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc");
+    st.pending_copy_text.clear();
+
+    // Settings: Copy Wallet on Page 0 & Page 1, demo Change Photo toast
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
+    st.settings_page = 0;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_COPY_WALLET));
+    assert(st.pending_copy_text[..] == st.session.wallet_address[..]);
+    st.pending_copy_text.clear();
+    st.toast_text.clear();
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PORTRAIT));
+    assert(st.toast_text.len > 0);
+    st.settings_page = 1;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 5084) == kchat_ui::ACT_COPY_WALLET);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SETTINGS_CLOSE));
+
+    // Chats & Group Details: Pin/Unpin, Group Rename, Cancel Announcement (on admin group grp_core)
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SELECT_CONV_BASE + 1));
+    assert(st.active_ch_type == 2 && st.group_role >= 1);
+    // Find first message belonging to grp_core in st.messages
+    var grp_mi: i64 = -1;
+    for i in st.messages.len {
+        if st.messages[i].channel_type == 2 && st.messages[i].conv_target[..] == "grp_core" { grp_mi = i; break; }
+    }
+    assert(grp_mi >= 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MSG_PIN_BASE + grp_mi));
+    assert(st.top_msg_id.len > 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_UNPIN_MSG));
+    assert(st.top_msg_id.len == 0);
+
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_INSPECTOR));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 2639) == kchat_ui::ACT_RENAME_GROUP_START);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_RENAME_GROUP_START));
+    assert(st.editing_group_name && active_field == kchat_ui::FLD_GROUP_RENAME);
+    st.in_group_rename.clear();
+    assert(kchat_ui::handle_text_input(st, active_field, "Kense Core V2"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_RENAME_GROUP_SAVE));
+    assert(!st.editing_group_name && st.active_title[..] == "Kense Core V2");
+
+    // Cancel announcement restores draft
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FIELD_BASE + kchat_ui::FLD_ANNOUNCE));
+    assert(active_field == kchat_ui::FLD_ANNOUNCE);
+    assert(kchat_ui::handle_text_input(st, active_field, " unsaved"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CANCEL_ANNOUNCE));
+    assert(active_field != kchat_ui::FLD_ANNOUNCE && st.in_announcement[..] == st.group_announce[..]);
+
+    // Owner group: Kick member (2-click) & Dissolve group (2-click)
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CREATE_GRP));
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_GROUP_NAME, "Owner Squad"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PICK_BASE + 0));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_GRP));
+    assert(st.active_ch_type == 2 && st.group_role == 2 && st.group_members.len == 2);
+    let m_before = st.group_members.len;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MEMBERS));
+    assert(st.modal == chat_state::MODAL_MEMBERS);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_KICK_MEMBER_BASE + 1));
+    assert(st.confirm_kick.len > 0 && st.group_members.len == m_before);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_KICK_MEMBER_BASE + 1));
+    assert(st.confirm_kick.len == 0 && st.group_members.len == m_before - 1);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
+
+    let g_before = st.groups.len;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_INSPECTOR));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 2730) == kchat_ui::ACT_DISSOLVE_GROUP);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_DISSOLVE_GROUP));
+    assert(st.confirm_dissolve && st.groups.len == g_before);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_DISSOLVE_GROUP));
+    assert(!st.confirm_dissolve && !st.has_active_conv && st.groups.len == g_before - 1);
+
+    // Milestone 6: 6-section Settings, Favorites, ReadDetail, Owner Transfer, Retry, Block, CancelReq, RowDelete, MentionAll, Drafts persistence & zero-leak Logout
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PREF_PRIVACY));
+    assert(st.settings_page == 4);
+    let sound0 = st.notify_sound;
+    let dnd0 = st.notify_dnd;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_SOUND));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_DND));
+    assert(st.notify_sound != sound0 && st.notify_dnd != dnd0);
+    var blk_u = api_client::UserItem { .. };
+    chat_state::set128(blk_u.user_id, "blk_demo");
+    chat_state::set128(blk_u.nickname, "Spam Bot");
+    st.blocked_users.push(blk_u);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 544).h == 40 && bounds_of(tree, 545).h == 40);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_UNBLOCK_BASE + 0));
+    assert(st.blocked_users.len == 0);
+
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PREF_NETWORK));
+    assert(st.settings_page == 5);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FIELD_BASE + kchat_ui::FLD_FEEDBACK));
+    assert(kchat_ui::handle_text_input(st, active_field, "Great Obsidian UI"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK));
+    assert(st.in_feedback.len == 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CLEAR_CACHE));
+    assert(st.drafts.len == 0 && st.recent_faces.len == 0);
+
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PREFERENCES + 2));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LANG_EN));
+    assert(st.lang_manual && !st.zh);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LANG_AUTO));
+    assert(!st.lang_manual);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LANG_ZH));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SETTINGS_CLOSE));
+
+    // Block peer & cancel outgoing request in Contacts
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CONTACTS));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_DIRECTORY_BASE + 0));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_BLOCK_PEER));
+    assert(chat_state::is_blocked_user(st, st.directory_id[..]));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_BLOCK_PEER));
+    assert(!chat_state::is_blocked_user(st, st.directory_id[..]));
+    var req_out = api_client::UserItem { outgoing: true, .. };
+    chat_state::set128(req_out.user_id, "req_cancel_target");
+    chat_state::set128(req_out.nickname, "Pending Peer");
+    chat_state::set128(req_out.greeting, "Hi KChat");
+    st.requests.push(req_out);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_INBOX));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CANCEL_REQ_BASE + (st.requests.len - 1)));
+    assert(chat_state::request_index(st, "req_cancel_target") < 0);
+
+    // Group: Owner transfer 2-click, @all, ReadDetail modal, Favorites modal, Retry failed message, URL span & multiline bubble_width
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CREATE_GRP));
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_GROUP_NAME, "Transfer Squad"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PICK_BASE + 0));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_CREATE_GRP));
+    assert(st.active_ch_type == 2 && st.group_role == 2 && st.group_members.len == 2);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MENTION_ALL));
+    assert(find(st.in_composer[..], "@") >= 0);
+    st.in_composer.clear();
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MEMBERS));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OWNER_BASE + 1));
+    assert(st.confirm_owner.len > 0 && st.group_role == 2);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OWNER_BASE + 1));
+    assert(st.confirm_owner.len == 0 && st.group_role == 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
+
+    // ReadDetail & Favorites modals render cleanly
+    st.modal = chat_state::MODAL_READ_DETAIL;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 28501).w > 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
+    var f_item = protocol::FavoriteMsgPb { created_time: 1730000000000, .. };
+    chat_state::set128(f_item.msg.msg_id, "fav-test-1");
+    chat_state::set128(f_item.msg.target_id, st.active_target[..]);
+    f_item.msg.channel_type = st.active_ch_type;
+    chat_state::set64(f_item.msg.msg_type, message::MSG_TEXT);
+    chat_state::set4096(f_item.msg.msg_content, "{\"content\":\"Saved item\"}");
+    st.favorites.push(f_item);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_FAVORITES));
+    assert(st.modal == chat_state::MODAL_FAVORITES);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 28601).w > 0);
+    let fav_before = st.favorites.len;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FAV_DEL_BASE + 0));
+    assert(st.favorites.len == fav_before - 1);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
+
+    // Failed message retry + URL detection + multiline bubble_width
+    var fail_m = chat_state::ChatMessage { channel_type: st.active_ch_type, rejected: true, is_send: true, .. };
+    fail_m.conv_target = st.active_target;
+    chat_state::set128(fail_m.client_uid, "cuid-retry-1");
+    chat_state::set64(fail_m.msg_type, message::MSG_TEXT);
+    fail_m.text = "Retry https://kense.ai/kchat now";
+    st.messages.push(fail_m);
+    let fi = st.messages.len - 1;
+    var us: i64 = 0; var ue: i64 = 0;
+    assert(kchat_ui::first_url_span(st.messages[fi].text[..], us, ue));
+    assert(st.messages[fi].text[us..ue] == "https://kense.ai/kchat");
+    assert(kchat_ui::bubble_width("a\nb") < kchat_ui::bubble_width("a b c d e f"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_RETRY_MSG_BASE + fi));
+    assert(!st.messages[fi].rejected && st.messages[fi].msg_id.len > 0);
+
+    // Background row delete
+    if st.conversations.len > 1 {
+        let c_cnt = st.conversations.len;
+        st.menu_target = st.conversations[0].target_id;
+        st.menu_channel = st.conversations[0].channel_type;
+        assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ROW_DELETE));
+        assert(st.conversations.len == c_cnt - 1);
+    }
+
+    // Extended preferences & drafts.json persistence roundtrip
+    let p_in = preferences::Desktop { dark: true, zh: true, reduced_motion: true, modified_return: true, accent: 2, lang_manual: true, notify_sound: false, notify_dnd: true };
+    assert(preferences::save(sdir, p_in));
+    var p_out = preferences::Desktop { .. };
+    assert(preferences::load(sdir, p_out));
+    assert(p_out.notify_sound == false && p_out.notify_dnd == true && p_out.accent == 2);
+    var d_in = preferences::SavedDrafts { .. };
+    var de = preferences::DraftEntry { channel: 1, .. };
+    preferences::cpy128(de.target, "u_draft");
+    de.text = "unsent draft text";
+    d_in.drafts.push(de);
+    d_in.recent_faces.push(60);
+    d_in.saved_faces.push(20);
+    assert(preferences::save_drafts(sdir, d_in));
+    var d_out = preferences::SavedDrafts { .. };
+    assert(preferences::load_drafts(sdir, d_out));
+    assert(d_out.drafts.len == 1 && d_out.drafts[0].target[..] == "u_draft" && d_out.drafts[0].text[..] == "unsent draft text");
+    assert(d_out.recent_faces.len == 1 && d_out.recent_faces[0] == 60 && d_out.saved_faces.len == 1 && d_out.saved_faces[0] == 20);
+
+    // Phase 2: Composer word movement / UndoRing, code fence detection, outbox persistence, multi-select & notifications
+    st.in_composer = "hello world kchat";
+    st.draft_cursor = -1;
+    var ur = composer::UndoRing { .. };
+    composer::undo_push(ur, st.in_composer[..], st.draft_cursor);
+    composer::move_word(st, false, false);
+    assert(chat_state::cursor_at(st) == 12);
+    assert(composer::erase_word(st));
+    assert(st.in_composer[..] == "hello kchat");
+    assert(composer::undo_apply(ur, st, false));
+    assert(st.in_composer[..] == "hello world kchat");
+    assert(composer::undo_apply(ur, st, true));
+    assert(st.in_composer[..] == "hello kchat");
+    st.in_composer.clear();
+
+    assert(kchat_ui::is_fenced_code("```k\nfn main() {}\n```"));
+    assert(!kchat_ui::is_fenced_code("plain text `inline`"));
+
+    var ob_in = preferences::SavedOutbox { .. };
+    var obe = preferences::OutboxEntry { channel: 1, created_ms: 1730000000000, .. };
+    preferences::cpy128(obe.client_uid, "ob-cuid-1");
+    preferences::cpy128(obe.target_id, "bob");
+    preferences::cpy64(obe.msg_type, message::MSG_TEXT);
+    obe.msg_content = "{\"content\":\"offline queued\"}";
+    ob_in.items.push(obe);
+    assert(preferences::save_outbox(sdir, ob_in));
+    var ob_out = preferences::SavedOutbox { .. };
+    assert(preferences::load_outbox(sdir, ob_out));
+    assert(ob_out.items.len == 1 && ob_out.items[0].client_uid[..] == "ob-cuid-1" && ob_out.items[0].target_id[..] == "bob");
+
+    chat_state::toggle_select_msg(st, "m-sel-1");
+    assert(chat_state::is_msg_selected(st, "m-sel-1"));
+    chat_state::toggle_select_msg(st, "m-sel-1");
+    assert(!chat_state::is_msg_selected(st, "m-sel-1"));
+
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_PREVIEW));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_DOCK_BADGE));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_MENTION_ONLY));
+    let snd_before = st.notify_sound_name;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CYCLE_SOUND));
+    assert(st.notify_sound_name[..] != snd_before[..]);
+
+    // Logout clears session and resets all user data with zero leak
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT));
-    assert(!st.session.active);
+    assert(!st.session.active && active_field == kchat_ui::FLD_NONE);
+    assert(st.conversations.len == 0 && st.messages.len == 0 && st.blocked_users.len == 0 && st.favorites.len == 0 && st.drafts.len == 0 && st.online_entries.len == 0);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");
