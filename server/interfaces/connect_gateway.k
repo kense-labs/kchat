@@ -393,6 +393,14 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
 
+        // Verify signatures outside the write lock. Enrollment, issuance and
+        // claiming the still-live challenge must then commit together.
+        if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() {
+            http_envelope::err_json(resp, 500, 18000, "wallet login unavailable");
+            return;
+        }
+        var committed = false;
+        defer { if !committed { let _ = kboot_orm::db_exec(db, "ROLLBACK"); } }
         var u = types::UserRecord { .. };
         if !find_user_by_login(db, appkey, addr[..], "", "", u) {
             var uid: u8[>..] = [];
@@ -408,9 +416,12 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let _ = kboot_orm::sqlite_bind_text(ist, 4, addr[..]);
             let _ = kboot_orm::sqlite_bind_int(ist, 5, now);
             let _ = kboot_orm::sqlite_bind_int(ist, 6, now);
-            let _ = kboot_orm::sqlite_step(ist);
+            let inserted = kboot_orm::sqlite_step(ist) == kboot_orm::SQLITE_DONE;
             kboot_orm::sqlite_finalize(ist);
-            let _ = chat_repo::find_user(db, appkey, uid[..], u);
+            if !inserted || !chat_repo::find_user(db, appkey, uid[..], u) {
+                http_envelope::err_json(resp, 500, 18000, "wallet registration failed");
+                return;
+            }
         }
         if chat_repo::is_user_banned(db, appkey, u.user_id[..]) {
             http_envelope::err_json(resp, 403, 11010, "user banned");
@@ -425,17 +436,23 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         }
 
         let ust, ue = kboot_orm::db_prepare(db,
-            "UPDATE wallet_challenges SET status = 1, wallet_address = ?, user_id = ?, auth_token = ? WHERE challenge_id = ? AND app_key = ? AND status = 0 RETURNING challenge_id");
+            "UPDATE wallet_challenges SET status = 1, wallet_address = ?, user_id = ?, auth_token = ? WHERE challenge_id = ? AND app_key = ? AND status = 0 AND expires_time > ? RETURNING challenge_id");
         if !ue.is_ok() { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
         let _ = kboot_orm::sqlite_bind_text(ust, 1, addr[..]);
         let _ = kboot_orm::sqlite_bind_text(ust, 2, u.user_id[..]);
         let _ = kboot_orm::sqlite_bind_text(ust, 3, tok[..]);
         let _ = kboot_orm::sqlite_bind_text(ust, 4, cid[..]);
         let _ = kboot_orm::sqlite_bind_text(ust, 5, appkey);
+        let _ = kboot_orm::sqlite_bind_int(ust, 6, kboot_ddd::now_ms());
         let claimed = kboot_orm::sqlite_step(ust) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(ust) == kboot_orm::SQLITE_DONE;
         kboot_orm::sqlite_finalize(ust);
         if !claimed {
-            http_envelope::err_json(resp, 409, 18021, "challenge already used");
+            http_envelope::err_json(resp, 409, 18021, "challenge expired or already used");
+            return;
+        }
+        committed = kboot_orm::db_exec(db, "COMMIT").is_ok();
+        if !committed {
+            http_envelope::err_json(resp, 500, 18000, "wallet login commit failed");
             return;
         }
 
@@ -676,7 +693,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     if sub == "/auth/logout" {
         var thash: u8[>..] = [];
         token::sha1_hex(auth, thash);
-        let _ = chat_repo::revoke_session_by_hash(db, appkey, me, cur_sid[..], thash[..], now);
+        if !chat_repo::revoke_session_by_hash(db, appkey, me, cur_sid[..], thash[..], now) {
+            http_envelope::err_json(resp, 500, 18000, "session revocation failed");
+            return;
+        }
         let _ = ws_hub::kick_session(hub, db, appkey, me, cur_sid[..], false, "logout");
         if !ws_hub::is_user_online(hub, appkey, me) {
             ws_hub::notify_status_subscribers(hub, db, appkey, me, false);
@@ -714,24 +734,27 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
 
     if sub == "/auth/refresh" {
         var u = types::UserRecord { .. };
-        let _ = chat_repo::find_user(db, appkey, me, u);
         var new_tok: u8[>..] = [];
-        var sid_use: u8[>..] = [];
-        if cur_sid.len > 0 && cur_sid.len <= 24 {
-            sid_use.append(cur_sid[..]);
-            let _ = token::generate_token(appkey, me, sid_use[..], now, u.user_type, app.app_secure_key[..], new_tok);
-            var nhash: u8[>..] = [];
-            token::sha1_hex(new_tok[..], nhash);
-            let exp = now + id_gen::token_ttl_ms();
-            let _ = chat_repo::rotate_session_token(db, appkey, sid_use[..], nhash[..], now, exp);
-        } else {
-            let _ = auth_service::issue_user_session(db, app, me, u.user_type, "", "macos", "KChat Desktop", now, new_tok, sid_use);
+        if !chat_repo::find_user(db, appkey, me, u) ||
+           !token::generate_token(appkey, me, cur_sid[..], now, u.user_type, app.app_secure_key[..], new_tok) {
+            http_envelope::err_json(resp, 500, 18000, "session refresh failed");
+            return;
         }
+        var old_hash: u8[>..] = [];
+        var new_hash: u8[>..] = [];
+        token::sha1_hex(auth, old_hash);
+        token::sha1_hex(new_tok[..], new_hash);
+        let exp = now + id_gen::token_ttl_ms();
+        if !chat_repo::rotate_session_token(db, appkey, me, cur_sid[..], old_hash[..], new_hash[..], now, exp) {
+            http_envelope::err_json(resp, 409, 18004, "session refresh conflict");
+            return;
+        }
+        let _ = ws_hub::kick_session(hub, db, appkey, me, cur_sid[..], false, "session_refreshed");
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "authorization", new_tok[..], false);
         json_codec::jb_str(data, "kchat_token", new_tok[..], true);
-        json_codec::jb_str(data, "session_id", sid_use[..], true);
+        json_codec::jb_str(data, "session_id", cur_sid[..], true);
         data.push('}');
         http_envelope::ok_json(resp, data[..]);
         return;

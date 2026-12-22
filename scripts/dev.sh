@@ -32,7 +32,8 @@ cd "$KCHAT_DIR"
 if [ "$WANT_BACKEND" -eq 1 ]; then
     if ! curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1; then
         echo "[kchat:dev] starting all self-contained KChat services + kfik gateway via kact (port=$KACT_PORT)..."
-        kact up --port "$KACT_PORT" >/tmp/kchat_kact_dev.log 2>&1 &
+        make build-client
+        kact up --port "$KACT_PORT" >build/kchat_kact_dev.log 2>&1 &
         UP_PID=$!
         STARTED_KACT=1
         sleep 2
@@ -48,10 +49,5 @@ if [ "$RUN_E2E" -eq 1 ]; then
     exit 0
 fi
 
-if [ ! -x "$KCHAT_DIR/build/kchat" ] || [ -n "$(find "$KCHAT_DIR/main.k" "$KCHAT_DIR/src" "$KCHAT_DIR/assets" -type f -newer "$KCHAT_DIR/build/kchat" 2>/dev/null | head -n 1)" ]; then
-    echo "[kchat:dev] building updated KChat client..."
-    mkdir -p "$KCHAT_DIR/build"
-    k build --locked --offline main.k -O2 -o build/kchat
-fi
-
+make build-client
 ./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}

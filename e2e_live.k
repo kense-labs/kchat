@@ -1522,19 +1522,43 @@ fn main() {
     let d_api3 = api_client::make_client(server[..], setting.app_key[..], d_auth3.authorization[..]);
     assert(api_client::revoke_session(d_api1, "", true, err));
     assert(api_client::list_sessions(d_api1, d_sess, err) && d_sess.len == 1 && d_sess[0].is_current);
+    let d_sid = d_sess[0].session_id;
     assert(!api_client::list_sessions(d_api3, d_sess, err));
 
-    // 56. /auth/refresh rotates token & keeps session active.
+    // 56. Rotate once, keep the session ID and reject both cached and replayed credentials.
+    var ws_old = ws_client::WsClient { .. };
+    defer ws_client::disconnect(ws_old);
+    assert(ws_client::connect(ws_old, nav[0].val[..], setting.app_key[..], d_auth1.kchat_token[..], "dev-d1", err));
+    assert(wait_event_kind(ws_old, ws_client::EV_CONNECTED, "", ev));
     var refreshed_tok: u8[>..] = [];
     assert(api_client::refresh_token(d_api1, refreshed_tok, err) && refreshed_tok.len > 0);
     let d_api_ref = api_client::make_client(server[..], setting.app_key[..], refreshed_tok[..]);
     assert(api_client::list_sessions(d_api_ref, d_sess, err) && d_sess.len == 1);
 
+    assert(d_sess[0].is_current && d_sess[0].session_id[..] == d_sid[..]);
+    assert(refreshed_tok[..] != d_auth1.kchat_token[..]);
+    assert(!api_client::list_sessions(d_api1, d_sess, err));
+    assert(err[..] == "HTTP status 401 on /kchat/v1/auth/sessions");
+    var replay_tok: u8[>..] = [];
+    assert(!api_client::refresh_token(d_api1, replay_tok, err));
+    assert(err[..] == "HTTP status 401 on /kchat/v1/auth/refresh" && replay_tok.len == 0);
+    var stale_nav: api_client::StrItem[>..] = [];
+    assert(!api_client::navigator_servers(d_api1, d_auth1.kchat_token[..], stale_nav, err));
+    assert(wait_event_kind(ws_old, ws_client::EV_DISCONNECTED, "", ev));
+    assert(ws_client::connect(ws_old, nav[0].val[..], setting.app_key[..], d_auth1.kchat_token[..], "dev-d1", err));
+    assert(wait_event_kind(ws_old, ws_client::EV_DISCONNECTED, "", ev) && ev.code == 11005);
+    assert(api_client::list_sessions(d_api_ref, d_sess, err) && d_sess.len == 1 && d_sess[0].is_current);
+
     // 57. /kchat/internal/push without/wrong X-KChat-Internal-Secret returns 403.
-    let ws_direct = api_client::make_client("http://127.0.0.1:9002", setting.app_key[..], "");
+    let ws_direct = api_client::make_client("http://127.0.0.1:9003", setting.app_key[..], "");
     var int_resp: u8[>..] = [];
-    assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "{\"user_id\":\"x\"}", "application/json", "", int_resp, err));
-    assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "{\"user_id\":\"x\"}", "application/json", "X-KChat-Internal-Secret: wrong-secret\r\n", int_resp, err));
+    assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "application/json", "{\"user_id\":\"x\"}", "", int_resp, err));
+    assert(err[..] == "HTTP status 403 on /kchat/internal/push");
+    assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "application/json", "{\"user_id\":\"x\"}", "X-KChat-Internal-Secret: wrong-secret\r\n", int_resp, err));
+    assert(err[..] == "HTTP status 403 on /kchat/internal/push");
+
+    assert(!api_client::do_http(base_api, "POST", "/kchat/internal/push", "application/json", "{}", "", int_resp, err));
+    assert(err[..] == "HTTP status 404 on /kchat/internal/push");
 
     // 58. Malformed JSON msg_content on WS publish -> 12004; unknown /kchat/v1/* -> 404.
     var ws_d = ws_client::WsClient { .. };

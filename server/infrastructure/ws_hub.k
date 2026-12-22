@@ -27,6 +27,7 @@ struct WsConn {
     user_id:        u8[..127] = "",
     session_id:     u8[..31] = "",
     auth_sid:       u8[..63] = "",
+    auth_expiry:    i64 = 0,
     device_id:      u8[..127] = "",
     platform:       u8[..31] = "",
     server_idx:     i32 = 0,
@@ -168,6 +169,7 @@ fn push_down_msg(hub: KChatWsHub&, app_key: const u8[:], user_id: const u8[:],
     for i in hub.conns.len {
         if !hub.conns[i].active || !hub.conns[i].connected { continue; }
         if hub.conns[i].app_key[..] != app_key || hub.conns[i].user_id[..] != user_id { continue; }
+        if now >= hub.conns[i].auth_expiry { continue; }
         if exclude_session.len > 0 && hub.conns[i].session_id[..] == exclude_session { continue; }
         hub.conns[i].server_idx += 1;
         protocol::encode_publish_body(hub.conns[i].server_idx, topic, user_id, now, down_pb, pub_pb);
@@ -288,12 +290,8 @@ fn handle_connect(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
         return;
     }
     var tok = token::KChatToken { .. };
-    var thash: u8[>..] = [];
-    token::sha1_hex(req.token[..], thash);
-    let ttl = id_gen::token_ttl_ms();
-    if !token::parse_token(req.token[..], app.app_secure_key[..], tok) || tok.app_key[..] != req.appkey[..] ||
-       tok.token_time <= 0 || now - tok.token_time > ttl ||
-       !chat_repo::check_session_active(db, req.appkey[..], tok.device_id[..], thash[..], now) {
+    let exp = chat_repo::authenticate_session(db, req.token[..], req.appkey[..], app.app_secure_key[..], now, tok);
+    if exp <= now || tok.user_id.len > 127 || tok.device_id.len > 63 || req.appkey.len > 63 {
         protocol::encode_connect_ack(11005, "", hub.conns[idx].session_id[..], now, "token auth fail", ack_pb);
         let _ = send_im_msg(hub.conns[idx], protocol::CMD_CONNECT_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         close_slot(hub, idx);
@@ -309,7 +307,8 @@ fn handle_connect(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
     hub.conns[idx].connected = true;
     hub.conns[idx].app_key = kboot_ddd::clip(req.appkey[..], 63);
     hub.conns[idx].user_id = kboot_ddd::clip(tok.user_id[..], 127);
-    hub.conns[idx].auth_sid = kboot_ddd::clip(if tok.device_id.len > 0 { tok.device_id[..] } else { thash[..] }, 63);
+    hub.conns[idx].auth_sid = kboot_ddd::clip(tok.device_id[..], 63);
+    hub.conns[idx].auth_expiry = exp;
     hub.conns[idx].device_id = kboot_ddd::clip(req.device_id[..], 127);
     hub.conns[idx].platform = kboot_ddd::clip(req.platform[..], 31);
 
@@ -1702,8 +1701,8 @@ fn handle_im_frame(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, raw_pay
         return;
     }
 
-    if !hub.conns[idx].connected {
-        close_slot(hub, idx);
+    if !hub.conns[idx].connected || kboot_ddd::now_ms() >= hub.conns[idx].auth_expiry {
+        disconnect_slot(hub, db, idx);
         return;
     }
 
@@ -1743,7 +1742,11 @@ fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
     for i in hub.conns.len {
         if !hub.conns[i].active { continue; }
         let fd = hub.conns[i].fd;
-        if fd <= 0 { disconnect_slot(hub, db, i); continue; }
+        if fd <= 0 || (hub.conns[i].connected && now_ms >= hub.conns[i].auth_expiry) {
+            disconnect_slot(hub, db, i);
+            need_compact = true;
+            continue;
+        }
 
         chunk.clear();
         let n = net::read_some(fd, chunk, 65536);

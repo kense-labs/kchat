@@ -289,7 +289,7 @@ fn create_session(db: const kboot_orm::Db&, app_key: const u8[:], session_id: co
                   user_id: const u8[:], device_id: const u8[:], platform: const u8[:],
                   label: const u8[:], token_hash: const u8[:], now: i64, expires_time: i64) -> bool {
     let st, err = kboot_orm::db_prepare(db,
-        "INSERT OR REPLACE INTO user_sessions(app_key, session_id, user_id, device_id, platform, label, token_hash, created_time, last_active_ms, expires_time, revoked) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)");
+        "INSERT INTO user_sessions(app_key, session_id, user_id, device_id, platform, label, token_hash, created_time, last_active_ms, expires_time, revoked) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)");
     if !err.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -305,58 +305,66 @@ fn create_session(db: const kboot_orm::Db&, app_key: const u8[:], session_id: co
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
-fn check_session_active(db: const kboot_orm::Db&, app_key: const u8[:], session_id: const u8[:],
-                        token_hash: const u8[:], now: i64) -> bool {
+// A session is an allowlist entry. A missing row or a failed read authenticates nobody.
+fn session_expiry(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                  session_id: const u8[:], token_hash: const u8[:], now: i64) -> i64 {
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT revoked, expires_time, last_active_ms, session_id FROM user_sessions WHERE app_key = ? AND (token_hash = ? OR (session_id = ? AND ? != '')) LIMIT 1");
-    if !err.is_ok() { return true; }
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 2, token_hash);
-    let _ = kboot_orm::sqlite_bind_text(st, 3, session_id);
-    let _ = kboot_orm::sqlite_bind_text(st, 4, session_id);
-    var found = false;
-    var revoked: i64 = 0;
-    var exp: i64 = 0;
-    var last_act: i64 = 0;
-    var found_sid: u8[>..] = [];
-    if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        found = true;
-        revoked = kboot_orm::sqlite_col_int(st, 0);
-        exp = kboot_orm::sqlite_col_int(st, 1);
-        last_act = kboot_orm::sqlite_col_int(st, 2);
-        col_str(st, 3, found_sid);
-    }
-    kboot_orm::sqlite_finalize(st);
-    if !found { return true; }
-    if revoked != 0 || (exp > 0 && now > exp) { return false; }
-    if now - last_act > 30000 && found_sid.len > 0 {
-        let su, eu = kboot_orm::db_prepare(db, "UPDATE user_sessions SET last_active_ms = ? WHERE app_key = ? AND session_id = ?");
+        "SELECT expires_time, last_active_ms FROM user_sessions WHERE app_key = ? AND user_id = ? AND session_id = ? AND token_hash = ? AND revoked = 0 AND expires_time > ?");
+    if !err.is_ok() { return 0; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_text(st, 1, app_key) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 2, user_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 3, session_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 4, token_hash) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 5, now) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return 0; }
+    let exp = kboot_orm::sqlite_col_int(st, 0);
+    let last_act = kboot_orm::sqlite_col_int(st, 1);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE { return 0; }
+
+    // Activity is advisory. Never overwrite a concurrent rotation or revocation.
+    if now - last_act > 30000 {
+        let su, eu = kboot_orm::db_prepare(db, "UPDATE user_sessions SET last_active_ms = ? WHERE app_key = ? AND session_id = ? AND token_hash = ? AND revoked = 0 AND last_active_ms = ?");
         if eu.is_ok() {
+            defer kboot_orm::sqlite_finalize(su);
             let _ = kboot_orm::sqlite_bind_int(su, 1, now);
             let _ = kboot_orm::sqlite_bind_text(su, 2, app_key);
-            let _ = kboot_orm::sqlite_bind_text(su, 3, found_sid[..]);
+            let _ = kboot_orm::sqlite_bind_text(su, 3, session_id);
+            let _ = kboot_orm::sqlite_bind_text(su, 4, token_hash);
+            let _ = kboot_orm::sqlite_bind_int(su, 5, last_act);
             let _ = kboot_orm::sqlite_step(su);
-            kboot_orm::sqlite_finalize(su);
         }
     }
-    return true;
+    return exp;
+}
+
+fn authenticate_session(db: const kboot_orm::Db&, token_str: const u8[:], app_key: const u8[:],
+                        secure_key: const u8[:], now: i64, tok: token::KChatToken&) -> i64 {
+    if !token::parse_token(token_str, secure_key, tok) || tok.app_key[..] != app_key ||
+       tok.user_id.len == 0 || tok.device_id.len == 0 || tok.token_time <= 0 || tok.token_time > now {
+        return 0;
+    }
+    let ttl = id_gen::token_ttl_ms();
+    if now - tok.token_time >= ttl { return 0; }
+    var thash: u8[>..] = [];
+    token::sha1_hex(token_str, thash);
+    let exp = session_expiry(db, app_key, tok.user_id[..], tok.device_id[..], thash[..], now);
+    return if exp < tok.token_time + ttl { exp } else { tok.token_time + ttl };
 }
 
 fn revoke_session_by_hash(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                           session_id: const u8[:], token_hash: const u8[:], now: i64) -> bool {
-    let sid = if session_id.len > 0 { session_id } else { token_hash };
     let st, err = kboot_orm::db_prepare(db,
-        "INSERT INTO user_sessions(app_key, session_id, user_id, device_id, platform, label, token_hash, created_time, last_active_ms, expires_time, revoked) VALUES(?, ?, ?, '', 'macos', '', ?, ?, ?, ?, 1) ON CONFLICT(app_key, session_id) DO UPDATE SET revoked = 1, last_active_ms = excluded.last_active_ms");
+        "UPDATE user_sessions SET revoked = 1, last_active_ms = ? WHERE app_key = ? AND user_id = ? AND session_id = ? AND token_hash = ? AND revoked = 0 AND expires_time > ? RETURNING session_id");
     if !err.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 2, sid);
-    let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
-    let _ = kboot_orm::sqlite_bind_text(st, 4, token_hash);
-    let _ = kboot_orm::sqlite_bind_int(st, 5, now);
-    let _ = kboot_orm::sqlite_bind_int(st, 6, now);
-    let _ = kboot_orm::sqlite_bind_int(st, 7, now);
-    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+    if kboot_orm::sqlite_bind_int(st, 1, now) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 2, app_key) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 3, user_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 4, session_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 5, token_hash) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 6, now) != kboot_orm::SQLITE_OK { return false; }
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
 fn revoke_user_session(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -382,21 +390,26 @@ fn revoke_user_session(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
     let _ = kboot_orm::sqlite_bind_text(st, 2, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
     let _ = kboot_orm::sqlite_bind_text(st, 4, target_sid);
-    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
-fn rotate_session_token(db: const kboot_orm::Db&, app_key: const u8[:], session_id: const u8[:],
-                        new_hash: const u8[:], now: i64, expires_time: i64) -> bool {
+fn rotate_session_token(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                        session_id: const u8[:], old_hash: const u8[:], new_hash: const u8[:],
+                        now: i64, expires_time: i64) -> bool {
+    if new_hash.len == 0 || new_hash == old_hash || expires_time <= now { return false; }
     let st, err = kboot_orm::db_prepare(db,
-        "UPDATE user_sessions SET token_hash = ?, last_active_ms = ?, expires_time = ? WHERE app_key = ? AND session_id = ? AND revoked = 0");
+        "UPDATE user_sessions SET token_hash = ?, last_active_ms = ?, expires_time = ? WHERE app_key = ? AND user_id = ? AND session_id = ? AND token_hash = ? AND revoked = 0 AND expires_time > ? RETURNING session_id");
     if !err.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, new_hash);
-    let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-    let _ = kboot_orm::sqlite_bind_int(st, 3, expires_time);
-    let _ = kboot_orm::sqlite_bind_text(st, 4, app_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 5, session_id);
-    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+    if kboot_orm::sqlite_bind_text(st, 1, new_hash) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 2, now) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 3, expires_time) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 4, app_key) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 5, user_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 6, session_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st, 7, old_hash) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 8, now) != kboot_orm::SQLITE_OK { return false; }
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
 fn list_user_sessions_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -405,7 +418,7 @@ fn list_user_sessions_json(db: const kboot_orm::Db&, app_key: const u8[:], user_
     out.append("{\"items\":[");
     let now = kboot_ddd::now_ms();
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT session_id, device_id, platform, label, created_time, last_active_ms, expires_time FROM user_sessions WHERE app_key = ? AND user_id = ? AND revoked = 0 AND (expires_time = 0 OR expires_time > ?) ORDER BY last_active_ms DESC LIMIT 50");
+        "SELECT session_id, device_id, platform, label, created_time, last_active_ms, expires_time FROM user_sessions WHERE app_key = ? AND user_id = ? AND revoked = 0 AND expires_time > ? ORDER BY last_active_ms DESC LIMIT 50");
     if !err.is_ok() { out.append("]}"); return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);

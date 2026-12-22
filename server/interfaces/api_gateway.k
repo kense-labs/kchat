@@ -9,7 +9,6 @@ import kboot_http;
 import kboot_orm;
 import server.domain.types;
 import server.domain.json_codec;
-import server.domain.token;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
 import server.infrastructure.ext_repo;
@@ -118,17 +117,30 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     // ---- Users & Bots ----
     if sub == "/users/register" || sub == "/bots/register" {
         var uid: u8[>..] = [];
-        if !json_codec::body_str(body, "user_id", uid) || uid.len == 0 {
+        if !json_codec::body_str(body, "user_id", uid) || uid.len == 0 || uid.len > 127 {
             http_envelope::err_json(resp, 400, 10007, "req body illegal");
             return;
         }
         var nick: u8[>..] = []; json_codec::body_str_def(body, "nickname", uid[..], nick);
         var portrait: u8[>..] = []; json_codec::body_str_def(body, "user_portrait", "", portrait);
         var utype: i32 = if sub == "/bots/register" { 1 } else if json_codec::body_bool(body, "is_admin", false) { 2 } else { 0 };
-        let _ = chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}");
-        ext_repo::record_stat(db, app_key, "userreg", 0, 1);
+        // Registration and issuance share one commit. Service tokens must be revocable too.
+        if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() {
+            http_envelope::err_json(resp, 500, 18000, "registration unavailable");
+            return;
+        }
+        var committed = false;
+        defer { if !committed { let _ = kboot_orm::db_exec(db, "ROLLBACK"); } }
         var tok: u8[>..] = [];
-        let _ = token::generate_token(app_key, uid[..], "", now, utype, app.app_secure_key[..], tok);
+        var sid: u8[>..] = [];
+        if !chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}") ||
+           !auth_service::issue_user_session(db, app, uid[..], utype, "", "api", "KChat API", now, tok, sid) ||
+           !kboot_orm::db_exec(db, "COMMIT").is_ok() {
+            http_envelope::err_json(resp, 500, 18000, "registration failed");
+            return;
+        }
+        committed = true;
+        ext_repo::record_stat(db, app_key, "userreg", 0, 1);
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "user_id", uid[..], false);
