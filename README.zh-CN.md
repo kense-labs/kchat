@@ -64,7 +64,7 @@ k lock
 # 校验 DDD 分层边界、KChat 品牌规范、kfik 路由配置及离线锁定类型检查
 k task check
 
-# 运行纯 K 单元测试与无头 kgpui 界面测试
+# 运行纯 K 单元测试、SQLite WAL 集成测试与无头 kgpui 界面测试
 k task test
 
 # 通过 kact 启动全部 KBoot 服务与 kfik 网关，并拉起 KChat 桌面客户端
@@ -73,12 +73,20 @@ k task dev
 # 在实时 kact + kfik 环境下运行无头 Metal GPU 冒烟检查
 k task dev -- --smoke
 
-# 经由 kfik 网关（:9000）运行 30 阶段全链路端到端测试
+# 经由 kfik 网关（:9000）运行 72 阶段端到端测试，再注入 SQLite 会话写入故障
 k task e2e
 
-# 用 TLC 验证聊天记录、群成员、联系人和搜索，包含 12 项反例测试
+# 运行 6 个 TLC 模型和 23 项反例，以及 3 项 SQL 证明和 9 个 Z3 变异
 make check-models
 ```
+
+## 会话验证
+
+HTTP、导航和 WebSocket 鉴权都要求 SQLite 中存在匹配且有效的会话。旧版服务端签发的无会话 ID 令牌需要通过带签名的注册 API 重新签发。刷新成功后会话 ID 保持不变，旧令牌失效，原连接断开。重连时请使用新令牌。
+
+运行 `k task e2e` 前，请保证本机 9000–9004 和 10358 端口空闲。测试通过 kact 启动独立服务栈，在 `build/` 下创建临时数据库。会话测试使用真实 SQLite 触发器拒绝写入，检查回滚后不会遗留新增用户、签发无效令牌或错误返回成功。
+
+`make check-models` 需要 Z3、Java 和 TLC 工具包，必要时设置 `TLA2TOOLS_JAR`。轮换模型假定由一个连接服务事件循环公平处理待完成的刷新请求。Z3 验证鉴权、刷新和退出登录时选择数据库行的条件。修改三个受检函数后需重新审查 SQL 与参数绑定，运行集成测试，再更新 `scripts/check_session_guards.py` 中的源码摘要。
 
 ## 桌面客户端
 

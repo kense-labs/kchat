@@ -81,6 +81,9 @@ macos-app: build-client
 	cp assets/KChat-Flat.icns build/KChat.app/Contents/Resources/KChat.icns
 	cp assets/Info.plist build/KChat.app/Contents/
 
-.PHONY: check-models
-check-models:
+.PHONY: check-models check-smt
+check-smt:
+	python3 scripts/check_session_guards.py
+
+check-models: check-smt
 	bash scripts/model-check.sh

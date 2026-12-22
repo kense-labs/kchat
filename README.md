@@ -64,7 +64,7 @@ k lock
 # Verify DDD layer boundaries, KChat branding, kfik ACL, and locked offline typechecks
 k task check
 
-# Run Pure-K unit tests & headless kgpui UI tests
+# Run Pure-K unit tests, SQLite WAL integration checks and headless kgpui UI tests
 k task test
 
 # Start all KBoot services + kfik gateway via kact and launch the KChat desktop client
@@ -73,12 +73,20 @@ k task dev
 # Run headless Metal GPU smoke check against live kact + kfik services
 k task dev -- --smoke
 
-# Run live 30-stage end-to-end test through kfik (:9000)
+# Run 72 live stages through kfik (:9000), then inject SQLite session write failures
 k task e2e
 
-# Check history, group membership, contacts and search with TLC and 12 negative tests
+# Run 6 TLC models and 23 counterexamples, plus 3 SQL proofs and 9 Z3 mutants
 make check-models
 ```
+
+## Session verification
+
+HTTP, navigation and WebSocket authentication require a matching live session in SQLite. Service-issued tokens from older versions without a session ID must be reissued via the signed registration API. A successful refresh preserves the session ID, retires the old credential and disconnects its sockets. Reconnect with the new token.
+
+Run `k task e2e` with local ports 9000–9004 and 10358 free. It starts a dedicated kact stack with a temporary database under `build/`. The session suite uses real SQLite triggers to reject writes and checks that no user, token or success response leaks across the rollback.
+
+`make check-models` needs Z3, Java and the TLC tools JAR (set `TLA2TOOLS_JAR` if needed). The rotation model assumes a single connect reactor and fair handling of pending refreshes. The Z3 checks cover row eligibility for authentication, refresh and logout. After editing any of the three guarded functions, review its SQL and bindings, rerun the integration tests, then update the reviewed digest in `scripts/check_session_guards.py`.
 
 ## Desktop client
 
