@@ -185,8 +185,8 @@ fn build_metamask_connect_html(cid: const u8[:], appkey: const u8[:], message: c
     out.append("button{width:100%;height:42px;border:0;border-radius:999px;background:#336fff;color:#fff;font-size:14px;font-weight:600;cursor:pointer}button:hover{background:#285fee}button:disabled{opacity:.55;cursor:not-allowed}");
     out.append(".status{margin-top:14px;padding:10px 12px;border-radius:8px;font-size:13px;background:#121317;border:1px solid #2a2d37;color:#b4b4bc}.ok{border-color:#16a34a;color:#4ade80}.err{border-color:#b42318;color:#f97066}");
     out.append("a{color:#87afff;text-decoration:none}</style></head><body><div class=\"card\">");
-    out.append(if zh { "<div class=\"brand\"><div class=\"badge\">K</div><div><div style=\"font-weight:600;color:#fff\">KChat</div><div style=\"font-size:12px;color:#8e8e96\">连接人与智能 · MetaMask 签名认证</div></div></div>" }
-               else { "<div class=\"brand\"><div class=\"badge\">K</div><div><div style=\"font-weight:600;color:#fff\">KChat</div><div style=\"font-size:12px;color:#8e8e96\">Connecting Humans &amp; Intelligence</div></div></div>" });
+    out.append(if zh { "<div class=\"brand\"><div class=\"badge\">K</div><div><div style=\"font-weight:600;color:#fff\">KChat</div><div style=\"font-size:12px;color:#8e8e96\">MetaMask 签名认证</div></div></div>" }
+               else { "<div class=\"brand\"><div class=\"badge\">K</div><div><div style=\"font-weight:600;color:#fff\">KChat</div><div style=\"font-size:12px;color:#8e8e96\">MetaMask Sign-In</div></div></div>" });
     if expired {
         out.append(if zh { "<h1>登录请求已失效</h1><p class=\"sub\">请返回 KChat 桌面端重新点击「使用 MetaMask 钱包登录」。</p></div></body></html>" }
                    else { "<h1>Sign-in request expired</h1><p class=\"sub\">Return to KChat desktop and click Sign in with MetaMask again.</p></div></body></html>" });
@@ -201,15 +201,17 @@ fn build_metamask_connect_html(cid: const u8[:], appkey: const u8[:], message: c
     out.append("function set(cls,t){st.className='status'+(cls?' '+cls:'');st.textContent=t;}");
     out.append(if zh { "const T={noMM:'未检测到 MetaMask 浏览器扩展。请先安装 MetaMask 后刷新页面。',req:'正在请求 MetaMask 授权账号…',noAcc:'未选择钱包地址',sign:'请在 MetaMask 弹窗中确认签名',ver:'正在向 KChat 验证签名…',fail:'签名验证失败',ok:'登录已确认',back:'，请返回 KChat 桌面端。',done:'已完成签名',hint:'当前浏览器未检测到 MetaMask 扩展，请在安装有 MetaMask 的浏览器打开此链接。'};" }
                else { "const T={noMM:'MetaMask extension not detected. Install MetaMask and reload.',req:'Requesting MetaMask account…',noAcc:'No wallet address selected',sign:'Confirm signature in MetaMask',ver:'Verifying signature with KChat…',fail:'Signature verification failed',ok:'Signed in',back:'. You may return to KChat desktop.',done:'Signed',hint:'MetaMask was not detected in this browser. Open this link in a browser with MetaMask installed.'};" });
-    out.append("async function connect(){if(!window.ethereum){set('err',T.noMM);return;}");
-    out.append("btn.disabled=true;try{set('',T.req);const accs=await window.ethereum.request({method:'eth_requestAccounts'});const addr=accs&&accs[0];if(!addr)throw new Error(T.noAcc);");
+    out.append("let mmProvider=null;window.addEventListener('eip6963:announceProvider',e=>{const d=e&&e.detail;if(!d||!d.provider)return;const rdns=(d.info&&d.info.rdns)||'';if(rdns==='io.metamask'||rdns.indexOf('metamask')>=0||(!mmProvider&&d.provider.isMetaMask))mmProvider=d.provider;});window.dispatchEvent(new Event('eip6963:requestProvider'));");
+    out.append("function pickEth(){if(mmProvider)return mmProvider;const eth=window.ethereum;if(!eth)return null;if(Array.isArray(eth.providers)&&eth.providers.length){const m=eth.providers.find(p=>p&&p.isMetaMask);if(m)return m;}return eth;}");
+    out.append("async function connect(){const eth=pickEth();if(!eth){set('err',T.noMM);return;}");
+    out.append("btn.disabled=true;try{set('',T.req);const accs=await eth.request({method:'eth_requestAccounts'});const addr=accs&&accs[0];if(!addr)throw new Error(T.noAcc);");
     out.append("set('',T.sign+' ('+addr.slice(0,6)+'…'+addr.slice(-4)+')…');");
-    out.append("const sig=await window.ethereum.request({method:'personal_sign',params:[MSG,addr]});");
+    out.append("const sig=await eth.request({method:'personal_sign',params:[MSG,addr]});");
     out.append("set('',T.ver);const r=await fetch('/kchat/v1/auth/wallet/verify',{method:'POST',headers:{'Content-Type':'application/json','x-kchat-app':APP},body:JSON.stringify({challenge_id:CID,address:addr,signature:sig})});");
     out.append("const j=await r.json();if(j.code!==0)throw new Error(j.msg||T.fail);");
     out.append("set('ok',T.ok+' ('+addr.slice(0,6)+'…'+addr.slice(-4)+')'+T.back);btn.textContent=T.done;");
     out.append("}catch(e){set('err',e&&e.message?e.message:String(e));btn.disabled=false;}}");
-    out.append("btn.onclick=connect;if(window.ethereum){setTimeout(connect,180);}else{set('err',T.hint);}</script></body></html>");
+    out.append("btn.onclick=connect;setTimeout(()=>{if(pickEth()){connect();}else{set('err',T.hint);}},220);</script></body></html>");
 }
 
 fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
@@ -234,13 +236,17 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::ok_json(resp, "{\"server_info\":\"\"}");
             return;
         }
+        var pub_ws: u8[>..] = [];
+        http_envelope::resolve_public_host(req, app.ws_url[..], 9000, pub_ws);
+        var pub_api: u8[>..] = [];
+        http_envelope::resolve_public_url(req, app.app_url[..], 9000, pub_api);
         var plain: u8[>..] = [];
         plain.push('{');
         json_codec::jb_str(plain, "app_key", app.app_key[..], false);
         plain.append(",\"ws_servers\":[");
-        if app.ws_url.len > 0 { json::format_string(plain, app.ws_url[..]); }
+        if pub_ws.len > 0 { json::format_string(plain, pub_ws[..]); }
         plain.append("],\"api_servers\":[");
-        if app.app_url.len > 0 { json::format_string(plain, app.app_url[..]); }
+        if pub_api.len > 0 { json::format_string(plain, pub_api[..]); }
         plain.append("]}");
         var data: u8[>..] = [];
         data.push('{');
@@ -333,7 +339,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         kboot_orm::sqlite_finalize(st);
 
         var url: u8[>..] = [];
-        url.append(if app.app_url.len > 0 { app.app_url[..] } else { "http://127.0.0.1:9000" });
+        http_envelope::resolve_public_url(req, app.app_url[..], 9000, url);
         url.append("/kchat/v1/auth/wallet/connect?id=");
         url.append(cid[..]);
         var data: u8[>..] = [];
@@ -395,12 +401,12 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
 
         // Verify signatures outside the write lock. Enrollment, issuance and
         // claiming the still-live challenge must then commit together.
-        if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() {
+        if !kboot_orm::db_begin(db).is_ok() {
             http_envelope::err_json(resp, 500, 18000, "wallet login unavailable");
             return;
         }
         var committed = false;
-        defer { if !committed { let _ = kboot_orm::db_exec(db, "ROLLBACK"); } }
+        defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
         var u = types::UserRecord { .. };
         if !find_user_by_login(db, appkey, addr[..], "", "", u) {
             var uid: u8[>..] = [];
@@ -450,7 +456,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 409, 18021, "challenge expired or already used");
             return;
         }
-        committed = kboot_orm::db_exec(db, "COMMIT").is_ok();
+        committed = kboot_orm::db_commit(db).is_ok();
         if !committed {
             http_envelope::err_json(resp, 500, 18000, "wallet login commit failed");
             return;
@@ -631,11 +637,14 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         }
         let _ = ws_hub::push_down_msg(hub, appkey, me, "", "", "contacts_changed");
         let peers, peer_err = kboot_orm::db_prepare(db,
-            "SELECT friend_id FROM friends WHERE app_key=?1 AND user_id=?2 UNION SELECT gm2.member_id FROM group_members gm1 JOIN group_members gm2 ON gm2.app_key=gm1.app_key AND gm2.group_id=gm1.group_id WHERE gm1.app_key=?1 AND gm1.member_id=?2 AND gm2.member_id<>?2");
+            "SELECT friend_id FROM friends WHERE app_key=? AND user_id=? UNION SELECT gm2.member_id FROM group_members gm1 JOIN group_members gm2 ON gm2.app_key=gm1.app_key AND gm2.group_id=gm1.group_id WHERE gm1.app_key=? AND gm1.member_id=? AND gm2.member_id<>?");
         if peer_err.is_ok() {
             defer kboot_orm::sqlite_finalize(peers);
             let _ = kboot_orm::sqlite_bind_text(peers,1,appkey);
             let _ = kboot_orm::sqlite_bind_text(peers,2,me);
+            let _ = kboot_orm::sqlite_bind_text(peers,3,appkey);
+            let _ = kboot_orm::sqlite_bind_text(peers,4,me);
+            let _ = kboot_orm::sqlite_bind_text(peers,5,me);
             var peer: u8[>..] = [];
             while kboot_orm::sqlite_step(peers) == kboot_orm::SQLITE_ROW {
                 chat_repo::col_str(peers,0,peer);
@@ -1017,36 +1026,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             if kw.len == 0 { json_codec::body_str_def(body, "keyword", "", kw); }
         }
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let sql_g = if kw.len > 0 {
-            "SELECT g.group_id, g.group_name, g.group_portrait, (SELECT COUNT(1) FROM group_members m2 WHERE m2.app_key = g.app_key AND m2.group_id = g.group_id), m.role, (SELECT json_group_array(json_object('id',member_id,'name',nickname,'photo',photo)) FROM (SELECT gm.member_id,u.nickname,CASE WHEN u.user_portrait LIKE 'portrait:%' THEN u.user_portrait ELSE '' END AS photo FROM group_members gm JOIN users u ON u.app_key=gm.app_key AND u.user_id=gm.member_id WHERE gm.app_key=g.app_key AND gm.group_id=g.group_id ORDER BY gm.role DESC,gm.created_time,gm.member_id LIMIT 9)) FROM groups g JOIN group_members m ON m.app_key=g.app_key AND m.group_id=g.group_id WHERE m.app_key=? AND m.member_id=? AND (instr(lower(g.group_name),lower(?)) OR instr(lower(g.group_id),lower(?))) LIMIT 200"
-        } else {
-            "SELECT g.group_id, g.group_name, g.group_portrait, (SELECT COUNT(1) FROM group_members m2 WHERE m2.app_key = g.app_key AND m2.group_id = g.group_id), m.role, (SELECT json_group_array(json_object('id',member_id,'name',nickname,'photo',photo)) FROM (SELECT gm.member_id,u.nickname,CASE WHEN u.user_portrait LIKE 'portrait:%' THEN u.user_portrait ELSE '' END AS photo FROM group_members gm JOIN users u ON u.app_key=gm.app_key AND u.user_id=gm.member_id WHERE gm.app_key=g.app_key AND gm.group_id=g.group_id ORDER BY gm.role DESC,gm.created_time,gm.member_id LIMIT 9)) FROM groups g JOIN group_members m ON m.app_key=g.app_key AND m.group_id=g.group_id WHERE m.app_key=? AND m.member_id=? LIMIT 200"
-        };
-        let st, e = kboot_orm::db_prepare(db, sql_g);
-        var first = true;
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, appkey); let _ = kboot_orm::sqlite_bind_text(st, 2, me);
-            if kw.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 3, kw[..]); let _ = kboot_orm::sqlite_bind_text(st, 4, kw[..]); }
-            var gid: u8[>..] = []; var gn: u8[>..] = []; var gp: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if !first { out.push(','); }
-                first = false;
-                chat_repo::col_str(st, 0, gid); chat_repo::col_str(st, 1, gn); chat_repo::col_str(st, 2, gp);
-                out.push('{');
-                json_codec::jb_str(out, "group_id", gid[..], false);
-                json_codec::jb_str(out, "group_name", gn[..], true);
-                json_codec::jb_str(out, "group_portrait", gp[..], true);
-                json_codec::jb_i64(out, "member_count", kboot_orm::sqlite_col_int(st, 3), true);
-                json_codec::jb_i64(out, "my_role", kboot_orm::sqlite_col_int(st, 4), true);
-                var faces: u8[>..] = [];
-                chat_repo::col_str(st,5,faces);
-                if faces.len > 0 { out.append(",\"faces\":"); out.append(faces[..]); }
-                out.push('}');
-            }
-            kboot_orm::sqlite_finalize(st);
-        }
-        out.append("],\"offset\":\"\"}");
+        chat_repo::list_my_groups_json(db, appkey, me, kw[..], out);
         http_envelope::ok_json(resp, out[..]);
         return;
     }
@@ -1058,53 +1038,8 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 200, 13001, "group permission denied");
             return;
         }
-        let tkw = trim(kw[..]);
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let sql_m = if tkw.len > 0 {
-            "SELECT m.member_id,m.role,COALESCE(u.nickname,m.member_id),u.user_portrait,COALESCE(u.login_account,''),m.is_mute,m.mute_until,m.is_allow,COALESCE(m.display_name,'') FROM group_members m LEFT JOIN users u ON u.app_key=m.app_key AND u.user_id=m.member_id WHERE m.app_key=? AND m.group_id=? AND (instr(lower(COALESCE(m.display_name,'')),lower(?)) OR instr(lower(COALESCE(u.nickname,'')),lower(?)) OR instr(lower(m.member_id),lower(?))) ORDER BY m.role DESC,m.created_time,m.member_id LIMIT 500"
-        } else {
-            "SELECT m.member_id,m.role,COALESCE(u.nickname,m.member_id),u.user_portrait,COALESCE(u.login_account,''),m.is_mute,m.mute_until,m.is_allow,COALESCE(m.display_name,'') FROM group_members m LEFT JOIN users u ON u.app_key=m.app_key AND u.user_id=m.member_id WHERE m.app_key=? AND m.group_id=? ORDER BY m.role DESC,m.created_time,m.member_id LIMIT 500"
-        };
-        let st, e = kboot_orm::db_prepare(db, sql_m);
-        var first = true;
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, appkey); let _ = kboot_orm::sqlite_bind_text(st, 2, gid[..]);
-            if tkw.len > 0 {
-                let _ = kboot_orm::sqlite_bind_text(st, 3, tkw);
-                let _ = kboot_orm::sqlite_bind_text(st, 4, tkw);
-                let _ = kboot_orm::sqlite_bind_text(st, 5, tkw);
-            }
-            var mid: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                chat_repo::col_str(st, 0, mid);
-                if !first { out.push(','); }
-                first = false;
-                var nickname: u8[>..] = [];
-                var avatar: u8[>..] = [];
-                var account: u8[>..] = [];
-                var dname: u8[>..] = [];
-                chat_repo::col_str(st, 2, nickname);
-                chat_repo::col_str(st, 3, avatar);
-                chat_repo::col_str(st, 4, account);
-                chat_repo::col_str(st, 8, dname);
-                let mu = kboot_orm::sqlite_col_int(st, 6);
-                let muted = kboot_orm::sqlite_col_int(st, 5) != 0 && (mu == 0 || mu > now);
-                out.push('{');
-                json_codec::jb_str(out, "user_id", mid[..], false);
-                json_codec::jb_str(out, "nickname", nickname[..], true);
-                json_codec::jb_str(out, "display_name", dname[..], true);
-                json_codec::jb_str(out, "avatar", avatar[..], true);
-                json_codec::jb_str(out, "account", account[..], true);
-                json_codec::jb_i64(out, "role", kboot_orm::sqlite_col_int(st, 1), true);
-                json_codec::jb_i64(out, "is_mute", if muted { 1 } else { 0 }, true);
-                json_codec::jb_i64(out, "mute_until", if muted { mu } else { 0 }, true);
-                json_codec::jb_i64(out, "is_allow", kboot_orm::sqlite_col_int(st, 7), true);
-                out.push('}');
-            }
-            kboot_orm::sqlite_finalize(st);
-        }
-        out.append("],\"offset\":\"\"}");
+        chat_repo::list_group_members_json(db, appkey, gid[..], trim(kw[..]), now, out);
         http_envelope::ok_json(resp, out[..]);
         return;
     }
@@ -1474,7 +1409,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             var tid: u8[>..] = []; let _ = json_codec::body_str(body, "target_id", tid);
             let ctype = json_codec::body_i64(body, "channel_type", 1);
             if tid.len > 0 {
-                let st, e = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO conver_confs(app_key, user_id, target_id, channel_type, conf_json, updated_time) VALUES(?, ?, ?, ?, ?, ?)");
+                let st, e = kboot_orm::db_prepare(db, "INSERT INTO conver_confs(app_key, user_id, target_id, channel_type, conf_json, updated_time) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, user_id, target_id, channel_type) DO UPDATE SET conf_json = excluded.conf_json, updated_time = excluded.updated_time");
                 if e.is_ok() {
                     let _ = kboot_orm::sqlite_bind_text(st, 1, appkey); let _ = kboot_orm::sqlite_bind_text(st, 2, me);
                     let _ = kboot_orm::sqlite_bind_text(st, 3, tid[..]); let _ = kboot_orm::sqlite_bind_int(st, 4, ctype);
@@ -1667,7 +1602,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         }
         if write_file(fpath[..], req.body[..]) {
             let stf, ef = kboot_orm::db_prepare(db,
-                "INSERT OR IGNORE INTO local_files(file_id, app_key, uploader_id, size_bytes, created_time) VALUES(?, ?, ?, ?, ?)");
+                "INSERT INTO local_files(file_id, app_key, uploader_id, size_bytes, created_time) VALUES(?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
             if ef.is_ok() {
                 let _ = kboot_orm::sqlite_bind_text(stf, 1, fid[..]);
                 let _ = kboot_orm::sqlite_bind_text(stf, 2, appkey);

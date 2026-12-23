@@ -3,6 +3,7 @@
 import std;
 import src.domain.thumbnail;
 import os;
+import time;
 import src.infrastructure.preferences;
 import src.infrastructure.attachments;
 import kgpui;
@@ -10,6 +11,7 @@ import src.interfaces.theme;
 import src.interfaces.composer;
 import src.application.chat_state;
 import src.infrastructure.ws_client;
+import src.interfaces.motion;
 import src.interfaces.ui;
 
 fn click_node(drv: kgpui::TestDriver&, app: kgpui::App<i64>&, tree: kgpui::Tree&,
@@ -166,9 +168,10 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     let add = bounds_of(tree,2701);
     let mute = bounds_of(tree,50262);
     assert(drawer.x == 2480 && drawer.y == 96 && drawer.w == 502 && drawer.h == 2006);
-    assert(peer.x == 2518 && peer.y == 124 && add.x == 2614 && add.y == peer.y);
-    assert(bounds_of(tree,2607).y == 272 && bounds_of(tree,2608).y == 374 && bounds_of(tree,2612).y == 544);
-    assert(mute.x == 2874 && mute.y == 410 && mute.w == 56 && mute.h == 32);
+    assert(bounds_of(tree,26040).h == 80 && bounds_of(tree,26042).w == 56 && bounds_of(tree,26042).h == 56);
+    assert(peer.x == 2518 && peer.y == 206 && add.x == 2614 && add.y == peer.y);
+    assert(bounds_of(tree,2607).y == 354 && bounds_of(tree,2608).y == 456 && bounds_of(tree,2612).y == 626);
+    assert(mute.x == 2874 && mute.y == 492 && mute.w == 56 && mute.h == 32);
     assert(bounds_of(tree,222).w == head.w && bounds_of(tree,240).w == composer.w && bounds_of(tree,100017).x == outgoing.x);
     assert(!kchat_ui::context_at(st,tree,outgoing.x+outgoing.w-12,outgoing.y+12,2.0));
     st.inspector_open = false;
@@ -657,15 +660,45 @@ fn main() {
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     // Verify legacy password/account/register/bloat nodes are absent
     for n in tree.nodes {
-        assert(n.id != 13 && n.id != 14 && n.id != 31 && n.id != 34 && n.id != 81 && n.id != 85 && n.id != 201 && n.id != 311);
+        assert(n.id != 13 && n.id != 14 && n.id != 31 && n.id != 34 && n.id != 38 && n.id != 81 && n.id != 85 && n.id != 201 && n.id != 311);
     }
     let logo_b = bounds_of(tree, 7);
     let tag_b = bounds_of(tree, 10);
     let cta_b = bounds_of(tree, 39);
     let lang_b = bounds_of(tree, 16);
+    let auth_set_b = bounds_of(tree, 17);
     assert(logo_b.w == 84 && logo_b.h == 84 && tag_b.h == 24 && cta_b.w == 248 && cta_b.h == 46);
     assert(logo_b.y < tag_b.y && tag_b.y < cta_b.y);
     assert(lang_b.x > 900 && lang_b.y < 40 && lang_b.w > 100);
+    assert(auth_set_b.x > lang_b.x + lang_b.w && auth_set_b.y < 40 && auth_set_b.w == 32 && auth_set_b.h == 32);
+    // Top-right Settings button opens Service API Settings popover, supports clear/edit/validate/save
+    let set_act = click_node(drv, app, tree, keymap, contexts, router, elements, 17);
+    assert(set_act == kchat_ui::ACT_TOGGLE_SRV_CFG);
+    assert(kchat_ui::handle_action(st, wsc, active_field, set_act));
+    assert(st.show_server_cfg && active_field == kchat_ui::FLD_SERVER);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let srv_panel_b = bounds_of(tree, 401);
+    assert(srv_panel_b.x > 700 && srv_panel_b.y >= 50 && srv_panel_b.w == 360);
+    // Clear, enter invalid URL -> save keeps popover open with error
+    let clr_act = click_node(drv, app, tree, keymap, contexts, router, elements, 4061);
+    assert(clr_act == kchat_ui::ACT_SRV_CLEAR);
+    assert(kchat_ui::handle_action(st, wsc, active_field, clr_act));
+    assert(st.in_server.len == 0 && active_field == kchat_ui::FLD_SERVER);
+    assert(kchat_ui::handle_text_input(st, active_field, "not-a-url"));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let save_bad = click_node(drv, app, tree, keymap, contexts, router, elements, 413);
+    assert(save_bad == kchat_ui::ACT_AUTH_SAVE_SRV);
+    assert(kchat_ui::handle_action(st, wsc, active_field, save_bad));
+    assert(st.show_server_cfg && st.err_server.len > 0);
+    // Enter valid custom API URL with trailing slash -> save normalizes, closes popover, triggers health check
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_CLEAR));
+    assert(kchat_ui::handle_text_input(st, active_field, "https://api.kchat.test:9443/"));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_AUTH_SAVE_SRV));
+    assert(!st.show_server_cfg && active_field == kchat_ui::FLD_NONE && st.err_server.len == 0);
+    assert(st.in_server[..] == "https://api.kchat.test:9443" && st.health_check_pending);
+    chat_state::set256(st.in_server, "http://127.0.0.1:9000");
+    st.health_check_pending = false;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     // Top-right language switcher toggles EN <-> 中文 and marks manual override
     let en_act = click_node(drv, app, tree, keymap, contexts, router, elements, 162);
     assert(en_act == kchat_ui::ACT_LANG_EN);
@@ -688,6 +721,8 @@ fn main() {
     st.in_server.clear();
     st.in_server.append("http://127.0.0.1:9000");
     assert(chat_state::validate_auth_form(st));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_AUTH_SAVE_SRV));
+    assert(!st.show_server_cfg);
 
     // Pending MetaMask state shows waiting text + copy/cancel actions and cancels cleanly
     st.wallet_pending = true;
@@ -1429,11 +1464,467 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CYCLE_SOUND));
     assert(st.notify_sound_name[..] != snd_before[..]);
 
+    // UI/UX audit regressions: mix_color dark-mode non-underflow, CJK avatar_label, inline display spans,
+    // full-window modal scrim coverage, and Auth server preset switching
+    let mixed = kchat_ui::mix_color(theme::hex(0x336fff), theme::hex(0x141928), 0.80);
+    assert(mixed.r < 60 && mixed.g < 70 && mixed.b < 110);
+    var av_tmp: u8[>..] = [];
+    kchat_ui::avatar_label("广告机器人", av_tmp);
+    assert(av_tmp[..] == "广告");
+    kchat_ui::avatar_label("架构师 Alice", av_tmp);
+    assert(av_tmp[..] == "架构");
+    kchat_ui::avatar_label("林晓蓝", av_tmp);
+    assert(av_tmp[..] == "晓蓝");
+    var disp_out: u8[>..] = [];
+    var disp_spans: kgpui::TextHighlight[>..] = [];
+    let dark_p = theme::palette(true, theme::ACCENT_BLUE);
+    kchat_ui::format_message_display("请看 `k check` @Bob https://kense.ai", false, theme::ACCENT_BLUE, dark_p, disp_out, disp_spans);
+    assert(find(disp_out[..], "`") < 0 && find(disp_out[..], "k check") >= 0 && disp_spans.len == 3);
+    // Industry best-practice @mention per-user colors, priority @所有人/@me amber, CJK/ASCII boundaries, email exclusion, bold/strike/URL/edited
+    {
+        var m_out: u8[>..] = [];
+        var m_spans: kgpui::TextHighlight[>..] = [];
+        let members = [
+            api_client::UserItem { user_id: "u1", nickname: "Alice Chen", .. },
+            api_client::UserItem { user_id: "u2", nickname: "林晓蓝", .. },
+        ];
+        kchat_ui::format_message_display(
+            "@林晓蓝，请和 @Bob 及 @Alice Chen 一起看 **核心方案** ~~旧版~~ https://kense.ai。邮箱 test@kense.ai @所有人",
+            false, theme::ACCENT_BLUE, dark_p, m_out, m_spans, "Bob", "", "（已编辑）", members[..]);
+        assert(kgpui::valid_highlights(m_out[..], m_spans[..]));
+        // Expect 8 spans: @林晓蓝, @Bob(me), @Alice Chen, **核心方案**, ~~旧版~~, URL(no 。), @所有人, （已编辑）; email NOT highlighted
+        assert(m_spans.len == 8);
+        assert(m_out[m_spans[0].start..m_spans[0].end] == "@林晓蓝");
+        assert(m_out[m_spans[1].start..m_spans[1].end] == "@Bob");
+        assert(m_out[m_spans[2].start..m_spans[2].end] == "@Alice Chen");
+        assert(m_out[m_spans[3].start..m_spans[3].end] == "核心方案" && m_spans[3].style.weight == 700);
+        assert(m_out[m_spans[4].start..m_spans[4].end] == "旧版" && m_spans[4].style.strikethrough);
+        assert(m_out[m_spans[5].start..m_spans[5].end] == "https://kense.ai" && m_spans[5].style.underline);
+        assert(m_out[m_spans[6].start..m_spans[6].end] == "@所有人" && m_spans[6].style.weight == 600);
+        assert(m_out[m_spans[7].start..m_spans[7].end] == "（已编辑）");
+        // @林晓蓝 (user) has a different color from @Bob (@me amber) and from plain body text
+        let c_lin = m_spans[0].style.color;
+        let c_me = m_spans[1].style.color;
+        assert(c_lin.r != c_me.r || c_lin.g != c_me.g || c_lin.b != c_me.b);
+        assert(c_lin.r != dark_p.ink.r || c_lin.g != dark_p.ink.g || c_lin.b != dark_p.ink.b);
+        // Composer draft real-time @mention spans
+        var d_spans: kgpui::TextHighlight[>..] = [];
+        let draft_sample = "@林晓蓝 请确认 @所有人";
+        kchat_ui::collect_draft_mention_spans(draft_sample, "Bob", "", members[..], dark_p, theme::ACCENT_BLUE, d_spans);
+        assert(d_spans.len == 2 && kgpui::valid_highlights(draft_sample, d_spans[..]));
+        assert(draft_sample[d_spans[0].start..d_spans[0].end] == "@林晓蓝");
+        assert(draft_sample[d_spans[1].start..d_spans[1].end] == "@所有人");
+    }
+    st.modal = chat_state::MODAL_READ_DETAIL;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let scrim_b = bounds_of(tree, 28500);
+    assert(scrim_b.x == 0 && scrim_b.w == 1120 && scrim_b.h == 740);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
+
     // Logout clears session and resets all user data with zero leak
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT));
     assert(!st.session.active && active_field == kchat_ui::FLD_NONE);
     assert(st.conversations.len == 0 && st.messages.len == 0 && st.blocked_users.len == 0 && st.favorites.len == 0 && st.drafts.len == 0 && st.online_entries.len == 0);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_SRV_CFG));
+    assert(st.show_server_cfg);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_PRESET_RAMIN));
+    assert(st.in_server[..] == "http://169.40.32.237:9000");
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_PRESET_LOCAL));
+    assert(st.in_server[..] == "http://127.0.0.1:9000");
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+
+    // KUI motion spring physics, paint-only caret blink (0 tree rebuilds), hover filtering, and async_net lifecycle
+    motion::reset();
+    // 1. Caret blink triggers paint_dirty ONLY (tree_dirty stays false -> zero full-tree rebuilds!)
+    let tr0 = motion::tick_frame(0, 0, 100, false, true, false);
+    assert(!tr0.tree_dirty && !tr0.animating);
+    let tr1 = motion::tick_frame(0, 0, 600, false, true, false);
+    assert(!tr1.tree_dirty && tr1.paint_dirty && !motion::engine.caret_on);
+    // 2. Static canvas hover does NOT trigger tree rebuilds
+    let tr_static = motion::tick_frame(230, 0, 650, false, true, false);
+    assert(!tr_static.tree_dirty && !tr_static.animating);
+    // 3. KUI Switch spring glides smoothly 0 -> mid -> 1, stretches when pressed, settles to idle
+    motion::advance_clock(1000, false);
+    let sw0, st0 = motion::sample_switch(595, false, false);
+    assert(sw0 == 0.0 && st0 == 0.0 && !motion::engine.animating);
+    motion::advance_clock(1016, false);
+    let sw1, st1 = motion::sample_switch(595, true, true);
+    assert(motion::engine.animating);
+    motion::advance_clock(1120, false);
+    let sw_mid, st_mid = motion::sample_switch(595, true, true);
+    assert(sw_mid > 0.25 && sw_mid < 0.96 && st_mid > 0.35);
+    motion::advance_clock(1200, false);
+    let _, _ = motion::sample_switch(595, true, false);
+    motion::advance_clock(2400, false);
+    let sw_end, st_end = motion::sample_switch(595, true, false);
+    assert(sw_end == 1.0 && st_end == 0.0 && !motion::engine.animating);
+    // 4. Reduced motion snaps immediately with zero animation frames
+    motion::advance_clock(2500, true);
+    let sw_rm, _ = motion::sample_switch(595, false, false);
+    assert(sw_rm == 0.0 && !motion::engine.animating);
+    // 5. KUI Liquid-Glass Asymmetric Segmented Stretch (leading edge fast, trailing edge elastic)
+    motion::advance_clock(3000, false);
+    let gx0, gw0, gst0 = motion::sample_glass_seg(motion::engine.seg_theme, 0.0, 2.0, 64.0);
+    assert(gx0 == 2.0 && gw0 == 64.0 && gst0 == 0.0);
+    motion::advance_clock(3016, false);
+    let _, _, _ = motion::sample_glass_seg(motion::engine.seg_theme, 2.0, 2.0, 64.0);
+    motion::advance_clock(3110, false);
+    let gx_mid, gw_mid, gst_mid = motion::sample_glass_seg(motion::engine.seg_theme, 2.0, 2.0, 64.0);
+    assert(gx_mid > 2.0 && gx_mid < 130.0 && gw_mid > 68.0 && gst_mid > 0.08 && motion::engine.animating);
+    motion::advance_clock(4600, false);
+    let gx_end, gw_end, gst_end = motion::sample_glass_seg(motion::engine.seg_theme, 2.0, 2.0, 64.0);
+    assert(gx_end > 129.5 && gx_end < 130.5 && gw_end > 63.5 && gw_end < 64.5 && gst_end < 0.01 && !motion::engine.animating);
+    // 6. KUI Drawer open/close + begin_render() deterministic idle settle (0% CPU at rest)
+    motion::advance_clock(4700, false);
+    let d_open = motion::follow_transition(motion::engine.drawer, true, motion::OMEGA_SMOOTH, motion::OMEGA_FAST);
+    assert(d_open >= 0.0 && motion::engine.animating);
+    motion::advance_clock(4840, false);
+    let d_mid = motion::follow_transition(motion::engine.drawer, true, motion::OMEGA_SMOOTH, motion::OMEGA_FAST);
+    assert(d_mid > 0.35 && d_mid < 0.98);
+    motion::begin_render();
+    motion::advance_clock(6500, false);
+    let d_settled = motion::follow_transition(motion::engine.drawer, true, motion::OMEGA_SMOOTH, motion::OMEGA_FAST);
+    assert(d_settled == 1.0 && !motion::engine.animating);
+    let tr_idle = kchat_ui::tick_motion_split(0, 0, 6516, false, true, false);
+    assert(!tr_idle.tree_dirty && !tr_idle.animating);
+    // 7. KUI Message Arrival Fade + Upward Rise (160ms, no false trigger on conversation switch)
+    motion::advance_clock(7000, false);
+    motion::sync_thread_tail("peer-1", 1, 5, 1001);
+    assert(motion::sample_msg_enter(1001) == 1.0);
+    motion::advance_clock(7020, false);
+    motion::sync_thread_tail("peer-1", 1, 6, 1002);
+    motion::advance_clock(7080, false);
+    let me_mid = motion::sample_msg_enter(1002);
+    assert(me_mid > 0.15 && me_mid < 0.95 && motion::engine.animating);
+    motion::advance_clock(7250, false);
+    assert(motion::sample_msg_enter(1002) == 1.0 && !motion::engine.animating);
+    // Switching conversations must NOT trigger arrival fade on existing history
+    motion::advance_clock(7300, false);
+    motion::sync_thread_tail("peer-2", 1, 10, 2001);
+    assert(motion::sample_msg_enter(2001) == 1.0);
+    // 8. KUI Smooth Wheel Scroll + 900ms Auto-Hiding Overlay Scrollbar (PAINT-ONLY: zero tree rebuild!)
+    motion::advance_clock(8000, false);
+    let _ = motion::push_scroll_wheel(230, 0.0, 96.0, 8000, false);
+    let tr_sc = kchat_ui::tick_motion_split(0, 0, 8040, false, true, false);
+    assert(tr_sc.scroll_dirty && tr_sc.paint_dirty && !tr_sc.tree_dirty && tr_sc.animating);
+    assert(motion::scroll_bar_alpha(230) > 0.15);
+    let tr_sc_end = kchat_ui::tick_motion_split(0, 0, 9600, false, true, false);
+    assert(!tr_sc_end.tree_dirty);
+    let tr_sc_gone = kchat_ui::tick_motion_split(0, 0, 10800, false, true, false);
+    assert(!tr_sc_gone.tree_dirty && motion::scroll_bar_alpha(230) == 0.0);
+    // 9. KUI Toast smooth 160ms exit retention
+    motion::advance_clock(11000, false);
+    let _ = motion::sample_toast("Saved");
+    motion::advance_clock(11800, false);
+    let ta_on = motion::sample_toast("Saved");
+    assert(ta_on > 0.95);
+    motion::advance_clock(11816, false);
+    let _ = motion::sample_toast("");
+    motion::advance_clock(11880, false);
+    let ta_exit = motion::sample_toast("");
+    assert(ta_exit > 0.05 && ta_exit < 0.95 && motion::engine.last_toast[..] == "Saved");
+    motion::advance_clock(12600, false);
+    let ta_gone = motion::sample_toast("");
+    assert(ta_gone == 0.0 && motion::engine.last_toast.len == 0);
+    // 10. KUI Workspace Nav Crossfade & Contact Detail Crossfade settle to 0% idle CPU
+    motion::advance_clock(13000, false);
+    assert(motion::sample_nav_fade(chat_state::NAV_CHATS) == 1.0);
+    motion::advance_clock(13016, false);
+    let _ = motion::sample_nav_fade(chat_state::NAV_CONTACTS);
+    motion::advance_clock(13060, false);
+    let nf_mid = motion::sample_nav_fade(chat_state::NAV_CONTACTS);
+    assert(nf_mid > 0.10 && nf_mid < 0.98 && motion::engine.animating);
+    motion::begin_render();
+    motion::advance_clock(13800, false);
+    assert(motion::sample_nav_fade(chat_state::NAV_CONTACTS) == 1.0 && !motion::engine.animating);
+    // Contact card crossfade
+    assert(motion::sample_contact_fade(101) == 1.0);
+    motion::advance_clock(13820, false);
+    let _ = motion::sample_contact_fade(202);
+    motion::advance_clock(13860, false);
+    let cf_mid = motion::sample_contact_fade(202);
+    assert(cf_mid > 0.10 && cf_mid < 0.98 && motion::engine.animating);
+    motion::begin_render();
+    motion::advance_clock(14600, false);
+    assert(motion::sample_contact_fade(202) == 1.0 && !motion::engine.animating);
+    // 11. KUI Reaction Pill Tactile Kick decays cleanly over 220ms
+    motion::advance_clock(15000, false);
+    motion::kick_reaction("m-1", "+1");
+    motion::advance_clock(15050, false);
+    let rk_mid = motion::sample_reaction_kick("m-1", "+1");
+    assert(rk_mid > 0.30 && rk_mid < 0.95 && motion::engine.animating);
+    motion::begin_render();
+    motion::advance_clock(15300, false);
+    assert(motion::sample_reaction_kick("m-1", "+1") == 0.0 && !motion::engine.animating);
+    // 12. KUI Multi-Select Bar, Send Readiness & Emoji Tab glide + settle cleanly
+    motion::advance_clock(16000, false);
+    let _ = motion::follow_transition(motion::engine.send_ready, true, motion::OMEGA_FAST, motion::OMEGA_FAST);
+    let _ = motion::follow_transition(motion::engine.multi_bar, true, motion::OMEGA_SNAPPY, motion::OMEGA_FAST);
+    let _ = motion::follow_scalar(motion::engine.face_tab, 18.0, 0.22);
+    motion::advance_clock(16060, false);
+    let sr_mid = motion::follow_transition(motion::engine.send_ready, true, motion::OMEGA_FAST, motion::OMEGA_FAST);
+    let ft_mid = motion::follow_scalar(motion::engine.face_tab, 67.0, 0.22);
+    assert(sr_mid > 0.15 && sr_mid < 0.99 && ft_mid >= 18.0 && motion::engine.animating);
+    motion::begin_render();
+    motion::advance_clock(17200, false);
+    assert(motion::follow_transition(motion::engine.send_ready, true, motion::OMEGA_FAST, motion::OMEGA_FAST) == 1.0);
+    assert(motion::follow_transition(motion::engine.multi_bar, true, motion::OMEGA_SNAPPY, motion::OMEGA_FAST) == 1.0);
+    let ft_end = motion::follow_scalar(motion::engine.face_tab, 67.0, 0.22);
+    assert(ft_end > 66.5 && !motion::engine.animating);
+    motion::reset();
+
+    // 13. Sidebar & Composer resize clamping, floating popover alignment, menu icons, and click-through guards
+    {
+        var rs = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(rs);
+        rs.dark = true;
+        var rtree = kgpui::Tree { .. };
+        var rstate = kgpui::State { .. };
+        var rui = kgpui::Elements { .. };
+        let vp = kgpui::Rect { 0, 0, 1491, 1051 };
+        // Sidebar bounds & over-drag clamping (absolute max 400dp, dynamic viewport clamp on narrow window)
+        let smin, smax = kchat_ui::sidebar_bounds(1491.0);
+        assert(smin == 240.0 && smax == 400.0);
+        let _, smax_narrow = kchat_ui::sidebar_bounds(820.0);
+        assert(smax_narrow == 340.0);
+        rs.sidebar_width = 360;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(rtree, 201).w == 360.0);
+        rs.sidebar_width = 900;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(rtree, 201).w == 400.0);
+        rs.sidebar_width = 100;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(rtree, 201).w == 240.0);
+        // Contacts sidebar also respects sidebar_width and exposes divider 318
+        rs.nav = chat_state::NAV_CONTACTS;
+        rs.sidebar_width = 350;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(rtree, 301).w == 350.0 && bounds_of(rtree, 318).w >= 1.0);
+        // Composer vertical resize bounds & floating popover tracking (zero overlap)
+        rs.nav = chat_state::NAV_CHATS;
+        rs.sidebar_width = 0;
+        let cmin, cmax = kchat_ui::composer_bounds(1051.0);
+        assert(cmin == 108.0 && cmax == 320.0);
+        let _, cmax_short = kchat_ui::composer_bounds(480.0);
+        assert(cmax_short == 252.0);
+        rs.composer_height = 240;
+        rs.faces_open = true;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        let comp_box = bounds_of(rtree, 239);
+        let handle_box = bounds_of(rtree, 2389);
+        let face_box = bounds_of(rtree, 24001);
+        assert(comp_box.h == 240.0 && handle_box.w == comp_box.w && handle_box.y == comp_box.y);
+        assert(face_box.y + face_box.h <= comp_box.y);
+        rs.composer_height = 900;
+        rs.faces_open = false;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(rtree, 239).h == 320.0);
+        rs.composer_height = 40;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(rtree, 239).h == 108.0);
+        // QuickMenu & ContextMenu vector icon slots present and inside bounds
+        rs.composer_height = 0;
+        rs.quick_open = true;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(rtree, 91901).w == 15.0 && bounds_of(rtree, 91902).w == 15.0 && bounds_of(rtree, 91903).w == 15.0);
+        assert(click_node(drv, app, rtree, keymap, contexts, router, rui, 29004) == kchat_ui::ACT_OPEN_FAVORITES);
+        rs.quick_open = false;
+        rs.menu_target = rs.conversations[0].target_id;
+        rs.menu_channel = rs.conversations[0].channel_type;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(rtree, 90904).w == 15.0 && bounds_of(rtree, 90905).w == 15.0 && bounds_of(rtree, 90908).w == 15.0);
+        // AuthServerPanel click-through guard (clicking non-interactive header inside popover must NOT close it)
+        var auth_st = chat_state::KChatState { .. };
+        auth_st.show_server_cfg = true;
+        var af = kchat_ui::FLD_NONE;
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, auth_st, af, 1.0));
+        let keep_act = click_node(drv, app, rtree, keymap, contexts, router, rui, 4014);
+        assert(keep_act == kchat_ui::ACT_SRV_PANEL_KEEP);
+        let _ = kchat_ui::handle_action(auth_st, wsc, af, keep_act);
+        assert(auth_st.show_server_cfg);
+        // Preferences round-trip for sidebar_width and composer_height
+        var pdir: u8[>..] = [];
+        assert(create_temp_dir("kchat-resize-", pdir));
+        defer { let _ = remove_dir_all(pdir[..]); }
+        let p_in = preferences::Desktop { sidebar_width: 344, composer_height: 216, .. };
+        var p_out = preferences::Desktop { .. };
+        assert(preferences::save(pdir[..], p_in) && preferences::load(pdir[..], p_out));
+        assert(p_out.sidebar_width == 344 && p_out.composer_height == 216);
+    }
+
+    // 14. Notification rules matrix (foreground/background, DND, mute, mention-only, privacy, sound preview, clickable banner, 12-field sync)
+    {
+        var ns = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(ns);
+        ns.window_focused = true;
+        var nwsc = ws_client::WsClient { .. };
+        var naf: i32 = kchat_ui::FLD_COMPOSER;
+        // Helper: incoming DM on active conversation while focused -> no notification
+        var ev_active = ws_client::WsEvent { kind: ws_client::EV_INCOMING_MSG, .. };
+        ev_active.down_msg.channel_type = 1;
+        ev_active.down_msg.target_id.append("bob");
+        ev_active.down_msg.sender_id.append("bob");
+        ev_active.down_msg.sender_name.append("Bob");
+        ev_active.down_msg.msg_id.append("n-1");
+        ev_active.down_msg.msg_type.append(message::MSG_TEXT);
+        ev_active.down_msg.msg_content.append("{\"content\":\"active msg\"}");
+        ev_active.down_msg.msg_time = 1730000100000;
+        chat_state::handle_ws_event(ns, nwsc, ev_active);
+        assert(!ns.notify_event_pending && ns.notify_banner_until == 0);
+        // Same active conversation while window unfocused -> fires notification + bounce
+        ns.window_focused = false;
+        ev_active.down_msg.msg_id.clear(); ev_active.down_msg.msg_id.append("n-2");
+        ev_active.down_msg.msg_content.clear(); ev_active.down_msg.msg_content.append("{\"content\":\"bg ping\"}");
+        chat_state::handle_ws_event(ns, nwsc, ev_active);
+        assert(ns.notify_event_pending && ns.notify_event_bounce && ns.notify_title[..] == "Bob" && ns.notify_body[..] == "bg ping");
+        // Foreground window on DIFFERENT conversation -> banner clickable, no dock bounce
+        ns.window_focused = true;
+        ns.notify_event_pending = false;
+        ns.notify_event_bounce = false;
+        ns.notify_banner_until = 0;
+        var ev_grp = ws_client::WsEvent { kind: ws_client::EV_INCOMING_MSG, .. };
+        ev_grp.down_msg.channel_type = 2;
+        ev_grp.down_msg.target_id.append("grp_core");
+        ev_grp.down_msg.group_name.append("Kense Core");
+        ev_grp.down_msg.sender_id.append("bob");
+        ev_grp.down_msg.sender_name.append("Bob");
+        ev_grp.down_msg.msg_id.append("n-3");
+        ev_grp.down_msg.msg_type.append(message::MSG_TEXT);
+        ev_grp.down_msg.msg_content.append("{\"content\":\"release ready\"}");
+        ev_grp.down_msg.msg_time = 1730000101000;
+        chat_state::handle_ws_event(ns, nwsc, ev_grp);
+        assert(ns.notify_event_pending && !ns.notify_event_bounce && ns.notify_banner_until > 0 && ns.notify_channel == 2 && ns.notify_target[..] == "grp_core");
+        // Render NotifyBanner (114) and click it -> jumps directly to grp_core and dismisses banner
+        var ntree = kgpui::Tree { .. };
+        var nstate = kgpui::State { .. };
+        var nui = kgpui::Elements { .. };
+        assert(kchat_ui::render_kchat(nui, ntree, nstate, kgpui::Rect { 0, 0, 1120, 740 }, ns, naf, 1.0));
+        assert(bounds_of(ntree, 114).w == 304.0);
+        let jump_act = click_node(drv, app, ntree, keymap, contexts, router, nui, 1143);
+        assert(jump_act == kchat_ui::ACT_OPEN_NOTIFY);
+        assert(kchat_ui::handle_action(ns, nwsc, naf, jump_act));
+        assert(ns.active_ch_type == 2 && ns.active_target[..] == "grp_core" && ns.notify_banner_until == 0);
+        // Global DND suppresses notifications
+        ns.window_focused = false;
+        ns.notify_dnd = true;
+        ns.notify_event_pending = false;
+        ev_active.down_msg.msg_id.clear(); ev_active.down_msg.msg_id.append("n-4");
+        chat_state::handle_ws_event(ns, nwsc, ev_active);
+        assert(!ns.notify_event_pending);
+        ns.notify_dnd = false;
+        // Per-conversation mute suppresses that conversation
+        for ci in ns.conversations.len {
+            if ns.conversations[ci].target_id[..] == "bob" { ns.conversations[ci].undisturb = true; }
+        }
+        ev_active.down_msg.msg_id.clear(); ev_active.down_msg.msg_id.append("n-5");
+        chat_state::handle_ws_event(ns, nwsc, ev_active);
+        assert(!ns.notify_event_pending);
+        for ci in ns.conversations.len {
+            if ns.conversations[ci].target_id[..] == "bob" { ns.conversations[ci].undisturb = false; }
+        }
+        // Group mention-only: normal group msg suppressed, @all fires
+        ns.notify_mention_only = true;
+        ev_grp.down_msg.msg_id.clear(); ev_grp.down_msg.msg_id.append("n-6");
+        chat_state::handle_ws_event(ns, nwsc, ev_grp);
+        assert(!ns.notify_event_pending);
+        ev_grp.down_msg.msg_id.clear(); ev_grp.down_msg.msg_id.append("n-7");
+        ev_grp.down_msg.msg_content.clear(); ev_grp.down_msg.msg_content.append("{\"content\":\"@所有人 请查看\",\"mention_all\":true}");
+        chat_state::handle_ws_event(ns, nwsc, ev_grp);
+        assert(ns.notify_event_pending && find(ns.notify_subtitle[..], "@全体") >= 0);
+        // Privacy preview off hides message body and sender
+        ns.notify_preview = false;
+        ns.notify_event_pending = false;
+        ev_active.down_msg.msg_id.clear(); ev_active.down_msg.msg_id.append("n-8");
+        ev_active.down_msg.msg_content.clear(); ev_active.down_msg.msg_content.append("{\"content\":\"top secret\"}");
+        chat_state::handle_ws_event(ns, nwsc, ev_active);
+        assert(ns.notify_event_pending && ns.notify_title[..] == "KChat" && find(ns.notify_body[..], "secret") < 0);
+        // ACT_CYCLE_SOUND previews sound WITHOUT firing a message notification banner
+        ns.notify_event_pending = false;
+        ns.sound_preview_pending = false;
+        assert(kchat_ui::handle_action(ns, nwsc, naf, kchat_ui::ACT_CYCLE_SOUND));
+        assert(ns.sound_preview_pending && !ns.notify_event_pending && ns.notify_sound_name[..] == "Pop");
+        // ACT_TEST_NOTIFY triggers forced OS banner + in-app banner + sound preview
+        ns.sound_preview_pending = false;
+        assert(kchat_ui::handle_action(ns, nwsc, naf, kchat_ui::ACT_TEST_NOTIFY));
+        assert(ns.notify_event_pending && ns.notify_event_force_os && ns.sound_preview_pending && ns.notify_banner_until > 0);
+        // Full 12-field settings JSON sync round-trip
+        var src_st = chat_state::KChatState {
+            modified_return: true, dark: false, accent: theme::ACCENT_ROSE,
+            notify_sound: false, notify_dnd: true, theme_mode: 2,
+            font_size_level: 2, compact_density: true, notify_preview: false,
+            notify_dock_badge: false, notify_mention_only: true, ..
+        };
+        src_st.notify_sound_name.clear(); src_st.notify_sound_name.append("Ping");
+        var spayload: u8[>..] = [];
+        chat_state::build_settings_payload(src_st, spayload);
+        var wrapped: u8[>..] = [];
+        wrapped.append("{\"data\":{\"settings\":");
+        wrapped.append(spayload[..]);
+        wrapped.append("}}");
+        var dst_st = chat_state::KChatState { .. };
+        chat_state::apply_settings_pull_raw(dst_st, wrapped[..]);
+        assert(!dst_st.notify_sound && dst_st.notify_dnd && !dst_st.notify_preview &&
+               !dst_st.notify_dock_badge && dst_st.notify_mention_only &&
+               dst_st.notify_sound_name[..] == "Ping" && dst_st.modified_return &&
+               !dst_st.dark && dst_st.accent == theme::ACCENT_ROSE &&
+               dst_st.theme_mode == 2 && dst_st.font_size_level == 2 && dst_st.compact_density);
+    }
+
+    // 15. Rich message text (@mentions + bold/strike/code/URL + edited) & 60-frame render budget benchmark
+    {
+        var ps = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(ps);
+        for ci in 40 {
+            var c = chat_state::ConversationItem { channel_type: 1, sort_time: 1730000000000 - ci * 1000, unread_count: if ci % 5 == 0 { 2 } else { 0 }, .. };
+            var cid_buf: u8[>..] = []; format(cid_buf, "peer_", ci); chat_state::set128(c.target_id, cid_buf[..]);
+            var ttl_buf: u8[>..] = []; format(ttl_buf, "Peer ", ci); chat_state::set128(c.title, ttl_buf[..]);
+            chat_state::set256(c.preview, "Latest preview message for perf check");
+            ps.conversations.push(c);
+        }
+        ps.messages.clear();
+        for mi in 60 {
+            var m = chat_state::ChatMessage {
+                channel_type: 2,
+                msg_time: 1730000000000 + mi * 60000,
+                msg_seq: mi + 1,
+                is_send: (mi % 2 == 0),
+                is_edited: (mi % 7 == 0),
+                ..
+            };
+            var mid_buf: u8[>..] = []; format(mid_buf, "perf-m-", mi); chat_state::set128(m.msg_id, mid_buf[..]);
+            chat_state::set128(m.sender_id, if mi % 2 == 0 { "alice" } else { "bob" });
+            chat_state::set128(m.sender_name, if mi % 2 == 0 { "Alice" } else { "Bob" });
+            chat_state::set64(m.msg_type, message::MSG_TEXT);
+            if mi % 3 == 0 {
+                m.text.append("@Alice @Bob @所有人 **发布确认** ~~旧方案~~ `make e2e` https://kense.dev");
+            } else if mi % 3 == 1 {
+                m.text.append("Normal Chinese & English message check 端到端性能验证 12345");
+            } else {
+                m.text.append("@Carol 请 review `db_dialect.k` 的 PostgreSQL 适配层");
+            }
+            ps.messages.push(m);
+        }
+        var pui = kgpui::Elements { .. };
+        var ptree = kgpui::Tree { .. };
+        var pstate = kgpui::State { .. };
+        let pvp = kgpui::Rect { 0, 0, 1280, 820 };
+        // Warmup frame
+        assert(kchat_ui::render_kchat(pui, ptree, pstate, pvp, ps, kchat_ui::FLD_COMPOSER, 2.0));
+        assert(ptree.nodes.len > 60);
+        let t0 = time::monotonic_ns();
+        for _ in 60 {
+            assert(kchat_ui::render_kchat(pui, ptree, pstate, pvp, ps, kchat_ui::FLD_COMPOSER, 2.0));
+        }
+        let elapsed_ns = time::monotonic_ns() - t0;
+        let elapsed_ms = elapsed_ns / 1000000;
+        let avg_x100 = (elapsed_ns / 60) / 10000;
+        assert(elapsed_ms < 960); // 60 frames must stay strictly under 16ms/frame budget
+        var perf_msg: u8[>..] = [];
+        format(perf_msg, "ui_test: 60-frame rich-chat benchmark (40 convs + 60 @mention/rich msgs) = ",
+               elapsed_ms, "ms total (", avg_x100 / 100, ".", avg_x100 % 100, "ms/frame)\n");
+        print(perf_msg[..]);
+    }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");
 }

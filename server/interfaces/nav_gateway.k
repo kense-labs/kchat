@@ -51,11 +51,7 @@ fn dispatch(db: const kboot_orm::Db&, gateway_port: i32, req: const kboot_http::
 
     if p == "/kchat/nav/general" && req.method[..] == "GET" {
         var srv: u8[>..] = [];
-        if app.ws_url.len > 0 {
-            srv.append(app.ws_url[..]);
-        } else {
-            format(srv, "127.0.0.1:", gateway_port);
-        }
+        http_envelope::resolve_public_host(req, app.ws_url[..], gateway_port, srv);
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "app_key", app_key, false);

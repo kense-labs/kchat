@@ -1,0 +1,65 @@
+name: KChat Cross-Platform Build (3 OS x 6 Arch)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  macos-arm64:
+    runs-on: macos-14
+    steps:
+      - name: Build & Package macOS arm64 (.dmg + .tar.gz)
+        run: bash scripts/ci/build-macos.sh arm64
+
+  macos-x64:
+    runs-on: macos-14
+    steps:
+      - name: Build & Package macOS x64 (.dmg + .tar.gz)
+        run: bash scripts/ci/build-macos.sh x64
+
+  linux-arm64:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - name: Build & Package Linux arm64 (.deb + .tar.gz)
+        run: bash "$HOME/kchat-cross/scripts/build-linux.sh" arm64
+
+  linux-x64-cross:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - name: Cross-Compile & Package Linux x64 (.deb + .tar.gz)
+        run: bash "$HOME/kchat-cross/scripts/build-linux.sh" x64
+
+  linux-x64-verify:
+    needs: linux-x64-cross
+    runs-on: macos-14
+    steps:
+      - name: Pull & Verify Linux x64 Artifacts
+        run: bash scripts/ci/verify-pull.sh linux-x64
+
+  win-arm64-cross:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - name: Cross-Compile & Package Windows arm64 (NSIS .exe + .zip)
+        run: bash "$HOME/kchat-cross/scripts/build-windows.sh" arm64
+
+  win-arm64-verify:
+    needs: win-arm64-cross
+    runs-on: macos-14
+    steps:
+      - name: Pull & Audit Windows arm64 PE/NSIS Artifacts
+        run: bash scripts/ci/verify-pull.sh win32-arm64
+
+  win-x64-cross:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - name: Cross-Compile & Package Windows x64 (NSIS .exe + .zip)
+        run: bash "$HOME/kchat-cross/scripts/build-windows.sh" x64
+
+  win-x64-verify:
+    needs: win-x64-cross
+    runs-on: macos-14
+    steps:
+      - name: Pull & Audit Windows x64 PE/NSIS Artifacts
+        run: bash scripts/ci/verify-pull.sh win32-x64

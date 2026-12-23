@@ -14,6 +14,7 @@ import server.domain.protocol;
 import server.domain.json_codec;
 import server.domain.token;
 import server.infrastructure.id_gen;
+import server.infrastructure.db_dialect;
 import server.infrastructure.chat_repo;
 import server.infrastructure.ext_repo;
 
@@ -561,12 +562,13 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     var conver_id: u8[>..] = [];
     types::make_conver_id(user_id, target_id, ch_type, conver_id);
 
-    let order_sql = if before_seq > 0 { " AND msg_seq < ?5 ORDER BY msg_seq DESC LIMIT ?6" }
-        else if order == 1 { " AND msg_time > ?5 ORDER BY msg_time ASC, msg_seq ASC LIMIT ?6" }
-        else if start_time > 0 { " AND msg_time < ?5 ORDER BY msg_time DESC, msg_seq DESC LIMIT ?6" }
-        else { " ORDER BY msg_seq DESC LIMIT ?6" };
+    let has_cursor = before_seq > 0 || order == 1 || start_time > 0;
+    let order_sql = if before_seq > 0 { " AND msg_seq < ? ORDER BY msg_seq DESC LIMIT ?" }
+        else if order == 1 { " AND msg_time > ? ORDER BY msg_time ASC, msg_seq ASC LIMIT ?" }
+        else if start_time > 0 { " AND msg_time < ? ORDER BY msg_time DESC, msg_seq DESC LIMIT ?" }
+        else { " ORDER BY msg_seq DESC LIMIT ?" };
     // Search only the displayed payload and the viewer's own contact alias.
-    // Binding the term to instr keeps wildcard characters literal.
+    // Literal substring matching via db_dialect keeps wildcard characters literal.
     var filter: u8[>..] = [];
     if search {
         if category < 0 || category > 3 || term.len > 128 || (!across && ch_type != 1 && ch_type != 2) { return false; }
@@ -574,48 +576,87 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
         filter.append(" AND msg_type IN ('kchat:text','kchat:img','kchat:file') ");
         if category == 1 { filter.append(" AND msg_type='kchat:img' "); }
         if category == 2 { filter.append(" AND msg_type='kchat:file' "); }
-        let body = "lower(CASE WHEN json_valid(msg_content) THEN json_extract(msg_content,CASE WHEN msg_type='kchat:text' THEN '$.content' ELSE '$.name' END) ELSE msg_content END)";
-        if category == 3 { filter.append(str(" AND msg_type='kchat:text' AND (instr(",body,",'https://') OR instr(",body,",'http://')) ")); }
+        let body = db_dialect::msg_searchable_body_sql(db);
+        if category == 3 {
+            filter.append(" AND msg_type='kchat:text' AND (");
+            db_dialect::contains_lower_sql(db, body, "'https://'", filter);
+            filter.append(" OR ");
+            db_dialect::contains_lower_sql(db, body, "'http://'", filter);
+            filter.append(") ");
+        }
         if across {
-            filter.append(str(" AND instr(",body,",lower(?7)) "));
+            filter.append(" AND ");
+            db_dialect::contains_lower_sql(db, body, "lower(?)", filter);
+            filter.push(' ');
         } else if term.len > 0 {
-            filter.append(str(" AND (instr(",body,",lower(?7)) OR sender_id IN (SELECT u.user_id FROM users u WHERE u.app_key=?1 AND instr(lower(u.nickname),lower(?7))) ",
-                "OR (m.channel_type=1 AND sender_id IN (SELECT f.friend_id FROM friends f WHERE f.app_key=?1 AND f.user_id=?4 AND instr(lower(f.display_name),lower(?7))))) "));
+            filter.append(" AND (");
+            db_dialect::contains_lower_sql(db, body, "lower(?)", filter);
+            filter.append(" OR sender_id IN (SELECT u.user_id FROM users u WHERE u.app_key=? AND ");
+            db_dialect::contains_ci_sql(db, "u.nickname", "?", filter);
+            filter.append(") OR (m.channel_type=1 AND sender_id IN (SELECT f.friend_id FROM friends f WHERE f.app_key=? AND f.user_id=? AND ");
+            db_dialect::contains_ci_sql(db, "f.display_name", "?", filter);
+            filter.append("))) ");
         }
     }
     // Both paths enforce the same viewer-local deletion rules. For a sidebar
     // lookup walk only the viewer's current threads, using the sequence index
     // to stop after the newest visible match in each one.
     let visible = str(" AND m.is_delete=0 AND m.msg_seq > COALESCE((SELECT through_seq FROM history_clears h ",
-        "WHERE h.app_key=m.app_key AND h.user_id=?4 AND h.conver_id=m.conver_id AND h.channel_type=m.channel_type),0) ",
-        "AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=?4 AND h.msg_id=m.msg_id) ",filter[..]);
+        "WHERE h.app_key=m.app_key AND h.user_id=? AND h.conver_id=m.conver_id AND h.channel_type=m.channel_type),0) ",
+        "AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=? AND h.msg_id=m.msg_id) ",filter[..]);
     var scope: u8[>..] = [];
     if across {
         scope.append(str("m.id IN (SELECT (SELECT m.id FROM messages m WHERE m.app_key=c.app_key AND m.channel_type=c.channel_type ",
-            "AND m.conver_id=CASE WHEN c.channel_type=2 THEN c.target_id ELSE min(c.user_id,c.target_id)||':'||max(c.user_id,c.target_id) END ",
+            "AND m.conver_id=CASE WHEN c.channel_type=2 THEN c.target_id ELSE (CASE WHEN c.user_id<=c.target_id THEN c.user_id||':'||c.target_id ELSE c.target_id||':'||c.user_id END) END ",
             "AND m.sub_channel=c.sub_channel AND m.is_recall=0 ",
-            "AND ((c.channel_type=1 AND ((m.sender_id=?4 AND m.target_id=c.target_id) OR (m.target_id=?4 AND m.sender_id=c.target_id))) ",
+            "AND ((c.channel_type=1 AND ((m.sender_id=? AND m.target_id=c.target_id) OR (m.target_id=? AND m.sender_id=c.target_id))) ",
             "OR (c.channel_type=2 AND m.target_id=c.target_id)) ",visible[..]," ORDER BY m.msg_seq DESC LIMIT 1) ",
-            "FROM conversations c WHERE c.app_key=?1 AND c.user_id=?4 AND c.is_delete=0 AND c.sub_channel='' ",
+            "FROM conversations c WHERE c.app_key=? AND c.user_id=? AND c.is_delete=0 AND c.sub_channel='' ",
             "AND (c.channel_type=1 OR (c.channel_type=2 AND EXISTS (SELECT 1 FROM group_members g WHERE g.app_key=c.app_key ",
-            "AND g.group_id=c.target_id AND g.member_id=?4 AND g.role>=0)))) ORDER BY m.msg_time DESC,m.id DESC LIMIT ?6"));
+            "AND g.group_id=c.target_id AND g.member_id=? AND g.role>=0)))) ORDER BY m.msg_time DESC,m.id DESC LIMIT ?"));
     } else {
-        scope.append(str("m.conver_id=?2 AND m.channel_type=?3 ",visible[..],order_sql));
+        scope.append(str("m.conver_id=? AND m.channel_type=? ",visible[..],order_sql));
     }
-    let sql = str("SELECT sender_id, target_id, channel_type, msg_type, msg_id, msg_seq, msg_content, msg_time, flags, client_uid, CASE WHEN channel_type=2 AND sender_id!=?4 THEN EXISTS (SELECT 1 FROM user_msg_reads r WHERE r.app_key=m.app_key AND r.msg_id=m.msg_id AND r.user_id=?4) ELSE is_read END, member_count, read_count FROM messages m WHERE app_key=?1 AND ",scope[..]);
+    let sql = str("SELECT sender_id, target_id, channel_type, msg_type, msg_id, msg_seq, msg_content, msg_time, flags, client_uid, CASE WHEN channel_type=2 AND sender_id!=? THEN (CASE WHEN EXISTS (SELECT 1 FROM user_msg_reads r WHERE r.app_key=m.app_key AND r.msg_id=m.msg_id AND r.user_id=?) THEN 1 ELSE 0 END) ELSE is_read END, member_count, read_count FROM messages m WHERE app_key=? AND ",scope[..]);
     let st, err = kboot_orm::db_prepare(db, sql[..]);
     if !err.is_ok() {
         return false;
     }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 2, conver_id[..]);
-    let _ = kboot_orm::sqlite_bind_int(st, 3, ch_type);
-    let _ = kboot_orm::sqlite_bind_text(st, 4, user_id);
-    let _ = kboot_orm::sqlite_bind_int(st, 5, if before_seq > 0 { before_seq } else { start_time });
-    let _ = kboot_orm::sqlite_bind_int(st, 6, lim);
-
-    if search && term.len > 0 { let _ = kboot_orm::sqlite_bind_text(st,7,term); }
+    var bi: i32 = 1;
+    let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+    let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+    let _ = kboot_orm::sqlite_bind_text(st, bi, app_key); bi += 1;
+    if across {
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        if search {
+            let _ = kboot_orm::sqlite_bind_text(st, bi, term); bi += 1;
+        }
+        let _ = kboot_orm::sqlite_bind_text(st, bi, app_key); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        let _ = kboot_orm::sqlite_bind_int(st, bi, lim);
+    } else {
+        let _ = kboot_orm::sqlite_bind_text(st, bi, conver_id[..]); bi += 1;
+        let _ = kboot_orm::sqlite_bind_int(st, bi, ch_type); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+        if search && term.len > 0 {
+            let _ = kboot_orm::sqlite_bind_text(st, bi, term); bi += 1;
+            let _ = kboot_orm::sqlite_bind_text(st, bi, app_key); bi += 1;
+            let _ = kboot_orm::sqlite_bind_text(st, bi, term); bi += 1;
+            let _ = kboot_orm::sqlite_bind_text(st, bi, app_key); bi += 1;
+            let _ = kboot_orm::sqlite_bind_text(st, bi, user_id); bi += 1;
+            let _ = kboot_orm::sqlite_bind_text(st, bi, term); bi += 1;
+        }
+        if has_cursor {
+            let _ = kboot_orm::sqlite_bind_int(st, bi, if before_seq > 0 { before_seq } else { start_time }); bi += 1;
+        }
+        let _ = kboot_orm::sqlite_bind_int(st, bi, lim);
+    }
     var n: i64 = 0;
     var max_t: i64 = start_time;
     var sid: u8[>..] = []; var tid: u8[>..] = []; var mtype: u8[>..] = [];
@@ -653,14 +694,21 @@ fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u
                 sync_time: i64, out: u8[>..]&) -> bool {
     out.clear();
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT m.sender_id, m.target_id, m.channel_type, m.msg_type, m.msg_id, m.msg_seq, m.msg_content, m.msg_time, m.flags, m.client_uid, CASE WHEN m.channel_type=2 AND m.sender_id!=?3 THEN EXISTS (SELECT 1 FROM user_msg_reads r WHERE r.app_key=m.app_key AND r.msg_id=m.msg_id AND r.user_id=?3) ELSE m.is_read END, m.member_count, m.read_count, m.updated_time FROM messages m WHERE m.app_key = ?1 AND m.is_delete = 0 AND (m.msg_time > ?2 OR m.updated_time > ?2) AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=?3 AND h.msg_id=m.msg_id) AND NOT EXISTS (SELECT 1 FROM history_clears c WHERE c.app_key=m.app_key AND c.user_id=?3 AND c.conver_id=m.conver_id AND c.channel_type=m.channel_type AND c.through_seq>=m.msg_seq) AND ((m.channel_type != 2 AND (m.sender_id = ?3 OR m.target_id = ?3)) OR (m.channel_type = 2 AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.app_key = m.app_key AND gm.group_id = m.target_id AND gm.member_id = ?3))) ORDER BY CASE WHEN m.updated_time > m.msg_time THEN m.updated_time ELSE m.msg_time END ASC LIMIT 100");
+        "SELECT m.sender_id, m.target_id, m.channel_type, m.msg_type, m.msg_id, m.msg_seq, m.msg_content, m.msg_time, m.flags, m.client_uid, CASE WHEN m.channel_type=2 AND m.sender_id!=? THEN (CASE WHEN EXISTS (SELECT 1 FROM user_msg_reads r WHERE r.app_key=m.app_key AND r.msg_id=m.msg_id AND r.user_id=?) THEN 1 ELSE 0 END) ELSE m.is_read END, m.member_count, m.read_count, m.updated_time FROM messages m WHERE m.app_key = ? AND m.is_delete = 0 AND (m.msg_time > ? OR m.updated_time > ?) AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=? AND h.msg_id=m.msg_id) AND NOT EXISTS (SELECT 1 FROM history_clears c WHERE c.app_key=m.app_key AND c.user_id=? AND c.conver_id=m.conver_id AND c.channel_type=m.channel_type AND c.through_seq>=m.msg_seq) AND ((m.channel_type != 2 AND (m.sender_id = ? OR m.target_id = ?)) OR (m.channel_type = 2 AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.app_key = m.app_key AND gm.group_id = m.target_id AND gm.member_id = ?))) ORDER BY CASE WHEN m.updated_time > m.msg_time THEN m.updated_time ELSE m.msg_time END ASC LIMIT 100");
     if !err.is_ok() {
         return false;
     }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-    let _ = kboot_orm::sqlite_bind_int(st, 2, sync_time);
-    let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, sync_time);
+    let _ = kboot_orm::sqlite_bind_int(st, 5, sync_time);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 8, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 9, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 10, user_id);
 
     var n: i64 = 0;
     var max_t = sync_time;
@@ -700,11 +748,15 @@ fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u
 // Deliver changes to the original participants, respecting each viewer's visibility.
 fn push_update(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8[:], mid: const u8[:]) {
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT sender_id FROM messages WHERE app_key=?1 AND msg_id=?2 UNION SELECT target_id FROM messages WHERE app_key=?1 AND msg_id=?2 AND channel_type!=2 UNION SELECT g.member_id FROM messages m JOIN group_members g ON g.app_key=m.app_key AND g.group_id=m.target_id WHERE m.app_key=?1 AND m.msg_id=?2 AND m.channel_type=2");
+        "SELECT sender_id FROM messages WHERE app_key=? AND msg_id=? UNION SELECT target_id FROM messages WHERE app_key=? AND msg_id=? AND channel_type!=2 UNION SELECT g.member_id FROM messages m JOIN group_members g ON g.app_key=m.app_key AND g.group_id=m.target_id WHERE m.app_key=? AND m.msg_id=? AND m.channel_type=2");
     if !err.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, mid);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, mid);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, mid);
     var uid: u8[>..] = [];
     var down: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
@@ -890,9 +942,9 @@ fn mark_read_batch(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8
     var sender: u8[>..] = [];
     var count: i32 = 0;
     var receipts: ReadReceipt[>..] = [];
-    if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() { return false; }
+    if !kboot_orm::db_begin(db).is_ok() { return false; }
     var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_exec(db, "ROLLBACK"); } }
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     var pos: i64 = 0;
     while pos < data.len {
         var fnm: i32 = 0; var wt: i32 = 0;
@@ -921,7 +973,7 @@ fn mark_read_batch(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8
             }
         } else { if !protocol::skip_field(data[..], pos, wt) { return false; } }
     }
-    if !kboot_orm::db_exec(db, "COMMIT").is_ok() { return false; }
+    if !kboot_orm::db_commit(db).is_ok() { return false; }
     committed = true;
     var batch: u8[>..] = [];
     var item: u8[>..] = [];

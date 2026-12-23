@@ -243,6 +243,16 @@ root struct KChatState {
     show_password:   bool    = false,
     brand_tab:       i32     = 0,
     gateway_online:  i32     = 0, // 0=unchecked, 1=online, -1=offline
+    health_check_pending:        bool     = false,
+    async_net_enabled:           bool     = false,
+    auth_start_pending:          bool     = false,
+    async_contacts_pending:      bool     = false,
+    async_groups_pending:        bool     = false,
+    async_blocked_pending:       bool     = false,
+    async_sessions_pending:      bool     = false,
+    async_settings_pull_pending: bool     = false,
+    async_group_sync_target:     u8[..128] = "",
+    async_search_kw:             u8[..128] = "",
 
     // Live WS status
     ws_connected:    bool      = false,
@@ -274,6 +284,11 @@ root struct KChatState {
     font_size_level:       i32      = 1,
     compact_density:       bool     = false,
     sidebar_width:         i32      = 0,
+    composer_height:       i32      = 0,
+    hover_sidebar_split:   bool     = false,
+    hover_composer_split:  bool     = false,
+    resizing_sidebar:      bool     = false,
+    resizing_composer:     bool     = false,
     notify_preview:        bool     = true,
     notify_dock_badge:     bool     = true,
     notify_mention_only:   bool     = false,
@@ -281,6 +296,14 @@ root struct KChatState {
     device_id:             u8[..64] = "",
     notify_event_pending:  bool     = false,
     notify_event_bounce:   bool     = false,
+    notify_event_force_os: bool     = false,
+    sound_preview_pending: bool     = false,
+    notify_title:          u8[..128] = "",
+    notify_subtitle:       u8[..128] = "",
+    notify_body:           u8[..256] = "",
+    notify_target:         u8[..128] = "",
+    notify_channel:        i32      = 0,
+    notify_banner_until:   i64      = 0,
     ws_rtt_ms:             i32      = 0,
     photo_zoom:            i32      = 1,
     online_sub_dirty:      bool     = false,
@@ -575,6 +598,31 @@ fn down_msg_to_chat(dm: const protocol::DownMsgPb&, my_uid: const u8[:], out: Ch
 
 // ---- Validation & helpers ----
 
+fn queue_notification(st: KChatState&, title: const u8[:], subtitle: const u8[:],
+                      body: const u8[:], target: const u8[:], channel: i32,
+                      bounce: bool, force_os: bool = false) {
+    set128(st.notify_title, if title.len > 0 { title } else { "KChat" });
+    set128(st.notify_subtitle, subtitle);
+    set256(st.notify_body, body);
+    set128(st.notify_target, target);
+    st.notify_channel = channel;
+    st.notify_event_pending = true;
+    st.notify_event_bounce = bounce;
+    st.notify_event_force_os = force_os;
+    st.notify_banner_until = ws_client::now_ms() + 5000;
+}
+
+fn dismiss_notification_banner(st: KChatState&) {
+    st.notify_banner_until = 0;
+}
+
+fn tick_notify_banner(st: KChatState&) -> bool {
+    if st.notify_banner_until <= 0 { return false; }
+    if ws_client::now_ms() < st.notify_banner_until { return false; }
+    st.notify_banner_until = 0;
+    return true;
+}
+
 fn notify_toast(st: KChatState&, msg: const u8[:]) {
     st.toast_until = ws_client::now_ms()+3200;
     set256(st.toast_text, msg);
@@ -705,16 +753,22 @@ fn validate_auth_form(st: KChatState&) -> bool {
     return ok_srv && ok_org;
 }
 
-fn check_server_health(st: KChatState&) -> bool {
-    var err: u8[>..] = [];
-    if api_client::health_check(trim(st.in_server[..]), err) {
+fn apply_health_result(st: KChatState&, ok: bool) {
+    st.health_check_pending = false;
+    if ok {
         st.gateway_online = 1;
         set128(st.server_status, message::tr(st.zh, "kfik Gateway Online (:9000)", "kfik 网关已连通 (:9000)"));
-        return true;
+    } else {
+        st.gateway_online = -1;
+        set128(st.server_status, message::tr(st.zh, "Gateway unreachable (check server)", "网关未响应，请检查服务器地址"));
     }
-    st.gateway_online = -1;
-    set128(st.server_status, message::tr(st.zh, "Gateway unreachable (start kact dev)", "网关未响应，请先运行 kact dev"));
-    return false;
+}
+
+fn check_server_health(st: KChatState&) -> bool {
+    var err: u8[>..] = [];
+    let ok = api_client::health_check(trim(st.in_server[..]), err);
+    apply_health_result(st, ok);
+    return ok;
 }
 
 // ---- Auth & Bootstrap ----
@@ -746,23 +800,14 @@ fn sync_contact_title(st: KChatState&, uid: const u8[:], name: const u8[:]) {
     }
 }
 
-fn refresh_contacts(st: KChatState&) -> bool {
-    if !st.session.active || st.demo { return false; }
-    let c = make_api(st);
-    var err: u8[>..] = [];
-    var items: api_client::UserItem[>..] = [];
-    var pending: api_client::UserItem[>..] = [];
-    if !api_client::list_friends(c,items,err) || !api_client::list_requests(c,pending,err) {
-        notify_toast(st,message::tr(st.zh,"Could not refresh contacts","通讯录同步失败，请刷新"));
-        return false;
-    }
+fn apply_contacts_lists(st: KChatState&, items: const api_client::UserItem[:], pending: const api_client::UserItem[:]) {
     for old in st.friends {
         if old.display_name.len > 0 { sync_contact_title(st,old.user_id[..],old.nickname[..]); }
     }
     st.friends.clear();
-    st.friends.append(items[..]);
+    st.friends.append(items);
     st.requests.clear();
-    st.requests.append(pending[..]);
+    st.requests.append(pending);
     for u in st.friends {
         sync_contact_title(st,u.user_id[..],if u.display_name.len > 0 { u.display_name[..] } else { u.nickname[..] });
     }
@@ -772,19 +817,42 @@ fn refresh_contacts(st: KChatState&) -> bool {
         st.contact_note.clear();
     }
     if st.friends.len > 0 {
+        st.online_sub_dirty = true;
+    }
+}
+
+fn refresh_contacts(st: KChatState&) -> bool {
+    if !st.session.active || st.demo { return false; }
+    if st.async_net_enabled {
+        st.async_contacts_pending = true;
+        return true;
+    }
+    let c = make_api(st);
+    var err: u8[>..] = [];
+    var items: api_client::UserItem[>..] = [];
+    var pending: api_client::UserItem[>..] = [];
+    if !api_client::list_friends(c,items,err) || !api_client::list_requests(c,pending,err) {
+        notify_toast(st,message::tr(st.zh,"Could not refresh contacts","通讯录同步失败，请刷新"));
+        return false;
+    }
+    apply_contacts_lists(st, items[..], pending[..]);
+    if st.friends.len > 0 {
         var uids: api_client::StrItem[>..] = [];
         for f in st.friends { uids.push(api_client::make_str_item(f.user_id[..])); }
         var onl: api_client::OnlineItem[>..] = [];
         if api_client::query_online_status(c, uids[..], onl, err) {
             for o in onl { set_user_online(st, o.user_id[..], o.is_online); }
         }
-        st.online_sub_dirty = true;
     }
     return true;
 }
 
 fn refresh_blocked_users(st: KChatState&) {
     if !st.session.active || st.demo { return; }
+    if st.async_net_enabled {
+        st.async_blocked_pending = true;
+        return;
+    }
     let c = make_api(st);
     var err: u8[>..] = [];
     let _ = api_client::list_blocked_users(c, st.blocked_users, err);
@@ -795,15 +863,11 @@ fn is_blocked_user(st: const KChatState&, uid: const u8[:]) -> bool {
     return false;
 }
 
-fn sync_user_settings_pull(st: KChatState&) {
-    if !st.session.active || st.demo { return; }
-    let c = make_api(st);
-    var raw: u8[>..] = [];
-    var err: u8[>..] = [];
-    if !api_client::get_user_settings(c, raw, err) { return; }
+fn apply_settings_pull_raw(st: KChatState&, raw: const u8[:]) {
+    if raw.len == 0 { return; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
-    let root, perr = json::parse(raw[..], nodes, dec);
+    let root, perr = json::parse(raw, nodes, dec);
     if perr.len > 0 || !root { return; }
     let data = json::member(root, "data");
     if !data { return; }
@@ -813,17 +877,70 @@ fn sync_user_settings_pull(st: KChatState&) {
     if ns { let v, ok = json::as_bool(ns); if ok { st.notify_sound = v; } }
     let nd = json::member(s, "notify_dnd");
     if nd { let v, ok = json::as_bool(nd); if ok { st.notify_dnd = v; } }
+    let np = json::member(s, "notify_preview");
+    if np { let v, ok = json::as_bool(np); if ok { st.notify_preview = v; } }
+    let nb = json::member(s, "notify_dock_badge");
+    if nb { let v, ok = json::as_bool(nb); if ok { st.notify_dock_badge = v; } }
+    let nm = json::member(s, "notify_mention_only");
+    if nm { let v, ok = json::as_bool(nm); if ok { st.notify_mention_only = v; } }
     let mr = json::member(s, "modified_return");
     if mr { let v, ok = json::as_bool(mr); if ok { st.modified_return = v; } }
+    let cd = json::member(s, "compact_density");
+    if cd { let v, ok = json::as_bool(cd); if ok { st.compact_density = v; } }
+    let dk = json::member(s, "dark");
+    if dk { let v, ok = json::as_bool(dk); if ok { st.dark = v; } }
+    let ac = json::member(s, "accent");
+    if ac { let v, ok = json::as_i64(ac); if ok && v >= 0 && v <= message::ACCENT_AMBER { st.accent = v as! i32; } }
+    let tm = json::member(s, "theme_mode");
+    if tm { let v, ok = json::as_i64(tm); if ok && v >= 0 && v <= 2 { st.theme_mode = v as! i32; } }
+    let fs = json::member(s, "font_size_level");
+    if fs { let v, ok = json::as_i64(fs); if ok && v >= 0 && v <= 2 { st.font_size_level = v as! i32; } }
+    let sn = json::member(s, "notify_sound_name");
+    if sn {
+        let sv, ok = json::as_string(sn);
+        if ok && (sv == "Glass" || sv == "Pop" || sv == "Tink" || sv == "Ping") {
+            st.notify_sound_name.clear();
+            st.notify_sound_name.append(sv);
+        }
+    }
+}
+
+fn sync_user_settings_pull(st: KChatState&) {
+    if !st.session.active || st.demo { return; }
+    if st.async_net_enabled {
+        st.async_settings_pull_pending = true;
+        return;
+    }
+    let c = make_api(st);
+    var raw: u8[>..] = [];
+    var err: u8[>..] = [];
+    if !api_client::get_user_settings(c, raw, err) { return; }
+    apply_settings_pull_raw(st, raw[..]);
+}
+
+fn build_settings_payload(st: const KChatState&, out: u8[>..]&) {
+    out.clear();
+    let sname = if st.notify_sound_name.len > 0 { st.notify_sound_name[..] } else { "Glass" };
+    format(out, "{\"notify_sound\":", st.notify_sound,
+           ",\"notify_dnd\":", st.notify_dnd,
+           ",\"notify_preview\":", st.notify_preview,
+           ",\"notify_dock_badge\":", st.notify_dock_badge,
+           ",\"notify_mention_only\":", st.notify_mention_only,
+           ",\"notify_sound_name\":\"", sname, "\"",
+           ",\"modified_return\":", st.modified_return,
+           ",\"dark\":", st.dark,
+           ",\"accent\":", st.accent,
+           ",\"theme_mode\":", st.theme_mode,
+           ",\"font_size_level\":", st.font_size_level,
+           ",\"compact_density\":", st.compact_density, "}");
 }
 
 fn sync_user_settings_push(st: KChatState&) {
     if !st.session.active || st.demo { return; }
     let c = make_api(st);
     var err: u8[>..] = [];
-    let payload = str("{\"notify_sound\":", st.notify_sound, ",\"notify_dnd\":", st.notify_dnd,
-                      ",\"modified_return\":", st.modified_return, ",\"dark\":", st.dark,
-                      ",\"accent\":", st.accent, "}");
+    var payload: u8[>..] = [];
+    build_settings_payload(st, payload);
     let _ = api_client::set_user_settings(c, payload[..], err);
 }
 
@@ -903,6 +1020,13 @@ fn decide_request(st: KChatState&, index: i64, accept: bool) -> bool {
 
 fn refresh_http_data(st: KChatState&) {
     if !st.session.active || st.demo { return; }
+    if st.async_net_enabled {
+        st.async_contacts_pending = true;
+        st.async_groups_pending = true;
+        st.async_blocked_pending = true;
+        st.async_settings_pull_pending = true;
+        return;
+    }
     let c = make_api(st);
     var err: u8[>..] = [];
     let _ = refresh_contacts(st);
@@ -935,13 +1059,22 @@ fn cancel_wallet_login(st: KChatState&) {
 }
 
 fn activate_wallet_session(st: KChatState&, wsc: ws_client::WsClient&, srv: const u8[:], org: const u8[:],
-                           app_key: const u8[:], fallback_ws: const u8[:], auth: const api_client::AuthResult&) {
+                           app_key: const u8[:], fallback_ws: const u8[:], auth: const api_client::AuthResult&,
+                           resolved_ws: const u8[:] = "") {
     var ws_host: u8[>..] = [];
-    var nav_servers: api_client::StrItem[>..] = [];
-    var err: u8[>..] = [];
-    let authed_api = api_client::make_client(srv, app_key, auth.authorization[..]);
-    if api_client::navigator_servers(authed_api, auth.kchat_token[..], nav_servers, err) && nav_servers.len > 0 {
-        ws_host.append(nav_servers[0].val[..]);
+    if resolved_ws.len > 0 {
+        ws_host.append(resolved_ws);
+    } else if !st.async_net_enabled {
+        var nav_servers: api_client::StrItem[>..] = [];
+        var err: u8[>..] = [];
+        let authed_api = api_client::make_client(srv, app_key, auth.authorization[..]);
+        if api_client::navigator_servers(authed_api, auth.kchat_token[..], nav_servers, err) && nav_servers.len > 0 {
+            ws_host.append(nav_servers[0].val[..]);
+        } else if fallback_ws.len > 0 {
+            ws_host.append(fallback_ws);
+        } else {
+            ws_host.append(srv);
+        }
     } else if fallback_ws.len > 0 {
         ws_host.append(fallback_ws);
     } else {
@@ -1038,11 +1171,41 @@ fn restore_session(st: KChatState&, wsc: ws_client::WsClient&, saved: const pref
     return true;
 }
 
+fn apply_auth_start_result(st: KChatState&, ok: bool, app_key: const u8[:], ws_host: const u8[:],
+                           challenge_id: const u8[:], poll_secret: const u8[:], err: const u8[:]) {
+    if st.session.active { return; }
+    if !ok {
+        st.wallet_pending = false;
+        st.server_status.clear();
+        set256(st.auth_error, if err.len > 0 { err } else { message::tr(st.zh, "Could not connect to server", "无法连接服务器") });
+        return;
+    }
+    let srv = trim(st.in_server[..]);
+    st.wallet_pending = true;
+    st.wallet_launch_pending = true;
+    set128(st.wallet_app_key, app_key);
+    set256(st.wallet_ws_host, if ws_host.len > 0 { ws_host } else { srv });
+    set64(st.wallet_challenge_id, challenge_id);
+    set64(st.wallet_poll_secret, poll_secret);
+    var srv_end = srv.len;
+    while srv_end > 0 && srv[srv_end - 1] == '/' { srv_end -= 1; }
+    let connect_url = str(srv[..srv_end], "/kchat/v1/auth/wallet/connect?id=", challenge_id, if st.zh { "&lang=zh" } else { "&lang=en" });
+    set512(st.wallet_connect_url, connect_url[..]);
+    set128(st.server_status, message::tr(st.zh, "Waiting for MetaMask signature…", "请在浏览器中完成 MetaMask 签名…"));
+    st.wallet_next_poll = ws_client::mono_ms() + 700;
+}
+
 fn start_wallet_login(st: KChatState&) -> bool {
     st.auth_error.clear();
     let ok_srv = validate_server_field(st);
     let ok_org = validate_org_field(st);
     if !ok_srv || !ok_org { return false; }
+    if st.async_net_enabled {
+        st.auth_start_pending = true;
+        st.wallet_pending = true;
+        set128(st.server_status, message::tr(st.zh, "Connecting to server…", "正在连接服务器…"));
+        return true;
+    }
     let srv = trim(st.in_server[..]);
     let org = trim(st.in_org[..]);
 
@@ -1058,19 +1221,29 @@ fn start_wallet_login(st: KChatState&) -> bool {
         set256(st.auth_error, err[..]);
         return false;
     }
-    st.wallet_pending = true;
-    st.wallet_launch_pending = true;
-    set128(st.wallet_app_key, setting.app_key[..]);
-    if setting.ws_servers.len > 0 { set256(st.wallet_ws_host, setting.ws_servers[0].val[..]); }
-    else { set256(st.wallet_ws_host, srv); }
-    set64(st.wallet_challenge_id, ch.challenge_id[..]);
-    set64(st.wallet_poll_secret, ch.poll_secret[..]);
-    var srv_end = srv.len;
-    while srv_end > 0 && srv[srv_end - 1] == '/' { srv_end -= 1; }
-    let connect_url = str(srv[..srv_end], "/kchat/v1/auth/wallet/connect?id=", ch.challenge_id[..], if st.zh { "&lang=zh" } else { "&lang=en" });
-    set512(st.wallet_connect_url, connect_url[..]);
-    st.wallet_next_poll = ws_client::mono_ms() + 700;
+    let ws_h = if setting.ws_servers.len > 0 { setting.ws_servers[0].val[..] } else { srv };
+    apply_auth_start_result(st, true, setting.app_key[..], ws_h, ch.challenge_id[..], ch.poll_secret[..], "");
     return true;
+}
+
+fn apply_wallet_poll_result(st: KChatState&, wsc: ws_client::WsClient&, ok: bool,
+                            status: const u8[:], auth: const api_client::AuthResult&,
+                            resolved_ws: const u8[:] = "") -> bool {
+    if !ok || st.session.active || !st.wallet_pending { return false; }
+    let srv = trim(st.in_server[..]);
+    let org = trim(st.in_org[..]);
+    if status == "authorized" {
+        let app_key = st.wallet_app_key;
+        let ws_host = st.wallet_ws_host;
+        activate_wallet_session(st, wsc, srv, org, app_key[..], ws_host[..], auth, resolved_ws);
+        return true;
+    }
+    if status == "expired" || status == "consumed" {
+        cancel_wallet_login(st);
+        set256(st.auth_error, message::tr(st.zh, "MetaMask sign-in expired. Click Sign in with MetaMask again.", "MetaMask 签名请求已过期，请重新点击「使用 MetaMask 钱包登录」。"));
+        return true;
+    }
+    return false;
 }
 
 fn tick_wallet_login(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
@@ -1079,26 +1252,12 @@ fn tick_wallet_login(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if now < st.wallet_next_poll { return false; }
     st.wallet_next_poll = now + 800;
     let srv = trim(st.in_server[..]);
-    let org = trim(st.in_org[..]);
     let c = api_client::make_client(srv, st.wallet_app_key[..], "");
     var status: u8[>..] = [];
     var auth = api_client::AuthResult { .. };
     var err: u8[>..] = [];
-    if !api_client::wallet_poll(c, st.wallet_challenge_id[..], st.wallet_poll_secret[..], status, auth, err, st.device_id[..]) {
-        return false;
-    }
-    if status[..] == "authorized" {
-        let app_key = st.wallet_app_key;
-        let ws_host = st.wallet_ws_host;
-        activate_wallet_session(st, wsc, srv, org, app_key[..], ws_host[..], auth);
-        return true;
-    }
-    if status[..] == "expired" || status[..] == "consumed" {
-        cancel_wallet_login(st);
-        set256(st.auth_error, message::tr(st.zh, "MetaMask sign-in expired. Click Sign in with MetaMask again.", "MetaMask 签名请求已过期，请重新点击「使用 MetaMask 钱包登录」。"));
-        return true;
-    }
-    return false;
+    let ok = api_client::wallet_poll(c, st.wallet_challenge_id[..], st.wallet_poll_secret[..], status, auth, err, st.device_id[..]);
+    return apply_wallet_poll_result(st, wsc, ok, status[..], auth);
 }
 
 fn submit_auth(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
@@ -1185,6 +1344,14 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.ws_rtt_ms = 0;
     st.notify_event_pending = false;
     st.notify_event_bounce = false;
+    st.notify_event_force_os = false;
+    st.sound_preview_pending = false;
+    st.notify_title.clear();
+    st.notify_subtitle.clear();
+    st.notify_body.clear();
+    st.notify_target.clear();
+    st.notify_channel = 0;
+    st.notify_banner_until = 0;
     st.last_sync_ms = 0;
     st.reconnect_attempts = 0;
     st.reconnect_next_ms = 0;
@@ -1820,10 +1987,14 @@ fn load_conversation_details(st: KChatState&, wsc: ws_client::WsClient&, target_
     let _ = ws_client::query(wsc, str("top:", st.view_epoch), "get_top_msg", "", q[..]);
 
     if ch_type == 2 && st.session.active {
-        refresh_notice(st);
-        let c = make_api(st);
-        var err: u8[>..] = [];
-        if api_client::list_group_members(c,target_id,st.group_members,err) { sync_group_faces(st); }
+        if st.async_net_enabled {
+            set128(st.async_group_sync_target, target_id);
+        } else {
+            refresh_notice(st);
+            let c = make_api(st);
+            var err: u8[>..] = [];
+            if api_client::list_group_members(c,target_id,st.group_members,err) { sync_group_faces(st); }
+        }
     }
 }
 
@@ -1848,6 +2019,10 @@ fn sync_group_faces(st: KChatState&) {
 
 fn refresh_notice(st: KChatState&) {
     if !st.demo && st.session.active && st.active_ch_type == 2 {
+        if st.async_net_enabled {
+            set128(st.async_group_sync_target, st.active_target[..]);
+            return;
+        }
         let c = make_api(st);
         var err: u8[>..] = [];
         var ann: u8[>..] = [];
@@ -3208,8 +3383,44 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         if !updated && !cm.is_send && !is_sys && !st.notify_dnd && !conv_muted {
             if !st.notify_mention_only || cm.channel_type != 2 || mkind > 0 {
                 if !is_active || !st.window_focused {
-                    st.notify_event_pending = true;
-                    if !st.window_focused { st.notify_event_bounce = true; }
+                    var n_title: u8[>..] = [];
+                    var n_sub: u8[>..] = [];
+                    var n_body: u8[>..] = [];
+                    if st.notify_preview {
+                        if cm.channel_type == 2 {
+                            var gtitle: u8[>..] = [];
+                            for c_it in st.conversations {
+                                if c_it.channel_type == 2 && c_it.target_id[..] == cm.conv_target[..] {
+                                    gtitle.append(c_it.title[..]);
+                                    break;
+                                }
+                            }
+                            if gtitle.len > 0 { n_title.append(gtitle[..]); }
+                            else if ev.down_msg.group_name.len > 0 { n_title.append(ev.down_msg.group_name[..]); }
+                            else { n_title.append("KChat"); }
+                            if mkind == 1 { n_sub.append(message::tr(st.zh, "[@All] ", "[有人@全体] ")); }
+                            else if mkind == 2 { n_sub.append(message::tr(st.zh, "[@Me] ", "[有人@我] ")); }
+                            n_sub.append(if cm.sender_name.len > 0 { cm.sender_name[..] } else { cm.sender_id[..] });
+                        } else {
+                            var dtitle: u8[>..] = [];
+                            for c_it in st.conversations {
+                                if c_it.channel_type == 1 && c_it.target_id[..] == cm.conv_target[..] {
+                                    dtitle.append(c_it.title[..]);
+                                    break;
+                                }
+                            }
+                            if dtitle.len > 0 { n_title.append(dtitle[..]); }
+                            else if cm.sender_name.len > 0 { n_title.append(cm.sender_name[..]); }
+                            else { n_title.append(cm.sender_id[..]); }
+                        }
+                        if cm.text.len > 0 { n_body.append(cm.text[..]); }
+                        else { n_body.append(message::tr(st.zh, "New message", "收到一条新消息")); }
+                    } else {
+                        n_title.append("KChat");
+                        n_body.append(message::tr(st.zh, "You have a new message", "收到一条新消息"));
+                    }
+                    queue_notification(st, n_title[..], n_sub[..], n_body[..],
+                        cm.conv_target[..], cm.channel_type, !st.window_focused, false);
                 }
             }
         }
@@ -3422,9 +3633,30 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
         else { handle_ws_event(st, wsc, ev); }
     }
     if contacts_changed {
+        let prev_in = incoming_count(st);
         mark_lookup_stale(st);
         let _ = refresh_contacts(st);
         refresh_blocked_users(st);
+        let cur_in = incoming_count(st);
+        if cur_in > prev_in && !st.notify_dnd {
+            var req_sub: u8[>..] = [];
+            var req_body: u8[>..] = [];
+            if st.notify_preview {
+                for r in st.requests {
+                    if !r.outgoing {
+                        req_sub.append(if r.nickname.len > 0 { r.nickname[..] } else { r.user_id[..] });
+                        if r.greeting.len > 0 { req_body.append(r.greeting[..]); }
+                        else { req_body.append(message::tr(st.zh, "Wants to add you as a contact", "请求添加你为好友")); }
+                        break;
+                    }
+                }
+            }
+            if req_body.len == 0 {
+                req_body.append(message::tr(st.zh, "You have a new friend request", "收到一条新的好友申请"));
+            }
+            queue_notification(st, message::tr(st.zh, "New friend request", "新的好友申请"),
+                req_sub[..], req_body[..], "", 3, !st.window_focused, false);
+        }
     }
     return true;
 }
@@ -3442,6 +3674,14 @@ fn seed_demo_state(st: KChatState&) {
     st.preedit.clear();
     st.preedit_start = 0;
     st.preedit_len = 0;
+    st.in_composer.clear();
+    st.draft_cursor = -1;
+    st.draft_anchor = -1;
+    st.drafts.clear();
+    st.mentions.clear();
+    st.mention_start = -1;
+    st.has_reply = false;
+    st.has_editing = false;
     st.session = Session { active: true, .. };
     set512(st.session.server_url, "http://127.0.0.1:9000");
     set64(st.session.org_id, "100001");
@@ -3668,6 +3908,10 @@ fn stage_file_path(st: KChatState&, full_path: const u8[:]) -> bool {
 
 fn refresh_sessions(st: KChatState&) -> bool {
     if !st.session.active || st.demo { return false; }
+    if st.async_net_enabled {
+        st.async_sessions_pending = true;
+        return true;
+    }
     let c = make_api(st);
     var err: u8[>..] = [];
     return api_client::list_sessions(c, st.sessions, err);

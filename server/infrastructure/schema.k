@@ -1,4 +1,4 @@
-// KChat Server Infrastructure Layer: KBoot ORM SQLite3 WAL Schema & Workspace Bootstrap.
+// KChat Server Infrastructure Layer: Database-Agnostic Schema & Workspace Bootstrap.
 
 namespace schema;
 
@@ -8,9 +8,10 @@ import kboot_orm;
 import server.domain.types;
 import server.domain.token;
 import server.infrastructure.id_gen;
+import server.infrastructure.db_dialect;
 
 fn exec_ddl(db: const kboot_orm::Db&, sql: const u8[:]) -> kboot_ddd::DomainError {
-    return kboot_orm::db_exec(db, sql);
+    return db_dialect::exec_ddl(db, sql);
 }
 
 fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
@@ -70,15 +71,15 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS conver_confs (app_key TEXT NOT NULL, user_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, conf_json TEXT NOT NULL DEFAULT '{}', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, target_id, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS user_sessions (app_key TEXT NOT NULL, session_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'macos', label TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL DEFAULT 0, last_active_ms INTEGER NOT NULL DEFAULT 0, expires_time INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, session_id));");
 
-    let _ = kboot_orm::db_exec(db, "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+    db_dialect::apply_session_pragmas(db);
     let err = exec_ddl(db, ddl[..]);
     if !err.is_ok() { return err; }
     // Safe idempotent column & index migrations for existing DBs
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE wallet_challenges ADD COLUMN poll_secret TEXT NOT NULL DEFAULT ''");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE friend_applications ADD COLUMN greeting TEXT NOT NULL DEFAULT ''");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE messages ADD COLUMN updated_time INTEGER NOT NULL DEFAULT 0");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE group_members ADD COLUMN mute_until INTEGER NOT NULL DEFAULT 0");
-    let _ = kboot_orm::db_exec(db, "ALTER TABLE conversations ADD COLUMN mention_type INTEGER NOT NULL DEFAULT 0");
+    db_dialect::add_column_if_missing(db, "wallet_challenges", "poll_secret", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "friend_applications", "greeting", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "messages", "updated_time", "INTEGER", "0");
+    db_dialect::add_column_if_missing(db, "group_members", "mute_until", "INTEGER", "0");
+    db_dialect::add_column_if_missing(db, "conversations", "mention_type", "INTEGER", "0");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_friend_apps_recipient ON friend_applications(app_key, recipient_id, status)");
     let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_client_uid ON messages(app_key, sender_id, client_uid) WHERE client_uid != ''");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_fav_user_time ON favorite_msgs(app_key, user_id, created_time DESC)");
@@ -99,7 +100,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     var pass_hash: u8[>..] = [];
     token::sha1_hex("123456", pass_hash);
     let st_acc, e1 = kboot_orm::db_prepare(db,
-        "INSERT OR IGNORE INTO accounts(account, password, state, role_type, parent_account, created_time, updated_time) VALUES('admin', ?, 0, 0, '', ?, ?)");
+        "INSERT INTO accounts(account, password, state, role_type, parent_account, created_time, updated_time) VALUES('admin', ?, 0, 0, '', ?, ?) ON CONFLICT DO NOTHING");
     if e1.is_ok() {
         let _ = kboot_orm::sqlite_bind_text(st_acc, 1, pass_hash[..]);
         let _ = kboot_orm::sqlite_bind_int(st_acc, 2, now);
@@ -110,7 +111,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
 
     // Seed default connect_address for Navigator
     let st_gc, e2 = kboot_orm::db_prepare(db,
-        "INSERT OR IGNORE INTO global_confs(conf_key, conf_value, updated_time) VALUES('connect_address', '{\"default\":[\"127.0.0.1:9003\"]}', ?)");
+        "INSERT INTO global_confs(conf_key, conf_value, updated_time) VALUES('connect_address', '{\"default\":[\"127.0.0.1:9003\"]}', ?) ON CONFLICT DO NOTHING");
     if e2.is_ok() {
         let _ = kboot_orm::sqlite_bind_int(st_gc, 1, now);
         let _ = kboot_orm::sqlite_step(st_gc);
@@ -132,7 +133,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
         id_gen::rand_alnum(16, sec);
         id_gen::rand_alnum(16, skey);
         let st_app, e4 = kboot_orm::db_prepare(db,
-            "INSERT OR IGNORE INTO apps(app_key, app_name, app_secret, app_secure_key, app_type, app_status, alias, ws_url, api_url, app_url, max_user_count, created_time, updated_time) VALUES('kchat', 'KChat Workspace', ?, ?, 0, 0, '100001', '127.0.0.1:9000', 'http://127.0.0.1:9000', 'http://127.0.0.1:9000', 100000, ?, ?)");
+            "INSERT INTO apps(app_key, app_name, app_secret, app_secure_key, app_type, app_status, alias, ws_url, api_url, app_url, max_user_count, created_time, updated_time) VALUES('kchat', 'KChat Workspace', ?, ?, 0, 0, '100001', '127.0.0.1:9000', 'http://127.0.0.1:9000', 'http://127.0.0.1:9000', 100000, ?, ?) ON CONFLICT DO NOTHING");
         if e4.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(st_app, 1, sec[..]);
             let _ = kboot_orm::sqlite_bind_text(st_app, 2, skey[..]);
@@ -151,7 +152,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ];
     for si in 3 {
         let sa, es = kboot_orm::db_prepare(db,
-            "INSERT OR IGNORE INTO applications(app_key, app_id, app_name, app_icon, app_url, app_order, created_time) VALUES('kchat', ?, ?, '', ?, ?, ?)");
+            "INSERT INTO applications(app_key, app_id, app_name, app_icon, app_url, app_order, created_time) VALUES('kchat', ?, ?, '', ?, ?, ?) ON CONFLICT DO NOTHING");
         if es.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(sa, 1, seed_apps[si][0]);
             let _ = kboot_orm::sqlite_bind_text(sa, 2, seed_apps[si][1]);

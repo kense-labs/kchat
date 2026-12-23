@@ -87,7 +87,10 @@ fn draw(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scen
         if g.entries[i].id[..] != id || g.entries[i].ref[..] != ref { continue; }
         g.entries[i].used = g.frame;
         if g.entries[i].asset.key > 0 {
-            let _ = scene.image_asset(clip,box,g.entries[i].asset,if crop { kgpui::Fit.Cover } else { kgpui::Fit.Fill });
+            let dst = if !portrait && box.w > 4 && box.h > 4 {
+                kgpui::Rect { box.x + 1, box.y + 1, box.w - 2, box.h - 2 }
+            } else { box };
+            let _ = scene.image_asset(clip,dst,g.entries[i].asset,if crop { kgpui::Fit.Cover } else { kgpui::Fit.Fill });
             return;
         }
         if ws_client::now_ms() < g.entries[i].retry { return; }

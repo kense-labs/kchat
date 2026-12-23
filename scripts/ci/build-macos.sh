@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+STAGE="${KCHAT_STAGE:-/tmp/kchat_cross_stage}"
+VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
+VERSION="${VERSION:-0.2.0}"
+DIST="$ROOT/dist"
+SIGN_ID="${MACOS_SIGN_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}"
+
+mkdir -p "$DIST" "$ROOT/build/macos-$ARCH"
+cd "$ROOT"
+
+OUT_BIN_DIR="$ROOT/build/macos-$ARCH/bin"
+mkdir -p "$OUT_BIN_DIR"
+
+if [ "$ARCH" = "arm64" ]; then
+  if [ ! -x "$ROOT/build/kchat" ] || find "$ROOT/main.k" "$ROOT/src" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" -type f -newer "$ROOT/build/kchat" 2>/dev/null | grep -q .; then
+    k build --locked --offline main.k -O2 -o "$ROOT/build/kchat"
+  fi
+  if [ ! -x "$ROOT/build/kchat-server" ] || find "$ROOT/server_main.k" "$ROOT/server" -type f -newer "$ROOT/build/kchat-server" 2>/dev/null | grep -q .; then
+    k build --locked --offline server_main.k -O2 -o "$ROOT/build/kchat-server"
+  fi
+  cp -f "$ROOT/build/kchat" "$OUT_BIN_DIR/kchat"
+  cp -f "$ROOT/build/kchat-server" "$OUT_BIN_DIR/kchat-server"
+  file "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server" | grep -q "arm64"
+  echo "[macos-arm64] running Metal GPU smoke test ..."
+  "$OUT_BIN_DIR/kchat" --smoke
+elif [ "$ARCH" = "x64" ]; then
+  XOUT="$STAGE/darwin-x64"
+  mkdir -p "$XOUT/cmake" "$XOUT/bin"
+  if [ ! -f "$XOUT/cmake/libk_gfx.a" ]; then
+    cmake -S "$STAGE/native/k-gfx" -B "$XOUT/cmake" -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+      -DFETCHCONTENT_BASE_DIR="$STAGE/native/deps" \
+      -DFETCHCONTENT_SOURCE_DIR_K_SDL="$STAGE/native/deps/k_sdl-src" \
+      -DFETCHCONTENT_SOURCE_DIR_K_NUKLEAR="$STAGE/native/deps/k_nuklear-src" \
+      -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+    cmake --build "$XOUT/cmake" --target k_gfx k_audio k_ui -j 8
+  fi
+  if [ ! -x "$XOUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$XOUT/bin/kchat-server" ]; then
+    /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
+      "$STAGE/src/kchat_server.c" -o "$XOUT/bin/kchat-server" -lm -pthread
+  fi
+  if [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
+    /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
+      "$STAGE/src/kchat_client.c" \
+      "$XOUT/cmake/libk_gfx.a" "$XOUT/cmake/libk_audio.a" "$XOUT/cmake/SDL/libSDL3.a" "$XOUT/cmake/libk_ui.a" \
+      -framework CoreMedia -framework CoreVideo -framework Cocoa \
+      -Xlinker -weak_framework -Xlinker UniformTypeIdentifiers \
+      -framework IOKit -framework ForceFeedback -framework Carbon \
+      -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
+      -framework Foundation -framework GameController -framework Metal \
+      -framework QuartzCore -Xlinker -weak_framework -Xlinker CoreHaptics \
+      -lm -pthread -o "$XOUT/bin/kchat"
+  fi
+  cp -f "$XOUT/bin/kchat" "$OUT_BIN_DIR/kchat"
+  cp -f "$XOUT/bin/kchat-server" "$OUT_BIN_DIR/kchat-server"
+  file "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server" | grep -q "x86_64"
+  echo "[macos-x64] running Metal GPU smoke test under Rosetta 2 ..."
+  arch -x86_64 "$OUT_BIN_DIR/kchat" --smoke
+else
+  echo "unsupported macOS arch: $ARCH" >&2
+  exit 1
+fi
+
+APP_STAGE="$ROOT/build/macos-$ARCH/pkg"
+rm -rf "$APP_STAGE"
+mkdir -p "$APP_STAGE/KChat.app/Contents/MacOS" "$APP_STAGE/KChat.app/Contents/Resources"
+cp -f "$OUT_BIN_DIR/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat"
+cp -f "$OUT_BIN_DIR/kchat-server" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
+cp -f "$ROOT/assets/KChat-Flat.icns" "$APP_STAGE/KChat.app/Contents/Resources/KChat.icns"
+cp -f "$ROOT/assets/Info.plist" "$APP_STAGE/KChat.app/Contents/Info.plist"
+chmod +x "$APP_STAGE/KChat.app/Contents/MacOS/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
+
+SIGNED_MODE="ad-hoc"
+if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$SIGN_ID"; then
+  if codesign --force --options runtime --timestamp=none --sign "$SIGN_ID" \
+      "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server" \
+      "$APP_STAGE/KChat.app/Contents/MacOS/kchat" \
+      "$APP_STAGE/KChat.app" 2>/dev/null; then
+    SIGNED_MODE="Developer ID ($SIGN_ID)"
+  else
+    codesign --force --deep --sign - "$APP_STAGE/KChat.app"
+  fi
+else
+  codesign --force --deep --sign - "$APP_STAGE/KChat.app"
+fi
+codesign --verify --deep --strict "$APP_STAGE/KChat.app"
+echo "[macos-$ARCH] signed KChat.app: $SIGNED_MODE"
+
+DMG_STAGE="$ROOT/build/macos-$ARCH/dmg"
+rm -rf "$DMG_STAGE"
+mkdir -p "$DMG_STAGE"
+cp -R "$APP_STAGE/KChat.app" "$DMG_STAGE/KChat.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+
+DMG_PATH="$DIST/KChat-v${VERSION}-darwin-${ARCH}.dmg"
+TAR_PATH="$DIST/KChat-v${VERSION}-darwin-${ARCH}.tar.gz"
+rm -f "$DMG_PATH" "$TAR_PATH"
+
+hdiutil create -volname "KChat v${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+if [ "$SIGNED_MODE" != "ad-hoc" ]; then
+  codesign --force --timestamp=none --sign "$SIGN_ID" "$DMG_PATH" 2>/dev/null || true
+fi
+hdiutil verify "$DMG_PATH" >/dev/null
+
+tar -C "$APP_STAGE" -czf "$TAR_PATH" KChat.app
+cp -f "$OUT_BIN_DIR/kchat-server" "$APP_STAGE/kchat-server"
+tar -C "$APP_STAGE" -czf "$TAR_PATH" KChat.app kchat-server
+
+echo "[macos-$ARCH] PASS:"
+ls -lh "$DMG_PATH" "$TAR_PATH"

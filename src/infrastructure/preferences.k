@@ -20,11 +20,13 @@ struct Desktop {
     font_size_level: i32 = 1,
     compact_density: bool = false,
     sidebar_width: i32 = 0,
+    composer_height: i32 = 0,
     notify_preview: bool = true,
     notify_dock_badge: bool = true,
     notify_mention_only: bool = false,
     notify_sound_name: u8[..32] = "Glass",
     device_id: u8[..64] = "",
+    server_url: u8[..256] = "",
 }
 
 struct OutboxEntry {
@@ -118,11 +120,15 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let fs_raw = json_codec::body_i64(raw[..],"font_size_level",1);
     let fs: i32 = if fs_raw >= 0 && fs_raw <= 2 { fs_raw as! i32 } else { 1 };
     let sw_raw = json_codec::body_i64(raw[..],"sidebar_width",0);
-    let sw: i32 = if sw_raw >= 240 && sw_raw <= 420 { sw_raw as! i32 } else { 0 };
+    let sw: i32 = if sw_raw >= 240 && sw_raw <= 400 { sw_raw as! i32 } else { 0 };
+    let ch_raw = json_codec::body_i64(raw[..],"composer_height",0);
+    let ch: i32 = if ch_raw >= 108 && ch_raw <= 320 { ch_raw as! i32 } else { 0 };
     var sname: u8[>..] = [];
     if !json_codec::body_str(raw[..],"notify_sound_name",sname) || sname.len == 0 { sname.append("Glass"); }
     var did: u8[>..] = [];
     let _ = json_codec::body_str(raw[..],"device_id",did);
+    var surl: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..],"server_url",surl);
     out = Desktop {
         dark: dark_v,
         zh: if manual { json_codec::body_bool(raw[..],"zh",out.zh) } else { out.zh },
@@ -136,6 +142,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         font_size_level: fs,
         compact_density: json_codec::body_bool(raw[..],"compact_density",false),
         sidebar_width: sw,
+        composer_height: ch,
         notify_preview: json_codec::body_bool(raw[..],"notify_preview",true),
         notify_dock_badge: json_codec::body_bool(raw[..],"notify_dock_badge",true),
         notify_mention_only: json_codec::body_bool(raw[..],"notify_mention_only",false),
@@ -145,6 +152,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let sn = if sname.len > 32 { 32 } else { sname.len };
     out.notify_sound_name.append(if sn > 0 { sname[..sn] } else { "Glass" });
     cpy64(out.device_id, did[..]);
+    cpy256(out.server_url, surl[..]);
     return true;
 }
 
@@ -165,11 +173,13 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_i64(buf, "font_size_level", prefs.font_size_level, true);
     json_codec::jb_bool(buf, "compact_density", prefs.compact_density, true);
     json_codec::jb_i64(buf, "sidebar_width", prefs.sidebar_width, true);
+    json_codec::jb_i64(buf, "composer_height", prefs.composer_height, true);
     json_codec::jb_bool(buf, "notify_preview", prefs.notify_preview, true);
     json_codec::jb_bool(buf, "notify_dock_badge", prefs.notify_dock_badge, true);
     json_codec::jb_bool(buf, "notify_mention_only", prefs.notify_mention_only, true);
     json_codec::jb_str(buf, "notify_sound_name", if prefs.notify_sound_name.len > 0 { prefs.notify_sound_name[..] } else { "Glass" }, true);
     json_codec::jb_str(buf, "device_id", prefs.device_id[..], true);
+    json_codec::jb_str(buf, "server_url", prefs.server_url[..], true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }

@@ -1,0 +1,446 @@
+// KChat Client Infrastructure Layer: Concurrent Non-blocking Background HTTP Worker Pool.
+// Keeps ALL WAN HTTP calls (health, MetaMask auth start & poll, bootstrap contacts/groups/settings,
+// group settings & members, blocked users, sessions, user search) completely off the UI render loop
+// so KUI springs and smooth scrolling stay locked at 60/120fps with zero main-thread freezes.
+
+namespace async_net;
+
+import std;
+import channel;
+import src.infrastructure.api_client;
+
+// Request kinds
+const REQ_SHUTDOWN:      i32 = 0;
+const REQ_HEALTH:        i32 = 1;
+const REQ_WALLET_POLL:   i32 = 2;
+const REQ_SYNC_SETTINGS: i32 = 3;
+const REQ_AUTH_START:    i32 = 4;
+const REQ_GROUP_SYNC:    i32 = 5;
+const REQ_BLOCKED:       i32 = 6;
+const REQ_SESSIONS:      i32 = 7;
+const REQ_CONTACTS:      i32 = 8;
+const REQ_GROUPS:        i32 = 9;
+const REQ_SETTINGS_PULL: i32 = 10;
+const REQ_SEARCH_USERS:  i32 = 11;
+
+// Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
+const RESP_HEALTH:        i32 = 1;
+const RESP_WALLET_POLL:   i32 = 2;
+const RESP_SYNC_SETTINGS: i32 = 3;
+const RESP_AUTH_START:    i32 = 4;
+const RESP_GROUP_NOTICE:  i32 = 5;
+const RESP_GROUP_MEMBER:  i32 = 6;
+const RESP_BLOCKED_ITEM:  i32 = 7;
+const RESP_SESSION_ITEM:  i32 = 8;
+const RESP_FRIEND_ITEM:   i32 = 9;
+const RESP_REQUEST_ITEM:  i32 = 10;
+const RESP_ONLINE_ITEM:   i32 = 11;
+const RESP_CONTACTS_DONE: i32 = 12;
+const RESP_GROUP_ITEM:    i32 = 13;
+const RESP_GROUPS_DONE:   i32 = 14;
+const RESP_SETTINGS_PULL: i32 = 15;
+const RESP_SEARCH_ITEM:   i32 = 16;
+const RESP_SEARCH_DONE:   i32 = 17;
+
+struct NetReq {
+    kind:       i32      = 0,
+    seq:        i64      = 0,
+    server_url: u8[..256] = "",
+    app_key:    u8[..128] = "",
+    auth_token: u8[..512] = "",
+    arg1:       u8[..128] = "",
+    arg2:       u8[..128] = "",
+    arg3:       u8[..64]  = "",
+    payload:    u8[..512] = "",
+}
+
+struct NetResp {
+    kind:       i32                     = 0,
+    seq:        i64                     = 0,
+    ok:         bool                    = false,
+    done:       bool                    = false,
+    flag_a:     bool                    = false,
+    int_a:      i32                     = 0,
+    server_url: u8[..256]               = "",
+    status:     u8[..64]                = "",
+    arg1:       u8[..128]               = "",
+    arg2:       u8[..256]               = "",
+    text:       u8[..512]               = "",
+    err:        u8[..256]               = "",
+    auth:       api_client::AuthResult  = api_client::AuthResult { .. },
+    user:       api_client::UserItem    = api_client::UserItem { .. },
+    group:      api_client::GroupItem   = api_client::GroupItem { .. },
+    session:    api_client::SessionItem = api_client::SessionItem { .. },
+}
+
+struct Worker {
+    started:         bool                       = false,
+    tid_a:           i64                        = 0,
+    tid_b:           i64                        = 0,
+    req_ch:          channel::Channel<NetReq>   = channel::Channel<NetReq> { id: 0 },
+    resp_ch:         channel::Channel<NetResp>  = channel::Channel<NetResp> { id: 0 },
+    health_seq:      i64                        = 0,
+    auth_seq:        i64                        = 0,
+    group_seq:       i64                        = 0,
+    contacts_seq:    i64                        = 0,
+    groups_seq:      i64                        = 0,
+    blocked_seq:     i64                        = 0,
+    sessions_seq:    i64                        = 0,
+    search_seq:      i64                        = 0,
+    health_inflight: bool                       = false,
+    poll_inflight:   bool                       = false,
+    auth_inflight:   bool                       = false,
+}
+
+fn cpy64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 64 { 64 } else { src.len };
+    if n > 0 { dst.append(src[0..n]); }
+}
+
+fn cpy128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 128 { 128 } else { src.len };
+    if n > 0 { dst.append(src[0..n]); }
+}
+
+fn cpy256(dst: u8[..256]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 256 { 256 } else { src.len };
+    if n > 0 { dst.append(src[0..n]); }
+}
+
+fn cpy512(dst: u8[..512]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 512 { 512 } else { src.len };
+    if n > 0 { dst.append(src[0..n]); }
+}
+
+thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel<NetResp>) {
+    loop {
+        let req, ok = channel::recv_blocking<NetReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        var err: u8[>..] = [];
+
+        if req.kind == REQ_HEALTH {
+            var resp = NetResp { kind: RESP_HEALTH, seq: req.seq, done: true, server_url: req.server_url, .. };
+            resp.ok = api_client::health_check(req.server_url[..], err);
+            cpy256(resp.err, err[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_AUTH_START {
+            var resp = NetResp { kind: RESP_AUTH_START, seq: req.seq, done: true, server_url: req.server_url, .. };
+            var setting = api_client::ServerSetting { .. };
+            if !api_client::resolve_org(req.server_url[..], req.arg1[..], setting, err) {
+                cpy256(resp.err, err[..]);
+                let _ = channel::try_send<NetResp>(resp_ch, resp);
+                continue;
+            }
+            let base_api = api_client::make_client(req.server_url[..], setting.app_key[..], "");
+            var ch = api_client::WalletChallenge { .. };
+            if !api_client::wallet_challenge(base_api, ch, err) {
+                cpy256(resp.err, err[..]);
+                let _ = channel::try_send<NetResp>(resp_ch, resp);
+                continue;
+            }
+            resp.ok = true;
+            cpy128(resp.arg1, setting.app_key[..]);
+            if setting.ws_servers.len > 0 { cpy256(resp.arg2, setting.ws_servers[0].val[..]); }
+            else { cpy256(resp.arg2, req.server_url[..]); }
+            cpy64(resp.status, ch.challenge_id[..]);
+            cpy512(resp.text, ch.poll_secret[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_WALLET_POLL {
+            var resp = NetResp { kind: RESP_WALLET_POLL, seq: req.seq, done: true, server_url: req.server_url, .. };
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], "");
+            var status: u8[>..] = [];
+            resp.ok = api_client::wallet_poll(c, req.arg1[..], req.arg2[..], status, resp.auth, err, req.arg3[..]);
+            cpy64(resp.status, status[..]);
+            cpy256(resp.err, err[..]);
+            // Resolve navigator WS server off the UI thread as soon as wallet authorizes!
+            if resp.ok && status[..] == "authorized" && resp.auth.kchat_token.len > 0 {
+                let authed_api = api_client::make_client(req.server_url[..], req.app_key[..], resp.auth.authorization[..]);
+                var nav_servers: api_client::StrItem[>..] = [];
+                var nerr: u8[>..] = [];
+                if api_client::navigator_servers(authed_api, resp.auth.kchat_token[..], nav_servers, nerr) && nav_servers.len > 0 {
+                    cpy256(resp.arg2, nav_servers[0].val[..]);
+                }
+            }
+            let _ = channel::try_send<NetResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_SYNC_SETTINGS {
+            var resp = NetResp { kind: RESP_SYNC_SETTINGS, seq: req.seq, done: true, .. };
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            resp.ok = api_client::set_user_settings(c, req.payload[..], err);
+            cpy256(resp.err, err[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_GROUP_SYNC {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var ann: u8[>..] = [];
+            var role: i32 = -1;
+            var silent = false;
+            let ok_set = api_client::group_settings(c, req.arg1[..], ann, role, silent, err);
+            var nresp = NetResp { kind: RESP_GROUP_NOTICE, seq: req.seq, ok: ok_set, done: true, flag_a: silent, int_a: role, .. };
+            cpy128(nresp.arg1, req.arg1[..]);
+            cpy512(nresp.text, ann[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, nresp);
+
+            var members: api_client::UserItem[>..] = [];
+            let ok_mem = api_client::list_group_members(c, req.arg1[..], members, err);
+            if ok_mem {
+                for m in members {
+                    var mr = NetResp { kind: RESP_GROUP_MEMBER, seq: req.seq, ok: true, done: false, user: m, .. };
+                    cpy128(mr.arg1, req.arg1[..]);
+                    let _ = channel::try_send<NetResp>(resp_ch, mr);
+                }
+            }
+            var mdone = NetResp { kind: RESP_GROUP_MEMBER, seq: req.seq, ok: ok_mem, done: true, .. };
+            cpy128(mdone.arg1, req.arg1[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, mdone);
+
+        } else if req.kind == REQ_BLOCKED {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var blocked: api_client::UserItem[>..] = [];
+            let ok_b = api_client::list_blocked_users(c, blocked, err);
+            if ok_b {
+                for u in blocked {
+                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: true, done: false, user: u, .. });
+                }
+            }
+            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: ok_b, done: true, .. });
+
+        } else if req.kind == REQ_SESSIONS {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var sess: api_client::SessionItem[>..] = [];
+            let ok_s = api_client::list_sessions(c, sess, err);
+            if ok_s {
+                for s in sess {
+                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: true, done: false, session: s, .. });
+                }
+            }
+            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: ok_s, done: true, .. });
+
+        } else if req.kind == REQ_CONTACTS {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var friends: api_client::UserItem[>..] = [];
+            var pending: api_client::UserItem[>..] = [];
+            let ok_c = api_client::list_friends(c, friends, err) && api_client::list_requests(c, pending, err);
+            if ok_c {
+                for f in friends {
+                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_FRIEND_ITEM, seq: req.seq, ok: true, done: false, user: f, .. });
+                }
+                for r in pending {
+                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_REQUEST_ITEM, seq: req.seq, ok: true, done: false, user: r, .. });
+                }
+                if friends.len > 0 {
+                    var uids: api_client::StrItem[>..] = [];
+                    for f in friends { uids.push(api_client::make_str_item(f.user_id[..])); }
+                    var onl: api_client::OnlineItem[>..] = [];
+                    if api_client::query_online_status(c, uids[..], onl, err) {
+                        for o in onl {
+                            var orsp = NetResp { kind: RESP_ONLINE_ITEM, seq: req.seq, ok: true, flag_a: o.is_online, .. };
+                            cpy128(orsp.arg1, o.user_id[..]);
+                            let _ = channel::try_send<NetResp>(resp_ch, orsp);
+                        }
+                    }
+                }
+            }
+            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_CONTACTS_DONE, seq: req.seq, ok: ok_c, done: true, .. });
+
+        } else if req.kind == REQ_GROUPS {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var grps: api_client::GroupItem[>..] = [];
+            let ok_g = api_client::list_my_groups(c, grps, err);
+            if ok_g {
+                for g in grps {
+                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_GROUP_ITEM, seq: req.seq, ok: true, done: false, group: g, .. });
+                }
+            }
+            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_GROUPS_DONE, seq: req.seq, ok: ok_g, done: true, .. });
+
+        } else if req.kind == REQ_SETTINGS_PULL {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var raw: u8[>..] = [];
+            let ok_p = api_client::get_user_settings(c, raw, err);
+            var resp = NetResp { kind: RESP_SETTINGS_PULL, seq: req.seq, ok: ok_p, done: true, .. };
+            cpy512(resp.text, raw[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_SEARCH_USERS {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var found: api_client::UserItem[>..] = [];
+            let ok_u = api_client::search_users(c, req.arg1[..], found, err);
+            if ok_u {
+                for u in found {
+                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_SEARCH_ITEM, seq: req.seq, ok: true, done: false, user: u, .. });
+                }
+            }
+            var done_r = NetResp { kind: RESP_SEARCH_DONE, seq: req.seq, ok: ok_u, done: true, .. };
+            cpy256(done_r.err, err[..]);
+            let _ = channel::try_send<NetResp>(resp_ch, done_r);
+        }
+    }
+}
+
+fn start(w: Worker&) {
+    if w.started { return; }
+    w.req_ch = channel::open<NetReq>(64);
+    w.resp_ch = channel::open<NetResp>(256);
+    w.tid_a = thread_spawn(net_worker, w.req_ch, w.resp_ch);
+    w.tid_b = thread_spawn(net_worker, w.req_ch, w.resp_ch);
+    w.started = true;
+}
+
+fn stop(w: Worker&) {
+    if !w.started { return; }
+    let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
+    let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
+    channel::close<NetReq>(w.req_ch);
+    channel::close<NetResp>(w.resp_ch);
+    thread_wait(w.tid_a);
+    thread_wait(w.tid_b);
+    channel::release<NetReq>(w.req_ch);
+    channel::release<NetResp>(w.resp_ch);
+    w.started = false;
+    w.health_inflight = false;
+    w.poll_inflight = false;
+    w.auth_inflight = false;
+}
+
+fn request_health(w: Worker&, server_url: const u8[:]) -> bool {
+    if !w.started || server_url.len == 0 { return false; }
+    w.health_seq += 1;
+    var req = NetReq { kind: REQ_HEALTH, seq: w.health_seq, .. };
+    cpy256(req.server_url, server_url);
+    if channel::try_send<NetReq>(w.req_ch, req) > 0 {
+        w.health_inflight = true;
+        return true;
+    }
+    return false;
+}
+
+fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:]) -> bool {
+    if !w.started || w.auth_inflight || server_url.len == 0 { return false; }
+    w.auth_seq += 1;
+    var req = NetReq { kind: REQ_AUTH_START, seq: w.auth_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.arg1, org);
+    if channel::try_send<NetReq>(w.req_ch, req) > 0 {
+        w.auth_inflight = true;
+        return true;
+    }
+    return false;
+}
+
+fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
+                       challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "") -> bool {
+    if !w.started || w.poll_inflight || challenge_id.len == 0 { return false; }
+    var req = NetReq { kind: REQ_WALLET_POLL, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy128(req.arg1, challenge_id);
+    cpy128(req.arg2, poll_secret);
+    cpy64(req.arg3, device_id);
+    if channel::try_send<NetReq>(w.req_ch, req) > 0 {
+        w.poll_inflight = true;
+        return true;
+    }
+    return false;
+}
+
+fn request_sync_settings(w: Worker&, server_url: const u8[:], app_key: const u8[:],
+                         auth_token: const u8[:], payload: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 { return false; }
+    var req = NetReq { kind: REQ_SYNC_SETTINGS, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy512(req.payload, payload);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_group_sync(w: Worker&, server_url: const u8[:], app_key: const u8[:],
+                      auth_token: const u8[:], group_id: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 || group_id.len == 0 { return false; }
+    w.group_seq += 1;
+    var req = NetReq { kind: REQ_GROUP_SYNC, seq: w.group_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.arg1, group_id);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_blocked(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 { return false; }
+    w.blocked_seq += 1;
+    var req = NetReq { kind: REQ_BLOCKED, seq: w.blocked_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_sessions(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 { return false; }
+    w.sessions_seq += 1;
+    var req = NetReq { kind: REQ_SESSIONS, seq: w.sessions_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_contacts(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 { return false; }
+    w.contacts_seq += 1;
+    var req = NetReq { kind: REQ_CONTACTS, seq: w.contacts_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_groups(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 { return false; }
+    w.groups_seq += 1;
+    var req = NetReq { kind: REQ_GROUPS, seq: w.groups_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_settings_pull(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 { return false; }
+    var req = NetReq { kind: REQ_SETTINGS_PULL, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_search_users(w: Worker&, server_url: const u8[:], app_key: const u8[:],
+                        auth_token: const u8[:], keyword: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 || keyword.len == 0 { return false; }
+    w.search_seq += 1;
+    var req = NetReq { kind: REQ_SEARCH_USERS, seq: w.search_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.arg1, keyword);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn poll(w: Worker&, out: NetResp&) -> bool {
+    if !w.started { return false; }
+    let r, st = channel::try_recv<NetResp>(w.resp_ch);
+    if st <= 0 { return false; }
+    if r.kind == RESP_HEALTH && r.seq == w.health_seq { w.health_inflight = false; }
+    if r.kind == RESP_WALLET_POLL { w.poll_inflight = false; }
+    if r.kind == RESP_AUTH_START && r.seq == w.auth_seq { w.auth_inflight = false; }
+    out = r;
+    return true;
+}

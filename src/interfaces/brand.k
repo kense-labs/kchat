@@ -1,4 +1,4 @@
-// Native toolbar artwork in a 24-point coordinate system.
+// Native toolbar and menu vector artwork in a 24-point coordinate system.
 namespace brand;
 
 import math;
@@ -14,21 +14,27 @@ const HEAT_TEX_W:   i64 = 276;
 const HEAT_TEX_H:   i64 = 74;
 
 const AUTH_BG_KEY:    i64 = 15002;
-const AUTH_BG_W:      i64 = 560;
-const AUTH_BG_H:      i64 = 350;
+const AUTH_BG_W:      i64 = 320;
+const AUTH_BG_H:      i64 = 200;
 
-const STAGE_GLOW_KEY: i64 = 15003;
-const STAGE_GLOW_W:   i64 = 256;
-const STAGE_GLOW_H:   i64 = 160;
-
-const ICON_IDS = [160,550,551,552,553,554,555,202, 311, 102, 103, 105, 210, 224, 227, 243, 247, 249, 24040, 24041, 24042, 2701, 3061, 3065, 3066, 3067];
+const ICON_IDS = [
+    160, 170, 550, 551, 552, 553, 554, 555,
+    202, 311, 102, 103, 105, 210, 224, 227,
+    243, 247, 249, 24040, 24041, 24042, 2701,
+    3061, 3065, 3066, 3067,
+    // Action menu & utility vector icons (901..916)
+    901, 902, 903, 904, 905, 906, 907, 908,
+    909, 910, 911, 912, 913, 914, 915, 916,
+];
 
 fn path_data(id: i64) -> const u8[:] {
+    // Globe (language) & gear (API settings)
     if id == 160 { return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM2 12H22M12 2Q17 12 12 22Q7 12 12 2Z"; }
-    if id == 208 { return "M14 4L20 10L16 14L17 18L13 14L6 21L10 14L6 10L10 11Z"; }
+    if id == 170 { return "M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12ZM18.5 12A6.5 6.5 0 1 1 5.5 12A6.5 6.5 0 1 1 18.5 12ZM12 2.4V5.5M12 18.5V21.6M2.4 12H5.5M18.5 12H21.6M16.6 7.4L18.8 5.2M5.2 18.8L7.4 16.6M7.4 7.4L5.2 5.2M16.6 16.6L18.8 18.8"; }
+    if id == 208 || id == 905 { return "M15 4L20 9L16 13L17 17L13 13L6 20L11 13L7 9L11 10Z"; }
     if id == 554 { return "M18 8A6 6 0 1 0 6 8V15L3 18H21L18 15ZM10 21H14"; }
     if id == 555 { return "M4 6H20V10H4ZM4 14H20V18H4ZM7 8H7.5M7 16H7.5"; }
-    if id == 3061 { return "M14 8A4 4 0 1 1 6 8A4 4 0 1 1 14 8ZM2 20C2 12 18 12 18 20ZM17 10H23M20 7V13"; }
+    if id == 3061 || id == 902 { return "M14 8A4 4 0 1 1 6 8A4 4 0 1 1 14 8ZM2 20C2 12 18 12 18 20ZM17 10H23M20 7V13"; }
     if id == 3065 { return "M5 9L12 16L19 9"; }
     if id == 3066 || id == 3067 { return "M9 5L16 12L9 19"; }
     if id == 2701 {
@@ -37,7 +43,7 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 249 {
         return "M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12ZM16 8V13.5C16 15.8 18 16.5 19.8 15.5C21.5 14.5 22 12 21.5 9.5C20.5 4.8 16.5 2 11.8 2C6.4 2 2 6.4 2 11.8C2 17.4 6.5 22 12.2 22C15 22 17.2 21.2 19 19.8";
     }
-    if id == 553 { return "M2 12L12 2L22 12H17V21H7V12Z"; }
+    if id == 553 { return "M15 6V18A3 3 0 1 0 18 15H6A3 3 0 1 0 9 18V6A3 3 0 1 0 6 9H18A3 3 0 1 0 15 6Z"; }
     if id == 550 { return "M17 7A5 5 0 1 1 7 7A5 5 0 1 1 17 7ZM3 21C3 11 21 11 21 21Z"; }
     if id == 551 { return "M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9"; }
     if id == 552 { return "M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21M12 6A2 2 0 1 1 8 6A2 2 0 1 1 12 6ZM18 12A2 2 0 1 1 14 12A2 2 0 1 1 18 12ZM10 18A2 2 0 1 1 6 18A2 2 0 1 1 10 18Z"; }
@@ -45,12 +51,43 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 103 { return "M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7ZM1 20C1 12 17 12 17 20ZM16 8H23M17 12H22M19 16H22"; }
     if id == 105 { return "M3 6H21M3 12H21M3 18H21"; }
     if id == 24042 { return "M12 21L3 12C-1 5 6 0 12 6C18 0 25 5 21 12Z"; }
-    if id == 202 || id == 311 || id == 24040 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
+    if id == 202 || id == 311 || id == 24040 || id == 916 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     if id == 210 { return "M12 6V18M6 12H18"; }
     if id == 224 { return "M16 16L22 22M18 10C18 20.7 2 20.7 2 10C2 -0.7 18 -0.7 18 10Z"; }
     if id == 247 { return "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22"; }
     if id == 227 { return "M3 12H3.8M11.6 12H12.4M20.2 12H21"; }
+    // Menu & action vector icons (901..916)
+    // 901: New group (two users)
+    if id == 901 { return "M12 8A3.5 3.5 0 1 1 5 8A3.5 3.5 0 1 1 12 8ZM2 19.5C2 14.2 15 14.2 15 19.5M18 9.2A2.8 2.8 0 1 1 15 6.4M16.5 14.5C19.8 14.8 22 16.5 22 19.5"; }
+    // 903: Saved / Bookmark ribbon
+    if id == 903 { return "M6 4H18V20L12 15.8L6 20Z"; }
+    // 904: Mark read / unread (circle check)
+    if id == 904 { return "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM8.5 12.2L11 14.8L15.8 9.6"; }
+    // 906: Mute notifications (bell with slash)
+    if id == 906 { return "M3 3L21 21M7 10V14L5 17H14M8.5 5.6Q15.5 2 17.5 9V13.5M10 20H14"; }
+    // 907: Open chat (speech bubble)
+    if id == 907 { return "M5 5H19Q21 5 21 7V15Q21 17 19 17H10L6 20.5V17H5Q3 17 3 15V7Q3 5 5 5Z"; }
+    // 908: Delete (trash can)
+    if id == 908 { return "M4 6.5H20M9.5 6.5V4.2H14.5V6.5M6.5 6.5L7.4 19.5H16.6L17.5 6.5M10.2 10.5V16M13.8 10.5V16"; }
+    // 909: Copy (overlapping sheets)
+    if id == 909 { return "M9 9H19V19H9ZM5 15H4V5H14V6"; }
+    // 910: Quote / Reply (left curved arrow)
+    if id == 910 { return "M9 7L4 12L9 17M4 12H15Q20 12 20 17V18.5"; }
+    // 911: Forward (right curved arrow)
+    if id == 911 { return "M15 7L20 12L15 17M20 12H9Q4 12 4 17V18.5"; }
+    // 912: Multi-select (checked box + lines)
+    if id == 912 { return "M4 5H10V11H4ZM5.6 8L7.2 9.5L9.2 6.8M13 8H20M4 15H10V20H4ZM13 17.5H20"; }
+    // 913: Edit (pencil)
+    if id == 913 { return "M4 20H8L19 9L15 5L4 16ZM13.5 6.5L17.5 10.5"; }
+    // 914: Recall / Undo (counter-clockwise arc + head)
+    if id == 914 { return "M5 9H14.5Q20 9 20 14Q20 19 14.5 19H9M8.5 5.5L5 9L8.5 12.5"; }
+    // 915: Alert sound (speaker + waves)
+    if id == 915 { return "M4 9.5H8L13 5.5V18.5L8 14.5H4ZM16.5 9.2Q18.8 12 16.5 14.8M19 6.8Q22.5 12 19 17.2"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
+}
+
+fn is_menu_icon(id: i64) -> bool {
+    return id >= 901 && id <= 916;
 }
 
 fn is_accent_icon(id: i64) -> bool {
@@ -86,108 +123,76 @@ fn load_icons(images: desktop::Images&) -> bool {
                         if !body.svg_path("M13.5 7A4.5 4.5 0 1 1 4.5 7A4.5 4.5 0 1 1 13.5 7ZM0.5 20.5C0.5 11.5 17.5 11.5 17.5 20.5Z", 3) ||
                            !bars.svg_path("M16 8H23M17 12H22M19 16H22", 3) { return false; }
                         if !mask.fill_svg(body) || !mask.stroke_svg(bars, 5.2) { return false; }
-                    } else if !mask.stroke_svg(path, if id == 227 { 9.0 } else if id == 2701 { 2.0 } else if id == 208 { 4.2 } else if id >= 550 && id <= 555 { 4.6 } else if id == 103 { 4.5 } else if active && id == 105 { 6.6 } else { 5.0 }) { return false; }
-                    mask.tint(if id == 3061 { theme::hex(0xf6be8c) } else if id == 160 { kgpui::Color { 176, 182, 198 } } else if active { theme::accent_color(acc as! i32, is_dark) } else if id == 2701 { kgpui::Color { 104, 114, 138 } } else { kgpui::Color { 134, 144, 168 } });
+                    } else {
+                        let sw: f32 = if id == 227 { 8.6 }
+                            else if id == 2701 { 2.4 }
+                            else if is_menu_icon(id) { 4.2 }
+                            else if id == 208 || id == 249 { 4.2 }
+                            else if id == 243 || id == 247 || id == 103 || (id >= 550 && id <= 555) { 4.5 }
+                            else if active && id == 105 { 6.2 }
+                            else { 4.8 };
+                        if !mask.stroke_svg(path, sw) { return false; }
+                    }
+                    let tint = if id == 908 {
+                        if active { theme::hex(0xdc2626) } else { theme::hex(0xf87171) }
+                    } else if is_menu_icon(id) {
+                        // active == false -> dark theme neutral zinc; active == true -> light theme neutral charcoal
+                        if active { kgpui::Color { 82, 82, 92 } } else { kgpui::Color { 172, 172, 182 } }
+                    } else if id == 3061 {
+                        theme::hex(0xf0b984)
+                    } else if id == 160 {
+                        kgpui::Color { 184, 184, 194 }
+                    } else if id == 170 {
+                        if active { theme::hex(0x9bc0ff) } else { kgpui::Color { 188, 188, 198 } }
+                    } else if active {
+                        theme::accent_color(acc as! i32, is_dark)
+                    } else if id == 2701 {
+                        kgpui::Color { 138, 138, 148 }
+                    } else {
+                        kgpui::Color { 154, 154, 164 }
+                    };
+                    mask.tint(tint);
                     if !desktop::upload_asset(images, icon(id, active, acc as! i32, is_dark), mask.rgba[..]) { return false; }
                 }
             }
         }
     }
-    // The edge of the mask overlaps the bubble by one point at either scale.
-    // Incoming bubble, outgoing text (all 6 accents), outgoing file.
-    for side in [0,1,2] {
+    // Bubble tail assets: incoming, outgoing text (all 6 accents), outgoing file.
+    for side in [0, 1, 2] {
         var shape = kgpui::SvgPath { .. };
-        if !shape.svg_path(if side == 0 { "M6 0Q6 2 2 5Q0 6 2 7Q6 10 6 12H8V0Z" } else { "M2 0Q2 2 6 5Q8 6 6 7Q2 10 2 12H0V0Z" },4) { return false; }
-        for dark in [false,true] {
+        if !shape.svg_path(if side == 0 { "M6 0Q6 2 2 5Q0 6 2 7Q6 10 6 12H8V0Z" } else { "M2 0Q2 2 6 5Q8 6 6 7Q2 10 2 12H0V0Z" }, 4) { return false; }
+        for dark in [false, true] {
             if side == 1 {
                 for acc in 6 {
                     var mask = kgpui::StrokeMask { .. };
-                    if !mask.reset(32,48) || !mask.fill_svg(shape) { return false; }
+                    if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
                     mask.tint(theme::accent_color(acc as! i32, dark));
                     if !desktop::upload_asset(images, tail(true, dark, false, acc as! i32), mask.rgba[..]) { return false; }
                 }
             } else {
                 var mask = kgpui::StrokeMask { .. };
-                if !mask.reset(32,48) || !mask.fill_svg(shape) { return false; }
-                mask.tint(if dark { kgpui::Color {26,31,45} } else { kgpui::Color {245,245,245} });
-                if !desktop::upload_asset(images,tail(side!=0,dark,side==2),mask.rgba[..]) { return false; }
+                if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
+                mask.tint(if dark { kgpui::Color { 28, 34, 51 } } else { kgpui::Color { 245, 245, 245 } });
+                if !desktop::upload_asset(images, tail(side != 0, dark, side == 2), mask.rgba[..]) { return false; }
             }
         }
     }
     var bell = kgpui::SvgPath { .. };
     var mute = kgpui::StrokeMask { .. };
-    if !bell.svg_path("M3 2L22 21M6 10V14L4 18H15M7 5Q15 -1 18 8V14M10 21H14",3) ||
-        !mute.reset(72,72) || !mute.stroke_svg(bell,5) { return false; }
-    mute.tint(kgpui::Color {122,132,156});
-    if !desktop::upload_asset(images,icon(209,false),mute.rgba[..]) { return false; }
-    // Pure monochrome obsidian-silver Kense K glyph watermark for empty chat/contact stages.
+    if !bell.svg_path("M3 2L22 21M6 10V14L4 18H15M7 5Q15 -1 18 8V14M10 21H14", 3) ||
+        !mute.reset(72, 72) || !mute.stroke_svg(bell, 5) { return false; }
+    mute.tint(kgpui::Color { 134, 134, 144 });
+    if !desktop::upload_asset(images, icon(209, false), mute.rgba[..]) { return false; }
+    // Pure monochrome neutral Kense K glyph watermark for empty chat/contact stages.
     var kmark = kgpui::SvgPath { .. };
     if !kmark.svg_path("M33.8 14.6V46.7L47 35.8L52.2 41.3L38 54H57.4L85.8 86.4H57.3L34 61.2V72.5L17.6 86.8H14.2V34ZM42.2 12.8H48.4L62.2 31.1L56.7 36.3L38.1 16.9L41.4 13.4ZM55.3 12.8H65.1L72.9 22.8L66.5 27.9L55.3 13.5ZM71.8 12.8H84.1L76.5 18.9L71.8 12.8Z", 2) { return false; }
     for dark in [false, true] {
         var wm = kgpui::StrokeMask { .. };
         if !wm.reset(200, 200) || !wm.fill_svg(kmark) { return false; }
-        wm.tint(if dark { theme::hex(0x2a3248) } else { theme::hex(0xd3d7e2) });
+        wm.tint(if dark { theme::hex(0x26262c) } else { theme::hex(0xd8d8df) });
         if !desktop::upload_asset(images, watermark(dark), wm.rgba[..]) { return false; }
     }
-    var glow_buf: u8[>..] = [];
-    render_stage_glow(glow_buf);
-    if !desktop::upload_asset(images, stage_glow(), glow_buf[..]) { return false; }
     return true;
-}
-
-fn stage_glow() -> kgpui::Asset {
-    return kgpui::Asset { STAGE_GLOW_KEY, 1, STAGE_GLOW_W, STAGE_GLOW_H };
-}
-
-// Pre-rendered once at startup (0% idle CPU): carries a quiet whisper of the Auth
-// screen's rose-amber & sapphire-cyan silk DNA onto post-login empty stages & Settings.
-fn render_stage_glow(out: u8[>..]&) {
-    let tw = STAGE_GLOW_W;
-    let th = STAGE_GLOW_H;
-    out.clear();
-    out.resize(tw * th * 4, 0);
-    let inv_w = 1.0 / tw;
-    let inv_h = 1.0 / th;
-    for ix in tw {
-        let u = (ix + 0.5) * inv_w;
-        let l_env = hf_smooth(0.46, 0.0, u);
-        let r_env = hf_smooth(0.54, 1.0, u);
-        let y_l0 = 0.58 + 0.14 * (sin(u * 4.6 + 0.4) as f32);
-        let y_l1 = 0.67 + 0.11 * (sin(u * 5.1 + 2.0) as f32);
-        let y_r0 = 0.38 + 0.14 * (sin((1.0 - u) * 4.8 + 0.9) as f32);
-        let y_r1 = 0.29 + 0.10 * (sin((1.0 - u) * 5.5 + 2.4) as f32);
-        let dx_c = (u - 0.5) * 1.45;
-        for iy in th {
-            let v = (iy + 0.5) * inv_h;
-            let dy_c = (v - 0.5) * 1.35;
-            let calm = 1.0 - 0.65 / (1.0 + (dx_c * dx_c + dy_c * dy_c) * 3.8);
-            // Seamless obsidian base (#121622) matching theme::palette(true).card
-            var r: f32 = 0.0706;
-            var g: f32 = 0.0863;
-            var b: f32 = 0.1333;
-
-            let d_l0 = v - y_l0;
-            let d_l1 = v - y_l1;
-            let d_r0 = v - y_r0;
-            let d_r1 = v - y_r1;
-            let w_veil = (l_env / (1.0 + d_l0 * d_l0 * 110.0) + l_env * 0.72 / (1.0 + d_l1 * d_l1 * 140.0)) * calm;
-            let w_edge = (l_env / (1.0 + d_l0 * d_l0 * 3200.0) + l_env * 0.7 / (1.0 + d_l1 * d_l1 * 3800.0)) * calm;
-            let c_veil = (r_env / (1.0 + d_r0 * d_r0 * 105.0) + r_env * 0.75 / (1.0 + d_r1 * d_r1 * 135.0)) * calm;
-            let c_edge = (r_env / (1.0 + d_r0 * d_r0 * 3400.0) + r_env * 0.7 / (1.0 + d_r1 * d_r1 * 4000.0)) * calm;
-
-            // Quiet 14-18% luminance whisper of Auth's warm rose-amber & cool sapphire-cyan silk
-            r += w_veil * 0.052 + w_edge * 0.085 + c_veil * 0.010 + c_edge * 0.030;
-            g += w_veil * 0.018 + w_edge * 0.040 + c_veil * 0.026 + c_edge * 0.068;
-            b += w_veil * 0.024 + w_edge * 0.042 + c_veil * 0.068 + c_edge * 0.115;
-
-            let grain = (hf_hash(ix, iy) - 0.5) * 0.005;
-            let off = (iy * tw + ix) * 4;
-            out[off]     = hf_byte(r + grain);
-            out[off + 1] = hf_byte(g + grain);
-            out[off + 2] = hf_byte(b + grain);
-            out[off + 3] = 255;
-        }
-    }
 }
 
 fn watermark(dark: bool) -> kgpui::Asset {
@@ -199,7 +204,7 @@ fn tail(outgoing: bool, dark: bool, file: bool, accent: i32 = theme::ACCENT_BLUE
         let a = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_BLUE };
         return kgpui::Asset { 14020 + (a as i64) * 2 + (if dark { 1 } else { 0 }), 1, 32, 48 };
     }
-    return kgpui::Asset { 14001 + (if !outgoing { 0 } else if file { 4 } else { 2 }) + (if dark { 1 } else { 0 }),1,32,48 };
+    return kgpui::Asset { 14001 + (if !outgoing { 0 } else if file { 4 } else { 2 }) + (if dark { 1 } else { 0 }), 1, 32, 48 };
 }
 
 // Kense website FBM Silk-Caustic Heat-Flow capsule (`kense-pill--heat`) in pure K.

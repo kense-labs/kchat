@@ -72,7 +72,7 @@ smoke: build-client
 	./build/kchat --smoke
 
 clean:
-	rm -rf build .kact data/*.db*
+	rm -rf build dist .kact/build.db* data/*.db*
 
 .PHONY: macos-app
 macos-app: build-client

@@ -1,7 +1,9 @@
 /build
 /target
 /.k-state
-/.kact
+/.kact/*
+!/.kact/build.kcl
+/dist
 /data
 .DS_Store
 *.log

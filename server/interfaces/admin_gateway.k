@@ -401,7 +401,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             let uid = uids_nl[pos..end];
             if uid.len > 0 {
                 if sub == "/apps/users/ban" {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO ban_users(app_key, user_id, end_time, scope_key, created_time) VALUES(?, ?, 0, 'default', ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO ban_users(app_key, user_id, end_time, scope_key, created_time) VALUES(?, ?, 0, 'default', ?) ON CONFLICT(app_key, user_id, scope_key) DO UPDATE SET end_time = excluded.end_time, created_time = excluded.created_time");
                     if e.is_ok() {
                         let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, uid);
                         let _ = kboot_orm::sqlite_bind_int(st, 3, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
@@ -498,7 +498,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
         var out: u8[>..] = [];
         out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT sender_id, target_id, channel_type, MAX(msg_time) as t FROM messages WHERE app_key = ? AND is_delete = 0 GROUP BY conver_id, channel_type ORDER BY t DESC LIMIT 50");
+        let st, e = kboot_orm::db_prepare(db, "SELECT MIN(sender_id), MIN(target_id), channel_type, MAX(msg_time) as t FROM messages WHERE app_key = ? AND is_delete = 0 GROUP BY conver_id, channel_type ORDER BY t DESC LIMIT 50");
         var first = true;
         if e.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
@@ -637,7 +637,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         let _ = json_codec::body_str(body, "word", w);
         let wt = json_codec::body_i64(body, "word_type", 1);
         if ak.len > 0 && w.len > 0 {
-            let st, e = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, ?, ?)");
+            let st, e = kboot_orm::db_prepare(db, "INSERT INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, ?, ?) ON CONFLICT(app_key, word) DO UPDATE SET word_type = excluded.word_type, created_time = excluded.created_time");
             if e.is_ok() {
                 let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, w[..]);
                 let _ = kboot_orm::sqlite_bind_int(st, 3, wt); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
@@ -652,7 +652,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
                 let end = if nl < 0 { words_nl.len } else { pos + nl };
                 let ww = words_nl[pos..end];
                 if ww.len > 0 {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, ?, ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, ?, ?) ON CONFLICT(app_key, word) DO UPDATE SET word_type = excluded.word_type, created_time = excluded.created_time");
                     if e.is_ok() {
                         let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, ww);
                         let _ = kboot_orm::sqlite_bind_int(st, 3, wt); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
@@ -816,7 +816,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         json_codec::body_str_def(body, "app_url", "", au);
         let ord = json_codec::body_i64(body, "app_order", 0);
         if sub == "/apps/applications/add" || sub == "/apps/applications/update" {
-            let st, e = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO applications(app_key, app_id, app_name, app_icon, app_url, app_order, created_time) VALUES(?, ?, ?, ?, ?, ?, ?)");
+            let st, e = kboot_orm::db_prepare(db, "INSERT INTO applications(app_key, app_id, app_name, app_icon, app_url, app_order, created_time) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, app_id) DO UPDATE SET app_name = excluded.app_name, app_icon = excluded.app_icon, app_url = excluded.app_url, app_order = excluded.app_order");
             if e.is_ok() {
                 let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, aid[..]);
                 let _ = kboot_orm::sqlite_bind_text(st, 3, an[..]); let _ = kboot_orm::sqlite_bind_text(st, 4, ai[..]);

@@ -3,6 +3,7 @@ import std;
 import os;
 import kboot_orm;
 import server.infrastructure.chat_repo;
+import server.infrastructure.db_dialect;
 import server.infrastructure.schema;
 
 fn test_rotation(path: const u8[:]) {
@@ -53,12 +54,50 @@ fn test_recovery(path: const u8[:]) {
     assert(!chat_repo::rotate_session_token(db, "app", "alice", "sid", "next", "late", 22, 60));
 }
 
+fn test_db_dialect() {
+    assert(db_dialect::is_network_url("postgres://u:p@127.0.0.1:5432/kchat"));
+    assert(db_dialect::is_network_url("postgresql://u:p@db.internal:5432/kchat"));
+    assert(!db_dialect::is_network_url("./data/kchat.db"));
+    assert(!db_dialect::is_network_url("sqlite:///tmp/kchat.db"));
+
+    var lbl: u8[>..] = [];
+    db_dialect::display_label("postgres://kchat:SuperSecret99@127.0.0.1:5432/kchat", lbl);
+    assert(lbl[..] == "postgres://***@127.0.0.1:5432/kchat");
+    assert(find(lbl[..], "SuperSecret99") < 0);
+    db_dialect::display_label("./data/kchat.db", lbl);
+    assert(lbl[..] == "./data/kchat.db");
+
+    var pg_ddl: u8[>..] = [];
+    db_dialect::translate_ddl_for_pg(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, name TEXT NOT NULL);",
+        pg_ddl);
+    assert(pg_ddl[..] == "CREATE TABLE t (id BIGSERIAL PRIMARY KEY, ts BIGINT NOT NULL, name TEXT NOT NULL);");
+
+    let db_sq = kboot_orm::Db { handle: 0, driver: "sqlite" };
+    let db_pg = kboot_orm::Db { handle: 0, driver: "postgres" };
+    assert(db_dialect::driver_name(db_sq) == "SQLite WAL");
+    assert(db_dialect::driver_name(db_pg) == "PostgreSQL");
+
+    var expr: u8[>..] = [];
+    db_dialect::contains_ci_sql(db_sq, "u.nickname", "?", expr);
+    assert(expr[..] == "instr(lower(u.nickname),lower(?))>0");
+    expr.clear();
+    db_dialect::contains_ci_sql(db_pg, "u.nickname", "?", expr);
+    assert(expr[..] == "strpos(lower(u.nickname),lower(?))>0");
+
+    assert(find(db_dialect::msg_searchable_body_sql(db_sq), "json_valid") >= 0);
+    assert(find(db_dialect::msg_searchable_body_sql(db_pg), "pg_input_is_valid") >= 0);
+    assert(find(db_dialect::group_faces_json_subquery(db_sq), "json_group_array") >= 0);
+    assert(find(db_dialect::group_faces_json_subquery(db_pg), "json_agg") >= 0);
+}
+
 fn main() {
+    test_db_dialect();
     var dir: u8[>..] = [];
     assert(env("KCHAT_TEST_DIR", dir) && dir.len > 0);
     let path = str(dir[..], "/sessions.db");
     assert(!file_exists(path));
     test_rotation(path);
     test_recovery(path);
-    print("session_test: rotation, rollback, reopen and storage error checks passed");
+    print("session_test: db_dialect, rotation, rollback, reopen and storage error checks passed\n");
 }

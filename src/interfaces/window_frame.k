@@ -141,6 +141,54 @@ fn play_sound(name: const u8[:]) {
     }
 }
 
+fn escape_applescript(src: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var count: i64 = 0;
+    for b in src {
+        if count >= 180 { break; }
+        if b < 32 {
+            if b == '\n' || b == '\t' { out.push(' '); count += 1; }
+            continue;
+        }
+        if b == '"' || b == '\\' { out.push('\\'); }
+        out.push(b);
+        count += 1;
+    }
+}
+
+fn post_notification(title: const u8[:], subtitle: const u8[:], body: const u8[:]) -> bool {
+    if !macos::load_appkit() { return false; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    var e_body: u8[>..] = [];
+    var e_title: u8[>..] = [];
+    var e_sub: u8[>..] = [];
+    escape_applescript(if body.len > 0 { body } else { "New message" }, e_body);
+    escape_applescript(if title.len > 0 { title } else { "KChat" }, e_title);
+    escape_applescript(subtitle, e_sub);
+    var script: u8[>..] = [];
+    script.append("display notification \"");
+    script.append(e_body[..]);
+    script.append("\" with title \"");
+    script.append(e_title[..]);
+    script.append("\"");
+    if e_sub.len > 0 {
+        script.append(" subtitle \"");
+        script.append(e_sub[..]);
+        script.append("\"");
+    }
+    let arr = macos::get(macos::get(macos::cls("NSMutableArray"), "alloc"), "init");
+    if arr == 0 { return false; }
+    let _ = macos::call(arr, "addObject:", macos::string("-e"));
+    let _ = macos::call(arr, "addObject:", macos::string(script[..]));
+    let task = macos::get(macos::get(macos::cls("NSTask"), "alloc"), "init");
+    if task == 0 { return false; }
+    macos::notify1(macos::system.msg, task, macos::selector("setLaunchPath:"), macos::string("/usr/bin/osascript"));
+    macos::notify1(macos::system.msg, task, macos::selector("setArguments:"), arr);
+    let _ = macos::get(task, "launch");
+    return true;
+}
+
 fn reveal_in_finder(path: const u8[:]) -> bool {
     if path.len == 0 || !macos::load_appkit() { return false; }
     let pool = macos::pool_push(macos::system.push);

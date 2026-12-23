@@ -81,13 +81,39 @@ def check_branding() -> list[str]:
     return errors
 
 
+FORBIDDEN_DIALECT_PATTERNS = [
+    (re.compile(r"\bdb\.driver\b"), "direct DB driver check outside db_dialect.k"),
+    (re.compile(r"postgres(?:ql)?://"), "DB URL scheme check outside db_dialect.k"),
+    (re.compile(r"\b(?:BEGIN IMMEDIATE|INSERT OR REPLACE|INSERT OR IGNORE|COLLATE NOCASE)\b"), "SQLite-only SQL syntax outside db_dialect.k"),
+    (re.compile(r"\bPRAGMA\s+"), "SQLite PRAGMA outside db_dialect.k"),
+    (re.compile(r"\b(?:instr|strpos|json_valid|json_extract|json_group_array|json_agg|pg_input_is_valid)\s*\("), "DB-dialect SQL function outside db_dialect.k"),
+]
+
+
+def check_db_dialect_isolation() -> list[str]:
+    errors: list[str] = []
+    dialect_file = pathlib.Path("server/infrastructure/db_dialect.k")
+    scan_paths = [pathlib.Path("server_main.k")] + sorted(pathlib.Path("server").rglob("*.k"))
+    for path in scan_paths:
+        if not path.exists() or path == dialect_file:
+            continue
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("//"):
+                continue
+            for rx, desc in FORBIDDEN_DIALECT_PATTERNS:
+                if rx.search(line):
+                    errors.append(f"{path}:{lineno}: {desc}: {line.strip()}")
+    return errors
+
+
 def main() -> int:
-    errors = check_root("server") + check_root("src") + check_branding()
+    errors = check_root("server") + check_root("src") + check_branding() + check_db_dialect_isolation()
     if errors:
         for e in errors:
             print(f"FAIL {e}", file=sys.stderr)
         return 1
-    print("PASS KChat DDD layer boundaries & KChat branding checks")
+    print("PASS KChat DDD layer boundaries, DB dialect isolation & KChat branding checks")
     return 0
 
 

@@ -125,17 +125,17 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
         var portrait: u8[>..] = []; json_codec::body_str_def(body, "user_portrait", "", portrait);
         var utype: i32 = if sub == "/bots/register" { 1 } else if json_codec::body_bool(body, "is_admin", false) { 2 } else { 0 };
         // Registration and issuance share one commit. Service tokens must be revocable too.
-        if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() {
+        if !kboot_orm::db_begin(db).is_ok() {
             http_envelope::err_json(resp, 500, 18000, "registration unavailable");
             return;
         }
         var committed = false;
-        defer { if !committed { let _ = kboot_orm::db_exec(db, "ROLLBACK"); } }
+        defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
         var tok: u8[>..] = [];
         var sid: u8[>..] = [];
         if !chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}") ||
            !auth_service::issue_user_session(db, app, uid[..], utype, "", "api", "KChat API", now, tok, sid) ||
-           !kboot_orm::db_exec(db, "COMMIT").is_ok() {
+           !kboot_orm::db_commit(db).is_ok() {
             http_envelope::err_json(resp, 500, 18000, "registration failed");
             return;
         }
@@ -301,7 +301,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let buid = blks_nl[pos..end];
             if buid.len > 0 {
                 if sub == "/users/blockusers/block" {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO block_users(app_key, user_id, block_user_id, created_time) VALUES(?, ?, ?, ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO block_users(app_key, user_id, block_user_id, created_time) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING");
                     if e.is_ok() {
                         let _ = kboot_orm::sqlite_bind_text(st, 1, app_key); let _ = kboot_orm::sqlite_bind_text(st, 2, uid[..]);
                         let _ = kboot_orm::sqlite_bind_text(st, 3, buid); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
@@ -681,7 +681,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let fid = fids_nl[pos..end];
             if fid.len > 0 {
                 if sub == "/friends/add" {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO friends(app_key, user_id, friend_id, created_time, updated_time) VALUES(?, ?, ?, ?, ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO friends(app_key, user_id, friend_id, created_time, updated_time) VALUES(?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
                     if e.is_ok() {
                         let _ = kboot_orm::sqlite_bind_text(st, 1, app_key); let _ = kboot_orm::sqlite_bind_text(st, 2, uid[..]);
                         let _ = kboot_orm::sqlite_bind_text(st, 3, fid); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
@@ -762,7 +762,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let end = if nl < 0 { ws_nl.len } else { pos + nl };
             let w = ws_nl[pos..end];
             if w.len > 0 {
-                let st, e = kboot_orm::db_prepare(db, "INSERT OR REPLACE INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, 1, ?)");
+                let st, e = kboot_orm::db_prepare(db, "INSERT INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, 1, ?) ON CONFLICT(app_key, word) DO UPDATE SET word_type = 1, created_time = excluded.created_time");
                 if e.is_ok() {
                     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key); let _ = kboot_orm::sqlite_bind_text(st, 2, w);
                     let _ = kboot_orm::sqlite_bind_int(st, 3, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
@@ -827,7 +827,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     if sub == "/globalconvers/query" {
         var out: u8[>..] = [];
         out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT sender_id, target_id, channel_type, MAX(msg_time) as t FROM messages WHERE app_key = ? AND is_delete = 0 GROUP BY conver_id, channel_type ORDER BY t DESC LIMIT 50");
+        let st, e = kboot_orm::db_prepare(db, "SELECT MIN(sender_id), MIN(target_id), channel_type, MAX(msg_time) as t FROM messages WHERE app_key = ? AND is_delete = 0 GROUP BY conver_id, channel_type ORDER BY t DESC LIMIT 50");
         var first = true;
         if e.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -912,7 +912,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let uid = uids_nl[pos..end];
             if uid.len > 0 {
                 if is_add {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO global_mute_members(app_key, scope, user_id, created_time) VALUES(?, ?, ?, ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO global_mute_members(app_key, scope, user_id, created_time) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING");
                     if e.is_ok() {
                         let _ = kboot_orm::sqlite_bind_text(st, 1, app_key); let _ = kboot_orm::sqlite_bind_text(st, 2, scope);
                         let _ = kboot_orm::sqlite_bind_text(st, 3, uid); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
@@ -1067,7 +1067,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let t = tags_nl[pos..end];
             if t.len > 0 {
                 if sub == "/usertags/add" {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO user_tags(app_key, user_id, tag, created_time) VALUES(?, ?, ?, ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO user_tags(app_key, user_id, tag, created_time) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING");
                     if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, app_key); let _ = kboot_orm::sqlite_bind_text(st, 2, uid[..]); let _ = kboot_orm::sqlite_bind_text(st, 3, t); let _ = kboot_orm::sqlite_bind_int(st, 4, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
                 } else {
                     let st, e = kboot_orm::db_prepare(db, "DELETE FROM user_tags WHERE app_key = ? AND user_id = ? AND tag = ?");
@@ -1128,7 +1128,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             let did = dids_nl[pos..end];
             if did.len > 0 {
                 if sub == "/binddevices/add" {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT OR IGNORE INTO bind_devices(app_key, user_id, device_id, created_time) VALUES(?, ?, ?, ?)");
+                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO bind_devices(app_key, user_id, device_id, created_time) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING");
                     if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, app_key); let _ = kboot_orm::sqlite_bind_text(st, 2, uid[..]); let _ = kboot_orm::sqlite_bind_text(st, 3, did); let _ = kboot_orm::sqlite_bind_int(st, 4, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
                 } else {
                     let st, e = kboot_orm::db_prepare(db, "DELETE FROM bind_devices WHERE app_key = ? AND user_id = ? AND device_id = ?");

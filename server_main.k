@@ -10,6 +10,7 @@ import std;
 import os;
 import kboot_ddd;
 import kboot_orm;
+import server.infrastructure.db_dialect;
 import server.infrastructure.schema;
 import server.infrastructure.ws_hub;
 import server.interfaces.reactor;
@@ -28,13 +29,6 @@ fn parse_port_from_url(url: const u8[:], def: i32) -> i32 {
     return if ok && v > 0 && v <= 65535 { v as! i32 } else { def };
 }
 
-fn ensure_parent_dir(db_path: const u8[:]) {
-    let sl = rfind(db_path, "/");
-    if sl > 0 {
-        let _ = make_dir_all(db_path[..sl]);
-    }
-}
-
 fn main() {
     var cmd: u8[>..] = [];
     if arg_count() > 1 { arg(1, cmd); } else { cmd.append("connect"); }
@@ -45,6 +39,7 @@ fn main() {
     var api_port: i32 = 9001;
     var host: u8[>..] = []; host.append("127.0.0.1");
     var db_path: u8[>..] = []; db_path.append("./data/kchat.db");
+    var db_explicit = false;
 
     var ai: i64 = 2;
     var a: u8[>..] = [];
@@ -60,6 +55,7 @@ fn main() {
             ai += 1; host.clear(); arg(ai, host);
         } else if a[..] == "--db" && ai + 1 < arg_count() {
             ai += 1; db_path.clear(); arg(ai, db_path);
+            db_explicit = true;
         } else if a[..] == "--gateway-port" && ai + 1 < arg_count() {
             ai += 1; v.clear(); arg(ai, v);
             let pv, ok = parse_int(v[..]);
@@ -78,10 +74,18 @@ fn main() {
         ai += 1;
     }
 
-    ensure_parent_dir(db_path[..]);
-    var db, eopen = kboot_orm::db_open_sqlite(db_path[..], false);
+    if !db_explicit {
+        var env_db: u8[>..] = [];
+        if env("KCHAT_DATABASE_URL", env_db) && env_db.len > 0 {
+            db_path.clear();
+            db_path.append(env_db[..]);
+        }
+    }
+
+    var db_label: u8[>..] = [];
+    var db, eopen = db_dialect::open_db(db_path[..], db_label);
     if kboot_ddd::is_err(eopen) {
-        write_stderr(str("fatal: failed opening sqlite db ", db_path[..], ": ", eopen.message[..], "\n"));
+        write_stderr(str("fatal: failed opening db ", db_label[..], ": ", eopen.message[..], "\n"));
         exit(1);
     }
     defer kboot_orm::db_close(db);
@@ -93,7 +97,7 @@ fn main() {
     }
 
     if cmd[..] == "init" {
-        write_stdout(str("[kchat-server] initialized SQLite WAL database at ", db_path[..], "\n"));
+        write_stdout(str("[kchat-server] initialized ", db_dialect::driver_name(db), " database at ", db_label[..], "\n"));
         return;
     }
 

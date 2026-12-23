@@ -1549,13 +1549,15 @@ fn main() {
     assert(wait_event_kind(ws_old, ws_client::EV_DISCONNECTED, "", ev) && ev.code == 11005);
     assert(api_client::list_sessions(d_api_ref, d_sess, err) && d_sess.len == 1 && d_sess[0].is_current);
 
-    // 57. /kchat/internal/push without/wrong X-KChat-Internal-Secret returns 403.
-    let ws_direct = api_client::make_client("http://127.0.0.1:9003", setting.app_key[..], "");
+    // 57. /kchat/internal/push without/wrong X-KChat-Internal-Secret returns 403 (loopback) and 404 via gateway.
     var int_resp: u8[>..] = [];
-    assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "application/json", "{\"user_id\":\"x\"}", "", int_resp, err));
-    assert(err[..] == "HTTP status 403 on /kchat/internal/push");
-    assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "application/json", "{\"user_id\":\"x\"}", "X-KChat-Internal-Secret: wrong-secret\r\n", int_resp, err));
-    assert(err[..] == "HTTP status 403 on /kchat/internal/push");
+    if find(server[..], "127.0.0.1") >= 0 || find(server[..], "localhost") >= 0 {
+        let ws_direct = api_client::make_client("http://127.0.0.1:9003", setting.app_key[..], "");
+        assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "application/json", "{\"user_id\":\"x\"}", "", int_resp, err));
+        assert(err[..] == "HTTP status 403 on /kchat/internal/push");
+        assert(!api_client::do_http(ws_direct, "POST", "/kchat/internal/push", "application/json", "{\"user_id\":\"x\"}", "X-KChat-Internal-Secret: wrong-secret\r\n", int_resp, err));
+        assert(err[..] == "HTTP status 403 on /kchat/internal/push");
+    }
 
     assert(!api_client::do_http(base_api, "POST", "/kchat/internal/push", "application/json", "{}", "", int_resp, err));
     assert(err[..] == "HTTP status 404 on /kchat/internal/push");
@@ -1816,5 +1818,136 @@ fn main() {
     for hm in hist { if hm.msg_id[..] == ob_mid1[..] { ob_hits += 1; } }
     assert(ob_hits == 1);
 
-    print("e2e_live_test: ALL 72 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Persistence + live UI E2E)\n");
+    // 73. Full 12-field user notification & appearance settings server sync round-trip.
+    {
+        var s_src = chat_state::KChatState {
+            modified_return: true, dark: false, accent: 3,
+            notify_sound: false, notify_dnd: true, theme_mode: 2,
+            font_size_level: 2, compact_density: true, notify_preview: false,
+            notify_dock_badge: false, notify_mention_only: true, ..
+        };
+        s_src.notify_sound_name.clear(); s_src.notify_sound_name.append("Tink");
+        var sp: u8[>..] = [];
+        chat_state::build_settings_payload(s_src, sp);
+        assert(api_client::set_user_settings(a_api, sp[..], err));
+        var s_raw: u8[>..] = [];
+        assert(api_client::get_user_settings(a_api, s_raw, err));
+        var s_dst = chat_state::KChatState { .. };
+        chat_state::apply_settings_pull_raw(s_dst, s_raw[..]);
+        assert(!s_dst.notify_sound && s_dst.notify_dnd && !s_dst.notify_preview &&
+               !s_dst.notify_dock_badge && s_dst.notify_mention_only &&
+               s_dst.notify_sound_name[..] == "Tink" && s_dst.modified_return &&
+               !s_dst.dark && s_dst.accent == 3 && s_dst.theme_mode == 2 &&
+               s_dst.font_size_level == 2 && s_dst.compact_density);
+    }
+
+    // 74. Live WebSocket Push Notification Matrix on KChatState (DM, Privacy Hide, DND, Group @all vs normal, Click-to-Jump).
+    {
+        var d_auth5 = api_client::AuthResult { .. };
+        assert(wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth5, err, "dev-notify"));
+        var n_st = chat_state::KChatState { .. };
+        var n_ws = ws_client::WsClient { .. };
+        defer ws_client::disconnect(n_ws);
+        chat_state::set512(n_st.session.server_url, server[..]);
+        chat_state::set64(n_st.session.org_id, "100001");
+        chat_state::set128(n_st.session.app_key, setting.app_key[..]);
+        chat_state::set256(n_st.session.ws_host, nav[0].val[..]);
+        chat_state::set128(n_st.session.user_id, d_auth5.user_id[..]);
+        chat_state::set128(n_st.session.nickname, d_auth5.nickname[..]);
+        chat_state::set512(n_st.session.authorization, d_auth5.authorization[..]);
+        chat_state::set512(n_st.session.kchat_token, d_auth5.kchat_token[..]);
+        n_st.session.active = true;
+        n_st.window_focused = false;
+        assert(ws_client::connect(n_ws, nav[0].val[..], setting.app_key[..], d_auth5.kchat_token[..], "dev-notify", err));
+        for _ in 40 {
+            let _ = chat_state::pump_ws(n_st, n_ws, 25);
+            if n_st.ws_connected { break; }
+        }
+        assert(n_st.ws_connected);
+        // 74a. Live DM push -> background notification with body + bounce
+        n_st.notify_event_pending = false;
+        n_st.notify_event_bounce = false;
+        message::build_text_payload("Live push DM check", false, "", "", false, payload);
+        assert(ws_client::publish(ws_a, "p_msg", d_auth1.user_id[..], message::MSG_TEXT, payload[..], 3, str("ntf-dm1-", ts)));
+        for _ in 60 {
+            let _ = chat_state::pump_ws(n_st, n_ws, 25);
+            if n_st.notify_event_pending { break; }
+        }
+        assert(n_st.notify_event_pending && n_st.notify_event_bounce && n_st.notify_body[..] == "Live push DM check");
+        // 74b. Privacy preview off -> hides message body
+        n_st.notify_preview = false;
+        n_st.notify_event_pending = false;
+        message::build_text_payload("Confidential 9988", false, "", "", false, payload);
+        assert(ws_client::publish(ws_a, "p_msg", d_auth1.user_id[..], message::MSG_TEXT, payload[..], 3, str("ntf-dm2-", ts)));
+        for _ in 60 {
+            let _ = chat_state::pump_ws(n_st, n_ws, 25);
+            if n_st.notify_event_pending { break; }
+        }
+        assert(n_st.notify_event_pending && n_st.notify_title[..] == "KChat" && find(n_st.notify_body[..], "9988") < 0);
+        // 74c. Group mention-only: normal group msg suppressed, @all fires & click-to-jump opens group
+        n_st.notify_preview = true;
+        n_st.notify_mention_only = true;
+        n_st.notify_event_pending = false;
+        let before_g = n_st.messages.len;
+        message::build_text_payload("Quiet group chatter", false, "", "", false, payload);
+        assert(ws_client::publish(ws_a, "g_msg", p2_gid[..], message::MSG_TEXT, payload[..], 3, str("ntf-g1-", ts)));
+        for _ in 50 {
+            let _ = chat_state::pump_ws(n_st, n_ws, 25);
+            if n_st.messages.len > before_g { break; }
+        }
+        assert(n_st.messages.len > before_g && !n_st.notify_event_pending);
+        message::build_text_payload("@所有人 紧急发布通知", false, "", "", true, payload);
+        assert(ws_client::publish(ws_a, "g_msg", p2_gid[..], message::MSG_TEXT, payload[..], 3, str("ntf-g2-", ts)));
+        for _ in 60 {
+            let _ = chat_state::pump_ws(n_st, n_ws, 25);
+            if n_st.notify_event_pending { break; }
+        }
+        assert(n_st.notify_event_pending && n_st.notify_channel == 2 && n_st.notify_target[..] == p2_gid[..]);
+        var n_fld: i32 = kchat_ui::FLD_NONE;
+        assert(kchat_ui::handle_action(n_st, n_ws, n_fld, kchat_ui::ACT_OPEN_NOTIFY));
+        assert(n_st.nav == chat_state::NAV_CHATS && n_st.active_ch_type == 2 && n_st.active_target[..] == p2_gid[..] && n_st.notify_banner_until == 0);
+    }
+
+    // 75. Live WebSocket Friend Request Push Notification -> EV_CONTACTS triggers notification & ACT_OPEN_NOTIFY jumps to New Friends.
+    {
+        var fr_e_pk: u8[>..] = []; var fr_e_ad: u8[>..] = [];
+        var fr_f_pk: u8[>..] = []; var fr_f_ad: u8[>..] = [];
+        make_test_privkey(ts, "ntf-req1", fr_e_pk, fr_e_ad);
+        make_test_privkey(ts, "ntf-req2", fr_f_pk, fr_f_ad);
+        var fr_e = api_client::AuthResult { .. };
+        var fr_f = api_client::AuthResult { .. };
+        assert(wallet_login_e2e(base_api, fr_e_pk[..], fr_e_ad[..], fr_e, err));
+        assert(wallet_login_e2e(base_api, fr_f_pk[..], fr_f_ad[..], fr_f, err));
+        let api_e = api_client::make_client(server[..], setting.app_key[..], fr_e.authorization[..]);
+        var fr_st = chat_state::KChatState { .. };
+        var fr_ws = ws_client::WsClient { .. };
+        defer ws_client::disconnect(fr_ws);
+        chat_state::set512(fr_st.session.server_url, server[..]);
+        chat_state::set64(fr_st.session.org_id, "100001");
+        chat_state::set128(fr_st.session.app_key, setting.app_key[..]);
+        chat_state::set256(fr_st.session.ws_host, nav[0].val[..]);
+        chat_state::set128(fr_st.session.user_id, fr_f.user_id[..]);
+        chat_state::set128(fr_st.session.nickname, fr_f.nickname[..]);
+        chat_state::set512(fr_st.session.authorization, fr_f.authorization[..]);
+        chat_state::set512(fr_st.session.kchat_token, fr_f.kchat_token[..]);
+        fr_st.session.active = true;
+        fr_st.window_focused = false;
+        assert(ws_client::connect(fr_ws, nav[0].val[..], setting.app_key[..], fr_f.kchat_token[..], "dev-fr-ntf", err));
+        for _ in 40 {
+            let _ = chat_state::pump_ws(fr_st, fr_ws, 25);
+            if fr_st.ws_connected { break; }
+        }
+        assert(fr_st.ws_connected && chat_state::incoming_count(fr_st) == 0);
+        assert(api_client::apply_friend(api_e, fr_f.user_id[..], err, "你好，请通过好友申请"));
+        for _ in 60 {
+            let _ = chat_state::pump_ws(fr_st, fr_ws, 25);
+            if fr_st.notify_event_pending { break; }
+        }
+        assert(fr_st.notify_event_pending && fr_st.notify_channel == 3 && chat_state::incoming_count(fr_st) == 1);
+        var fr_fld: i32 = kchat_ui::FLD_NONE;
+        assert(kchat_ui::handle_action(fr_st, fr_ws, fr_fld, kchat_ui::ACT_OPEN_NOTIFY));
+        assert(fr_st.nav == chat_state::NAV_CONTACTS && fr_st.contacts_tab == chat_state::TAB_REQUESTS && fr_st.notify_banner_until == 0);
+    }
+
+    print("e2e_live_test: ALL 75 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Notifications + Persistence + live UI E2E)\n");
 }

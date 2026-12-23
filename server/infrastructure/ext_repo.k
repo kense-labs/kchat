@@ -293,7 +293,7 @@ fn set_msg_ext(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[
     if key.len == 0 || key.len > 32 || val.len > 64 { return false; }
     let now = kboot_ddd::now_ms();
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT OR REPLACE INTO msg_exts(app_key, msg_id, ext_key, ext_val, user_id, updated_time) VALUES(?, ?, ?, ?, ?, ?)");
+        "INSERT INTO msg_exts(app_key, msg_id, ext_key, ext_val, user_id, updated_time) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, msg_id, ext_key, user_id) DO UPDATE SET ext_val = excluded.ext_val, updated_time = excluded.updated_time");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -352,7 +352,7 @@ fn qry_msg_ext_for_id_pb(db: const kboot_orm::Db&, app_key: const u8[:], msg_id:
 
 fn add_favorite_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], msg_id: const u8[:]) {
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT OR IGNORE INTO favorite_msgs(app_key, user_id, msg_id, created_time) VALUES(?, ?, ?, ?)");
+        "INSERT INTO favorite_msgs(app_key, user_id, msg_id, created_time) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -402,7 +402,7 @@ fn set_top_msg(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8
     var cid: u8[>..] = [];
     types::make_conver_id(user_id, target_id, ch_type, cid);
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT OR REPLACE INTO top_msgs(app_key, conver_id, channel_type, msg_id, operator_id, created_time) VALUES(?, ?, ?, ?, ?, ?)");
+        "INSERT INTO top_msgs(app_key, conver_id, channel_type, msg_id, operator_id, created_time) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, conver_id, channel_type) DO UPDATE SET msg_id = excluded.msg_id, operator_id = excluded.operator_id, created_time = excluded.created_time");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -458,7 +458,7 @@ fn get_top_msg_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
 fn create_user_conver_tag(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                           tag: const u8[:], tag_name: const u8[:]) {
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT OR REPLACE INTO user_conver_tags(app_key, user_id, tag, tag_name, tag_type, tag_order) VALUES(?, ?, ?, ?, 0, 0)");
+        "INSERT INTO user_conver_tags(app_key, user_id, tag, tag_name, tag_type, tag_order) VALUES(?, ?, ?, ?, 0, 0) ON CONFLICT(app_key, user_id, tag) DO UPDATE SET tag_name = excluded.tag_name");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -490,7 +490,7 @@ fn del_user_conver_tag(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
 fn tag_add_conver(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                   tag: const u8[:], target_id: const u8[:], ch_type: i32) {
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT OR IGNORE INTO conver_tag_rels(app_key, user_id, tag, target_id, channel_type, sub_channel, created_time) VALUES(?, ?, ?, ?, ?, '', ?)");
+        "INSERT INTO conver_tag_rels(app_key, user_id, tag, target_id, channel_type, sub_channel, created_time) VALUES(?, ?, ?, ?, ?, '', ?) ON CONFLICT DO NOTHING");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -543,24 +543,32 @@ fn record_new_read(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const
                    reader_id: const u8[:], sender: u8[>..]&, count: i32&) -> bool {
     sender.clear();
     let ins, e = kboot_orm::db_prepare(db,
-        "INSERT OR IGNORE INTO user_msg_reads(app_key,msg_id,user_id,read_time) SELECT ?1,?2,?3,?4 FROM messages m WHERE m.app_key=?1 AND m.msg_id=?2 AND m.is_delete=0 AND m.sender_id!=?3 AND ((m.channel_type!=2 AND m.target_id=?3) OR (m.channel_type=2 AND EXISTS (SELECT 1 FROM group_members g WHERE g.app_key=?1 AND g.group_id=m.target_id AND g.member_id=?3))) RETURNING msg_id");
+        "INSERT INTO user_msg_reads(app_key,msg_id,user_id,read_time) SELECT ?,?,?,? FROM messages m WHERE m.app_key=? AND m.msg_id=? AND m.is_delete=0 AND m.sender_id!=? AND ((m.channel_type!=2 AND m.target_id=?) OR (m.channel_type=2 AND EXISTS (SELECT 1 FROM group_members g WHERE g.app_key=? AND g.group_id=m.target_id AND g.member_id=?))) ON CONFLICT DO NOTHING RETURNING msg_id");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(ins);
     let _ = kboot_orm::sqlite_bind_text(ins, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(ins, 2, msg_id);
     let _ = kboot_orm::sqlite_bind_text(ins, 3, reader_id);
     let _ = kboot_orm::sqlite_bind_int(ins, 4, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_text(ins, 5, app_key);
+    let _ = kboot_orm::sqlite_bind_text(ins, 6, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(ins, 7, reader_id);
+    let _ = kboot_orm::sqlite_bind_text(ins, 8, reader_id);
+    let _ = kboot_orm::sqlite_bind_text(ins, 9, app_key);
+    let _ = kboot_orm::sqlite_bind_text(ins, 10, reader_id);
     let result = kboot_orm::sqlite_step(ins);
     if result == kboot_orm::SQLITE_DONE { return true; }
     if result != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_step(ins) != kboot_orm::SQLITE_DONE { return false; }
     let now_r = kboot_ddd::now_ms();
     let update, err = kboot_orm::db_prepare(db,
-        "UPDATE messages SET is_read=1,read_count=(SELECT COUNT(*) FROM user_msg_reads WHERE app_key=?1 AND msg_id=?2),updated_time=?3 WHERE app_key=?1 AND msg_id=?2 RETURNING sender_id,read_count");
+        "UPDATE messages SET is_read=1,read_count=(SELECT COUNT(*) FROM user_msg_reads WHERE app_key=? AND msg_id=?),updated_time=? WHERE app_key=? AND msg_id=? RETURNING sender_id,read_count");
     if !err.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(update);
     let _ = kboot_orm::sqlite_bind_text(update, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(update, 2, msg_id);
     let _ = kboot_orm::sqlite_bind_int(update, 3, now_r);
+    let _ = kboot_orm::sqlite_bind_text(update, 4, app_key);
+    let _ = kboot_orm::sqlite_bind_text(update, 5, msg_id);
     if kboot_orm::sqlite_step(update) != kboot_orm::SQLITE_ROW { return false; }
     chat_repo::col_str(update, 0, sender);
     count = kboot_orm::sqlite_col_int(update, 1) as! i32;
@@ -570,9 +578,9 @@ fn record_new_read(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const
 fn record_msg_read(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], reader_id: const u8[:]) {
     var sender: u8[>..] = [];
     var count: i32 = 0;
-    if !kboot_orm::db_exec(db, "BEGIN IMMEDIATE").is_ok() { return; }
-    if !record_new_read(db, app_key, msg_id, reader_id, sender, count) || !kboot_orm::db_exec(db, "COMMIT").is_ok() {
-        let _ = kboot_orm::db_exec(db, "ROLLBACK");
+    if !kboot_orm::db_begin(db).is_ok() { return; }
+    if !record_new_read(db, app_key, msg_id, reader_id, sender, count) || !kboot_orm::db_commit(db).is_ok() {
+        let _ = kboot_orm::db_rollback(db);
     }
 }
 
@@ -653,7 +661,7 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
 
 fn sub_user_status(db: const kboot_orm::Db&, app_key: const u8[:], sub_id: const u8[:], target_id: const u8[:]) {
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT OR REPLACE INTO user_status_subs(app_key, subscriber_id, target_id, updated_time) VALUES(?, ?, ?, ?)");
+        "INSERT INTO user_status_subs(app_key, subscriber_id, target_id, updated_time) VALUES(?, ?, ?, ?) ON CONFLICT(app_key, subscriber_id, target_id) DO UPDATE SET updated_time = excluded.updated_time");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -709,7 +717,7 @@ fn rtc_create(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[
         if exists_active { return 16002; } // RTCROOM_ROOMHASEXIST
     }
     let st1, e1 = kboot_orm::db_prepare(db,
-        "INSERT OR REPLACE INTO rtc_rooms(app_key, room_id, room_type, owner_id, state, ext, created_time, updated_time) VALUES(?, ?, ?, ?, 1, ?, ?, ?)");
+        "INSERT INTO rtc_rooms(app_key, room_id, room_type, owner_id, state, ext, created_time, updated_time) VALUES(?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT(app_key, room_id) DO UPDATE SET room_type = excluded.room_type, owner_id = excluded.owner_id, state = 1, ext = excluded.ext, created_time = excluded.created_time, updated_time = excluded.updated_time");
     if !e1.is_ok() { return 16006; }
     let _ = kboot_orm::sqlite_bind_text(st1, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st1, 2, room_id);

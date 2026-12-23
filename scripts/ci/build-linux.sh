@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ARCH="${1:?usage: build-linux.sh <arm64|x64>}"
+STAGE="${KCHAT_STAGE:-$HOME/kchat-cross}"
+VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
+VERSION="${VERSION:-0.2.0}"
+OUT="$STAGE/linux-$ARCH"
+DIST="$STAGE/dist"
+mkdir -p "$OUT/cmake" "$OUT/bin" "$DIST"
+
+if [ "$ARCH" = "arm64" ]; then
+  DEB_ARCH="arm64"
+  EXPECT_FILE="ARM aarch64"
+  CC_BIN="clang"
+  CMAKE_EXTRA=(
+    -DCMAKE_C_COMPILER=clang
+  )
+elif [ "$ARCH" = "x64" ]; then
+  DEB_ARCH="amd64"
+  EXPECT_FILE="x86-64"
+  CC_BIN="$HOME/tools/bin/x64cc"
+  CMAKE_EXTRA=(
+    -DCMAKE_SYSTEM_NAME=Linux
+    -DCMAKE_SYSTEM_PROCESSOR=x86_64
+    -DCMAKE_C_COMPILER="$CC_BIN"
+    -DCMAKE_FIND_ROOT_PATH="$HOME/sysroot"
+    -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER
+    -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY
+    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY
+    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY
+    -DSDL_DBUS=OFF
+    -DSDL_IBUS=OFF
+    -DSDL_LIBUDEV=OFF
+  )
+else
+  echo "unsupported Linux arch: $ARCH" >&2
+  exit 1
+fi
+
+if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -f "$OUT/cmake/libk_gfx.a" ]; then
+  cmake -S "$STAGE/native/k-gfx" -B "$OUT/cmake" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    "${CMAKE_EXTRA[@]}" \
+    -DSDL_X11_XSCRNSAVER=OFF \
+    -DSDL_X11_XTEST=OFF \
+    -DSDL_WAYLAND_LIBDECOR=OFF \
+    -DFETCHCONTENT_BASE_DIR="$STAGE/native/deps" \
+    -DFETCHCONTENT_SOURCE_DIR_K_SDL="$STAGE/native/deps/k_sdl-src" \
+    -DFETCHCONTENT_SOURCE_DIR_K_NUKLEAR="$STAGE/native/deps/k_nuklear-src" \
+    -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+  cmake --build "$OUT/cmake" --target k_gfx k_audio k_ui -j 4
+fi
+
+if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$OUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$OUT/bin/kchat-server" ]; then
+  "$CC_BIN" -O1 -w "$STAGE/src/kchat_server.c" -o "$OUT/bin/kchat-server" -lm -pthread -ldl
+fi
+
+if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$OUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat" ]; then
+  "$CC_BIN" -O1 -w "$STAGE/src/kchat_client.c" \
+    "$OUT/cmake/libk_gfx.a" "$OUT/cmake/libk_audio.a" "$OUT/cmake/SDL/libSDL3.a" "$OUT/cmake/libk_ui.a" \
+    -lm -pthread -ldl -o "$OUT/bin/kchat"
+fi
+
+file "$OUT/bin/kchat" "$OUT/bin/kchat-server"
+file "$OUT/bin/kchat" | grep -q "$EXPECT_FILE"
+file "$OUT/bin/kchat-server" | grep -q "$EXPECT_FILE"
+
+PKG="$OUT/deb-root"
+rm -rf "$PKG"
+mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/128x128/apps"
+
+install -m 0755 "$OUT/bin/kchat" "$PKG/usr/bin/kchat"
+install -m 0755 "$OUT/bin/kchat-server" "$PKG/usr/bin/kchat-server"
+install -m 0644 "$STAGE/assets/kchat-flat-128.png" "$PKG/usr/share/icons/hicolor/128x128/apps/kchat.png"
+
+cat > "$PKG/usr/share/applications/kchat.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=KChat
+GenericName=Team Messaging
+Comment=KChat Pure-K Native Desktop Client
+Exec=/usr/bin/kchat
+Icon=kchat
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=kchat
+EOF
+
+cat > "$PKG/DEBIAN/control" <<EOF
+Package: kchat
+Version: ${VERSION}
+Section: net
+Priority: optional
+Architecture: ${DEB_ARCH}
+Maintainer: Kense Labs <dev@kense.ai>
+Depends: libc6
+Recommends: libsqlite3-0, libx11-6 | libwayland-client0
+Description: KChat pure-K native desktop client and IM server
+ Self-contained pure-K instant messaging desktop client (kgpui/SDL3 GPU)
+ and SQLite/PostgreSQL backend server.
+EOF
+
+DEB_PATH="$DIST/kchat_${VERSION}_${DEB_ARCH}.deb"
+TAR_PATH="$DIST/KChat-v${VERSION}-linux-${ARCH}.tar.gz"
+rm -f "$DEB_PATH" "$TAR_PATH"
+
+dpkg-deb --build --root-owner-group "$PKG" "$DEB_PATH" >/dev/null
+dpkg-deb --info "$DEB_PATH" | grep -E "Package:|Version:|Architecture:"
+
+TAR_STAGE="$OUT/tar-root"
+rm -rf "$TAR_STAGE"
+mkdir -p "$TAR_STAGE/kchat-v${VERSION}-linux-${ARCH}"
+cp -f "$OUT/bin/kchat" "$OUT/bin/kchat-server" \
+  "$PKG/usr/share/applications/kchat.desktop" \
+  "$STAGE/assets/kchat-flat-128.png" \
+  "$TAR_STAGE/kchat-v${VERSION}-linux-${ARCH}/"
+tar -C "$TAR_STAGE" -czf "$TAR_PATH" "kchat-v${VERSION}-linux-${ARCH}"
+
+echo "[linux-$ARCH] PASS:"
+ls -lh "$DEB_PATH" "$TAR_PATH"
