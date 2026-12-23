@@ -341,21 +341,64 @@ fn choose_mention(st: chat_state::KChatState&, index: i64 = -1) -> bool {
     return false;
 }
 
+fn sanitize_single_line(src: const u8[:], out: u8[>..]&) {
+    out.clear();
+    for b in src {
+        if b == '\r' { continue; }
+        if b == '\n' || b == '\t' { out.push(' '); }
+        else { out.push(b); }
+    }
+}
+
+fn field_text_copy(st: const chat_state::KChatState&, field: i32, out: u8[>..]&) -> bool {
+    out.clear();
+    if field == FLD_FACE_SEARCH { out.append(st.face_query[..]); return out.len > 0; }
+    if field == FLD_SERVER { out.append(st.in_server[..]); return out.len > 0; }
+    if field == FLD_ORG { out.append(st.in_org[..]); return out.len > 0; }
+    if field == FLD_ACCOUNT { out.append(st.in_account[..]); return out.len > 0; }
+    if field == FLD_SEARCH { out.append(st.in_search[..]); return out.len > 0; }
+    if field == FLD_DIRECTORY { out.append(st.directory_query[..]); return out.len > 0; }
+    if field == FLD_NOTE { out.append(st.contact_note[..]); return out.len > 0; }
+    if field == FLD_USER_SEARCH { out.append(st.in_user_search[..]); return out.len > 0; }
+    if field == FLD_PICKER { out.append(st.picker_query[..]); return out.len > 0; }
+    if field == FLD_FIND { out.append(st.find_query[..]); return out.len > 0; }
+    if field == FLD_GROUP_NAME { out.append(st.in_group_name[..]); return out.len > 0; }
+    if field == FLD_NICK { out.append(st.in_nick[..]); return out.len > 0; }
+    if field == FLD_ANNOUNCE { out.append(st.in_announcement[..]); return out.len > 0; }
+    if field == FLD_GROUP_RENAME { out.append(st.in_group_rename[..]); return out.len > 0; }
+    if field == FLD_FRIEND_GREET { out.append(st.in_friend_greeting[..]); return out.len > 0; }
+    if field == FLD_FEEDBACK { out.append(st.in_feedback[..]); return out.len > 0; }
+    if field == FLD_GROUP_NICK { out.append(st.in_group_nick[..]); return out.len > 0; }
+    if field == FLD_FAV_SEARCH { out.append(st.in_fav_search[..]); return out.len > 0; }
+    return false;
+}
+
+fn clear_single_line_field(st: chat_state::KChatState&, field: i32) -> bool {
+    if field == FLD_FACE_SEARCH { if st.face_query.len == 0 { return false; } st.face_query.clear(); return true; }
+    if field == FLD_SERVER { if st.in_server.len == 0 { return false; } st.in_server.clear(); validate_live_field(st, field); return true; }
+    if field == FLD_ORG { if st.in_org.len == 0 { return false; } st.in_org.clear(); validate_live_field(st, field); return true; }
+    if field == FLD_ACCOUNT { if st.in_account.len == 0 { return false; } st.in_account.clear(); validate_live_field(st, field); return true; }
+    if field == FLD_SEARCH { if st.in_search.len == 0 { return false; } st.search_target.clear(); st.in_search.clear(); return true; }
+    if field == FLD_DIRECTORY { if st.directory_query.len == 0 { return false; } st.directory_query.clear(); st.directory_id.clear(); return true; }
+    if field == FLD_NOTE && st.edit_note { if st.contact_note.len == 0 { return false; } st.contact_note.clear(); return true; }
+    if field == FLD_USER_SEARCH { if st.in_user_search.len == 0 { return false; } st.searched_users = false; st.search_results.clear(); st.in_user_search.clear(); return true; }
+    if field == FLD_PICKER { if st.picker_query.len == 0 { return false; } st.file_page = 0; st.picker_query.clear(); return true; }
+    if field == FLD_FIND { if st.find_query.len == 0 { return false; } st.find_offset = 0; st.find_reset = true; st.find_query.clear(); chat_state::invalidate_search(st); return true; }
+    if field == FLD_GROUP_NAME { if st.in_group_name.len == 0 { return false; } st.in_group_name.clear(); st.err_modal.clear(); return true; }
+    if field == FLD_NICK { if st.in_nick.len == 0 { return false; } st.in_nick.clear(); st.err_profile.clear(); return true; }
+    if field == FLD_ANNOUNCE { if st.in_announcement.len == 0 { return false; } st.in_announcement.clear(); return true; }
+    if field == FLD_GROUP_RENAME { if st.in_group_rename.len == 0 { return false; } st.in_group_rename.clear(); return true; }
+    if field == FLD_FRIEND_GREET { if st.in_friend_greeting.len == 0 { return false; } st.in_friend_greeting.clear(); return true; }
+    if field == FLD_FEEDBACK { if st.in_feedback.len == 0 { return false; } st.in_feedback.clear(); return true; }
+    if field == FLD_GROUP_NICK { if st.in_group_nick.len == 0 { return false; } st.in_group_nick.clear(); return true; }
+    if field == FLD_FAV_SEARCH { if st.in_fav_search.len == 0 { return false; } st.in_fav_search.clear(); return true; }
+    return false;
+}
+
 fn handle_text_input(st: chat_state::KChatState&, field: i32, text: const u8[:]) -> bool {
     if text.len == 0 || field == FLD_NONE { return false; }
-    if field == FLD_FACE_SEARCH { append_bounded_128(st.face_query, text); return true; }
-    if field == FLD_SERVER { append_bounded_256(st.in_server, text); validate_live_field(st, field); return true; }
-    if field == FLD_ORG {
-        let room = 64 - st.in_org.len;
-        if room > 0 { st.in_org.append(text[..(chat_state::text_prefix(text, room))]); }
-        validate_live_field(st, field);
-        return true;
-    }
-    if field == FLD_ACCOUNT { append_bounded_128(st.in_account, text); validate_live_field(st, field); return true; }
-    if field == FLD_PASSWORD { append_bounded_128(st.in_password, text); validate_live_field(st, field); return true; }
-    if field == FLD_CONFIRM { append_bounded_128(st.in_confirm, text); validate_live_field(st, field); return true; }
     if field == FLD_COMPOSER {
-        if !st.has_active_conv || st.nav != chat_state::NAV_CHATS || st.finding || !kgpui::valid_utf8(text) { return false; }
+        if !st.has_active_conv || st.nav != chat_state::NAV_CHATS || st.finding || st.modal != chat_state::MODAL_NONE || !kgpui::valid_utf8(text) { return false; }
         let n,end = chat_state::draft_range(st);
         if !chat_state::replace_draft(st,n,end,text) { return false; }
         if text == "@" && st.active_ch_type == 2 && !st.has_editing {
@@ -372,38 +415,53 @@ fn handle_text_input(st: chat_state::KChatState&, field: i32, text: const u8[:])
         composer::snap(st);
         return true;
     }
-    if field == FLD_SEARCH { st.search_target.clear(); append_bounded_128(st.in_search, text); return true; }
+    var clean_buf: u8[>..] = [];
+    sanitize_single_line(text, clean_buf);
+    let clean = clean_buf[..];
+    if clean.len == 0 { return false; }
+    if field == FLD_FACE_SEARCH { append_bounded_128(st.face_query, clean); return true; }
+    if field == FLD_SERVER { append_bounded_256(st.in_server, clean); validate_live_field(st, field); return true; }
+    if field == FLD_ORG {
+        let room = 64 - st.in_org.len;
+        if room > 0 { st.in_org.append(clean[..(chat_state::text_prefix(clean, room))]); }
+        validate_live_field(st, field);
+        return true;
+    }
+    if field == FLD_ACCOUNT { append_bounded_128(st.in_account, clean); validate_live_field(st, field); return true; }
+    if field == FLD_PASSWORD { append_bounded_128(st.in_password, clean); validate_live_field(st, field); return true; }
+    if field == FLD_CONFIRM { append_bounded_128(st.in_confirm, clean); validate_live_field(st, field); return true; }
+    if field == FLD_SEARCH { st.search_target.clear(); append_bounded_128(st.in_search, clean); return true; }
     if field == FLD_DIRECTORY {
-        append_bounded_128(st.directory_query, text);
+        append_bounded_128(st.directory_query, clean);
         st.directory_id.clear();
         return true;
     }
-    if field == FLD_NOTE && st.edit_note { append_bounded_128(st.contact_note, text); return true; }
-    if field == FLD_USER_SEARCH { st.searched_users = false; st.search_results.clear(); append_bounded_128(st.in_user_search, text); return true; }
-    if field == FLD_PICKER { st.file_page = 0; st.confirm_admin.clear(); append_bounded_128(st.picker_query, text); return true; }
-    if field == FLD_FIND { st.find_offset = 0; st.find_reset = true; append_bounded_128(st.find_query, text); chat_state::invalidate_search(st); return true; }
-    if field == FLD_GROUP_NAME { append_bounded_128(st.in_group_name, text); st.err_modal.clear(); return true; }
-    if field == FLD_NICK { append_bounded_128(st.in_nick, text); st.err_profile.clear(); return true; }
-    if field == FLD_AVATAR { append_bounded_512(st.in_avatar, text); return true; }
-    if field == FLD_OLD_PASS { append_bounded_128(st.in_old_pass, text); st.err_pass_change.clear(); return true; }
-    if field == FLD_NEW_PASS { append_bounded_128(st.in_new_pass, text); st.err_pass_change.clear(); return true; }
-    if field == FLD_ANNOUNCE { append_bounded_512(st.in_announcement, text); return true; }
-    if field == FLD_GROUP_RENAME { append_bounded_128(st.in_group_rename, text); return true; }
-    if field == FLD_FRIEND_GREET { append_bounded_128(st.in_friend_greeting, text); return true; }
-    if field == FLD_FEEDBACK { append_bounded_256(st.in_feedback, text); return true; }
+    if field == FLD_NOTE && st.edit_note { append_bounded_128(st.contact_note, clean); return true; }
+    if field == FLD_USER_SEARCH { st.searched_users = false; st.search_results.clear(); append_bounded_128(st.in_user_search, clean); return true; }
+    if field == FLD_PICKER { st.file_page = 0; st.confirm_admin.clear(); append_bounded_128(st.picker_query, clean); return true; }
+    if field == FLD_FIND { st.find_offset = 0; st.find_reset = true; append_bounded_128(st.find_query, clean); chat_state::invalidate_search(st); return true; }
+    if field == FLD_GROUP_NAME { append_bounded_128(st.in_group_name, clean); st.err_modal.clear(); return true; }
+    if field == FLD_NICK { append_bounded_128(st.in_nick, clean); st.err_profile.clear(); return true; }
+    if field == FLD_AVATAR { append_bounded_512(st.in_avatar, clean); return true; }
+    if field == FLD_OLD_PASS { append_bounded_128(st.in_old_pass, clean); st.err_pass_change.clear(); return true; }
+    if field == FLD_NEW_PASS { append_bounded_128(st.in_new_pass, clean); st.err_pass_change.clear(); return true; }
+    if field == FLD_ANNOUNCE { append_bounded_512(st.in_announcement, clean); return true; }
+    if field == FLD_GROUP_RENAME { append_bounded_128(st.in_group_rename, clean); return true; }
+    if field == FLD_FRIEND_GREET { append_bounded_128(st.in_friend_greeting, clean); return true; }
+    if field == FLD_FEEDBACK { append_bounded_256(st.in_feedback, clean); return true; }
     if field == FLD_GROUP_NICK {
         let room = 64 - st.in_group_nick.len;
-        if room > 0 { st.in_group_nick.append(text[..(chat_state::text_prefix(text, room))]); }
+        if room > 0 { st.in_group_nick.append(clean[..(chat_state::text_prefix(clean, room))]); }
         return true;
     }
     if field == FLD_FAV_SEARCH {
         let room = 64 - st.in_fav_search.len;
-        if room > 0 { st.in_fav_search.append(text[..(chat_state::text_prefix(text, room))]); }
+        if room > 0 { st.in_fav_search.append(clean[..(chat_state::text_prefix(clean, room))]); }
         return true;
     }
     if field == FLD_MEMBER_FILTER {
         let room = 64 - st.in_member_filter.len;
-        if room > 0 { st.in_member_filter.append(text[..(chat_state::text_prefix(text, room))]); }
+        if room > 0 { st.in_member_filter.append(clean[..(chat_state::text_prefix(clean, room))]); }
         return true;
     }
     return false;
@@ -499,7 +557,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action != ACT_CONV_CLEAR { st.confirm_clear = false; }
     if action <= 0 || action == ACT_SRV_PANEL_KEEP { return false; }
     if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD { st.inspector_open = false; }
-    if picker_open(st.modal) && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS ||
+    if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS ||
         action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD) {
         close_picker(st, active_field);
     }
@@ -863,6 +921,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
             chat_state::select_conversation(st, wsc, tid[..], st.active_ch_type);
         }
         if action == ACT_OPEN_CMD {
+            st.finding = false;
             st.conv_filter = chat_state::FILTER_ALL;
             st.in_search.clear();
             active_field = FLD_SEARCH;
@@ -1027,6 +1086,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         let m = st.messages[idx];
         var title: u8[>..] = [];
         let _ = json_codec::body_str(m.raw_content[..], "title", title);
+        dismiss_context(st);
+        st.faces_open = false;
+        active_field = FLD_NONE;
         chat_state::open_merged_card(st, wsc, m.msg_id[..], title[..]);
         return true;
     }
@@ -1036,6 +1098,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         let slot = raw % 4;
         if idx >= 0 && idx < st.messages.len {
             let key = if slot == 0 { "+1" } else if slot == 1 { "heart" } else if slot == 2 { "joy" } else { "tada" };
+            dismiss_context(st);
+            st.faces_open = false;
+            active_field = FLD_NONE;
             st.react_detail_mid = st.messages[idx].msg_id;
             st.react_detail_emoji.clear();
             st.react_detail_emoji.append(key);
@@ -1077,6 +1142,10 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_LANG_AUTO { st.lang_manual = false; chat_state::notify_toast(st, theme::tr(st.zh, "Language set to follow system", "已设为跟随系统语言")); return true; }
     if action == ACT_TOGGLE_MOTION { st.reduced_motion = !st.reduced_motion; return true; }
     if action == ACT_OPEN_FAVORITES && st.session.active {
+        dismiss_context(st);
+        st.faces_open = false;
+        st.mention_start = -1;
+        st.in_fav_search.clear();
         if !st.demo && wsc.connected {
             var q: u8[>..] = [];
             protocol::enc_qry_favorites(50, q);
@@ -1177,6 +1246,10 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action >= ACT_READ_DETAIL_BASE && action < ACT_READ_DETAIL_BASE + st.messages.len {
         let idx = action - ACT_READ_DETAIL_BASE;
         let mid = st.messages[idx].msg_id;
+        dismiss_context(st);
+        st.faces_open = false;
+        st.mention_start = -1;
+        active_field = FLD_NONE;
         return chat_state::request_read_detail(st, wsc, mid[..]);
     }
     if action >= ACT_RETRY_MSG_BASE && action < ACT_RETRY_MSG_BASE + st.messages.len {
@@ -1252,8 +1325,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         if st.inspector_open && st.in_announcement[..] == st.group_announce[..] { chat_state::refresh_notice(st); }
         if !st.inspector_open {
             st.editing_group_name = false;
+            st.editing_group_nick = false;
             st.in_announcement = st.group_announce;
-            if active_field == FLD_ANNOUNCE || active_field == FLD_GROUP_RENAME { active_field = FLD_COMPOSER; }
+            if active_field == FLD_ANNOUNCE || active_field == FLD_GROUP_RENAME || active_field == FLD_GROUP_NICK { active_field = FLD_COMPOSER; }
         }
         return true;
     }
@@ -1323,8 +1397,15 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
     if action >= ACT_CTAB_BASE && action < ACT_CTAB_BASE + 4 {
         st.edit_note = false;
+        let was_search = st.contacts_tab == chat_state::TAB_SEARCH;
         let next = (action - ACT_CTAB_BASE) as! i32;
         st.contacts_tab = if next == st.contacts_tab && next < 2 { chat_state::TAB_COLLAPSED } else { next };
+        if was_search && st.contacts_tab != chat_state::TAB_SEARCH {
+            st.in_user_search.clear();
+            st.search_results.clear();
+            st.searched_users = false;
+            st.in_friend_greeting.clear();
+        }
         st.directory_id.clear();
         st.directory_query.clear();
         active_field = if st.contacts_tab == chat_state::TAB_SEARCH { FLD_USER_SEARCH } else { FLD_NONE };
@@ -2406,6 +2487,7 @@ fn input_el_state(id: i64, field_id: i32, active_field: i32, has_val: bool, has_
         .px(dp(12, dpi))
         .rounded(dp(8, dpi))
         .text_left()
+        .truncate()
         .bg(kgpui::rgba(p.tray))
         .hover(kgpui::rgba(p.tray))
         .outline(kgpui::rgba(border), dp(1, dpi))
@@ -2443,17 +2525,19 @@ fn mask_password(raw: const u8[:], out: u8[>..]&) {
 
 // Never inject blinking ASCII '|' into text strings (prevents horizontal text jitter on focus).
 // The active caret is painted smoothly in GPU overlay space via input_caret_and_clip().
-fn format_input_display(val: const u8[:], placeholder: const u8[:], focused: bool, out: u8[>..]&) {
-    let _ = focused;
+fn format_input_display(val: const u8[:], placeholder: const u8[:], focused: bool, out: u8[>..]&, preedit: const u8[:] = "") {
     out.clear();
-    if val.len > 0 {
+    if val.len > 0 || (focused && preedit.len > 0) {
         out.append(val);
+        if focused && preedit.len > 0 { out.append(preedit); }
     } else {
         out.append(placeholder);
     }
 }
 
 fn field_has_value(st: const chat_state::KChatState&, field: i32) -> bool {
+    if st.preedit.len > 0 && field != FLD_NONE { return true; }
+    if field == FLD_FACE_SEARCH { return st.face_query.len > 0; }
     if field == FLD_SERVER { return st.in_server.len > 0; }
     if field == FLD_ORG { return st.in_org.len > 0; }
     if field == FLD_ACCOUNT { return st.in_account.len > 0; }
@@ -2727,7 +2811,7 @@ fn format_message_display(raw: const u8[:], outgoing: bool, accent: i32, p: cons
     let code_bg_c = if outgoing { theme::hex(0x000000) } else { theme::code_bg(p.dark) };
     let code_bg_a: f32 = if outgoing { 0.24 } else { 0.92 };
     let code_fg_c = if outgoing { theme::hex(0xf8fafc) } else { theme::code_ink(p.dark) };
-    let url_fg = if outgoing { theme::hex(0xe0f2fe) } else { theme::link(p.dark) };
+    let url_fg = if outgoing { theme::hex(0xffffff) } else { theme::accent_ink(accent, p.dark) };
     let bold_fg = if outgoing { p.on_primary } else { p.strong };
     let strike_fg = if outgoing { mix_color(p.on_primary, p.primary, 0.30) } else { p.faint };
     let max_spans: i64 = 32;
@@ -2801,7 +2885,9 @@ fn format_message_display(raw: const u8[:], outgoing: bool, accent: i32, p: cons
                 let prio = is_priority_mention(mname, my_nick, my_group_nick);
                 let m_fg, m_bg, m_ba = theme::mention_style_colors(mname, prio, p.dark, outgoing, accent);
                 let s_out = out.len;
+                out.push(' ');
                 out.append(raw[pos..e]);
+                out.push(' ');
                 spans.push(kgpui::TextHighlight { s_out, out.len, kgpui::HighlightStyle {
                     has_color: true, color: m_fg,
                     has_background: true, background: m_bg, bg_alpha: m_ba,
@@ -2836,7 +2922,9 @@ fn collect_draft_mention_spans(draft: const u8[:], my_nick: const u8[:], my_grou
             if e > pos + 1 {
                 let mname = draft[pos + 1..e];
                 let prio = is_priority_mention(mname, my_nick, my_group_nick);
-                let m_fg, m_bg, m_ba = theme::mention_style_colors(mname, prio, p.dark, false, accent);
+                let m_fg = if prio { if p.dark { theme::hex(0xfbbf24) } else { theme::hex(0xb45309) } } else { theme::accent_ink(accent, p.dark) };
+                let m_bg = if prio { theme::hex(0xf59e0b) } else { p.primary };
+                let m_ba: f32 = if p.dark { 0.18 } else { 0.12 };
                 spans.push(kgpui::TextHighlight { pos, e, kgpui::HighlightStyle {
                     has_color: true, color: m_fg,
                     has_background: true, background: m_bg, bg_alpha: m_ba,
@@ -3068,7 +3156,7 @@ fn lookup_rows(list: kgpui::Elements&, lp: i64, st: const chat_state::KChatState
                 if hit.file_name.len > 0 { excerpt.append(hit.file_name[..]); }
                 else { history_excerpt(hit,st.lookup_term[..],excerpt); }
                 let text = col.child(c,kgpui::div(base+4).h(dp(18,dpi)).w_full().text_left().truncate().foreground(p.muted,dp(12,dpi)),excerpt[..]);
-                highlight_match(col,text,st.lookup_term[..],theme::link(p.dark));
+                highlight_match(col,text,st.lookup_term[..],theme::accent_ink(st.accent, p.dark));
             };
             let _ = row.child(r,kgpui::div(base+5).w(dp(16,dpi)).h(dp(24,dpi)).foreground(p.muted,dp(18,dpi)),"›");
         };
@@ -3105,14 +3193,14 @@ fn directory_hits(list: kgpui::Elements&, lp: i64, st: const chat_state::KChatSt
             }
             let _ = row.container(r,kgpui::div(base+2).column(dp(2,dpi)).justify_center().flex_1().h(dp(42,dpi)),"Match") { meta,m =>
                 let hit_label = meta.child(m,kgpui::div(base+3).h(dp(20,dpi)).w_full().text_left().truncate().foreground(p.strong,dp(14,dpi)),title_text[..]);
-                highlight_match(meta,hit_label,q,theme::link(p.dark));
+                highlight_match(meta,hit_label,q,theme::accent_ink(st.accent, p.dark));
                 if !groups && !matches_query(name,q) {
                     let nick = st.friends[i].nickname[..];
                     let account = st.friends[i].account[..];
                     let detail = if matches_query(nick,q) { nick }
                         else if matches_query(account,q) { account } else { st.friends[i].user_id[..] };
                     let hit_label = meta.child(m,kgpui::div(base+4).h(dp(18,dpi)).w_full().text_left().truncate().foreground(p.muted,dp(12,dpi)),detail);
-                    highlight_match(meta,hit_label,q,theme::link(p.dark));
+                    highlight_match(meta,hit_label,q,theme::accent_ink(st.accent, p.dark));
                 }
             };
             let _ = row.child(r,kgpui::div(base+5).w(dp(16,dpi)).h(dp(24,dpi)).foreground(p.muted,dp(18,dpi)),"›");
@@ -3198,7 +3286,7 @@ fn context_at(st: chat_state::KChatState&, tree: const kgpui::Tree&, x: f32, y: 
         }
     }
     if st.menu_target.len == 0 && st.message_menu.len == 0 { return was_open; }
-    st.menu_x = x/dpi-60;
+    st.menu_x = x/dpi - RAIL_W;
     st.menu_y = if msg_anchor_y >= 0 { msg_anchor_y } else { y/dpi };
     return true;
 }
@@ -3445,7 +3533,9 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
     let zh = st.zh;
     let page = st.settings_page;
     let rail: f32 = if width < 720 { 156 } else { 190 };
-    let w = if width >= 860 { 760.0 } else if width >= 740 { 680.0 } else { width - RAIL_W };
+    let target_w = if width >= 860 { 760.0 } else if width >= 740 { 680.0 } else { width - RAIL_W - 24.0 };
+    let max_safe_w = width - RAIL_W - 24.0;
+    let w = if target_w > max_safe_w { max_safe_w } else { target_w };
     let h = if height >= 684 { 620.0 } else if height > 580 { 560.0 } else { height - 20 };
     let body = w - rail - 72.0;
     let nav_bg = if st.dark { theme::hex(0x101013) } else { theme::hex(0xf2f2f5) };
@@ -3624,13 +3714,13 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     .outline(kgpui::rgba(p.danger, 0.42), dp(1, dpi))
                                     .foreground(p.danger, dp(12, dpi)).on_click(ACT_LOGOUT), theme::tr(zh, "Sign out", "退出登录"));
                             };
-                            let _ = sv.child(svp, kgpui::div(50870).h(dp(14, dpi)).w_full().flex_none(), "");
-                            let _ = sv.container(svp, kgpui::div(50871).row(dp(8, dpi)).items_center().h(dp(28, dpi)).w_full().flex_none(), "ActiveSessionsHead") { ash, ashp =>
+                            let _ = sv.child(svp, kgpui::div(50870).h(dp(18, dpi)).w_full().flex_none(), "");
+                            let _ = sv.container(svp, kgpui::div(50871).row(dp(8, dpi)).items_center().h(dp(36, dpi)).pb(dp(6, dpi)).w_full().flex_none(), "ActiveSessionsHead") { ash, ashp =>
                                 let _ = ash.child(ashp, kgpui::div(50872).flex_1().h(dp(22, dpi)).text_left().foreground(p.strong, dp(13, dpi)).font_weight(600),
                                     str(theme::tr(zh, "Active devices", "已登录设备"), " (", if st.sessions.len > 0 { st.sessions.len } else { 1 }, ")"));
                                 if st.sessions.len > 1 {
-                                    let _ = ash.child(ashp, paint_tone(kgpui::div(50873).h(dp(24, dpi)).px(dp(10, dpi)).rounded(dp(5, dpi)), 50873, ctrl_bg, ctrl_hv, p.line_strong)
-                                        .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.danger, dp(11.5, dpi)).on_click(ACT_REVOKE_OTHER_SESSIONS),
+                                    let _ = ash.child(ashp, paint_tone(kgpui::div(50873).h(dp(26, dpi)).px(dp(10, dpi)).rounded(dp(6, dpi)), 50873, ctrl_bg, ctrl_hv, p.line_strong)
+                                        .outline(kgpui::rgba(p.danger, 0.42), dp(1, dpi)).foreground(p.danger, dp(11.5, dpi)).on_click(ACT_REVOKE_OTHER_SESSIONS),
                                         theme::tr(zh, "Revoke others", "注销其他设备"));
                                 }
                             };
@@ -3671,8 +3761,8 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                                 sess_sub[..]);
                                         };
                                         if !s.is_current {
-                                            let _ = sr.child(srp, paint_tone(kgpui::div(sbase + 4).w(dp(72, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)), sbase + 4, ctrl_bg, ctrl_hv, p.line_strong)
-                                                .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.danger, dp(11.5, dpi)).on_click(ACT_REVOKE_SESSION_BASE + j),
+                                            let _ = sr.child(srp, paint_tone(kgpui::div(sbase + 4).w(dp(72, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), sbase + 4, ctrl_bg, ctrl_hv, p.line_strong)
+                                                .outline(kgpui::rgba(p.danger, 0.42), dp(1, dpi)).foreground(p.danger, dp(11.5, dpi)).on_click(ACT_REVOKE_SESSION_BASE + j),
                                                 theme::tr(zh, "Revoke", "注销"));
                                         }
                                     };
@@ -3753,7 +3843,7 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     let _ = sb.child(sbp, kgpui::div(92915).w(dp(14, dpi)).h(dp(14, dpi)).flex_none(), "");
                                     let _ = sb.child(sbp, kgpui::div(524091).flex_1().h(dp(18, dpi)).text_left().truncate().foreground(p.ink, dp(12, dpi)),
                                         if st.notify_sound_name.len > 0 { st.notify_sound_name[..] } else { "Glass" });
-                                    let _ = sb.child(sbp, kgpui::div(524092).w(dp(12, dpi)).h(dp(18, dpi)).foreground(p.faint, dp(11, dpi)), "⌄");
+                                    let _ = sb.child(sbp, kgpui::div(524092).w(dp(12, dpi)).h(dp(18, dpi)).foreground(p.muted, dp(12, dpi)), "⌄");
                                 };
                                 let _ = spr.child(sprp, paint_tone(kgpui::div(524095).w(dp(78, dpi)).h(dp(30, dpi)).rounded(dp(8, dpi)), 524095, ctrl_bg, ctrl_hv, p.line_strong)
                                     .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.ink, dp(12, dpi)).on_click(ACT_TEST_NOTIFY),
@@ -3851,12 +3941,12 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     .foreground(if st.in_feedback.len > 0 { p.strong } else { p.faint }, dp(12.5, dpi))
                                     .on_click(ACT_FIELD_BASE + FLD_FEEDBACK), disp_fb[..]);
                                 let _ = fbr.child(fbp, if fb_ready {
-                                    paint_tone(kgpui::div(52523).w(dp(84, dpi)).h(dp(30, dpi)).rounded(dp(6, dpi)), 52523, p.primary, p.primary_hover, p.primary_pressed)
-                                        .foreground(p.on_primary, dp(12, dpi)).font_weight(500).on_click(ACT_SUBMIT_FEEDBACK)
+                                    paint_tone(kgpui::div(52523).w(dp(84, dpi)).h(dp(30, dpi)).rounded(dp(8, dpi)), 52523, p.primary, p.primary_hover, p.primary_pressed)
+                                        .foreground(p.on_primary, dp(12, dpi)).font_weight(600).on_click(ACT_SUBMIT_FEEDBACK)
                                 } else {
-                                    kgpui::div(52523).w(dp(84, dpi)).h(dp(30, dpi)).rounded(dp(6, dpi))
-                                        .bg(kgpui::rgba(ctrl_bg)).outline(kgpui::rgba(rim), dp(1, dpi))
-                                        .foreground(p.faint, dp(12, dpi))
+                                    kgpui::div(52523).w(dp(84, dpi)).h(dp(30, dpi)).rounded(dp(8, dpi))
+                                        .bg(kgpui::rgba(p.primary, 0.40))
+                                        .foreground(p.on_primary, dp(12, dpi)).font_weight(500)
                                 }, theme::tr(zh, "Submit", "提交"));
                             };
                         } else {
@@ -3868,13 +3958,13 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     let _ = tc.child(tcp, kgpui::div(5212).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)), theme::tr(zh, "Appearance", "外观主题"));
                                     let _ = tc.child(tcp, kgpui::div(5213).h(dp(16, dpi)).w_full().text_left().truncate().foreground(p.faint, dp(12, dpi)), theme::tr(zh, "Follow macOS or lock dark/light mode.", "支持跟随 macOS 系统外观或手动锁定。"));
                                 };
-                                let seg_act_bg = if st.dark { theme::hex(0x2c2c33) } else { theme::hex(0xffffff) };
-                                let seg_act_rim = if st.dark { theme::hex(0x42424c) } else { p.line_strong };
+                                let seg_act_bg = if st.dark { theme::hex(0x34343d) } else { theme::hex(0xffffff) };
+                                let seg_act_rim = if st.dark { theme::hex(0x4d4d59) } else { p.line_strong };
                                 let tm_idx: f32 = if st.theme_mode == 1 { 1.0 } else if st.theme_mode == 2 { 2.0 } else { 0.0 };
-                                let tm_x, tm_w, tm_st = motion::sample_glass_seg(motion::engine.seg_theme, tm_idx, 2.0, 64.0);
+                                let tm_x, tm_w, tm_st = motion::sample_glass_seg(motion::engine.seg_theme, tm_idx, 2.0, 72.0);
                                 let tm_h = 26.0 * (1.0 - tm_st * 0.14);
                                 let tm_y = 2.0 + (26.0 - tm_h) * 0.5;
-                                let _ = trw.container(trp, kgpui::div(5214).relative().row(dp(2, dpi)).items_center().w(dp(196, dpi)).h(dp(30, dpi)).padding(dp(2, dpi), dp(2, dpi))
+                                let _ = trw.container(trp, kgpui::div(5214).relative().row(dp(2, dpi)).items_center().w(dp(220, dpi)).h(dp(30, dpi)).padding(dp(2, dpi), dp(2, dpi))
                                     .rounded(dp(8, dpi)).bg(kgpui::rgba(ctrl_bg)).outline(kgpui::rgba(rim), dp(1, dpi)).flex_none(), "ThemeSeg") { seg, sp =>
                                     let _ = seg.child(sp, kgpui::div(52149).absolute().top(dp(tm_y, dpi)).left(dp(tm_x, dpi)).w(dp(tm_w, dpi)).h(dp(tm_h, dpi))
                                         .rounded(dp(6, dpi)).bg(kgpui::rgba(seg_act_bg)).outline(kgpui::rgba(seg_act_rim), dp(1, dpi)), "");
@@ -3896,13 +3986,13 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     let _ = fc.child(fcp, kgpui::div(5219).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)), theme::tr(zh, "Message text size", "消息字号"));
                                     let _ = fc.child(fcp, kgpui::div(5220).h(dp(16, dpi)).w_full().text_left().foreground(p.faint, dp(12, dpi)), theme::tr(zh, "Adjust bubble reading size.", "调整聊天消息阅读字号。"));
                                 };
-                                let seg_act_bg = if st.dark { theme::hex(0x2c2c33) } else { theme::hex(0xffffff) };
-                                let seg_act_rim = if st.dark { theme::hex(0x42424c) } else { p.line_strong };
+                                let seg_act_bg = if st.dark { theme::hex(0x34343d) } else { theme::hex(0xffffff) };
+                                let seg_act_rim = if st.dark { theme::hex(0x4d4d59) } else { p.line_strong };
                                 let fs_idx: f32 = if st.font_size_level <= 0 { 0.0 } else if st.font_size_level >= 2 { 2.0 } else { 1.0 };
-                                let fs_x, fs_w, fs_st = motion::sample_glass_seg(motion::engine.seg_font, fs_idx, 2.0, 64.0);
+                                let fs_x, fs_w, fs_st = motion::sample_glass_seg(motion::engine.seg_font, fs_idx, 2.0, 72.0);
                                 let fs_h = 26.0 * (1.0 - fs_st * 0.14);
                                 let fs_y = 2.0 + (26.0 - fs_h) * 0.5;
-                                let _ = fsr.container(fsp, kgpui::div(5221).relative().row(dp(2, dpi)).items_center().w(dp(196, dpi)).h(dp(30, dpi)).padding(dp(2, dpi), dp(2, dpi))
+                                let _ = fsr.container(fsp, kgpui::div(5221).relative().row(dp(2, dpi)).items_center().w(dp(220, dpi)).h(dp(30, dpi)).padding(dp(2, dpi), dp(2, dpi))
                                     .rounded(dp(8, dpi)).bg(kgpui::rgba(ctrl_bg)).outline(kgpui::rgba(rim), dp(1, dpi)).flex_none(), "FontSeg") { seg, sp =>
                                     let _ = seg.child(sp, kgpui::div(52219).absolute().top(dp(fs_y, dpi)).left(dp(fs_x, dpi)).w(dp(fs_w, dpi)).h(dp(fs_h, dpi))
                                         .rounded(dp(6, dpi)).bg(kgpui::rgba(seg_act_bg)).outline(kgpui::rgba(seg_act_rim), dp(1, dpi)), "");
@@ -3936,6 +4026,8 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                         let _ = colors.child(c, if st.accent == i {
                                             dot.outline(kgpui::rgba(if st.dark { theme::hex(0xffffff) } else { theme::hex(0x171717) }), dp(2, dpi))
                                                 .foreground(theme::hex(0xffffff), dp(11, dpi))
+                                        } else if i == 0 && st.dark {
+                                            dot.outline(kgpui::rgba(theme::hex(0xffffff), 0.24), dp(1, dpi))
                                         } else { dot },
                                             if st.accent == i { "✓" } else { "" }, theme::accent_label(i as! i32, zh));
                                     }
@@ -3950,13 +4042,13 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     let _ = lc.child(lcp, kgpui::div(524).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)), theme::tr(zh, "Interface language", "界面语言"));
                                     let _ = lc.child(lcp, kgpui::div(5241).h(dp(16, dpi)).w_full().text_left().truncate().foreground(p.faint, dp(12, dpi)), theme::tr(zh, "Defaults to your system locale.", "默认跟随系统语言，可随时手动切换。"));
                                 };
-                                let seg_act_bg = if st.dark { theme::hex(0x2c2c33) } else { theme::hex(0xffffff) };
-                                let seg_act_rim = if st.dark { theme::hex(0x42424c) } else { p.line_strong };
+                                let seg_act_bg = if st.dark { theme::hex(0x34343d) } else { theme::hex(0xffffff) };
+                                let seg_act_rim = if st.dark { theme::hex(0x4d4d59) } else { p.line_strong };
                                 let lg_idx: f32 = if !st.lang_manual { 0.0 } else if zh { 1.0 } else { 2.0 };
-                                let lg_x, lg_w, lg_st = motion::sample_glass_seg(motion::engine.seg_lang, lg_idx, 2.0, 64.0);
+                                let lg_x, lg_w, lg_st = motion::sample_glass_seg(motion::engine.seg_lang, lg_idx, 2.0, 72.0);
                                 let lg_h = 26.0 * (1.0 - lg_st * 0.14);
                                 let lg_y = 2.0 + (26.0 - lg_h) * 0.5;
-                                let _ = lang.container(l, kgpui::div(5201).relative().row(dp(2, dpi)).items_center().w(dp(196, dpi)).h(dp(30, dpi)).padding(dp(2, dpi), dp(2, dpi))
+                                let _ = lang.container(l, kgpui::div(5201).relative().row(dp(2, dpi)).items_center().w(dp(220, dpi)).h(dp(30, dpi)).padding(dp(2, dpi), dp(2, dpi))
                                     .rounded(dp(8, dpi)).bg(kgpui::rgba(ctrl_bg)).outline(kgpui::rgba(rim), dp(1, dpi)).flex_none(), "LangSeg") { seg, sp =>
                                     let _ = seg.child(sp, kgpui::div(52019).absolute().top(dp(lg_y, dpi)).left(dp(lg_x, dpi)).w(dp(lg_w, dpi)).h(dp(lg_h, dpi))
                                         .rounded(dp(6, dpi)).bg(kgpui::rgba(seg_act_bg)).outline(kgpui::rgba(seg_act_rim), dp(1, dpi)), "");
@@ -4023,8 +4115,8 @@ fn contact_profile(pane: kgpui::Elements&, pp: i64, st: const chat_state::KChatS
                 let _ = names.container(n,kgpui::div(3250).row(dp(8,dpi)).items_center().h(dp(22,dpi)).w_full(),"PeerWallet") { pw,pwp =>
                     let _ = pw.child(pwp,kgpui::div(3252).h(dp(18,dpi)).text_left().foreground(p.faint,dp(12,dpi)), theme::tr(zh,"Wallet","钱包"));
                     let _ = pw.child(pwp,kgpui::div(325).h(dp(18,dpi)).flex_1().truncate().text_left().foreground(p.ink,dp(12,dpi)), disp_acc[..]);
-                    let _ = pw.child(pwp,btn_quiet(3251,ACT_COPY_PEER_WALLET,false,48,p,dpi).h(dp(26,dpi)).bg(kgpui::rgba(p.chip))
-                        .outline(kgpui::rgba(p.line_strong),dp(1,dpi)).foreground(p.ink,dp(11.5,dpi)),
+                    let _ = pw.child(pwp,paint_tone(kgpui::div(3251).w(dp(48,dpi)).h(dp(26,dpi)).rounded(dp(8,dpi)),3251,p.chip,p.hover,p.line_strong)
+                        .outline(kgpui::rgba(p.line_strong),dp(1,dpi)).foreground(p.ink,dp(11.5,dpi)).font_weight(500).on_click(ACT_COPY_PEER_WALLET),
                         theme::tr(zh,"Copy","复制"));
                 };
             };
@@ -4072,7 +4164,7 @@ fn contact_profile(pane: kgpui::Elements&, pp: i64, st: const chat_state::KChatS
                         let gi = mutual[mi];
                         let _ = mg.child(mgp, kgpui::div(3415 + mi).h(dp(24, dpi)).px(dp(8, dpi)).rounded(dp(6, dpi))
                             .bg(kgpui::rgba(p.tray)).hover(kgpui::rgba(p.hover)).outline(kgpui::rgba(p.line_strong), dp(1, dpi))
-                            .truncate().foreground(theme::link(p.dark), dp(11.5, dpi)).on_click(ACT_GROUP_OPEN_BASE + gi),
+                            .truncate().foreground(theme::accent_ink(st.accent, p.dark), dp(11.5, dpi)).on_click(ACT_GROUP_OPEN_BASE + gi),
                             st.groups[gi].group_name[..]);
                     }
                     if mutual.len > 2 {
@@ -4083,7 +4175,7 @@ fn contact_profile(pane: kgpui::Elements&, pp: i64, st: const chat_state::KChatS
             let _ = card.child(c,kgpui::div(3411).w_full().h(dp(10,dpi)),"");
             let _ = card.child(c,kgpui::div(3412).w_full().h(dp(1,dpi)).bg(kgpui::rgba(p.line)),"");
             let _ = card.container(c,kgpui::div(333).row(dp(10,dpi)).w_full().items_center().justify_center().h(dp(60,dpi)),"Actions") { bar,b =>
-                let _ = bar.child(b,btn_flex(326,ACT_FRIEND_CHAT_BASE+i,true,p,dpi).h(dp(36,dpi)).bg(kgpui::rgba(p.primary))
+                let _ = bar.child(b,btn_flex(326,ACT_FRIEND_CHAT_BASE+i,true,p,dpi).h(dp(36,dpi))
                     .foreground(p.on_primary,dp(13.5,dpi)),theme::tr(zh,"Message","发消息"));
                 let _ = bar.child(b,btn_flex(335,ACT_START_GROUP,false,p,dpi).h(dp(36,dpi)),theme::tr(zh,"New group","发起群聊"));
             };
@@ -4109,13 +4201,12 @@ fn directory(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState
     let inbox = st.contacts_tab == chat_state::TAB_REQUESTS;
     let _ = ui.container(parent, kgpui::div(300).row(0).flex_1().w_full(), "Directory") { view, vp =>
         var selected: i64 = -1;
-        let _ = view.container(vp, kgpui::div(301).column(0).w(dp(sidebar, dpi)).h_full()
+        let _ = view.container(vp, kgpui::div(301).relative().column(0).w(dp(sidebar, dpi)).h_full()
             .bg(kgpui::rgba(p.sidebar)), "Contacts") { side, sp =>
-            let field = if remote { FLD_USER_SEARCH } else { FLD_DIRECTORY };
-            let query = if remote { st.in_user_search[..] } else { st.directory_query[..] };
+            let field = FLD_DIRECTORY;
+            let query = st.directory_query[..];
             var display: u8[>..] = [];
-            format_input_display(query, if remote { theme::tr(zh, "Wallet or nickname", "搜索钱包地址或昵称") } else { theme::tr(zh, "Search", "搜索") },
-                active_field == field, display);
+            format_input_display(query, theme::tr(zh, "Search", "搜索"), active_field == field, display);
             let _ = side.container(sp, kgpui::div(310).row(dp(6, dpi)).items_center().h(dp(48, dpi)).w_full().px(dp(13, dpi)), "Search") { bar, bp =>
                 let dir_focus = active_field == field;
                 let _ = bar.container(bp, kgpui::div(3110).relative().flex_1().h(dp(26, dpi)), "DirSearchBox") { box, bx =>
@@ -4129,14 +4220,9 @@ fn directory(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState
                             .rounded_full().bg(kgpui::rgba(p.hover)).foreground(p.ink, dp(12, dpi)).on_click(ACT_CLEAR_DIRECTORY), "×");
                     }
                 };
-                if remote {
-                    let _ = bar.child(bp, paint_tone(kgpui::div(312).w(dp(52, dpi)).h(dp(26, dpi)).rounded(dp(8, dpi)), 312, p.primary, p.primary_hover, p.primary_pressed)
-                        .foreground(p.on_primary, dp(12, dpi)).font_weight(600).on_click(ACT_SEARCH_USERS), theme::tr(zh, "Search", "搜索"));
-                } else {
-                    let add_bg = if st.dark { p.tray } else { p.card };
-                    let _ = bar.child(bp, paint_tone(kgpui::div(210).w(dp(26, dpi)).h(dp(26, dpi)).rounded(dp(8, dpi)), 210, add_bg, p.hover, p.chip)
-                        .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).on_click(ACT_QUICK), "", theme::tr(zh, "Add", "添加"));
-                }
+                let add_bg = if st.dark { p.tray } else { p.card };
+                let _ = bar.child(bp, paint_tone(kgpui::div(210).w(dp(26, dpi)).h(dp(26, dpi)).rounded(dp(8, dpi)), 210, add_bg, p.hover, p.chip)
+                    .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).on_click(ACT_QUICK), "", theme::tr(zh, "Add", "添加"));
             };
             let incoming = chat_state::incoming_count(st);
             let sel_row = if st.dark { theme::hex(0x1f1f24) } else { theme::hex(0xe8e8ee) };
@@ -4202,7 +4288,7 @@ fn directory(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState
                                     }
                                     let label = row.child(rp,kgpui::div(base+2).flex_1().h(dp(22,dpi)).truncate().text_left()
                                         .foreground(if chosen { p.strong } else { p.ink },dp(14,dpi)),name);
-                                    highlight_match(row,label,query,theme::link(p.dark));
+                                    highlight_match(row,label,query,theme::accent_ink(st.accent, p.dark));
                                     if team {
                                         let _ = row.child(rp,kgpui::div(base+3).w(dp(46,dpi)).h(dp(18,dpi)).text_right()
                                             .foreground(if chosen { p.muted } else { p.faint },dp(12,dpi)),str("(",st.groups[i].member_count,")"));
@@ -4219,21 +4305,49 @@ fn directory(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState
                     }
                 }
             };
+            let split_c_active = st.resizing_sidebar || st.hover_sidebar_split;
+            let _ = side.child(sp, kgpui::div(318).absolute().right(0).top(0)
+                .w(dp(if split_c_active { 2 } else { 1 }, dpi)).h_full()
+                .bg(kgpui::rgba(if split_c_active { p.primary } else { p.line })), "");
         };
-        let split_c_active = st.resizing_sidebar || st.hover_sidebar_split;
-        let _ = view.child(vp, kgpui::div(318).w(dp(if split_c_active { 2 } else { 1 }, dpi)).h_full()
-            .bg(kgpui::rgba(if split_c_active { p.primary } else { p.line })), "");
         let _ = view.container(vp, kgpui::div(319).column(dp(10, dpi)).items_center().justify_center().flex_1().h_full()
             .overflow_hidden().bg(kgpui::rgba(p.card)), "Profile") { pane, pp =>
             if remote || inbox {
-                let _ = pane.child(pp, kgpui::div(320).h(dp(47,dpi)).w_full().px(dp(24,dpi)).text_left().foreground(p.strong,dp(15,dpi)).font_weight(600),
-                    if inbox { theme::tr(zh,"New friends","新的朋友") } else { theme::tr(zh,"Add contact","添加朋友") });
-                let _ = pane.child(pp, kgpui::div(3201).h(dp(1,dpi)).w_full().bg(kgpui::rgba(p.line)), "");
+                let _ = pane.container(pp, kgpui::div(320).row(dp(8, dpi)).items_center().h(dp(47, dpi)).w_full().px(dp(24, dpi)).flex_none(), "DirPaneHead") { dph, dphp =>
+                    let _ = dph.child(dphp, kgpui::div(3208).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(15, dpi)).font_weight(600),
+                        if inbox { theme::tr(zh, "New friends", "新的朋友") } else { theme::tr(zh, "Add contact", "添加朋友") });
+                    let _ = dph.child(dphp, btn_quiet(3209, ACT_CTAB_BASE + chat_state::TAB_FRIENDS, false, 72, p, dpi).h(dp(28, dpi))
+                        .foreground(p.muted, dp(12.5, dpi)), theme::tr(zh, "← Back", "← 返回"));
+                };
+                let _ = pane.child(pp, kgpui::div(3201).h(dp(1,dpi)).w_full().flex_none().bg(kgpui::rgba(p.line)), "");
                 if remote {
+                    var disp_us: u8[>..] = [];
+                    format_input_display(st.in_user_search[..], theme::tr(zh, "Enter wallet address or nickname", "输入钱包地址或昵称搜索"), active_field == FLD_USER_SEARCH, disp_us);
                     var disp_gr: u8[>..] = [];
                     format_input_display(st.in_friend_greeting[..], theme::tr(zh, "Optional greeting message when adding…", "验证附言（可选，发送好友申请时附带）"), active_field == FLD_FRIEND_GREET, disp_gr);
-                    let _ = pane.container(pp, kgpui::div(3204).row(dp(8, dpi)).items_center().h(dp(44, dpi)).w_full().px(dp(24, dpi)), "GreetingBar") { gb, gbp =>
-                        let _ = gb.child(gbp, input_el(3205, FLD_FRIEND_GREET, active_field, st.in_friend_greeting.len > 0, p, dpi).h(dp(30, dpi)).flex_1().max_w(dp(672, dpi)), disp_gr[..]);
+                    let _ = pane.container(pp, kgpui::div(3202).column(dp(8, dpi)).w_full().max_w(dp(720, dpi)).px(dp(24, dpi)).pt(dp(6, dpi)).pb(dp(2, dpi)).flex_none(), "AddContactForm") { af, afp =>
+                        let _ = af.container(afp, kgpui::div(3203).row(dp(8, dpi)).items_center().h(dp(34, dpi)).w_full(), "RemoteSearchRow") { sr, srp =>
+                            let us_focus = active_field == FLD_USER_SEARCH;
+                            let _ = sr.container(srp, kgpui::div(3111).relative().flex_1().h(dp(34, dpi)), "RemoteSearchBox") { rbox, rbx =>
+                                let _ = rbox.child(rbx, kgpui::div(3112).w_full().h_full().rounded(dp(8, dpi))
+                                    .pl(dp(28, dpi)).pr(dp(if st.in_user_search.len > 0 { 28 } else { 10 }, dpi)).text_left().truncate()
+                                    .bg(kgpui::rgba(if st.dark { p.tray } else { p.card }))
+                                    .outline(kgpui::rgba(if us_focus { p.primary } else { p.line_strong }), dp(1, dpi))
+                                    .foreground(if st.in_user_search.len > 0 { p.ink } else { p.faint }, dp(13, dpi))
+                                    .on_click(ACT_FIELD_BASE + FLD_USER_SEARCH), disp_us[..]);
+                                if st.in_user_search.len > 0 {
+                                    let _ = rbox.child(rbx, kgpui::div(3132).absolute().right(dp(6, dpi)).top(dp(8, dpi)).w(dp(18, dpi)).h(dp(18, dpi))
+                                        .rounded_full().bg(kgpui::rgba(p.hover)).foreground(p.ink, dp(12, dpi)).on_click(ACT_CLEAR_DIRECTORY), "×");
+                                }
+                            };
+                            let _ = sr.child(srp, paint_tone(kgpui::div(312).w(dp(76, dpi)).h(dp(34, dpi)).rounded(dp(8, dpi)), 312, p.primary, p.primary_hover, p.primary_pressed)
+                                .foreground(p.on_primary, dp(13, dpi)).font_weight(600).on_click(ACT_SEARCH_USERS), theme::tr(zh, "Search", "搜索"));
+                        };
+                        let _ = af.container(afp, kgpui::div(3204).row(dp(10, dpi)).items_center().h(dp(32, dpi)).w_full(), "GreetingBar") { gb, gbp =>
+                            let _ = gb.child(gbp, kgpui::div(32041).w(dp(56, dpi)).h(dp(20, dpi)).flex_none().text_left()
+                                .foreground(p.muted, dp(12, dpi)), theme::tr(zh, "Greeting", "验证附言"));
+                            let _ = gb.child(gbp, input_el(3205, FLD_FRIEND_GREET, active_field, st.in_friend_greeting.len > 0, p, dpi).h(dp(30, dpi)).flex_1(), disp_gr[..]);
+                        };
                     };
                 }
                 let _ = pane.container(pp, kgpui::div(321).column(0).flex_1().w_full().items_center().track_scroll().overflow_hidden(), "SearchResults") { results, rp =>
@@ -4272,9 +4386,9 @@ fn directory(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState
                                         .foreground(p.ink, dp(12.5, dpi)).font_weight(500).on_click(ACT_CANCEL_REQ_BASE+i), theme::tr(zh, "Cancel", "撤回"));
                                 }
                             } else if pending >= 0 {
-                                let _ = row.child(r,btn_w(base+6,ACT_INBOX,true,76,p,dpi),theme::tr(zh,"Review","去处理"));
+                                let _ = row.child(r,btn_w(base+6,ACT_INBOX,true,76,p,dpi).h(dp(30,dpi)),theme::tr(zh,"Review","去处理"));
                             } else {
-                                let _ = row.child(r,btn_w(base+6,ACT_USER_ADD_BASE+i,true,76,p,dpi),theme::tr(zh,"Add","添加"));
+                                let _ = row.child(r,btn_w(base+6,ACT_USER_ADD_BASE+i,true,76,p,dpi).h(dp(30,dpi)),theme::tr(zh,"Add","添加"));
                             }
                         };
                         let _ = results.child(rp,kgpui::div(base+7).w_full().max_w(dp(672,dpi)).h(dp(1,dpi)).flex_none().bg(kgpui::rgba(p.line)),"");
@@ -4283,7 +4397,7 @@ fn directory(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState
                         let _ = results.child(rp,kgpui::div(322).h(dp(64,dpi)).w_full().foreground(p.muted,dp(13,dpi)),
                             if inbox && n == 0 { theme::tr(zh,"No pending requests","暂无好友申请") }
                             else if inbox || st.searched_users { theme::tr(zh,"No matches","没有找到匹配的用户") }
-                            else { theme::tr(zh,"Search by wallet address or nickname on the left","在左侧输入钱包地址或昵称搜索") });
+                            else { theme::tr(zh,"Search by wallet address or nickname above","在上方输入钱包地址或昵称查找用户") });
                     }
                 };
             } else if selected < 0 {
@@ -4448,12 +4562,16 @@ fn input_caret_and_clip(ui: const kgpui::Elements&, tree: const kgpui::Tree&, st
         let line: f32 = (if box.h <= 31.0 * dpi { 15.0 } else { 18.0 }) * dpi;
         let inset_left: f32 = (if r.element.id == 202 { 26.0 }
             else if r.element.id == 311 { 25.0 }
-            else if r.element.id == 27901 { 28.0 }
+            else if r.element.id == 27901 || r.element.id == 3112 { 28.0 }
+            else if r.element.id == 24002 { 18.0 }
             else if r.element.id == 503 || r.element.id == 52522 { 9.0 }
             else if r.element.id == 406 || r.element.id == 408 { 10.0 }
             else { 12.0 }) * dpi;
-        let raw_w: f32 = if field_has_value(st, field) { r.element.content.width } else { 0.0 };
-        let max_w = box.w - inset_left - 8.0 * dpi;
+        let has_val = field_has_value(st, field);
+        let has_clear = has_val && (r.element.id == 202 || r.element.id == 311 || r.element.id == 3112 || r.element.id == 27901 || r.element.id == 406);
+        let inset_right: f32 = (if has_clear { 28.0 } else { 8.0 }) * dpi;
+        let raw_w: f32 = if has_val { r.element.content.width } else { 0.0 };
+        let max_w = box.w - inset_left - inset_right;
         let width = if max_w <= 0.0 { 0.0 } else if raw_w < max_w { raw_w } else { max_w };
         out_caret = kgpui::Rect { box.x + inset_left + width, box.y + (box.h - line) / 2.0, 1.5 * dpi, line };
         out_clip = kgpui::Rect { box.x + 2.0 * dpi, box.y + 2.0 * dpi, box.w - 4.0 * dpi, box.h - 4.0 * dpi };
@@ -4518,7 +4636,12 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
     let comp_h = clamp_composer_height(st.composer_height, vp_h);
     let reply_bar_h: f32 = if !st.multi_select && (st.has_reply || st.has_editing) { 34.0 } else { 0.0 };
     let composer_total_h = comp_h + reply_bar_h;
-    let available = width - sidebar - RAIL_W;
+    let want_drawer = st.session.active && st.nav == chat_state::NAV_CHATS && st.inspector_open && !st.finding && st.has_active_conv;
+    let da = if st.session.active && st.nav == chat_state::NAV_CHATS {
+        motion::follow_transition(motion::engine.drawer, want_drawer, motion::OMEGA_SMOOTH, motion::OMEGA_FAST)
+    } else { 0.0 };
+    let drawer_w: f32 = if want_drawer || da > 0.01 { 251.0 * da } else { 0.0 };
+    let available = width - sidebar - RAIL_W - drawer_w;
     let limit = if available > 550 { 420.0 } else if available < 230 { 100.0 } else { available - 130 };
     let blue = p.primary;
 
@@ -4646,19 +4769,18 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                     .on_click(ACT_SRV_PRESET_LOCAL), theme::tr(zh, "Local", "本机"));
                             }
                         };
-                        let _ = spn.container(spp, kgpui::div(4060).row(dp(6, dpi)).items_center().h(dp(34, dpi)).w_full(), "SrvUrlRow") { ur, urp =>
+                        let _ = spn.container(spp, kgpui::div(4060).relative().row(0).items_center().h(dp(34, dpi)).w_full(), "SrvUrlRow") { ur, urp =>
                             var d_srv: u8[>..] = [];
-                            format_input_display(st.in_server[..], chat_state::DEFAULT_SERVER_URL, active_field == FLD_SERVER, d_srv);
-                            let _ = ur.child(urp, kgpui::div(406).h(dp(34, dpi)).flex_1().px(dp(10, dpi)).rounded(dp(8, dpi)).text_left().truncate()
+                            format_input_display(st.in_server[..], chat_state::DEFAULT_SERVER_URL, active_field == FLD_SERVER, d_srv, st.preedit[..]);
+                            let _ = ur.child(urp, kgpui::div(406).h(dp(34, dpi)).flex_1().pl(dp(10, dpi)).pr(dp(if st.in_server.len > 0 { 30 } else { 10 }, dpi)).rounded(dp(8, dpi)).text_left().truncate()
                                 .bg(kgpui::rgba(theme::hex(0x111114)))
                                 .outline(kgpui::rgba(if st.err_server.len > 0 { theme::hex(0xff7a7a) } else if active_field == FLD_SERVER { p.primary } else { theme::hex(0x32323a) }), dp(1, dpi))
                                 .foreground(theme::hex(0xebebef), dp(12.5, dpi))
                                 .on_click(ACT_FIELD_BASE + FLD_SERVER), d_srv[..]);
                             if st.in_server.len > 0 {
-                                let _ = ur.child(urp, kgpui::div(4061).w(dp(28, dpi)).h(dp(34, dpi)).rounded(dp(8, dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x202025))).hover(kgpui::rgba(theme::hex(0x2a2a32)))
-                                    .outline(kgpui::rgba(theme::hex(0x32323a)), dp(1, dpi))
-                                    .foreground(theme::hex(0xa1a1aa), dp(15, dpi))
+                                let _ = ur.child(urp, kgpui::div(4061).absolute().right(dp(7, dpi)).top(dp(8, dpi)).w(dp(18, dpi)).h(dp(18, dpi)).rounded_full()
+                                    .bg(kgpui::rgba(theme::hex(0x282830))).hover(kgpui::rgba(theme::hex(0x383844)))
+                                    .foreground(theme::hex(0xb4b4be), dp(12, dpi))
                                     .on_click(ACT_SRV_CLEAR), "×");
                             }
                         };
@@ -4796,8 +4918,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let unread = chat_state::total_unread(st);
                         if unread > 0 {
                             let unread_lbl: u8[>..] = if unread > 99 { str("99+") } else { str(unread) };
-                            let _ = nav.child(np, kgpui::div(13010).absolute().top(dp(89, dpi)).right(dp(13, dpi))
-                                .w(dp(if unread > 9 { 21 } else { 18 }, dpi)).h(dp(16, dpi)).rounded_full().bg(kgpui::rgba(theme::hex(0xf54e53)))
+                            let _ = nav.child(np, kgpui::div(13010).absolute().top(dp(89, dpi)).right(dp(11, dpi))
+                                .w(dp(if unread > 99 { 26 } else if unread > 9 { 21 } else { 18 }, dpi)).h(dp(16, dpi)).rounded_full().bg(kgpui::rgba(theme::hex(0xf54e53)))
                                 .outline(kgpui::rgba(p.rail), dp(1.5, dpi))
                                 .foreground(theme::hex(0xffffff), dp(10, dpi)).font_weight(600).on_click(ACT_NAV_CHATS), unread_lbl[..]);
                         }
@@ -4857,7 +4979,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                         for j in 4 {
                                             let title = if j == 0 { theme::tr(zh,"All","全部") } else if j == 1 { theme::tr(zh,"Unread","未读") }
                                                 else if j == 2 { theme::tr(zh,"Groups","群聊") } else { theme::tr(zh,"Pinned","置顶") };
-                                            search_tab(fr,fp,204+j,ACT_FILTER_BASE+j,title,st.conv_filter == j,true,p,dpi,false);
+                                            search_tab(fr,fp,204+j,ACT_FILTER_BASE+j,title,st.conv_filter == j,true,p,dpi,false,st.accent);
                                         }
                                         let _ = fr.container(fp, kgpui::div(2085).row(0).items_center().justify_center().w(dp(26, dpi)).h(dp(28, dpi)).flex_none().rounded(dp(6, dpi))
                                             .hover(kgpui::rgba(p.hover)).on_click(ACT_OPEN_FAVORITES), "SavedBtn") { fb, fbp =>
@@ -4881,17 +5003,17 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                             var av_init: u8[>..] = [];
                                             avatar_label(c.title[..], av_init);
                                             let is_menu_row = st.menu_target.len > 0 && st.menu_target[..] == c.target_id[..] && st.menu_channel == c.channel_type;
-                                            let sel_bg = if st.dark { theme::hex(0x1f1f24) } else { theme::hex(0xe8e8ee) };
-                                            let top_bg = if st.dark { theme::hex(0x151519) } else { p.chip };
+                                            let sel_bg = mix_color(p.primary, p.sidebar, if st.dark { 0.86 } else { 0.90 });
+                                            let top_bg = if st.dark { theme::hex(0x16161b) } else { theme::hex(0xecedf2) };
+                                            let menu_bg = mix_color(p.primary, p.sidebar, if st.dark { 0.82 } else { 0.87 });
                                             let secondary = if is_sel { p.muted } else { p.faint };
-                                            let row_bg = if is_sel { sel_bg } else if is_menu_row { p.hover } else if c.is_top { top_bg } else { p.sidebar };
+                                            let row_bg = if is_sel { sel_bg } else if is_menu_row { menu_bg } else if c.is_top { top_bg } else { p.sidebar };
                                             let row_h: f32 = if st.compact_density { 56.0 } else { 64.0 };
                                             var conv_el = paint_tone(
                                                     kgpui::div(row_id).relative().row(dp(12, dpi)).items_center().h(dp(row_h, dpi)).flex_none().w_full()
                                                         .px(dp(12, dpi)),
                                                     row_id, row_bg, if is_sel { sel_bg } else { p.hover }, row_bg)
                                                     .on_click(ACT_SELECT_CONV_BASE + i);
-                                            if is_menu_row && !is_sel { conv_el = conv_el.outline(kgpui::rgba(p.primary), dp(1, dpi)); }
                                             let _ = list.container(lp, conv_el, "ConvItem") { ci, cip =>
                                                 if c.channel_type != 2 || !group_avatar(ci,cip,st,c.target_id[..],row_id+1,0,36,dpi) {
                                                     let _ = ci.child(cip,avatar(row_id+1,c.title[..],dpi,c.target_id[..]),av_init[..]);
@@ -4907,7 +5029,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                             kgpui::div(row_id + 4).flex_1().h(dp(20, dpi)).text_left().truncate()
                                                                 .foreground(p.strong, dp(13.5, dpi)).font_weight(if is_sel { 600 } else { 500 }),
                                                             c.title[..]);
-                                                        highlight_match(ct,title_index,trim(st.in_search[..]),theme::link(p.dark));
+                                                        highlight_match(ct,title_index,trim(st.in_search[..]),theme::accent_ink(st.accent, p.dark));
                                                         if c.is_top {
                                                             let _ = ct.child(ctp, kgpui::div(1600000000 + i).w(dp(13, dpi)).h(dp(13, dpi)).flex_none(), "", theme::tr(zh, "Pinned", "已置顶"));
                                                         }
@@ -4951,7 +5073,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                     let preview = kgpui::div(row_id + 7).h(dp(18,dpi)).text_left().truncate();
                                                     let pv_idx = cm.child(cmp,
                                                         (if c.undisturb { preview.w(dp(sidebar-92,dpi)) } else { preview.w_full() })
-                                                            .foreground(if is_typing_row { theme::link(p.dark) } else { secondary }, dp(12, dpi)),
+                                                            .foreground(if is_typing_row { theme::accent_ink(st.accent, p.dark) } else { secondary }, dp(12, dpi)),
                                                         shown_pv);
                                                     if tag_len > 0 {
                                                         let span = kgpui::TextHighlight { 0, tag_len, kgpui::HighlightStyle { has_color: true, color: theme::draft_red(p.dark), .. } };
@@ -4970,8 +5092,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 }
                                                 if c.unread_count > 0 || c.unread_tag {
                                                     let dot = c.undisturb || c.unread_count == 0;
-                                                    let badge = kgpui::div(row_id+6).absolute().left(dp(if dot { 43 } else { 38 },dpi)).top(dp(if dot { 10 } else { 6 },dpi))
-                                                        .h(dp(if dot { 9 } else { 17 },dpi)).w(dp(if dot { 9 } else if c.unread_count > 9 { 23 } else { 17 },dpi))
+                                                    let badge = kgpui::div(row_id+6).absolute().left(dp(if dot { 43 } else { 36 },dpi)).top(dp(if dot { 10 } else { 6 },dpi))
+                                                        .h(dp(if dot { 9 } else { 17 },dpi)).w(dp(if dot { 9 } else if c.unread_count > 99 { 27 } else if c.unread_count > 9 { 22 } else { 17 },dpi))
                                                         .rounded_full().bg(kgpui::rgba(theme::hex(0xfa5151))).foreground(theme::hex(0xffffff),dp(11,dpi))
                                                         .on_click(ACT_SELECT_CONV_BASE+i);
                                                     let count: u8[>..] = if dot { str("") } else if c.unread_count > 99 { str("99+") } else { str(c.unread_count) };
@@ -5027,8 +5149,9 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 (st.typing_until > now && st.typing_channel == st.active_ch_type && st.typing_target[..] == st.active_target[..]);
                                             let _ = ch.container(chp, kgpui::div(2230).column(0).justify_center().flex_1().h(dp(38, dpi)), "HeaderIdentity") { hi, hip =>
                                                 let title = kgpui::div(223).w_full().h(dp(20, dpi)).text_left().truncate().foreground(p.strong, dp(14.5, dpi)).font_weight(600);
-                                                if st.active_ch_type == 2 && st.group_members.len > 0 {
-                                                    let _ = hi.child(hip, title.on_click(ACT_MEMBERS), str(st.active_title[..], " (", st.group_members.len, ")"));
+                                                if st.active_ch_type == 2 {
+                                                    let hdr_lbl: u8[>..] = if st.group_members.len > 0 { str(st.active_title[..], " (", st.group_members.len, ")") } else { str(st.active_title[..]) };
+                                                    let _ = hi.child(hip, title.on_click(ACT_MEMBERS), hdr_lbl[..]);
                                                 } else {
                                                     let _ = hi.child(hip, title.on_click(ACT_PEER_PROFILE), st.active_title[..]);
                                                 }
@@ -5060,7 +5183,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 let _ = ch.child(chp, btn_text(226, ACT_REFRESH, 106, true, p, dpi), theme::tr(zh, "Reconnect", "断线 · 重连"));
                                             }
                                             let _ = ch.child(chp, icon_btn(224, ACT_FIND, false, p, dpi), "", theme::tr(zh, "Find in chat", "查找聊天记录"));
-                                            let _ = ch.child(chp, icon_btn(227, ACT_TOGGLE_INSPECTOR, false, p, dpi).bg(kgpui::rgba(if st.inspector_open { p.chip } else { p.card })), "", theme::tr(zh, "Details", "详情"));
+                                            let _ = ch.child(chp, paint_tone(kgpui::div(227).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi)), 227,
+                                                if st.inspector_open { p.chip } else { p.card }, p.hover, p.chip).on_click(ACT_TOGGLE_INSPECTOR), "", theme::tr(zh, "Details", "详情"));
                                         }
                                     };
 
@@ -5102,7 +5226,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
 
                                     if st.finding {
                                         let _ = cs.child(csp, kgpui::div(2290).h(dp(1, dpi)).w_full().bg(kgpui::rgba(p.line)), "");
-                                        search_results(cs,csp,st,active_field,p,dpi,now,width-sidebar-60);
+                                        search_results(cs,csp,st,active_field,p,dpi,now,width-sidebar-RAIL_W);
                                     } else {
                                         if st.located.len > 0 || st.seek_id.len > 0 {
                                             let _ = cs.container(csp,kgpui::div(27920).row(dp(8,dpi)).h(dp(34,dpi)).w_full().items_center().px(dp(14,dpi)),"Location") { bar,b =>
@@ -5220,7 +5344,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 }
                                                 let row_sel = st.multi_select && m.msg_id.len > 0 && chat_state::is_msg_selected(st, m.msg_id[..]);
                                                 var wrap_el = if st.multi_select {
-                                                    kgpui::div(24850000 + i * 16 + 14).row(dp(10, dpi)).items_start().flex_none().w_full().py(dp(3, dpi)).px(dp(4, dpi)).rounded(dp(8, dpi))
+                                                    kgpui::div(24850000 + i * 16 + 14).row(dp(10, dpi)).items_center().flex_none().w_full().py(dp(6, dpi)).px(dp(8, dpi)).rounded(dp(8, dpi))
                                                 } else {
                                                     kgpui::div(24850000 + i * 16 + 14).row(0).items_start().flex_none().w_full()
                                                 };
@@ -5230,7 +5354,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 let _ = ml.container(mlp, wrap_el, "MsgWrap") { mw, mwp =>
                                                     if st.multi_select && m.msg_id.len > 0 {
                                                         let checked = chat_state::is_msg_selected(st, m.msg_id[..]);
-                                                        let _ = mw.container(mwp, kgpui::div(24850000 + i * 16 + 15).w(dp(24, dpi)).pt(dp(8, dpi)).flex_none().items_center(), "CheckSlot") { csl, csp2 =>
+                                                        let _ = mw.container(mwp, kgpui::div(24850000 + i * 16 + 15).w(dp(24, dpi)).flex_none().items_center().justify_center(), "CheckSlot") { csl, csp2 =>
                                                             let _ = csl.child(csp2, kgpui::div(24800000 + i * 16 + 13).w(dp(20, dpi)).h(dp(20, dpi)).flex_none().rounded_full()
                                                                 .bg(kgpui::rgba(if checked { p.primary } else { p.tray }))
                                                                 .outline(kgpui::rgba(if checked { p.primary } else { p.line_strong }), dp(1.5, dpi))
@@ -5472,14 +5596,14 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                                     }
                                                                 };
                                                             } else {
-                                                                let _ = bc.child(bp2, kgpui::div(24000000 + i).h(dp(16, dpi)).text_right()
+                                                                let _ = bc.child(bp2, kgpui::div(24000000 + i).h(dp(16, dpi)).pl(dp(6, dpi)).text_right()
                                                                     .foreground(if m.is_read { theme::accent_ink(st.accent, p.dark) } else { p.faint }, dp(10.5, dpi)),
                                                                     str(tshort[..], " · ", if m.is_read { theme::tr(zh, "✓✓ Read", "✓✓ 已读") } else { theme::tr(zh, "✓ Sent", "✓ 已送达") }));
                                                             }
                                                         } else if !m.is_send && m.msg_time > 0 && (!next_same || r_total > 0) {
                                                             var tshort: u8[>..] = [];
                                                             chat_state::format_time_short(m.msg_time, tshort);
-                                                            let _ = bc.child(bp2, kgpui::div(24000000 + i).h(dp(15, dpi)).text_left()
+                                                            let _ = bc.child(bp2, kgpui::div(24000000 + i).w(dp(44, dpi)).h(dp(16, dpi)).text_left()
                                                                 .foreground(p.faint, dp(10.5, dpi)), tshort[..]);
                                                         }
                                                     };
@@ -5490,7 +5614,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                     if unread_seen == unread_div_target {
                                                         let _ = ml.container(mlp, kgpui::div(230999).row(dp(8, dpi)).items_center().justify_center().w_full().h(dp(22, dpi)).flex_none(), "UnreadDivider") { ud, udp =>
                                                             let _ = ud.child(udp, kgpui::div(230997).flex_1().h(dp(1, dpi)).bg(kgpui::rgba(p.primary, 0.4)), "");
-                                                            let _ = ud.child(udp, kgpui::div(230998).h(dp(18, dpi)).px(dp(8, dpi)).foreground(theme::link(p.dark), dp(11, dpi)),
+                                                            let _ = ud.child(udp, kgpui::div(230998).h(dp(18, dpi)).px(dp(8, dpi)).foreground(theme::accent_ink(st.accent, p.dark), dp(11, dpi)),
                                                                 theme::tr(zh, "New messages", "以下为新消息"));
                                                             let _ = ud.child(udp, kgpui::div(230996).flex_1().h(dp(1, dpi)).bg(kgpui::rgba(p.primary, 0.4)), "");
                                                         };
@@ -5546,7 +5670,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                             };
                                         }
 
-                                        let focused = active_field == FLD_COMPOSER && st.window_focused && !st.inspector_open && st.modal == chat_state::MODAL_NONE;
+                                        let focused = active_field == FLD_COMPOSER && st.window_focused && st.modal == chat_state::MODAL_NONE;
                                         let muted_locked = st.active_ch_type == 2 && st.group_silent && st.group_role == 0;
                                         let ready = !muted_locked && trim(st.in_composer[..]).len > 0 && (!st.has_editing || st.pending_edit.len == 0);
                                         let split_c_hot = st.resizing_composer || st.hover_composer_split;
@@ -5600,7 +5724,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                         }
                                                         if has_preedit {
                                                             draft_spans.push(kgpui::TextHighlight { left, left + st.preedit.len, kgpui::HighlightStyle {
-                                                                has_color: true, color: theme::link(p.dark), has_background: true, background: p.chip, .. } });
+                                                                has_color: true, color: theme::accent_ink(st.accent, p.dark), has_background: true, background: p.chip, .. } });
                                                         } else if focused && left < right {
                                                             let sel_tint = mix_color(blue, comp_bg, 0.52);
                                                             draft_spans.push(kgpui::TextHighlight { left, right, kgpui::HighlightStyle {
@@ -5612,10 +5736,12 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                         }
                                                     };
                                                     let _ = comp.container(cp, kgpui::div(245).row(dp(6, dpi)).items_center().h(dp(30, dpi)).w_full(), "Tools") { bar, tp =>
-                                                        let face_btn = composer_icon_btn(243, ACT_FACES, p, dpi);
-                                                        let _ = bar.child(tp, if st.faces_open {
-                                                            face_btn.bg(kgpui::rgba(p.chip)).outline(kgpui::rgba(p.primary, 0.55), dp(1, dpi))
-                                                        } else { face_btn }, "", theme::tr(zh, "Emoticons", "表情"));
+                                                        let face_btn = if st.faces_open {
+                                                            paint_tone(kgpui::div(243).w(dp(26, dpi)).h(dp(26, dpi)).rounded(dp(8, dpi)), 243,
+                                                                mix_color(p.primary, comp_bg, if st.dark { 0.80 } else { 0.88 }), p.hover, p.chip)
+                                                                .outline(kgpui::rgba(p.primary, 0.55), dp(1, dpi)).on_click(ACT_FACES)
+                                                        } else { composer_icon_btn(243, ACT_FACES, p, dpi) };
+                                                        let _ = bar.child(tp, face_btn, "", theme::tr(zh, "Emoticons", "表情"));
                                                         let _ = bar.child(tp, composer_icon_btn(247, ACT_ATTACH, p, dpi), "", theme::tr(zh, "Attach file", "发送图片或文件"));
                                                         if st.active_ch_type == 2 { let _ = bar.child(tp, composer_icon_btn(249, ACT_MEMBERS, p, dpi), "", theme::tr(zh, "Mention", "提醒群成员")); }
                                                         let _ = bar.child(tp, kgpui::div(246).flex_1(), "");
@@ -5657,39 +5783,23 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                     .outline(kgpui::rgba(p.line_strong),dp(1,dpi)).opacity(jump_a).occlude()
                                     .foreground(theme::accent_ink(st.accent, p.dark),dp(12.5,dpi)).font_weight(500).on_click(ACT_LATEST), pill_txt[..]);
                             }
-                            let want_drawer = st.inspector_open && !st.finding && st.has_active_conv;
-                            let da = motion::follow_transition(motion::engine.drawer, want_drawer, motion::OMEGA_SMOOTH, motion::OMEGA_FAST);
                             if want_drawer || da > 0.01 {
                                 let is_muted = chat_state::active_conv_muted(st);
                                 let is_pinned = chat_state::active_conv_pinned(st);
-                                let drawer_slide_r = -251.0 * (1.0 - da);
-                                let shadow_r = 251.0 * da;
-                                var scrim = kgpui::div(2600).absolute().left(dp(sidebar, dpi)).right(dp(shadow_r,dpi)).top(dp(48,dpi)).h(viewport.h-dp(48,dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x000000), (if p.dark { 0.28 } else { 0.08 }) * da));
-                                if want_drawer { scrim = scrim.on_click(ACT_TOGGLE_INSPECTOR); }
-                                let _ = cv.child(cvp, scrim, "", "InspectorScrim");
-                                // Soft 4-step macOS elevation shadow along the floating drawer's left edge
-                                let _ = cv.child(cvp, kgpui::div(26000).absolute().right(dp(shadow_r,dpi)).top(dp(48,dpi)).w(dp(32,dpi)).h(viewport.h-dp(48,dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x000000), (if p.dark { 0.12 } else { 0.03 }) * da)), "");
-                                let _ = cv.child(cvp, kgpui::div(26001).absolute().right(dp(shadow_r,dpi)).top(dp(48,dpi)).w(dp(16,dpi)).h(viewport.h-dp(48,dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x000000), (if p.dark { 0.20 } else { 0.05 }) * da)), "");
-                                let _ = cv.child(cvp, kgpui::div(26002).absolute().right(dp(shadow_r,dpi)).top(dp(48,dpi)).w(dp(7,dpi)).h(viewport.h-dp(48,dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x000000), (if p.dark { 0.30 } else { 0.08 }) * da)), "");
-                                let _ = cv.child(cvp, kgpui::div(26003).absolute().right(dp(shadow_r,dpi)).top(dp(48,dpi)).w(dp(2,dpi)).h(viewport.h-dp(48,dpi))
-                                    .bg(kgpui::rgba(theme::hex(0x000000), (if p.dark { 0.42 } else { 0.11 }) * da)), "");
                                 let _ = cv.container(cvp,
-                                    kgpui::div(260).absolute().right(dp(drawer_slide_r,dpi)).top(dp(48,dpi)).w(dp(251,dpi)).h(viewport.h-dp(48,dpi))
-                                        .column(0).opacity(0.4 + 0.6 * da).occlude().overflow_hidden().bg(kgpui::rgba(if p.dark { theme::hex(0x16161a) } else { theme::hex(0xffffff) })),
+                                    kgpui::div(260).relative().w(dp(drawer_w, dpi)).h_full().flex_none()
+                                        .column(0).opacity(0.4 + 0.6 * da).occlude().overflow_hidden()
+                                        .bg(kgpui::rgba(if p.dark { theme::hex(0x16161a) } else { theme::hex(0xffffff) })),
                                     "Inspector") { drawer, root =>
-                                    let _ = drawer.child(root,kgpui::div(2604).absolute().left(0).top(0).w(dp(1,dpi)).h_full().bg(kgpui::rgba(p.line_strong)),"");
-                                    let _ = drawer.container(root, kgpui::div(26040).row(dp(8, dpi)).items_center().w_full().h(dp(40, dpi)).px(dp(15, dpi)).flex_none(), "DrawerHeader") { dh2, dhp2 =>
+                                    let _ = drawer.child(root,kgpui::div(2604).absolute().left(0).top(0).w(dp(1,dpi)).h_full().bg(kgpui::rgba(p.line)),"");
+                                    let _ = drawer.container(root, kgpui::div(26040).row(dp(8, dpi)).items_center().w_full().h(dp(47, dpi)).px(dp(15, dpi)).flex_none(), "DrawerHeader") { dh2, dhp2 =>
                                         let _ = dh2.child(dhp2, kgpui::div(26041).flex_1().h(dp(20, dpi)).text_left().foreground(p.strong, dp(13.5, dpi)).font_weight(600),
                                             if st.active_ch_type == 2 { theme::tr(zh, "Group info", "群聊信息") } else { theme::tr(zh, "Chat info", "聊天信息") });
                                         let _ = dh2.child(dhp2, kgpui::div(26042).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi))
                                             .hover(kgpui::rgba(p.hover)).foreground(p.muted, dp(16, dpi)).on_click(ACT_TOGGLE_INSPECTOR), "×");
                                     };
                                     let _ = drawer.child(root, kgpui::div(26043).w_full().h(dp(1, dpi)).flex_none().bg(kgpui::rgba(p.line)), "");
-                                    let _ = drawer.container(root,kgpui::div(2605).column(0).w_full().flex_1().px(dp(15,dpi))
+                                    let _ = drawer.container(root,kgpui::div(2605).column(0).w_full().flex_1().px(dp(15,dpi)).pb(dp(24,dpi))
                                         .track_scroll().overflow_hidden(),"Details") { ins,ip =>
                                         details_people(ins,ip,st,p,dpi);
                                         let _ = ins.child(ip,kgpui::div(2607).w_full().h(dp(1,dpi)).flex_none().bg(kgpui::rgba(p.line)),"");
@@ -6013,7 +6123,7 @@ fn face_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatStat
     let pa = motion::sample_popover_open(24001);
     let bot: f32 = (composer_h + 8.0) - 8.0 * (1.0 - pa);
     let max_h = height - bot - 16.0;
-    let base_h: f32 = if height >= 820 { 466.0 } else if height > 520 { 416.0 } else { 220.0 };
+    let base_h: f32 = if height >= 820 { 386.0 } else if height > 520 { 356.0 } else { 220.0 };
     let h = if max_h < 140.0 { 140.0 } else if base_h > max_h { max_h } else { base_h };
     let surf = if p.dark { theme::hex(0x1b1b1f) } else { p.card };
     let _ = ui.child(parent, kgpui::div(24000).absolute().inset(0.0).on_click(ACT_FACE_DISMISS), "", "Dismiss");
@@ -6024,12 +6134,12 @@ fn face_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatStat
         if st.face_tab == 0 {
             var query: u8[>..] = [];
             format_input_display(st.face_query[..], theme::tr(zh, "Search emoji", "搜索表情"), true, query);
-            let _ = panel.child(pp, kgpui::div(24002).h(dp(40,dpi)).w_full().px(dp(18,dpi)).flex_none().text_left()
-                .bg(kgpui::rgba(p.tray)).foreground(p.ink,dp(14,dpi)).on_click(ACT_FIELD_BASE+FLD_FACE_SEARCH),query[..]);
+            let _ = panel.child(pp, kgpui::div(24002).h(dp(40,dpi)).w_full().px(dp(18,dpi)).flex_none().text_left().truncate()
+                .bg(kgpui::rgba(p.tray)).foreground(if st.face_query.len > 0 { p.ink } else { p.faint },dp(14,dpi)).on_click(ACT_FIELD_BASE+FLD_FACE_SEARCH),query[..]);
         }
         let _ = panel.container(pp, kgpui::div(24010 + st.face_tab).column(0).w_full().flex_1().track_scroll()
             .overflow_hidden().px(dp(13,dpi)), "Emoji list") { list, lp =>
-            let _ = list.child(lp, kgpui::div(24019).h(dp(14,dpi)).w_full().flex_none(), "");
+            let _ = list.child(lp, kgpui::div(24019).h(dp(8,dpi)).w_full().flex_none(), "");
             if st.face_tab == 1 && st.recent_faces.len > 0 {
                 let _ = list.child(lp, kgpui::div(24020).h(dp(34,dpi)).w_full().flex_none().text_left().px(dp(9,dpi))
                     .foreground(p.faint,dp(12,dpi)),theme::tr(zh,"Recently used","最近使用"));
@@ -6059,7 +6169,7 @@ fn face_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatStat
             }
             face_grid(list,lp,st,ids[..],25000,cols,p,dpi);
         };
-        let _ = panel.child(pp,kgpui::div(24029).w_full().h(dp(14,dpi)).flex_none().bg(kgpui::rgba(surf)),"");
+        let _ = panel.child(pp,kgpui::div(24029).w_full().h(dp(4,dpi)).flex_none().bg(kgpui::rgba(surf)),"");
         let _ = panel.child(pp,kgpui::div(24030).w_full().h(dp(1,dpi)).flex_none().bg(kgpui::rgba(p.line)),"");
         let ft_idx: f32 = if st.face_tab == 0 { 0.0 } else if st.face_tab == 1 { 1.0 } else { 2.0 };
         let ft_x = motion::follow_scalar(motion::engine.face_tab, 18.0 + ft_idx * 49.0, 0.22);
@@ -6115,10 +6225,14 @@ fn close_picker(st: chat_state::KChatState&, field: i32&) {
     if st.modal == chat_state::MODAL_ATTACHMENT {
         chat_state::clear_attachment(st);
         st.choosing_avatar = false;
+        st.choosing_group_avatar = false;
         st.file_entries.clear();
     }
+    st.in_fav_search.clear();
     open_picker(st, chat_state::MODAL_NONE);
-    field = if st.has_active_conv && st.nav == chat_state::NAV_CHATS { FLD_COMPOSER } else { FLD_NONE };
+    field = if st.finding && st.nav == chat_state::NAV_CHATS { FLD_FIND }
+        else if st.has_active_conv && st.nav == chat_state::NAV_CHATS { FLD_COMPOSER }
+        else { FLD_NONE };
 }
 
 fn eligible(st: const chat_state::KChatState&, i: i64) -> bool {
@@ -6149,11 +6263,11 @@ fn chat_picker(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSta
     let stage_w = if sidebar > 0.0 && width > sidebar + 420.0 { width - sidebar } else { width };
     let w = if members { if stage_w > 600 { 560.0 } else { stage_w - 32 } } else if stage_w > 464 { 432.0 } else { stage_w - 32 };
     let max_h = if height > 560 { 496.0 } else { height-64 };
-    let dyn_h: f32 = if members {
-        let wh = 166.0 + (st.group_members.len as f32) * 52.0;
-        if wh < 268.0 { 268.0 } else if wh > max_h { max_h } else { wh }
-    } else { max_h };
-    let h = dyn_h;
+    let row_cnt = if members { st.group_members.len } else if forward { st.recipients.len } else { st.friends.len };
+    let chrome_h: f32 = if members { 166.0 } else if creating || forward { 244.0 } else { 200.0 };
+    let wh = chrome_h + (if row_cnt > 0 { row_cnt } else { 1 }) * 52.0;
+    let min_h: f32 = if members { 268.0 } else { 300.0 };
+    let h = if wh < min_h { min_h } else if wh > max_h { max_h } else { wh };
     let ma = motion::sample_modal_open(st.modal);
     let msc = 1.0 - (1.0 - ma) * 0.03;
     let mw = w * msc;
@@ -6231,24 +6345,24 @@ fn chat_picker(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSta
                     };
                     if members {
                         if !me && st.group_role == 2 && role != 2 {
-                            let _ = row.child(r, btn_quiet(35500000 + i, ACT_OWNER_BASE + i, false, 52, p, dpi)
-                                .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.line), dp(1, dpi))
-                                .foreground(theme::link(p.dark), dp(11, dpi)),
+                            let _ = row.child(r, paint_tone(kgpui::div(35500000 + i).w(dp(52, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)), 35500000 + i, p.tray, p.hover, p.chip)
+                                .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
+                                .foreground(theme::accent_ink(st.accent, p.dark), dp(11, dpi)).font_weight(500).on_click(ACT_OWNER_BASE + i),
                                 if st.confirm_owner[..] == id { theme::tr(zh, "Sure?", "确认转让") } else { theme::tr(zh, "Owner", "转群主") });
-                            let _ = row.child(r,btn_quiet(33000000+i,ACT_ADMIN_BASE+i,false,56,p,dpi)
-                                .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.line), dp(1, dpi))
-                                .foreground(p.ink, dp(11, dpi)),
+                            let _ = row.child(r, paint_tone(kgpui::div(33000000 + i).w(dp(56, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)), 33000000 + i, p.tray, p.hover, p.chip)
+                                .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
+                                .foreground(p.ink, dp(11, dpi)).font_weight(500).on_click(ACT_ADMIN_BASE + i),
                                 if st.confirm_admin[..] == id { theme::tr(zh,"Sure?","确认更改") }
                                 else if role == 1 { theme::tr(zh,"Demote","撤管理") } else { theme::tr(zh,"Admin","设管理") });
                         }
                         if !me && st.group_role >= 1 && role < st.group_role {
-                            let _ = row.child(r, btn_quiet(34500000 + i, ACT_MEMBER_MUTE_BASE + i, false, 44, p, dpi)
-                                .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.line), dp(1, dpi))
-                                .foreground(if muted_m { p.green_ink } else { p.amber_ink }, dp(11, dpi)),
+                            let _ = row.child(r, paint_tone(kgpui::div(34500000 + i).w(dp(44, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)), 34500000 + i, p.tray, p.hover, p.chip)
+                                .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
+                                .foreground(if muted_m { p.green_ink } else { p.amber_ink }, dp(11, dpi)).font_weight(500).on_click(ACT_MEMBER_MUTE_BASE + i),
                                 if muted_m { theme::tr(zh, "Unmute", "解禁") } else { theme::tr(zh, "Mute", "禁言") });
-                            let _ = row.child(r,btn_quiet(34000000+i,ACT_KICK_MEMBER_BASE+i,false,44,p,dpi)
-                                .bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.danger, 0.35), dp(1, dpi))
-                                .foreground(p.danger,dp(11,dpi)),
+                            let _ = row.child(r, paint_tone(kgpui::div(34000000 + i).w(dp(44, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)), 34000000 + i, p.tray, p.hover, p.chip)
+                                .outline(kgpui::rgba(p.danger, 0.42), dp(1, dpi))
+                                .foreground(p.danger, dp(11, dpi)).font_weight(500).on_click(ACT_KICK_MEMBER_BASE + i),
                                 if st.confirm_kick[..] == id { theme::tr(zh,"Sure?","确认") } else { theme::tr(zh,"Kick","移出") });
                         }
                     }
@@ -6287,7 +6401,7 @@ fn chat_picker(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSta
                 let _ = row.child(r,kgpui::div(27023).flex_1().text_left().h(dp(20,dpi)).truncate().foreground(p.muted,dp(13,dpi)),summary[..]);
                 let _ = row.child(r,btn_w(906,ACT_MODAL_CLOSE,false,72,p,dpi),theme::tr(zh,"Cancel","取消"));
                 let confirm = btn_w(905,if forward { ACT_FORWARD } else { ACT_SUBMIT_CREATE_GRP },true,84,p,dpi);
-                let disabled = kgpui::div(905).w(dp(84,dpi)).h(dp(34,dpi)).rounded(dp(6,dpi)).bg(kgpui::rgba(p.tray)).foreground(p.faint,dp(13,dpi));
+                let disabled = kgpui::div(905).w(dp(84,dpi)).h(dp(36,dpi)).rounded(dp(8,dpi)).bg(kgpui::rgba(p.tray)).outline(kgpui::rgba(p.line),dp(1,dpi)).foreground(p.faint,dp(13,dpi));
                 let _ = row.child(r,if forward && st.fwd_target.len == 0 { disabled } else { confirm },
                     if forward { theme::tr(zh,"Forward","转发") } else if creating { theme::tr(zh,"Create","创建") } else { theme::tr(zh,"Invite","邀请") });
             };
@@ -6356,12 +6470,12 @@ fn highlight_match(ui: kgpui::Elements&, index: i64, query: const u8[:], color: 
 }
 
 fn search_tab(ui: kgpui::Elements&, parent: i64, id: i64, action: i64, title: const u8[:],
-              selected: bool, fill: bool, p: const theme::Palette&, dpi: f32, draw_bar: bool = true) {
+              selected: bool, fill: bool, p: const theme::Palette&, dpi: f32, draw_bar: bool = true, accent: i32 = theme::ACCENT_BLUE) {
     let tab = kgpui::div(id).column(0).items_center().h(dp(34,dpi)).pb(dp(2,dpi)).rounded(dp(4,dpi))
         .hover(kgpui::rgba(p.hover)).on_click(action);
     let _ = ui.container(parent,if fill { tab.flex_1() } else { tab.w(dp(56,dpi)) },"SearchTab") { item,t =>
         let _ = item.child(t,kgpui::div(900000+id).h(dp(29,dpi)).w_full().truncate()
-            .foreground(if selected { p.primary } else { p.muted },dp(13,dpi)),title);
+            .foreground(if selected { theme::accent_ink(accent, p.dark) } else { p.muted },dp(13,dpi)),title);
         if selected && draw_bar {
             let _ = item.child(t,kgpui::div(940000+id).h(dp(2,dpi)).w(dp(24,dpi)).rounded(dp(1,dpi)).bg(kgpui::rgba(p.primary)),"");
         }
@@ -6479,7 +6593,7 @@ fn search_results(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChat
             let name = if i == 0 { theme::tr(zh,"All","全部") } else if i == 1 { theme::tr(zh,"Photos","图片") }
                 else if i == 2 { theme::tr(zh,"Files","文件") } else { theme::tr(zh,"Links","链接") };
             let selected = i == st.find_tab;
-            search_tab(tabs,t,27910+i,ACT_FIND_TAB+i,name,selected,false,p,dpi,false);
+            search_tab(tabs,t,27910+i,ACT_FIND_TAB+i,name,selected,false,p,dpi,false,st.accent);
         }
         let _ = tabs.child(t,kgpui::div(27914).flex_1().h(dp(20,dpi)).truncate().text_right().foreground(p.muted,dp(12,dpi)),
             str(matches.len,theme::tr(zh," results"," 条记录")));
@@ -6565,7 +6679,7 @@ fn search_results(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChat
                 if more { theme::tr(zh,"No matches in loaded history","已加载的记录中没有匹配消息") } else { theme::tr(zh,"No matching messages","没有找到匹配消息") });
         }
         if loading || more || st.search_error {
-            let link = kgpui::div(232).w_full().h(dp(42,dpi)).flex_none().foreground(theme::link(p.dark),dp(13,dpi));
+            let link = kgpui::div(232).w_full().h(dp(42,dpi)).flex_none().foreground(theme::accent_ink(st.accent, p.dark),dp(13,dpi));
             let caption = if loading { theme::tr(zh,"Loading…","加载中…") }
                 else if st.search_error { theme::tr(zh,"Search failed · Retry","查找失败，点击重试") }
                 else if st.search_before > 0 { theme::tr(zh,"More matches","更多匹配记录") }
@@ -6694,7 +6808,8 @@ fn attachment_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KCh
                 };
                 let _ = row.child(r,btn_w(28020,ACT_MODAL_CLOSE,false,68,p,dpi),theme::tr(zh,"Cancel","取消"));
                 let confirm = btn_w(28010,ACT_FILE_CONFIRM,true,92,p,dpi);
-                let _ = row.child(r,if st.attachment_pasted && !st.attachment_image { confirm.on_click(0).bg(kgpui::rgba(p.chip)).foreground(p.faint,dp(13,dpi)) } else { confirm },
+                let disabled_att = kgpui::div(28010).w(dp(92,dpi)).h(dp(36,dpi)).rounded(dp(8,dpi)).bg(kgpui::rgba(p.chip)).outline(kgpui::rgba(p.line),dp(1,dpi)).foreground(p.faint,dp(13,dpi));
+                let _ = row.child(r,if st.attachment_pasted && !st.attachment_image { disabled_att } else { confirm },
                     if st.choosing_avatar { theme::tr(zh,"Save","保存头像") } else if received { theme::tr(zh,"Save","保存到下载") } else { theme::tr(zh,"Send","确认发送") });
             };
         } else {
@@ -6848,14 +6963,18 @@ fn favorites_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KCha
                         let _ = meta.child(mp, kgpui::div(base + 3).h(dp(16, dpi)).foreground(p.faint, dp(11, dpi)), stamp[..]);
                     };
                     let _ = card.child(cp, kgpui::div(base + 4).w_full().min_h(dp(20, dpi)).text_left().whitespace_normal().foreground(p.ink, dp(13.5, dpi)), body[..]);
-                    let _ = card.container(cp, kgpui::div(base + 5).row(dp(4, dpi)).items_center().h(dp(24, dpi)).w_full(), "FavActions") { act, ap =>
+                    let _ = card.container(cp, kgpui::div(base + 5).row(dp(6, dpi)).items_center().h(dp(28, dpi)).w_full(), "FavActions") { act, ap =>
                         let _ = act.child(ap, kgpui::div(base + 6).flex_1(), "");
-                        let _ = act.child(ap, btn_quiet(base + 9, ACT_FAV_COPY_BASE + i, false, 48, p, dpi).h(dp(22, dpi)).foreground(p.muted, dp(11.5, dpi)), theme::tr(zh, "Copy", "复制"));
-                        let _ = act.child(ap, btn_quiet(28950 + i, ACT_FAV_FWD_BASE + i, false, 56, p, dpi).h(dp(22, dpi)).foreground(p.muted, dp(11.5, dpi)), theme::tr(zh, "Forward", "转发"));
+                        let _ = act.child(ap, paint_tone(kgpui::div(base + 9).w(dp(48, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi)), base + 9, p.card, p.hover, p.chip)
+                            .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).foreground(p.ink, dp(11.5, dpi)).font_weight(500).on_click(ACT_FAV_COPY_BASE + i), theme::tr(zh, "Copy", "复制"));
+                        let _ = act.child(ap, paint_tone(kgpui::div(28950 + i).w(dp(56, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi)), 28950 + i, p.card, p.hover, p.chip)
+                            .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).foreground(p.ink, dp(11.5, dpi)).font_weight(500).on_click(ACT_FAV_FWD_BASE + i), theme::tr(zh, "Forward", "转发"));
                         if fav.msg.target_id.len > 0 {
-                            let _ = act.child(ap, btn_quiet(base + 7, ACT_FAV_JUMP_BASE + i, false, 52, p, dpi).h(dp(22, dpi)).foreground(theme::link(p.dark), dp(11.5, dpi)), theme::tr(zh, "Jump", "定位"));
+                            let _ = act.child(ap, paint_tone(kgpui::div(base + 7).w(dp(52, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi)), base + 7, p.card, p.hover, p.chip)
+                                .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).foreground(theme::accent_ink(st.accent, p.dark), dp(11.5, dpi)).font_weight(500).on_click(ACT_FAV_JUMP_BASE + i), theme::tr(zh, "Jump", "定位"));
                         }
-                        let _ = act.child(ap, btn_quiet(base + 8, ACT_FAV_DEL_BASE + i, false, 52, p, dpi).h(dp(22, dpi)).foreground(p.danger, dp(11.5, dpi)), theme::tr(zh, "Remove", "移除"));
+                        let _ = act.child(ap, paint_tone(kgpui::div(base + 8).w(dp(52, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi)), base + 8, p.card, p.hover, p.chip)
+                            .outline(kgpui::rgba(p.danger, 0.42), dp(1, dpi)).foreground(p.danger, dp(11.5, dpi)).font_weight(500).on_click(ACT_FAV_DEL_BASE + i), theme::tr(zh, "Remove", "移除"));
                     };
                 };
             }

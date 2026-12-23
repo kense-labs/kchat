@@ -153,8 +153,8 @@ fn palette(dark: bool, accent: i32) -> Palette {
             line_strong:     hex(0x3a3a42),
             strong:          hex(0xfafafa),
             ink:             hex(0xebebef),
-            muted:           hex(0xa4a4ae),
-            faint:           hex(0x90909a),
+            muted:           hex(0xa8acb8),
+            faint:           hex(0x9498a6),
             primary:         prim,
             primary_hover:   prim_hv,
             primary_pressed: prim_pr,
@@ -166,25 +166,25 @@ fn palette(dark: bool, accent: i32) -> Palette {
     }
     return Palette {
         dark:            false,
-        canvas:          hex(0xfafafa),
-        sidebar:         hex(0xf4f4f6),
-        rail:            hex(0xededf0),
-        rail_hover:      hex(0xe0e0e5),
+        canvas:          hex(0xf7f8fa),
+        sidebar:         hex(0xf3f4f7),
+        rail:            hex(0xe8ebf0),
+        rail_hover:      hex(0xdce0e8),
         rail_ink:        hex(0x111113),
-        rail_muted:      hex(0x6e6e77),
+        rail_muted:      hex(0x646874),
         panel:           hex(0xffffff),
         card:            hex(0xffffff),
-        tray:            hex(0xf4f4f6),
-        chip:            hex(0xebebf0),
-        hover:           hex(0xe8e8ed),
-        bubble_in:       hex(0xf2f2f5),
-        brand_soft:      hex(0xf4f4f6),
-        line:            hex(0xe5e5e8),
-        line_strong:     hex(0xd1d1d6),
-        strong:          hex(0x111113),
-        ink:             hex(0x18181b),
-        muted:           hex(0x4e4e58),
-        faint:           hex(0x5c5c66),
+        tray:            hex(0xf3f4f7),
+        chip:            hex(0xe8ebf0),
+        hover:           hex(0xe4e7ee),
+        bubble_in:       hex(0xebedf2),
+        brand_soft:      hex(0xf3f4f7),
+        line:            hex(0xe2e5ec),
+        line_strong:     hex(0xcfd4de),
+        strong:          hex(0x111318),
+        ink:             hex(0x181b22),
+        muted:           hex(0x4b505d),
+        faint:           hex(0x606675),
         primary:         prim,
         primary_hover:   prim_hv,
         primary_pressed: prim_pr,
@@ -231,14 +231,14 @@ fn mention_style_colors(name: const u8[:], is_priority: bool, dark: bool, outgoi
     for b in name { h = (h ^ b) * 16777619; }
     let idx = (h % 6) as i32;
     if outgoing {
-        let fg = if idx == 0 { hex(0xbae6fd) }
-            else if idx == 1 { hex(0x99f6e4) }
-            else if idx == 2 { hex(0xddd6fe) }
-            else if idx == 3 { hex(0xfecdd3) }
-            else if idx == 4 { hex(0xbbf7d0) }
-            else if accent == ACCENT_AMBER { hex(0xe0e7ff) }
-            else { hex(0xfef08a) };
-        return fg, hex(0x000000), 0.20;
+        let fg = if idx == 0 { hex(0xffffff) }
+            else if idx == 1 { hex(0xdcfce7) }
+            else if idx == 2 { hex(0xf3e8ff) }
+            else if idx == 3 { hex(0xffe4e6) }
+            else if idx == 4 { hex(0xe0f2fe) }
+            else if accent == ACCENT_AMBER { hex(0xffffff) }
+            else { hex(0xfef9c3) };
+        return fg, hex(0xffffff), 0.22;
     }
     if dark {
         let c = if idx == 0 { hex(0x7dd3fc) }

@@ -143,7 +143,7 @@ fn load_icons(images: desktop::Images&) -> bool {
                     } else if id == 160 {
                         kgpui::Color { 184, 184, 194 }
                     } else if id == 170 {
-                        if active { theme::hex(0x9bc0ff) } else { kgpui::Color { 188, 188, 198 } }
+                        if active { theme::hex(0x9bc0ff) } else { kgpui::Color { 218, 220, 232 } }
                     } else if active {
                         theme::accent_color(acc as! i32, is_dark)
                     } else if id == 2701 {
@@ -172,7 +172,8 @@ fn load_icons(images: desktop::Images&) -> bool {
             } else {
                 var mask = kgpui::StrokeMask { .. };
                 if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
-                mask.tint(if dark { kgpui::Color { 28, 34, 51 } } else { kgpui::Color { 245, 245, 245 } });
+                let neutral_tail = if dark { theme::hex(0x1e1e22) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xebedf2) };
+                mask.tint(neutral_tail);
                 if !desktop::upload_asset(images, tail(side != 0, dark, side == 2), mask.rgba[..]) { return false; }
             }
         }
@@ -366,9 +367,11 @@ fn render_heat_pill(t_sec: f32, ptr_x: f32, ptr_y: f32, hover: f32, pressed: boo
             let top_spec = if sdf < 0.0 && sdf > -1.8 && dy_c < 0.0 { 0.18 * (1.0 - (-sdf) / 1.8) } else { 0.0 };
             let edge_ring = if sdf < 0.0 && sdf > -1.1 { 0.09 } else { 0.0 };
             let boost = top_spec + edge_ring;
-            let pr = hf_clamp((r + grain) * shade + boost, 0.0, 1.0);
-            let pg = hf_clamp((g + grain) * shade + boost, 0.0, 1.0);
-            let pb = hf_clamp((b + grain) * shade + boost, 0.0, 1.0);
+            // Subtle dark center scrim behind CTA label to keep WCAG AA contrast over bright caustic peaks
+            let text_scrim = 1.0 - 0.24 * center_calm;
+            let pr = hf_clamp((r * text_scrim + grain) * shade + boost, 0.0, 1.0);
+            let pg = hf_clamp((g * text_scrim + grain) * shade + boost, 0.0, 1.0);
+            let pb = hf_clamp((b * text_scrim + grain) * shade + boost, 0.0, 1.0);
 
             // Porter-Duff source-over: pill over soft shadow
             let out_a = pill_a + sh_a * (1.0 - pill_a);

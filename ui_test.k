@@ -167,19 +167,20 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     let peer = bounds_of(tree,2602);
     let add = bounds_of(tree,2701);
     let mute = bounds_of(tree,50262);
-    assert(drawer.x == 2480 && drawer.y == 96 && drawer.w == 502 && drawer.h == 2006);
-    assert(bounds_of(tree,26040).h == 80 && bounds_of(tree,26042).w == 56 && bounds_of(tree,26042).h == 56);
-    assert(peer.x == 2518 && peer.y == 206 && add.x == 2614 && add.y == peer.y);
-    assert(bounds_of(tree,2607).y == 354 && bounds_of(tree,2608).y == 456 && bounds_of(tree,2612).y == 626);
-    assert(mute.x == 2874 && mute.y == 492 && mute.w == 56 && mute.h == 32);
-    assert(bounds_of(tree,222).w == head.w && bounds_of(tree,240).w == composer.w && bounds_of(tree,100017).x == outgoing.x);
+    assert(drawer.x == 2480 && drawer.y == 0 && drawer.w == 502 && drawer.h == 2102);
+    assert(bounds_of(tree,26040).h == 94 && bounds_of(tree,26042).w == 56 && bounds_of(tree,26042).h == 56);
+    assert(peer.x == 2518 && peer.y == 124 && add.x == 2614 && add.y == peer.y);
+    assert(bounds_of(tree,2607).y == 272 && bounds_of(tree,2608).y == 374 && bounds_of(tree,2612).y == 544);
+    assert(mute.x == 2874 && mute.y == 410 && mute.w == 56 && mute.h == 32);
+    assert(bounds_of(tree,222).w == head.w - 502 && bounds_of(tree,240).w == composer.w - 502);
+    assert(bounds_of(tree,100017).x + bounds_of(tree,100017).w <= drawer.x);
     assert(!kchat_ui::context_at(st,tree,outgoing.x+outgoing.w-12,outgoing.y+12,2.0));
     st.inspector_open = false;
     st.faces_open = true;
     assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
     let panel = bounds_of(tree,24001);
     let trigger = bounds_of(tree,243);
-    assert(panel.w == 932 && panel.h == 932 && panel.x == head.x + 32);
+    assert(panel.w == 932 && panel.h == 772 && panel.x == head.x + 32);
     st.faces_open = false;
 }
 
@@ -794,6 +795,16 @@ fn main() {
     let add_friend = click_node(drv,app,tree,keymap,contexts,router,elements,29003);
     assert(kchat_ui::handle_action(st,wsc,active_field,add_friend));
     assert(!st.quick_open && st.contacts_tab == chat_state::TAB_SEARCH && active_field == kchat_ui::FLD_USER_SEARCH);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    // Add Contact right-pane search form + Back button + single-line sanitization
+    assert(bounds_of(tree,3112).w > 120 && bounds_of(tree,312).w > 40 && bounds_of(tree,3209).w > 40);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,3112) == kchat_ui::ACT_FIELD_BASE + kchat_ui::FLD_USER_SEARCH);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,312) == kchat_ui::ACT_SEARCH_USERS);
+    assert(kchat_ui::handle_text_input(st,kchat_ui::FLD_USER_SEARCH,"alice\r\nbob\t"));
+    var copy_buf: u8[>..] = [];
+    assert(kchat_ui::field_text_copy(st,kchat_ui::FLD_USER_SEARCH,copy_buf) && copy_buf[..] == "alice bob ");
+    assert(kchat_ui::clear_single_line_field(st,kchat_ui::FLD_USER_SEARCH) && st.in_user_search.len == 0);
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,3209) == kchat_ui::ACT_CTAB_BASE + chat_state::TAB_FRIENDS);
     assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_CHATS));
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
     let peer = click_node(drv,app,tree,keymap,contexts,router,elements,100006);
@@ -1512,13 +1523,13 @@ fn main() {
         assert(kgpui::valid_highlights(m_out[..], m_spans[..]));
         // Expect 8 spans: @林晓蓝, @Bob(me), @Alice Chen, **核心方案**, ~~旧版~~, URL(no 。), @所有人, （已编辑）; email NOT highlighted
         assert(m_spans.len == 8);
-        assert(m_out[m_spans[0].start..m_spans[0].end] == "@林晓蓝");
-        assert(m_out[m_spans[1].start..m_spans[1].end] == "@Bob");
-        assert(m_out[m_spans[2].start..m_spans[2].end] == "@Alice Chen");
+        assert(m_out[m_spans[0].start..m_spans[0].end] == " @林晓蓝 ");
+        assert(m_out[m_spans[1].start..m_spans[1].end] == " @Bob ");
+        assert(m_out[m_spans[2].start..m_spans[2].end] == " @Alice Chen ");
         assert(m_out[m_spans[3].start..m_spans[3].end] == "核心方案" && m_spans[3].style.weight == 700);
         assert(m_out[m_spans[4].start..m_spans[4].end] == "旧版" && m_spans[4].style.strikethrough);
         assert(m_out[m_spans[5].start..m_spans[5].end] == "https://kense.ai" && m_spans[5].style.underline);
-        assert(m_out[m_spans[6].start..m_spans[6].end] == "@所有人" && m_spans[6].style.weight == 600);
+        assert(m_out[m_spans[6].start..m_spans[6].end] == " @所有人 " && m_spans[6].style.weight == 600);
         assert(m_out[m_spans[7].start..m_spans[7].end] == "（已编辑）");
         // @林晓蓝 (user) has a different color from @Bob (@me amber) and from plain body text
         let c_lin = m_spans[0].style.color;

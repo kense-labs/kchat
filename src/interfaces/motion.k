@@ -137,7 +137,7 @@ struct MotionState {
     react_kick_head:   i64            = 0,
 
     // KUI Smooth Wheel Scroll + Overlay Scrollbar slots
-    scrolls:           ScrollSlot[4]  = [ScrollSlot { .. }; 4],
+    scrolls:           ScrollSlot[8]  = [ScrollSlot { .. }; 8],
 }
 
 var engine = MotionState { .. };
@@ -165,13 +165,18 @@ fn begin_render() {
 // Fast check: only run hover/press springs for interactive button/row controls (skip static canvas/text).
 fn is_interactive_hover(id: i64) -> bool {
     if id <= 0 { return false; }
-    if id == 1 || id == 3 || id == 4 || id == 110 || id == 118 || id == 120 || id == 200 || id == 201 ||
-       id == 212 || id == 220 || id == 221 || id == 2210 || id == 230 || id == 240 || id == 241 ||
-       id == 242 || id == 244 || id == 260 || id == 319 || id == 500 || id == 590 {
+    if id == 1 || id == 3 || id == 4 || id == 100 || id == 110 || id == 118 || id == 120 || id == 200 || id == 201 ||
+       id == 208 || id == 212 || id == 220 || id == 221 || id == 222 || id == 2210 || id == 230 || id == 239 ||
+       id == 240 || id == 241 || id == 244 || id == 260 || id == 300 || id == 301 || id == 310 || id == 315 ||
+       id == 316 || id == 319 || id == 500 || id == 530 || id == 570 || id == 590 || id == 2605 {
         return false;
     }
-    // Message bubbles / static message wrappers
-    if id >= 100000 && id < 20000000 { return false; }
+    // Message bubble static wrappers (keep context menu items 16000000..19999999 & bubble actions interactive!)
+    if id >= 100000 && id < 16000000 {
+        let slot = (id - 100000) % 16;
+        if slot == 3 || slot == 4 || slot == 9 || slot == 10 { return true; }
+        return false;
+    }
     return true;
 }
 
