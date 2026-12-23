@@ -30,7 +30,7 @@ var drag_start: f32 = 0;
 var drag_end: f32 = 0;
 
 fn draggable(x: i32, y: i32) -> bool {
-    if x < 60 || y < 0 || y >= 46 { return false; }
+    if x < 76 || y < 0 || y >= 46 { return false; }
     return y < 8 || (x >= drag_start && x < drag_end);
 }
 
@@ -59,8 +59,8 @@ fn position_buttons(window: u64) {
         let button = macos::call(window,"standardWindowButton:",i as u64);
         if button == 0 { continue; }
         var rect = macos::ax_rect(macos::system.msg,button,macos::selector("frame"));
-        let x: f64 = 12+18*i-rect.w/2;
-        if rect.x == x || rect.w <= 0 || rect.w > 18 { continue; }
+        let x: f64 = 18.0 + 20.0 * i - rect.w / 2.0;
+        if rect.x == x || rect.w <= 0 || rect.w > 22 { continue; }
         rect.x = x;
         macos::ax_set_rect(macos::system.msg,button,macos::selector("setFrame:"),rect);
     }

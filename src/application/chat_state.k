@@ -14,6 +14,10 @@ import src.infrastructure.attachments;
 import src.infrastructure.preferences;
 import src.infrastructure.ws_client;
 
+// Default API endpoints (production cloud vs --dev/KCHAT_DEV loopback)
+const DEFAULT_SERVER_URL: const u8[:] = "http://169.40.32.237:9000";
+const DEV_SERVER_URL:     const u8[:] = "http://127.0.0.1:9000";
+
 // Navigation sections
 const NAV_CHATS:     i32 = 0;
 const NAV_CONTACTS:  i32 = 1;
@@ -333,7 +337,8 @@ root struct KChatState {
     unread_divider_count:  i64      = 0,
 
     // Auth / form inputs (mirrors editors for headless + native parity)
-    in_server:       u8[..256]  = "http://127.0.0.1:9000",
+    dev_mode:        bool       = false,
+    in_server:       u8[..256]  = "http://169.40.32.237:9000",
     in_org:          u8[..64]   = "100001",
     in_account:      u8[..128]  = "",
     in_password:     u8[..128]  = "",

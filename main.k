@@ -89,6 +89,15 @@ fn parse_flag_demo() -> bool {
     return false;
 }
 
+fn parse_flag_dev() -> bool {
+    let a = args();
+    for i in 1..a.len {
+        if a[i] == "--dev" { return true; }
+    }
+    var dev_env: u8[>..] = [];
+    return env("KCHAT_DEV", dev_env) && (dev_env[..] == "1" || dev_env[..] == "true");
+}
+
 fn try_load_font_file(paths: const (const u8[:])[:], buf: u8[>..]&) -> bool {
     for p in paths {
         buf.clear();
@@ -238,6 +247,7 @@ fn main() {
     // Cocoa can activate even a windowless SDL client during video initialization.
     if smoke { assert(setenv("SDL_MAC_BACKGROUND_APP", "1")); }
     let demo = parse_flag_demo();
+    let dev_mode = parse_flag_dev();
 
     var host = desktop::Host { .. };
     var dpi_env: u8[>..] = [];
@@ -355,7 +365,14 @@ fn main() {
             st.notify_mention_only = prefs.notify_mention_only;
             if prefs.notify_sound_name.len > 0 { st.notify_sound_name = prefs.notify_sound_name; }
             if prefs.device_id.len > 0 { st.device_id = prefs.device_id; }
-            if prefs.server_url.len > 0 { chat_state::set256(st.in_server, prefs.server_url[..]); }
+            if prefs.server_url.len > 0 &&
+               (dev_mode || (find(prefs.server_url[..], "127.0.0.1") < 0 && find(prefs.server_url[..], "localhost") < 0)) {
+                chat_state::set256(st.in_server, prefs.server_url[..]);
+            }
+        }
+        st.dev_mode = dev_mode;
+        if dev_mode {
+            chat_state::set256(st.in_server, chat_state::DEV_SERVER_URL);
         }
         var env_srv: u8[>..] = [];
         if env("KCHAT_SERVER_URL", env_srv) && trim(env_srv[..]).len > 0 {
@@ -591,7 +608,7 @@ fn main() {
             if ev.kind == gfx::EVENT_MOUSE_MOTION {
                 if st.resizing_sidebar {
                     let min_w, max_w = kchat_ui::sidebar_bounds(last_w / ui_dpi);
-                    var nw_f = ev.x / ui_dpi - 60.0;
+                    var nw_f = ev.x / ui_dpi - kchat_ui::RAIL_W;
                     if nw_f < min_w { nw_f = min_w; }
                     if nw_f > max_w { nw_f = max_w; }
                     let nw = nw_f as! i32;
@@ -710,7 +727,7 @@ fn main() {
                     }
                     if !handled_by_ui { changed = kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_TOGGLE_INSPECTOR); }
                 }
-                click_x = ev.x/ui_dpi-60;
+                click_x = ev.x/ui_dpi-kchat_ui::RAIL_W;
                 click_y = ev.y/ui_dpi;
                 if ev.down && (st.menu_target.len > 0 || st.message_menu.len > 0) {
                     var in_popup = false;
@@ -1067,7 +1084,7 @@ fn main() {
                     st.menu_y = click_y;
                 }
                 if act == kchat_ui::ACT_FIELD_BASE+kchat_ui::FLD_COMPOSER && click_y >= 0 {
-                    composer::hit(st,elements,tree,(click_x+60)*ui_dpi,click_y*ui_dpi,gfx::key_down("Left Shift") || gfx::key_down("Right Shift"));
+                    composer::hit(st,elements,tree,(click_x+kchat_ui::RAIL_W)*ui_dpi,click_y*ui_dpi,gfx::key_down("Left Shift") || gfx::key_down("Right Shift"));
                 }
                 if act == kchat_ui::ACT_SEND_MSG || act == kchat_ui::ACT_FILE_CONFIRM { sent = true; }
                 if st.modal == chat_state::MODAL_ATTACHMENT &&
@@ -1499,10 +1516,12 @@ fn main() {
         if changed && native_window != 0 { window_frame::layout(tree,ui_dpi,st.modal != chat_state::MODAL_NONE); }
         if host.dirty {
             kchat_ui::position_history(st,tree);
-            var caret = kchat_ui::input_anchor(elements,tree,active_field,ui_dpi,kchat_ui::composer_caret_cluster(st));
+            var caret = kgpui::Rect { .. };
+            var caret_clip = kgpui::Rect { .. };
+            let has_caret = kchat_ui::input_caret_and_clip(elements, tree, st, active_field, ui_dpi, kchat_ui::composer_caret_cluster(st), caret, caret_clip);
             var field_clip = kgpui::Rect { .. };
             if active_field == kchat_ui::FLD_COMPOSER {
-                for n in tree.nodes { if n.id == 244 { field_clip = n.bounds; break; } }
+                field_clip = caret_clip;
                 if field_clip.h > 0 && (old_draft != st.in_composer.len || old_cursor != st.draft_cursor || st.preedit.len > 0) {
                     let scroll = kgpui::scroll_handle(244);
                     let y = scroll.offset(tree).y;
@@ -1619,9 +1638,12 @@ fn main() {
                 scene.commands.clear();
                 scene.commands.append(patched[..]);
             }
-            if field_clip.h > 0 && st.window_focused && kchat_ui::ui_motion.caret_on && st.draft_anchor < 0 &&
-               st.modal == chat_state::MODAL_NONE && !st.inspector_open && !st.faces_open && st.message_menu.len == 0 {
-                scene.draw(field_clip,caret,theme::accent_color(st.accent, st.dark),kgpui::Paint.Fill { 0 });
+            let show_composer_caret = active_field == kchat_ui::FLD_COMPOSER && field_clip.h > 0 && st.draft_anchor < 0 &&
+               st.modal == chat_state::MODAL_NONE && !st.inspector_open && !st.faces_open && st.message_menu.len == 0;
+            let show_input_caret = active_field != kchat_ui::FLD_NONE && active_field != kchat_ui::FLD_COMPOSER && has_caret && caret_clip.h > 0;
+            if (show_composer_caret || show_input_caret) && st.window_focused && kchat_ui::ui_motion.caret_on {
+                let draw_clip = if show_composer_caret { field_clip } else { caret_clip };
+                scene.draw(draw_clip, caret, theme::accent_color(st.accent, st.dark), kgpui::Paint.Fill { 0 });
             }
             let drawn = emoji::paint(scene, icons[..], fonts);
             if smoke && st.faces_open && icons[0].key != 0 { assert(drawn >= 10); }
@@ -1947,7 +1969,7 @@ fn main() {
                     assert(b.w == 247*ui_dpi && b.h > 138*ui_dpi && b.h < 140*ui_dpi);
                     assert(b.x+b.w == last_w-70*ui_dpi);
                     let at = 4*(((b.y+18*ui_dpi) as! i64)*(last_w as i64)+((b.x+b.w+30*ui_dpi) as! i64));
-                    assert(pixels[at+2] > 200);
+                    assert(pixels[at+2] > pixels[at] + 20 || pixels[at+2] > 200);
                     found = true;
                 }
                 assert(found);

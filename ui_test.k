@@ -137,14 +137,14 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     let face = bounds_of(tree,100022);
     let composer = bounds_of(tree,240);
     let send = bounds_of(tree,242);
-    assert(rail.w == 120 && bounds_of(tree,101).y == 96);
-    assert(search.x == 146 && search.y == 22 && search.w == 496 && search.h == 52);
-    assert(row.x == 120 && row.y == 166 && row.h == 128 && row.w == 620);
-    assert(head.x == 740 && head.h == 94);
-    assert(incoming.x == 876 && incoming.h == 74);
+    assert(rail.w == 152 && bounds_of(tree,101).y == 96);
+    assert(search.x == 178 && search.y == 22 && search.w == 496 && search.h == 52);
+    assert(row.x == 152 && row.y == 166 && row.h == 128 && row.w == 620);
+    assert(head.x == 772 && head.h == 94);
+    assert(incoming.x == 908 && incoming.h == 74);
     assert(face.w == 72 && face.h == 72 && face.x == 2866);
     assert(outgoing.x+outgoing.w == 2842 && outgoing.h == 74);
-    assert(composer.x == 756 && composer.y == 1823 && composer.h == 262);
+    assert(composer.x == 788 && composer.y == 1823 && composer.h == 262);
     assert(send.w == 96 && send.h == 56);
     // Emoji picker must never overlap ConvSidebar
     st.faces_open = true;
@@ -608,8 +608,21 @@ fn check_desktop_regressions() {
     st.in_search.clear();
     assert(kchat_ui::render_kchat(ui, tree, state, vp, st, kchat_ui::FLD_SEARCH, 2.0));
     let search_box = bounds_of(tree, 202);
-    let anchor = kchat_ui::input_anchor(ui, tree, kchat_ui::FLD_SEARCH, 2.0);
-    assert(anchor.x == search_box.x + 50.0);
+    let anchor = kchat_ui::input_anchor(ui, tree, st, kchat_ui::FLD_SEARCH, 2.0);
+    assert(anchor.x == search_box.x + 52.0);
+    // Verify format_input_display never injects '|' into placeholder/value (zero focus jitter)
+    var fmt_a: u8[>..] = [];
+    var fmt_b: u8[>..] = [];
+    kchat_ui::ui_motion.caret_on = true;
+    kchat_ui::format_input_display("", "搜索", true, fmt_a);
+    kchat_ui::ui_motion.caret_on = false;
+    kchat_ui::format_input_display("", "搜索", true, fmt_b);
+    assert(fmt_a[..] == "搜索" && fmt_b[..] == "搜索");
+    kchat_ui::ui_motion.caret_on = true;
+    kchat_ui::format_input_display("hello", "搜索", true, fmt_a);
+    assert(fmt_a[..] == "hello");
+    // Verify NavRail width leaves full macOS traffic-light clearance (>= 76dp -> >= 152px @2x)
+    assert(bounds_of(tree, 100).w == 152.0);
     st.in_composer = "你好";
     st.preedit = "shijie";
     st.preedit_start = 3;
@@ -852,22 +865,22 @@ fn main() {
     var measured_state = kgpui::State { .. };
     let viewport = kgpui::Rect { 0, 0, 2240, 1480 };
     assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
-    let empty_anchor = kchat_ui::input_anchor(measured, measured_tree, active_field, 2.0);
+    let empty_anchor = kchat_ui::input_anchor(measured, measured_tree, st, active_field, 2.0);
     assert(empty_anchor.x > 600 && empty_anchor.y > 1100 && empty_anchor.h > 0);
     st.in_composer.append("hello");
     assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
-    let typed_anchor = kchat_ui::input_anchor(measured, measured_tree, active_field, 2.0);
+    let typed_anchor = kchat_ui::input_anchor(measured, measured_tree, st, active_field, 2.0);
     assert(typed_anchor.x > empty_anchor.x);
     composer::hit(st,measured,measured_tree,empty_anchor.x+1,empty_anchor.y+1,false);
     assert(chat_state::cursor_at(st) == 0);
     composer::move_cursor(st,true,false,true);
     assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
-    let middle_anchor = kchat_ui::input_anchor(measured,measured_tree,active_field,2.0,composer::cluster_index(st));
+    let middle_anchor = kchat_ui::input_anchor(measured,measured_tree,st,active_field,2.0,composer::cluster_index(st));
     assert(middle_anchor.x > empty_anchor.x && middle_anchor.x < typed_anchor.x && measured.highlights.len > 0);
     composer::move_cursor(st,true,true,false);
     st.in_composer.append("\n♪");
     assert(kchat_ui::render_kchat(measured, measured_tree, measured_state, viewport, st, active_field, 2.0, fallback[..], 28.0, 1));
-    let next_anchor = kchat_ui::input_anchor(measured, measured_tree, active_field, 2.0);
+    let next_anchor = kchat_ui::input_anchor(measured, measured_tree, st, active_field, 2.0);
     assert(next_anchor.y > typed_anchor.y && st.in_composer[..] == "hello\n♪");
     st.in_composer.clear();
     let insert = click_node(drv, app, tree, keymap, contexts, router, elements, 25000);
@@ -1071,8 +1084,13 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, groups));
     assert(st.contacts_tab == chat_state::TAB_COLLAPSED && st.directory_id.len == 0);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    let add = click_node(drv, app, tree, keymap, contexts, router, elements, 304);
-    assert(kchat_ui::handle_action(st, wsc, active_field, add));
+    // Contacts sidebar has no cluttering Add/New-group buttons (304/305); actions live in top '+' quick menu (210 -> 29003)
+    for n in tree.nodes { assert(n.id != 304 && n.id != 305 && n.id != 308); }
+    let c_quick = click_node(drv, app, tree, keymap, contexts, router, elements, 210);
+    assert(c_quick == kchat_ui::ACT_QUICK && kchat_ui::handle_action(st, wsc, active_field, c_quick));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let add = click_node(drv, app, tree, keymap, contexts, router, elements, 29003);
+    assert(add == kchat_ui::ACT_ADD_CONTACT && kchat_ui::handle_action(st, wsc, active_field, add));
     assert(active_field == kchat_ui::FLD_USER_SEARCH);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
@@ -1527,11 +1545,19 @@ fn main() {
     assert(st.conversations.len == 0 && st.messages.len == 0 && st.blocked_users.len == 0 && st.favorites.len == 0 && st.drafts.len == 0 && st.online_entries.len == 0);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_SRV_CFG));
     assert(st.show_server_cfg);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_PRESET_RAMIN));
-    assert(st.in_server[..] == "http://169.40.32.237:9000");
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_PRESET_LOCAL));
-    assert(st.in_server[..] == "http://127.0.0.1:9000");
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_PRESET_DEFAULT));
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    // Production mode hides Local preset (405) and never exposes 'ramin' in UI text
+    st.dev_mode = false;
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    for n in tree.nodes { assert(n.id != 405); }
+    assert(find(elements.bytes[..], "ramin") < 0 && find(elements.bytes[..], "Ramin") < 0);
+    // Dev mode exposes Local preset (405) and switches to loopback
+    st.dev_mode = true;
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SRV_PRESET_LOCAL));
+    assert(st.in_server[..] == chat_state::DEV_SERVER_URL);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 405).w > 0);
 
     // KUI motion spring physics, paint-only caret blink (0 tree rebuilds), hover filtering, and async_net lifecycle
     motion::reset();
@@ -1686,7 +1712,7 @@ fn main() {
         let smin, smax = kchat_ui::sidebar_bounds(1491.0);
         assert(smin == 240.0 && smax == 400.0);
         let _, smax_narrow = kchat_ui::sidebar_bounds(820.0);
-        assert(smax_narrow == 340.0);
+        assert(smax_narrow == 324.0);
         rs.sidebar_width = 360;
         assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
         assert(bounds_of(rtree, 201).w == 360.0);

@@ -50,4 +50,4 @@ if [ "$RUN_E2E" -eq 1 ]; then
 fi
 
 make build-client
-./build/kchat ${APP_ARGS[@]+"${APP_ARGS[@]}"}
+KCHAT_DEV=1 KCHAT_SERVER_URL="${KCHAT_SERVER_URL:-http://127.0.0.1:9000}" ./build/kchat --dev ${APP_ARGS[@]+"${APP_ARGS[@]}"}
