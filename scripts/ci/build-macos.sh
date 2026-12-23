@@ -11,7 +11,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.4}"
+VERSION="${VERSION:-0.2.5}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
@@ -49,12 +49,19 @@ elif [ "$ARCH" = "x64" ]; then
       -DFETCHCONTENT_FULLY_DISCONNECTED=ON
     cmake --build "$XOUT/cmake" --target k_gfx k_audio k_ui -j 8
   fi
+  CC_WRAP=()
+  if command -v ccache >/dev/null 2>&1; then
+    CC_WRAP=(ccache)
+  fi
+  PID_SRV=""
+  PID_CLI=""
   if [ ! -x "$XOUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$XOUT/bin/kchat-server" ]; then
-    /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
-      "$STAGE/src/kchat_server.c" -o "$XOUT/bin/kchat-server" -lm -pthread
+    ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
+      "$STAGE/src/kchat_server.c" -o "$XOUT/bin/kchat-server" -lm -pthread &
+    PID_SRV=$!
   fi
   if [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
-    /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
+    ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
       "$STAGE/src/kchat_client.c" \
       "$XOUT/cmake/libk_gfx.a" "$XOUT/cmake/libk_audio.a" "$XOUT/cmake/SDL/libSDL3.a" "$XOUT/cmake/libk_ui.a" \
       -framework CoreMedia -framework CoreVideo -framework Cocoa \
@@ -63,8 +70,11 @@ elif [ "$ARCH" = "x64" ]; then
       -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
       -framework Foundation -framework GameController -framework Metal \
       -framework QuartzCore -Xlinker -weak_framework -Xlinker CoreHaptics \
-      -lm -pthread -o "$XOUT/bin/kchat"
+      -lm -pthread -o "$XOUT/bin/kchat" &
+    PID_CLI=$!
   fi
+  [ -n "$PID_SRV" ] && wait "$PID_SRV"
+  [ -n "$PID_CLI" ] && wait "$PID_CLI"
   cp -f "$XOUT/bin/kchat" "$OUT_BIN_DIR/kchat"
   cp -f "$XOUT/bin/kchat-server" "$OUT_BIN_DIR/kchat-server"
   file "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server" | grep -q "x86_64"
@@ -120,19 +130,6 @@ fi
 codesign --verify --deep --strict --verbose=2 "$APP_STAGE/KChat.app"
 echo "[macos-$ARCH] signed KChat.app: $SIGNED_MODE"
 
-if [ "$DO_NOTARIZE" = "1" ] && [ "$SIGNED_MODE" != "ad-hoc" ]; then
-  APP_ZIP="$ROOT/build/macos-$ARCH/KChat-v${VERSION}-darwin-${ARCH}-app.zip"
-  rm -f "$APP_ZIP"
-  ditto -c -k --keepParent "$APP_STAGE/KChat.app" "$APP_ZIP"
-  echo "[macos-$ARCH] notarizing KChat.app ..."
-  notary_submit "$APP_ZIP"
-  xcrun stapler staple "$APP_STAGE/KChat.app"
-  xcrun stapler validate "$APP_STAGE/KChat.app"
-  spctl --assess --type exec -vv "$APP_STAGE/KChat.app"
-  rm -f "$APP_ZIP"
-  echo "[macos-$ARCH] KChat.app notarized & stapled PASS"
-fi
-
 DMG_STAGE="$ROOT/build/macos-$ARCH/dmg"
 rm -rf "$DMG_STAGE"
 mkdir -p "$DMG_STAGE"
@@ -148,12 +145,28 @@ if [ "$SIGNED_MODE" != "ad-hoc" ]; then
   codesign --force --timestamp --sign "$SIGN_ID" "$DMG_PATH"
   codesign --verify --verbose=2 "$DMG_PATH"
   if [ "$DO_NOTARIZE" = "1" ]; then
-    echo "[macos-$ARCH] notarizing $(basename "$DMG_PATH") ..."
+    # Single Apple Notary submission on the signed DMG notarizes BOTH the DMG and the nested KChat.app,
+    # cutting macOS notarization wall-clock time in half while still stapling & validating both artifacts.
+    echo "[macos-$ARCH] notarizing $(basename "$DMG_PATH") (covers DMG + nested KChat.app) ..."
     notary_submit "$DMG_PATH"
     xcrun stapler staple "$DMG_PATH"
     xcrun stapler validate "$DMG_PATH"
     spctl --assess --type open --context context:primary-signature -vv "$DMG_PATH"
     echo "[macos-$ARCH] $(basename "$DMG_PATH") notarized & stapled PASS"
+
+    if ! xcrun stapler staple "$APP_STAGE/KChat.app" >/dev/null 2>&1; then
+      # Defensive fallback: if Apple's ticket server hasn't indexed nested .app yet, submit zip directly
+      APP_ZIP="$ROOT/build/macos-$ARCH/KChat-v${VERSION}-darwin-${ARCH}-app.zip"
+      rm -f "$APP_ZIP"
+      ditto -c -k --keepParent "$APP_STAGE/KChat.app" "$APP_ZIP"
+      echo "[macos-$ARCH] fallback: notarizing KChat.app zip ..."
+      notary_submit "$APP_ZIP"
+      xcrun stapler staple "$APP_STAGE/KChat.app"
+      rm -f "$APP_ZIP"
+    fi
+    xcrun stapler validate "$APP_STAGE/KChat.app"
+    spctl --assess --type exec -vv "$APP_STAGE/KChat.app"
+    echo "[macos-$ARCH] KChat.app notarized & stapled PASS"
   fi
 fi
 hdiutil verify "$DMG_PATH" >/dev/null

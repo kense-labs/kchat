@@ -1214,8 +1214,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_INSTALL_UPDATE {
         if st.update_state != chat_state::UPD_AVAILABLE || st.update_release.asset_name.len == 0 { return true; }
         st.update_state = chat_state::UPD_DOWNLOADING;
+        st.update_progress_pct = 10;
         st.update_apply_pending = true;
-        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Downloading, verifying SHA-256 & replacing…", "正在下载、校验 SHA-256 并替换安装…"));
+        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Preparing update staging & checking SHA256SUMS…", "正在准备更新目录并获取 SHA256SUMS…"));
         return true;
     }
     if action == ACT_RESTART_UPDATED {
@@ -4202,6 +4203,31 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.ink, dp(12, dpi)).on_click(ACT_INTRO_REPLAY),
                                     theme::tr(zh, "Intro", "重播开屏"));
                             };
+                            if st.update_state == chat_state::UPD_DOWNLOADING {
+                                let pct_clamped = if st.update_progress_pct < 4 { 4 } else if st.update_progress_pct > 100 { 100 } else { st.update_progress_pct };
+                                let track_w: f32 = if body > 96.0 { body - 52.0 } else { 140.0 };
+                                let fill_w: f32 = track_w * (pct_clamped as f32) / 100.0;
+                                let _ = sv.container(svp, kgpui::div(525206).row(dp(10, dpi)).items_center().h(dp(22, dpi)).pb(dp(6, dpi)).w_full().flex_none(), "UpdateProgRow") { pr, prp =>
+                                    let _ = pr.container(prp, kgpui::div(525207).relative().flex_1().h(dp(6, dpi)).rounded_full().overflow_hidden()
+                                        .bg(kgpui::rgba(ctrl_bg)), "UpdateProgTrack") { pt, ptp =>
+                                        let _ = pt.child(ptp, kgpui::div(525208).absolute().left(0).top(0).w(dp(fill_w, dpi)).h(dp(6, dpi)).rounded_full()
+                                            .bg(kgpui::rgba(p.primary)), "");
+                                    };
+                                    let _ = pr.child(prp, kgpui::div(525210).w(dp(38, dpi)).h(dp(16, dpi)).flex_none().text_right()
+                                        .foreground(p.muted, dp(11.5, dpi)).font_weight(500), str(pct_clamped, "%"));
+                                };
+                            }
+                            if (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART) && st.update_release.notes.len > 0 {
+                                let _ = sv.container(svp, kgpui::div(525209).column(dp(4, dpi)).w_full().flex_none().p(dp(10, dpi)).mb(dp(8, dpi)).rounded(dp(8, dpi))
+                                    .bg(kgpui::rgba(if st.dark { theme::hex(0x181a20) } else { theme::hex(0xf6f8fb) }))
+                                    .outline(kgpui::rgba(sep), dp(1, dpi)), "ReleaseNotesCard") { rn, rnp =>
+                                    let _ = rn.child(rnp, kgpui::div(525211).h(dp(16, dpi)).w_full().text_left()
+                                        .foreground(p.strong, dp(11.5, dpi)).font_weight(600),
+                                        str(theme::tr(zh, "What's new in v", "v"), st.update_release.latest_version[..], theme::tr(zh, "", " 更新说明")));
+                                    let _ = rn.child(rnp, kgpui::div(525212).min_h(dp(18, dpi)).w_full().text_left().whitespace_normal()
+                                        .foreground(p.muted, dp(11.5, dpi)), st.update_release.notes[..]);
+                                };
+                            }
                             var disp_fb: u8[>..] = [];
                             format_input_display(st.in_feedback[..], theme::tr(zh, "Share feedback or report an issue…", "输入产品建议或问题反馈…"), active_field == FLD_FEEDBACK, disp_fb, if active_field == FLD_FEEDBACK { st.preedit[..] } else { "" });
                             let fb_ready = trim(st.in_feedback[..]).len > 0;
@@ -5394,12 +5420,12 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                             } else {
                                 str(theme::tr(zh, "New version v", "发现新版本 v"), st.update_release.latest_version[..], theme::tr(zh, " available", " 可更新"))
                             };
-                            let _ = up.child(upp, kgpui::div(182).h(dp(20, dpi)).foreground(theme::hex(0xf4f4f7), dp(12, dpi)).font_weight(500), au_txt[..]);
-                            let _ = up.child(upp, paint_tone(kgpui::div(183).px(dp(11, dpi)).h(dp(24, dpi)).rounded_full(), 183, p.primary, p.primary_hover, p.primary_pressed)
+                            let _ = up.child(upp, kgpui::div(182).min_w(dp(156, dpi)).h(dp(20, dpi)).foreground(theme::hex(0xf4f4f7), dp(12, dpi)).font_weight(500), au_txt[..]);
+                            let _ = up.child(upp, paint_tone(kgpui::div(183).w(dp(74, dpi)).h(dp(24, dpi)).flex_none().rounded_full(), 183, p.primary, p.primary_hover, p.primary_pressed)
                                 .foreground(p.on_primary, dp(11.5, dpi)).font_weight(600)
                                 .on_click(if st.update_state == chat_state::UPD_READY_RESTART { ACT_RESTART_UPDATED } else { ACT_INSTALL_UPDATE }),
                                 if st.update_state == chat_state::UPD_READY_RESTART { theme::tr(zh, "Restart", "立即重启") } else { theme::tr(zh, "Update", "立即更新") });
-                            let _ = up.child(upp, kgpui::div(184).px(dp(8, dpi)).h(dp(24, dpi)).rounded_full()
+                            let _ = up.child(upp, kgpui::div(184).w(dp(44, dpi)).h(dp(24, dpi)).flex_none().rounded_full()
                                 .hover(kgpui::rgba(theme::hex(0xffffff), 0.08))
                                 .foreground(theme::hex(0xa1a1aa), dp(11.5, dpi))
                                 .on_click(ACT_DISMISS_UPDATE), theme::tr(zh, "Later", "稍后"));
@@ -5475,21 +5501,34 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 let _ = ob.child(obp, btn_quiet(1192, ACT_REFRESH, false, 72, p, dpi).h(dp(22, dpi)).foreground(p.danger, dp(11.5, dpi)), theme::tr(zh, "Reconnect", "立即重连"));
                             };
                         }
-                        if !st.update_banner_dismissed && (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART) {
+                        if !st.update_banner_dismissed && (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_DOWNLOADING || st.update_state == chat_state::UPD_READY_RESTART) {
                             let upd_bg = mix_color(p.primary, p.card, if st.dark { 0.86 } else { 0.90 });
                             let _ = mc.container(mp, kgpui::div(1195).row(dp(8, dpi)).items_center().h(dp(32, dpi)).w_full().flex_none().px(dp(14, dpi))
                                 .bg(kgpui::rgba(upd_bg)), "UpdateBanner") { ub, ubp =>
                                 let ub_txt: u8[>..] = if st.update_state == chat_state::UPD_READY_RESTART {
                                     str(theme::tr(zh, "KChat v", "KChat v"), st.update_release.latest_version[..], theme::tr(zh, " installed — restart to finish updating.", " 已完成替换安装，重启后生效。"))
+                                } else if st.update_state == chat_state::UPD_DOWNLOADING {
+                                    if st.update_status_msg.len > 0 { str(st.update_status_msg[..]) }
+                                    else { str(theme::tr(zh, "Downloading KChat v", "正在下载更新 KChat v"), st.update_release.latest_version[..], "…") }
                                 } else {
                                     str(theme::tr(zh, "New release available: KChat v", "发现新版本：KChat v"), st.update_release.latest_version[..], theme::tr(zh, " (SHA-256 verified update)", "（支持校验并一键替换更新）"))
                                 };
                                 let _ = ub.child(ubp, kgpui::div(1196).flex_1().h(dp(20, dpi)).text_left().truncate().foreground(p.strong, dp(12, dpi)), ub_txt[..]);
-                                let _ = ub.child(ubp, paint_tone(kgpui::div(1197).px(dp(10, dpi)).h(dp(22, dpi)).rounded(dp(5, dpi)), 1197, p.primary, p.primary_hover, p.primary_pressed)
-                                    .foreground(p.on_primary, dp(11.5, dpi)).font_weight(600)
-                                    .on_click(if st.update_state == chat_state::UPD_READY_RESTART { ACT_RESTART_UPDATED } else { ACT_INSTALL_UPDATE }),
-                                    if st.update_state == chat_state::UPD_READY_RESTART { theme::tr(zh, "Restart", "立即重启") } else { theme::tr(zh, "Update Now", "立即更新") });
-                                let _ = ub.child(ubp, btn_quiet(1198, ACT_DISMISS_UPDATE, false, 48, p, dpi).h(dp(22, dpi)).foreground(p.muted, dp(11.5, dpi)), theme::tr(zh, "Later", "稍后"));
+                                if st.update_state == chat_state::UPD_DOWNLOADING {
+                                    let bpct = if st.update_progress_pct < 4 { 4 } else if st.update_progress_pct > 100 { 100 } else { st.update_progress_pct };
+                                    let _ = ub.container(ubp, kgpui::div(1199).relative().w(dp(96, dpi)).h(dp(6, dpi)).flex_none().rounded_full().overflow_hidden()
+                                        .bg(kgpui::rgba(p.line_strong)), "BannerProgTrack") { bpt, bptp =>
+                                        let _ = bpt.child(bptp, kgpui::div(11990).absolute().left(0).top(0).w(dp(96.0 * (bpct as f32) / 100.0, dpi)).h(dp(6, dpi)).rounded_full()
+                                            .bg(kgpui::rgba(p.primary)), "");
+                                    };
+                                    let _ = ub.child(ubp, kgpui::div(11991).w(dp(34, dpi)).h(dp(18, dpi)).flex_none().text_right().foreground(p.strong, dp(11.5, dpi)).font_weight(600), str(bpct, "%"));
+                                } else {
+                                    let _ = ub.child(ubp, paint_tone(kgpui::div(1197).px(dp(10, dpi)).h(dp(22, dpi)).rounded(dp(5, dpi)), 1197, p.primary, p.primary_hover, p.primary_pressed)
+                                        .foreground(p.on_primary, dp(11.5, dpi)).font_weight(600)
+                                        .on_click(if st.update_state == chat_state::UPD_READY_RESTART { ACT_RESTART_UPDATED } else { ACT_INSTALL_UPDATE }),
+                                        if st.update_state == chat_state::UPD_READY_RESTART { theme::tr(zh, "Restart", "立即重启") } else { theme::tr(zh, "Update Now", "立即更新") });
+                                    let _ = ub.child(ubp, btn_quiet(1198, ACT_DISMISS_UPDATE, false, 48, p, dpi).h(dp(22, dpi)).foreground(p.muted, dp(11.5, dpi)), theme::tr(zh, "Later", "稍后"));
+                                }
                             };
                         }
                         let nav_fade = motion::sample_nav_fade(st.nav);

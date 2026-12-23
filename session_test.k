@@ -5,6 +5,7 @@ import kboot_orm;
 import server.infrastructure.chat_repo;
 import server.infrastructure.db_dialect;
 import server.infrastructure.schema;
+import server.infrastructure.update_proxy;
 
 fn test_rotation(path: const u8[:]) {
     var db, err = kboot_orm::db_open_sqlite(path);
@@ -91,6 +92,35 @@ fn test_db_dialect() {
     assert(find(db_dialect::group_faces_json_subquery(db_pg), "json_agg") >= 0);
 }
 
+fn test_update_proxy_cache_and_lock(base_dir: const u8[:]) {
+    let cache = str(base_dir, "/upd_cache");
+    assert(os::make_dir_all(str(cache[..], "/v0.1.0")[..]));
+    assert(os::make_dir_all(str(cache[..], "/v0.2.2")[..]));
+    assert(os::make_dir_all(str(cache[..], "/v0.2.3")[..]));
+    assert(os::make_dir_all(str(cache[..], "/v0.2.4")[..]));
+    assert(os::make_dir_all(str(cache[..], "/v0.10.0")[..]));
+    // SemVer ranking: v0.10.0 > v0.2.4 > v0.2.3 > v0.2.2 > v0.1.0
+    assert(update_proxy::parse_tag_rank("v0.10.0") > update_proxy::parse_tag_rank("v0.2.4"));
+    assert(update_proxy::parse_tag_rank("v0.2.4") > update_proxy::parse_tag_rank("v0.2.3"));
+    let pruned = update_proxy::prune_old_tag_caches(cache[..], "v0.2.4", 3);
+    assert(pruned == 2);
+    assert(os::is_dir(str(cache[..], "/v0.2.4")[..]));
+    assert(os::is_dir(str(cache[..], "/v0.10.0")[..]));
+    assert(os::is_dir(str(cache[..], "/v0.2.3")[..]));
+    assert(!os::is_dir(str(cache[..], "/v0.2.2")[..]));
+    assert(!os::is_dir(str(cache[..], "/v0.1.0")[..]));
+
+    // Singleflight lock mutual exclusion + release + stale recovery
+    let lk = str(cache[..], "/.asset.lk");
+    assert(update_proxy::try_acquire_lock(lk[..], 60000));
+    assert(!update_proxy::try_acquire_lock(lk[..], 60000));
+    // Simulate crashed leader with old timestamp -> stale lock must be reaped
+    assert(os::write_file_atomic(str(lk[..], "/ts")[..], "1000"));
+    assert(update_proxy::try_acquire_lock(lk[..], 60000));
+    update_proxy::release_lock(lk[..]);
+    assert(!os::is_dir(lk[..]));
+}
+
 fn main() {
     test_db_dialect();
     var dir: u8[>..] = [];
@@ -99,5 +129,6 @@ fn main() {
     assert(!file_exists(path));
     test_rotation(path);
     test_recovery(path);
-    print("session_test: db_dialect, rotation, rollback, reopen and storage error checks passed\n");
+    test_update_proxy_cache_and_lock(dir[..]);
+    print("session_test: db_dialect, rotation, rollback, reopen, storage error & update_proxy lock/prune checks passed\n");
 }

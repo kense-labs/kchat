@@ -8,26 +8,36 @@ REMOTE_HOST="${KCHAT_LINUX_RUNNER:-krun-arm64}"
 
 mkdir -p "$STAGE/src" "$STAGE/native/deps" "$STAGE/assets" "$STAGE/scripts"
 
-need_emit() {
-  local out="$1"
+need_emit_from() {
+  local out="$1"; shift
   [ "${FORCE_STAGE:-0}" = "1" ] && return 0
   [ ! -s "$out" ] && return 0
-  find "$ROOT/main.k" "$ROOT/server_main.k" "$ROOT/src" "$ROOT/server" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" "$ROOT/k.kcl" "$ROOT/k.lock" \
-    -type f -newer "$out" 2>/dev/null | grep -q . && return 0
+  find "$@" -type f -newer "$out" 2>/dev/null | grep -q . && return 0
   return 1
 }
 
+emit_if_changed() {
+  local entry="$1" out="$2" label="$3"
+  local tmp="${out}.tmp"
+  echo "[stage-c] emitting standalone ${label} ..."
+  k --locked --offline -o "$tmp" --standalone -O2 "$entry"
+  if [ -f "$out" ] && cmp -s "$tmp" "$out"; then
+    rm -f "$tmp"
+    echo "[stage-c] ${label} unchanged (preserving mtime to skip recompiles)"
+  else
+    mv -f "$tmp" "$out"
+  fi
+}
+
 cd "$ROOT"
-if need_emit "$STAGE/src/kchat_client.c"; then
-  echo "[stage-c] emitting standalone kchat_client.c ..."
-  k --locked --offline -o "$STAGE/src/kchat_client.c" --standalone -O2 main.k
+if need_emit_from "$STAGE/src/kchat_client.c" "$ROOT/main.k" "$ROOT/src" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" "$ROOT/k.kcl" "$ROOT/k.lock"; then
+  emit_if_changed main.k "$STAGE/src/kchat_client.c" "kchat_client.c"
 else
   echo "[stage-c] reusing up-to-date $STAGE/src/kchat_client.c"
 fi
 
-if need_emit "$STAGE/src/kchat_server.c"; then
-  echo "[stage-c] emitting standalone kchat_server.c ..."
-  k --locked --offline -o "$STAGE/src/kchat_server.c" --standalone -O2 server_main.k
+if need_emit_from "$STAGE/src/kchat_server.c" "$ROOT/server_main.k" "$ROOT/server" "$ROOT/k.kcl" "$ROOT/k.lock"; then
+  emit_if_changed server_main.k "$STAGE/src/kchat_server.c" "kchat_server.c"
 else
   echo "[stage-c] reusing up-to-date $STAGE/src/kchat_server.c"
 fi

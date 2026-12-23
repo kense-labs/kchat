@@ -6,6 +6,7 @@
 namespace async_net;
 
 import std;
+import os;
 import channel;
 import src.domain.release_info;
 import src.infrastructure.api_client;
@@ -45,8 +46,14 @@ const RESP_GROUPS_DONE:   i32 = 14;
 const RESP_SETTINGS_PULL: i32 = 15;
 const RESP_SEARCH_ITEM:   i32 = 16;
 const RESP_SEARCH_DONE:   i32 = 17;
-const RESP_UPDATE_CHECK:  i32 = 18;
-const RESP_UPDATE_APPLY:  i32 = 19;
+const RESP_UPDATE_CHECK:    i32 = 18;
+const RESP_UPDATE_APPLY:    i32 = 19;
+const RESP_UPDATE_PROGRESS: i32 = 20;
+
+const UPD_STAGE_PREPARE:        i32 = 1;
+const UPD_STAGE_DOWNLOAD:       i32 = 2;
+const UPD_STAGE_VERIFY_INSTALL: i32 = 3;
+const UPD_STAGE_DONE:           i32 = 4;
 
 struct NetReq {
     kind:       i32      = 0,
@@ -89,12 +96,14 @@ struct UpdateReq {
 }
 
 struct UpdateResp {
-    kind:         i32                        = 0,
-    seq:          i64                        = 0,
-    ok:           bool                       = false,
-    err:          u8[..256]                  = "",
-    release:      release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
-    update_apply: updater::UpdateApplyResult = updater::UpdateApplyResult { .. },
+    kind:           i32                        = 0,
+    seq:            i64                        = 0,
+    ok:             bool                       = false,
+    progress_pct:   i32                        = 0,
+    progress_stage: i32                        = 0,
+    err:            u8[..256]                  = "",
+    release:        release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
+    update_apply:   updater::UpdateApplyResult = updater::UpdateApplyResult { .. },
 }
 
 struct Worker {
@@ -325,8 +334,70 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
             let _ = channel::try_send<UpdateResp>(resp_ch, resp);
         } else if req.kind == REQ_UPDATE_APPLY {
             var resp = UpdateResp { kind: RESP_UPDATE_APPLY, seq: req.seq, .. };
-            resp.ok = updater::apply_release(req.release, resp.update_apply, req.install_target[..]);
-            cpy256(resp.err, resp.update_apply.err[..]);
+            release_info::cpy32(resp.update_apply.new_version, req.release.latest_version[..]);
+            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+                kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                progress_pct: 12, progress_stage: UPD_STAGE_PREPARE, ..
+            });
+
+            var target_path: u8[>..] = [];
+            var is_app = false;
+            var have_target = false;
+            if req.install_target.len > 0 {
+                target_path.append(req.install_target[..]);
+                is_app = ends_with(req.install_target[..], ".app");
+                have_target = true;
+            } else {
+                have_target = updater::detect_self_install_target(target_path, is_app);
+            }
+            if !have_target {
+                cpy256(resp.update_apply.err, "could not resolve current KChat install path");
+                cpy256(resp.err, resp.update_apply.err[..]);
+                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                continue;
+            }
+            updater::cpy512(resp.update_apply.installed_path, target_path[..]);
+            resp.update_apply.is_app_bundle = is_app;
+
+            var stage_dir: u8[>..] = [];
+            if !os::create_temp_dir("kchat-upd-", stage_dir) {
+                cpy256(resp.update_apply.err, "failed to create temp update directory");
+                cpy256(resp.err, resp.update_apply.err[..]);
+                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                continue;
+            }
+            defer { let _ = os::remove_dir_all(stage_dir[..]); };
+
+            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+                kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                progress_pct: 28, progress_stage: UPD_STAGE_DOWNLOAD, ..
+            });
+            var archive_path: u8[>..] = [];
+            var sha_hex: u8[>..] = [];
+            if !updater::download_and_verify(req.release, stage_dir[..], archive_path, sha_hex, err) {
+                cpy256(resp.update_apply.err, err[..]);
+                cpy256(resp.err, err[..]);
+                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                continue;
+            }
+            release_info::cpy64(resp.update_apply.sha256, sha_hex[..]);
+
+            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+                kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                progress_pct: 76, progress_stage: UPD_STAGE_VERIFY_INSTALL, ..
+            });
+            if !updater::install_archive_in_place(archive_path[..], stage_dir[..], target_path[..], is_app, err) {
+                cpy256(resp.update_apply.err, err[..]);
+                cpy256(resp.err, err[..]);
+                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                continue;
+            }
+            resp.update_apply.ok = true;
+            resp.ok = true;
+            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+                kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                progress_pct: 100, progress_stage: UPD_STAGE_DONE, ..
+            });
             let _ = channel::try_send<UpdateResp>(resp_ch, resp);
         }
     }
@@ -337,7 +408,7 @@ fn start(w: Worker&) {
     w.req_ch = channel::open<NetReq>(64);
     w.resp_ch = channel::open<NetResp>(256);
     w.upd_req_ch = channel::open<UpdateReq>(8);
-    w.upd_resp_ch = channel::open<UpdateResp>(8);
+    w.upd_resp_ch = channel::open<UpdateResp>(16);
     w.tid_a = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_b = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_upd = thread_spawn(update_worker, w.upd_req_ch, w.upd_resp_ch);
@@ -521,7 +592,7 @@ fn poll_update(w: Worker&, out: UpdateResp&) -> bool {
     if !w.started { return false; }
     let r, st = channel::try_recv<UpdateResp>(w.upd_resp_ch);
     if st <= 0 { return false; }
-    if r.seq == w.update_seq { w.update_inflight = false; }
+    if r.kind != RESP_UPDATE_PROGRESS && r.seq == w.update_seq { w.update_inflight = false; }
     out = r;
     return true;
 }

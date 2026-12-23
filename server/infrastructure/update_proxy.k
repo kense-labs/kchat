@@ -6,12 +6,15 @@ namespace update_proxy;
 
 import std;
 import os;
+import time;
 import json;
 import http.client;
 import kboot_ddd;
 import server.domain.json_codec;
 
 const CACHE_TTL_MS: i64 = 60000;
+const LOCK_STALE_MS: i64 = 180000;
+const MAX_CACHED_TAGS: i64 = 3;
 const MAX_META_BYTES: i64 = 2097152;
 const MAX_ASSET_BYTES: i64 = 67108864;
 
@@ -306,7 +309,102 @@ fn lookup_asset_in_upstream_json(raw: const u8[:], tag: const u8[:], filename: c
     return true;
 }
 
+fn parse_tag_rank(tag: const u8[:]) -> i64 {
+    var i: i64 = 0;
+    if tag.len > 0 && (tag[0] == 'v' || tag[0] == 'V') { i = 1; }
+    var parts: i64[3] = [0, 0, 0];
+    var p: i64 = 0;
+    var saw_digit = false;
+    while i < tag.len && p < 3 {
+        let c = tag[i];
+        if c >= '0' && c <= '9' {
+            saw_digit = true;
+            if parts[p] < 9999 { parts[p] = parts[p] * 10 + (c - '0'); }
+        } else if c == '.' {
+            p += 1;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    if !saw_digit { return 0; }
+    return parts[0] * 100000000 + parts[1] * 10000 + parts[2];
+}
+
+// Removes older cached tag directories so `/opt/kchat/data/updates/` never grows unbounded.
+// Keeps `keep_tag` plus the highest `(max_keep - 1)` SemVer prior tags.
+fn prune_old_tag_caches(cache_dir: const u8[:], keep_tag: const u8[:], max_keep: i64) -> i64 {
+    if max_keep < 1 { return 0; }
+    var entries: os::DirEntry[>..] = [];
+    if !os::read_dir(cache_dir, entries) { return 0; }
+    var others_idx: i64[>..] = [];
+    var others_rank: i64[>..] = [];
+    for idx in entries.len {
+        let e = entries[idx];
+        if e.kind != 2 { continue; }
+        let nm = e.name[..];
+        if nm == "." || nm == ".." || nm == keep_tag || !is_safe_segment(nm, 48) { continue; }
+        others_idx.push(idx);
+        others_rank.push(parse_tag_rank(nm));
+    }
+    let keep_others = max_keep - 1;
+    if others_idx.len <= keep_others { return 0; }
+    // Selection sort descending by SemVer rank (tiny N, zero heap churn)
+    for a in others_idx.len {
+        var best = a;
+        var b = a + 1;
+        while b < others_idx.len {
+            if others_rank[b] > others_rank[best] { best = b; }
+            b += 1;
+        }
+        if best != a {
+            let ti = others_idx[a]; others_idx[a] = others_idx[best]; others_idx[best] = ti;
+            let tr = others_rank[a]; others_rank[a] = others_rank[best]; others_rank[best] = tr;
+        }
+    }
+    var removed: i64 = 0;
+    var k = keep_others;
+    while k < others_idx.len {
+        let dir_path = str(cache_dir, "/", entries[others_idx[k]].name[..]);
+        if os::remove_dir_all(dir_path[..]) { removed += 1; }
+        k += 1;
+    }
+    return removed;
+}
+
+// POSIX-atomic exclusive directory lock with stale-lock recovery (prevents cold-cache GitHub stampedes).
+fn try_acquire_lock(lock_dir: const u8[:], stale_ms: i64) -> bool {
+    if os_detail::make_dir_exclusive(lock_dir) {
+        var ts_s: u8[>..] = [];
+        format(ts_s, kboot_ddd::now_ms());
+        let _ = write_file_atomic(str(lock_dir, "/ts")[..], ts_s[..]);
+        return true;
+    }
+    // Check if an existing lock is stale (e.g. process crashed mid-download)
+    var ts_raw: u8[>..] = [];
+    if read_file(str(lock_dir, "/ts")[..], ts_raw) {
+        let lts = parse_i64_dec(ts_raw[..]);
+        let now = kboot_ddd::now_ms();
+        if lts > 0 && (now - lts) > stale_ms {
+            let _ = os::remove_dir_all(lock_dir);
+            if os_detail::make_dir_exclusive(lock_dir) {
+                var ts_s: u8[>..] = [];
+                format(ts_s, now);
+                let _ = write_file_atomic(str(lock_dir, "/ts")[..], ts_s[..]);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn release_lock(lock_dir: const u8[:]) {
+    let _ = os::remove_dir_all(lock_dir);
+}
+
 // Ensures `<cache_dir>/<tag>/<filename>` exists on disk (fetching from GitHub Releases if not yet cached).
+// Uses singleflight per-asset locking so concurrent cold-cache requests never stampede GitHub,
+// and prunes stale tag caches automatically beyond MAX_CACHED_TAGS.
 // Returns HTTP status code: 200 (ready), 400 (invalid path), 404 (unknown asset), 502 (upstream error).
 fn ensure_asset_cached(tag: const u8[:], filename: const u8[:],
                        cache_dir_out: u8[>..]&, rel_path_out: u8[>..]&, err: u8[>..]&) -> i32 {
@@ -321,6 +419,33 @@ fn ensure_asset_cached(tag: const u8[:], filename: const u8[:],
     format(rel_path_out, tag, "/", filename);
     let tag_dir = str(cache_dir_out[..], "/", tag);
     let full_path = str(cache_dir_out[..], "/", rel_path_out[..]);
+    if stat_kind(full_path[..], false) == 1 && stat_size(full_path[..], false) > 0 {
+        return 200;
+    }
+
+    let _ = make_dir_all(tag_dir[..]);
+    let lock_dir = str(tag_dir[..], "/.", filename, ".lk");
+    var have_lock = try_acquire_lock(lock_dir[..], LOCK_STALE_MS);
+    if !have_lock {
+        // Wait for the in-flight leader request to populate the cached asset on disk
+        for _ in 400 {
+            sleep_ms(150);
+            if stat_kind(full_path[..], false) == 1 && stat_size(full_path[..], false) > 0 {
+                return 200;
+            }
+            if try_acquire_lock(lock_dir[..], LOCK_STALE_MS) {
+                have_lock = true;
+                break;
+            }
+        }
+        if !have_lock {
+            err.append("timed out waiting for concurrent asset download");
+            return 503;
+        }
+    }
+    defer release_lock(lock_dir[..]);
+
+    // Double-check after acquiring lock in case the leader finished right before us
     if stat_kind(full_path[..], false) == 1 && stat_size(full_path[..], false) > 0 {
         return 200;
     }
@@ -358,10 +483,10 @@ fn ensure_asset_cached(tag: const u8[:], filename: const u8[:],
     if !http_get_gh(dl_url, dl_accept, tok[..], MAX_ASSET_BYTES, 90000, bytes, err) || bytes.len == 0 {
         return 502;
     }
-    let _ = make_dir_all(tag_dir[..]);
     if !write_file_atomic(full_path[..], bytes[..]) {
         err.append("failed to cache release asset on disk");
         return 500;
     }
+    let _ = prune_old_tag_caches(cache_dir_out[..], tag, MAX_CACHED_TAGS);
     return 200;
 }

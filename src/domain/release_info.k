@@ -7,7 +7,7 @@ import std;
 import json;
 import src.domain.json_codec;
 
-const APP_VERSION     = "0.2.4";
+const APP_VERSION     = "0.2.5";
 const DEFAULT_REPO    = "kense-labs/kchat";
 const DEFAULT_API_URL = "https://api.github.com/repos/kense-labs/kchat/releases/latest";
 
@@ -33,7 +33,7 @@ struct ReleaseCheck {
     checksum_api_url:     u8[..256] = "",
     checksum_browser_url: u8[..256] = "",
     html_url:             u8[..256] = "",
-    notes:                u8[..256] = "",
+    notes:                u8[..512] = "",
 }
 
 fn cpy32(dst: u8[..32]&, src: const u8[:]) {
@@ -224,7 +224,7 @@ fn parse_github_release(body: const u8[:], current_ver: const u8[:], target: con
     var hurl: u8[>..] = [];
     if json_codec::j_str(root, "html_url", hurl) { cpy256(out.html_url, hurl[..]); }
     var notes: u8[>..] = [];
-    if json_codec::j_str(root, "body", notes) { cpy256(out.notes, trim(notes[..])); }
+    if json_codec::j_str(root, "body", notes) { cpy512(out.notes, trim(notes[..])); }
 
     let assets = json::member(root, "assets");
     if assets {

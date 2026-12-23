@@ -270,6 +270,7 @@ root struct KChatState {
 
     // GitHub Releases update state
     update_state:                i32                        = 0, // UPD_*
+    update_progress_pct:         i32                        = 0, // 0..100 while UPD_DOWNLOADING
     update_check_pending:        bool                       = false,
     update_apply_pending:        bool                       = false,
     update_restart_pending:      bool                       = false,

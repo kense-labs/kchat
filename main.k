@@ -1505,15 +1505,32 @@ fn main() {
                         }
                     }
                     changed = true;
+                } else if uresp.kind == async_net::RESP_UPDATE_PROGRESS && uresp.seq == net_worker.update_seq {
+                    st.update_progress_pct = uresp.progress_pct;
+                    if uresp.progress_stage == async_net::UPD_STAGE_PREPARE {
+                        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Preparing update staging & checking SHA256SUMS…", "正在准备更新目录并获取 SHA256SUMS…"));
+                    } else if uresp.progress_stage == async_net::UPD_STAGE_DOWNLOAD {
+                        let mb_tenths = if st.update_release.asset_size > 0 { (st.update_release.asset_size * 10 + 524288) / 1048576 } else { 0 };
+                        if mb_tenths > 0 {
+                            chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Downloading v", "正在下载安装包 v"), st.update_release.latest_version[..], " (", mb_tenths / 10, ".", mb_tenths % 10, " MB)…"));
+                        } else {
+                            chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Downloading v", "正在下载安装包 v"), st.update_release.latest_version[..], "…"));
+                        }
+                    } else if uresp.progress_stage == async_net::UPD_STAGE_VERIFY_INSTALL {
+                        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "SHA-256 verified · Verifying signature & replacing…", "SHA-256 校验通过 · 正在验证签名并原子替换…"));
+                    }
+                    changed = true;
                 } else if uresp.kind == async_net::RESP_UPDATE_APPLY && uresp.seq == net_worker.update_seq {
                     if uresp.ok && uresp.update_apply.ok {
                         st.update_state = chat_state::UPD_READY_RESTART;
+                        st.update_progress_pct = 100;
                         chat_state::set512(st.update_installed_path, uresp.update_apply.installed_path[..]);
                         st.update_installed_is_app = uresp.update_apply.is_app_bundle;
                         chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Replaced with v", "已校验并替换更新至 v"), uresp.update_apply.new_version[..], theme::tr(st.zh, " · Restart to apply", " · 请重启生效")));
                         chat_state::notify_toast(st, st.update_status_msg[..]);
                     } else {
                         st.update_state = chat_state::UPD_ERROR;
+                        st.update_progress_pct = 0;
                         chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update failed (rolled back)", "更新失败（已自动回滚）") });
                         chat_state::notify_toast(st, st.update_status_msg[..]);
                     }

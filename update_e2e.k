@@ -208,11 +208,33 @@ fn test_live_github_release_e2e() {
     assert(os::write_file(str(fake_app[..], "/Contents/Info.plist")[..], "<string>0.2.0</string>"));
     assert(os::write_file(str(fake_macos[..], "/kchat")[..], "#!/bin/sh\necho old-0.2.0\n"));
 
-    var res = updater::UpdateApplyResult { .. };
-    if !updater::apply_release(rel, res, fake_app[..], 1) {
-        print(str("update_e2e: LIVE apply_release FAILED: ", res.err[..], "\n"));
+    // Drive the LIVE download + verify + atomic replace through async_net::Worker (exact GUI background pipeline!)
+    var w = async_net::Worker { .. };
+    async_net::start(w);
+    defer async_net::stop(w);
+    assert(async_net::request_update_apply(w, rel, fake_app[..]));
+    var uresp = async_net::UpdateResp { .. };
+    var prog_events: i32 = 0;
+    var max_pct: i32 = 0;
+    var got_apply = false;
+    for _ in 3000 {
+        if async_net::poll_update(w, uresp) {
+            if uresp.kind == async_net::RESP_UPDATE_PROGRESS {
+                prog_events += 1;
+                if uresp.progress_pct > max_pct { max_pct = uresp.progress_pct; }
+            } else if uresp.kind == async_net::RESP_UPDATE_APPLY {
+                got_apply = true;
+                break;
+            }
+        }
+        sleep_ms(20);
+    }
+    if !got_apply || !uresp.ok || !uresp.update_apply.ok {
+        print(str("update_e2e: LIVE apply_release FAILED: ", uresp.err[..], "\n"));
         assert(false);
     }
+    assert(prog_events >= 4 && max_pct == 100);
+    let res = uresp.update_apply;
     assert(res.ok && res.is_app_bundle && res.sha256.len == 64);
 
     // Verify Info.plist now reflects the newly installed release version

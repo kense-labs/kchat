@@ -2172,5 +2172,37 @@ fn main() {
         let _ = remove_dir_all(pdir[..]);
     }
 
+    // 18. Auto-update UI: Auth pill, Settings badge dots, Release Notes preview & live progress bar
+    {
+        var ust = chat_state::KChatState { .. };
+        ust.zh = true;
+        ust.update_state = chat_state::UPD_AVAILABLE;
+        ust.update_release.has_update = true;
+        ust.update_release.latest_version.append("0.2.5");
+        ust.update_release.asset_name.append("KChat-v0.2.5-darwin-arm64.tar.gz");
+        ust.update_release.notes.append("• Server-side authenticated update proxy\n• Live download progress & singleflight cache");
+        var uui = kgpui::Elements { .. };
+        var utree = kgpui::Tree { .. };
+        var ustate = kgpui::State { .. };
+        let uvp = kgpui::Rect { 0, 0, 1120, 740 };
+        // Auth screen pill visible before login
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 180).w > 180 && bounds_of(utree, 183).w > 40);
+        // Workspace Settings -> Network: badge dots + Release Notes card
+        chat_state::seed_demo_state(ust);
+        ust.nav = chat_state::NAV_SETTINGS;
+        ust.settings_page = 5;
+        ust.update_state = chat_state::UPD_AVAILABLE;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 13012).w > 0 && bounds_of(utree, 569).w > 0);
+        assert(bounds_of(utree, 525209).w > 200 && bounds_of(utree, 525209).h > 30);
+        // Downloading state: live progress bar in both banner & settings
+        ust.update_state = chat_state::UPD_DOWNLOADING;
+        ust.update_progress_pct = 62;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 1199).w > 80 && bounds_of(utree, 11990).w > 40);
+        assert(bounds_of(utree, 525207).w > 100 && bounds_of(utree, 525208).w > 50);
+    }
+
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");
 }
