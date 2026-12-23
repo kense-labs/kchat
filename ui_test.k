@@ -1639,7 +1639,19 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
 
     // Logout requires 2-step confirmation and then clears session and resets all user data with zero leak
+    // Logout opens PopConfirm (508692), Cancel (508696) dismisses without logging out, Confirm (508697) logs out cleanly
+    st.nav = chat_state::NAV_SETTINGS;
+    st.settings_page = 1;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 50864) == kchat_ui::ACT_LOGOUT);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT) && st.confirm_logout && st.session.active);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 508692).w > 200 && bounds_of(tree, 508696).w > 0 && bounds_of(tree, 508697).w > 0);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 508696) == kchat_ui::ACT_LOGOUT_CANCEL);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT_CANCEL) && !st.confirm_logout && st.session.active);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT) && st.confirm_logout && st.session.active);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 508697) == kchat_ui::ACT_LOGOUT);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT) && !st.confirm_logout);
     assert(!st.session.active && active_field == kchat_ui::FLD_NONE);
     assert(st.conversations.len == 0 && st.messages.len == 0 && st.blocked_users.len == 0 && st.favorites.len == 0 && st.drafts.len == 0 && st.online_entries.len == 0);
@@ -1997,6 +2009,36 @@ fn main() {
                dst_st.theme_mode == 2 && dst_st.font_size_level == 2 && dst_st.compact_density);
     }
 
+    // 14c. GitHub Releases update UI state machine (Settings update row + workspace update banner)
+    {
+        var ust = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(ust);
+        ust.nav = chat_state::NAV_SETTINGS;
+        ust.settings_page = 5;
+        var af: i32 = kchat_ui::FLD_NONE;
+        var uwsc = ws_client::WsClient { .. };
+        assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_CHECK_UPDATE));
+        assert(ust.update_state == chat_state::UPD_CHECKING && ust.update_check_pending);
+        ust.update_state = chat_state::UPD_AVAILABLE;
+        ust.update_release.has_update = true;
+        ust.update_release.latest_version = "0.2.2";
+        ust.update_release.asset_name = "KChat-v0.2.2-darwin-arm64.tar.gz";
+        var uui = kgpui::Elements { .. };
+        var utree = kgpui::Tree { .. };
+        var ustate = kgpui::State { .. };
+        assert(kchat_ui::render_kchat(uui, utree, ustate, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
+        assert(bounds_of(utree, 525204).w > 0 && bounds_of(utree, 1195).h > 0);
+        assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_INSTALL_UPDATE));
+        assert(ust.update_state == chat_state::UPD_DOWNLOADING && ust.update_apply_pending);
+        ust.update_state = chat_state::UPD_READY_RESTART;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
+        assert(bounds_of(utree, 1197).w > 0);
+        assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_RESTART_UPDATED));
+        assert(ust.update_restart_pending);
+        assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_DISMISS_UPDATE));
+        assert(ust.update_banner_dismissed);
+    }
+
     // 15. Rich message text (@mentions + bold/strike/code/URL + edited) & 60-frame render budget benchmark
     {
         var ps = chat_state::KChatState { .. };
@@ -2050,6 +2092,47 @@ fn main() {
         format(perf_msg, "ui_test: 60-frame rich-chat benchmark (40 convs + 60 @mention/rich msgs) = ",
                elapsed_ms, "ms total (", avg_x100 / 100, ".", avg_x100 % 100, "ms/frame)\n");
         print(perf_msg[..]);
+    }
+
+    // 16. Popover & modal native Gaussian BoxShadow elevation (light + dark, zero banded shadow rects)
+    {
+        var sh_st = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(sh_st);
+        var sh_ui = kgpui::Elements { .. };
+        var sh_tree = kgpui::Tree { .. };
+        var sh_state = kgpui::State { .. };
+        var sh_scene = kgpui::Scene { .. };
+        let sh_vp = kgpui::Rect { 0, 0, 1120, 740 };
+        for mode in 2 {
+            sh_st.dark = (mode == 1);
+            sh_st.nav = chat_state::NAV_CHATS;
+            sh_st.quick_open = true;
+            sh_st.modal = chat_state::MODAL_NONE;
+            assert(kchat_ui::render_kchat(sh_ui, sh_tree, sh_state, sh_vp, sh_st, kchat_ui::FLD_NONE, 1.0));
+            for n in sh_tree.nodes { assert(n.id != 28990 && n.id != 28991 && n.id != 28992); }
+            assert(bounds_of(sh_tree, 29001).w > 100);
+            assert(sh_ui.paint_elements(sh_tree, sh_state, sh_scene));
+            assert(sh_ui.shadows.len == 2 && sh_scene.shadow_pixels.len > 0); // dual-layer Gaussian ambient + contact shadow
+            // Modal elevation + theme-aware scrim
+            sh_st.quick_open = false;
+            sh_st.modal = chat_state::MODAL_CREATE_GRP;
+            assert(kchat_ui::render_kchat(sh_ui, sh_tree, sh_state, sh_vp, sh_st, kchat_ui::FLD_NONE, 1.0));
+            for n in sh_tree.nodes { assert(n.id != 26990 && n.id != 26991 && n.id != 26992); }
+            assert(bounds_of(sh_tree, 27001).w > 200);
+            assert(sh_ui.paint_elements(sh_tree, sh_state, sh_scene));
+            assert(sh_ui.shadows.len == 2);
+            // LogoutPopConfirm elevation
+            sh_st.modal = chat_state::MODAL_NONE;
+            sh_st.nav = chat_state::NAV_SETTINGS;
+            sh_st.settings_page = 1;
+            sh_st.confirm_logout = true;
+            assert(kchat_ui::render_kchat(sh_ui, sh_tree, sh_state, sh_vp, sh_st, kchat_ui::FLD_NONE, 1.0));
+            for n in sh_tree.nodes { assert(n.id != 508680 && n.id != 508681 && n.id != 508682); }
+            assert(bounds_of(sh_tree, 508692).w > 200);
+            assert(sh_ui.paint_elements(sh_tree, sh_state, sh_scene));
+            assert(sh_ui.shadows.len == 2);
+            sh_st.confirm_logout = false;
+        }
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

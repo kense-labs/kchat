@@ -50,6 +50,7 @@ check: layers
 	$(K) check --locked --offline pb_test.k
 	$(K) check --locked --offline session_test.k
 	$(K) check --locked --offline ui_test.k
+	$(K) check --locked --offline update_e2e.k
 	$(K) check --locked --offline e2e_live.k
 	$(K) check --locked --offline session_live.k
 
@@ -58,6 +59,9 @@ test: layers
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_test.k
 	$(K) --locked --offline --debug ui_test.k
+	@mkdir -p build
+	$(K) build --locked --offline update_e2e.k -o build/update_e2e
+	./build/update_e2e
 
 e2e: layers build
 	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); \

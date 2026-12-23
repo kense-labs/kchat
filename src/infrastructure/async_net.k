@@ -7,7 +7,9 @@ namespace async_net;
 
 import std;
 import channel;
+import src.domain.release_info;
 import src.infrastructure.api_client;
+import src.infrastructure.updater;
 
 // Request kinds
 const REQ_SHUTDOWN:      i32 = 0;
@@ -22,6 +24,8 @@ const REQ_CONTACTS:      i32 = 8;
 const REQ_GROUPS:        i32 = 9;
 const REQ_SETTINGS_PULL: i32 = 10;
 const REQ_SEARCH_USERS:  i32 = 11;
+const REQ_UPDATE_CHECK:  i32 = 12;
+const REQ_UPDATE_APPLY:  i32 = 13;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -41,6 +45,8 @@ const RESP_GROUPS_DONE:   i32 = 14;
 const RESP_SETTINGS_PULL: i32 = 15;
 const RESP_SEARCH_ITEM:   i32 = 16;
 const RESP_SEARCH_DONE:   i32 = 17;
+const RESP_UPDATE_CHECK:  i32 = 18;
+const RESP_UPDATE_APPLY:  i32 = 19;
 
 struct NetReq {
     kind:       i32      = 0,
@@ -73,23 +79,46 @@ struct NetResp {
     session:    api_client::SessionItem = api_client::SessionItem { .. },
 }
 
+struct UpdateReq {
+    kind:            i32                        = 0,
+    seq:             i64                        = 0,
+    api_url:         u8[..256]                  = "",
+    current_ver:     u8[..32]                   = "",
+    install_target:  u8[..256]                  = "",
+    release:         release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
+}
+
+struct UpdateResp {
+    kind:         i32                        = 0,
+    seq:          i64                        = 0,
+    ok:           bool                       = false,
+    err:          u8[..256]                  = "",
+    release:      release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
+    update_apply: updater::UpdateApplyResult = updater::UpdateApplyResult { .. },
+}
+
 struct Worker {
-    started:         bool                       = false,
-    tid_a:           i64                        = 0,
-    tid_b:           i64                        = 0,
-    req_ch:          channel::Channel<NetReq>   = channel::Channel<NetReq> { id: 0 },
-    resp_ch:         channel::Channel<NetResp>  = channel::Channel<NetResp> { id: 0 },
-    health_seq:      i64                        = 0,
-    auth_seq:        i64                        = 0,
-    group_seq:       i64                        = 0,
-    contacts_seq:    i64                        = 0,
-    groups_seq:      i64                        = 0,
-    blocked_seq:     i64                        = 0,
-    sessions_seq:    i64                        = 0,
-    search_seq:      i64                        = 0,
-    health_inflight: bool                       = false,
-    poll_inflight:   bool                       = false,
-    auth_inflight:   bool                       = false,
+    started:         bool                         = false,
+    tid_a:           i64                          = 0,
+    tid_b:           i64                          = 0,
+    tid_upd:         i64                          = 0,
+    req_ch:          channel::Channel<NetReq>     = channel::Channel<NetReq> { id: 0 },
+    resp_ch:         channel::Channel<NetResp>    = channel::Channel<NetResp> { id: 0 },
+    upd_req_ch:      channel::Channel<UpdateReq>  = channel::Channel<UpdateReq> { id: 0 },
+    upd_resp_ch:     channel::Channel<UpdateResp> = channel::Channel<UpdateResp> { id: 0 },
+    health_seq:      i64                          = 0,
+    auth_seq:        i64                          = 0,
+    group_seq:       i64                          = 0,
+    contacts_seq:    i64                          = 0,
+    groups_seq:      i64                          = 0,
+    blocked_seq:     i64                          = 0,
+    sessions_seq:    i64                          = 0,
+    search_seq:      i64                          = 0,
+    update_seq:      i64                          = 0,
+    health_inflight: bool                         = false,
+    poll_inflight:   bool                         = false,
+    auth_inflight:   bool                         = false,
+    update_inflight: bool                         = false,
 }
 
 fn cpy64(dst: u8[..64]&, src: const u8[:]) {
@@ -284,12 +313,34 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
     }
 }
 
+thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::Channel<UpdateResp>) {
+    loop {
+        let req, ok = channel::recv_blocking<UpdateReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        var err: u8[>..] = [];
+        if req.kind == REQ_UPDATE_CHECK {
+            var resp = UpdateResp { kind: RESP_UPDATE_CHECK, seq: req.seq, .. };
+            resp.ok = updater::check_latest(resp.release, err, req.current_ver[..], req.api_url[..]);
+            cpy256(resp.err, err[..]);
+            let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+        } else if req.kind == REQ_UPDATE_APPLY {
+            var resp = UpdateResp { kind: RESP_UPDATE_APPLY, seq: req.seq, .. };
+            resp.ok = updater::apply_release(req.release, resp.update_apply, req.install_target[..]);
+            cpy256(resp.err, resp.update_apply.err[..]);
+            let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+        }
+    }
+}
+
 fn start(w: Worker&) {
     if w.started { return; }
     w.req_ch = channel::open<NetReq>(64);
     w.resp_ch = channel::open<NetResp>(256);
+    w.upd_req_ch = channel::open<UpdateReq>(8);
+    w.upd_resp_ch = channel::open<UpdateResp>(8);
     w.tid_a = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_b = thread_spawn(net_worker, w.req_ch, w.resp_ch);
+    w.tid_upd = thread_spawn(update_worker, w.upd_req_ch, w.upd_resp_ch);
     w.started = true;
 }
 
@@ -297,16 +348,23 @@ fn stop(w: Worker&) {
     if !w.started { return; }
     let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
+    let _ = channel::try_send<UpdateReq>(w.upd_req_ch, UpdateReq { kind: REQ_SHUTDOWN, .. });
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
+    channel::close<UpdateReq>(w.upd_req_ch);
+    channel::close<UpdateResp>(w.upd_resp_ch);
     thread_wait(w.tid_a);
     thread_wait(w.tid_b);
+    thread_wait(w.tid_upd);
     channel::release<NetReq>(w.req_ch);
     channel::release<NetResp>(w.resp_ch);
+    channel::release<UpdateReq>(w.upd_req_ch);
+    channel::release<UpdateResp>(w.upd_resp_ch);
     w.started = false;
     w.health_inflight = false;
     w.poll_inflight = false;
     w.auth_inflight = false;
+    w.update_inflight = false;
 }
 
 fn request_health(w: Worker&, server_url: const u8[:]) -> bool {
@@ -432,6 +490,40 @@ fn request_search_users(w: Worker&, server_url: const u8[:], app_key: const u8[:
     cpy512(req.auth_token, auth_token);
     cpy128(req.arg1, keyword);
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_update_check(w: Worker&, api_url_override: const u8[:] = "", current_ver_override: const u8[:] = "") -> bool {
+    if !w.started || w.update_inflight { return false; }
+    w.update_seq += 1;
+    var req = UpdateReq { kind: REQ_UPDATE_CHECK, seq: w.update_seq, .. };
+    cpy256(req.api_url, api_url_override);
+    release_info::cpy32(req.current_ver, current_ver_override);
+    if channel::try_send<UpdateReq>(w.upd_req_ch, req) > 0 {
+        w.update_inflight = true;
+        return true;
+    }
+    return false;
+}
+
+fn request_update_apply(w: Worker&, rel: const release_info::ReleaseCheck&, install_target_override: const u8[:] = "") -> bool {
+    if !w.started || w.update_inflight || rel.asset_name.len == 0 { return false; }
+    w.update_seq += 1;
+    var req = UpdateReq { kind: REQ_UPDATE_APPLY, seq: w.update_seq, release: rel, .. };
+    cpy256(req.install_target, install_target_override);
+    if channel::try_send<UpdateReq>(w.upd_req_ch, req) > 0 {
+        w.update_inflight = true;
+        return true;
+    }
+    return false;
+}
+
+fn poll_update(w: Worker&, out: UpdateResp&) -> bool {
+    if !w.started { return false; }
+    let r, st = channel::try_recv<UpdateResp>(w.upd_resp_ch);
+    if st <= 0 { return false; }
+    if r.seq == w.update_seq { w.update_inflight = false; }
+    out = r;
+    return true;
 }
 
 fn poll(w: Worker&, out: NetResp&) -> bool {

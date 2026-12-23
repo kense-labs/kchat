@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STAGE="${KCHAT_STAGE:-/tmp/kchat_cross_stage}"
@@ -11,7 +11,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.1}"
+VERSION="${VERSION:-0.2.2}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"

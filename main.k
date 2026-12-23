@@ -22,6 +22,7 @@ import src.domain.message;
 import src.infrastructure.preferences;
 import src.infrastructure.api_client;
 import src.infrastructure.async_net;
+import src.infrastructure.updater;
 import src.infrastructure.ws_client;
 import src.interfaces.motion;
 import src.interfaces.ui;
@@ -548,7 +549,10 @@ fn main() {
                 let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE);
                 changed = true;
             } else if st.nav == chat_state::NAV_SETTINGS {
-                if active_field == kchat_ui::FLD_NICK || active_field == kchat_ui::FLD_FEEDBACK {
+                if st.confirm_logout {
+                    st.confirm_logout = false;
+                    changed = true;
+                } else if active_field == kchat_ui::FLD_NICK || active_field == kchat_ui::FLD_FEEDBACK {
                     active_field = kchat_ui::FLD_NONE;
                     changed = true;
                 } else {
@@ -1391,6 +1395,29 @@ fn main() {
                 let _ = async_net::request_search_users(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], skw[..]);
             }
         }
+        if !smoke && !st.update_auto_checked {
+            st.update_auto_checked = true;
+            var dis_upd: u8[>..] = [];
+            if !(env("KCHAT_DISABLE_AUTO_UPDATE", dis_upd) && dis_upd[..] == "1") {
+                let _ = async_net::request_update_check(net_worker);
+            }
+        }
+        if !smoke && st.update_check_pending {
+            st.update_check_pending = false;
+            let _ = async_net::request_update_check(net_worker);
+        }
+        if !smoke && st.update_apply_pending {
+            st.update_apply_pending = false;
+            let _ = async_net::request_update_apply(net_worker, st.update_release);
+        }
+        if !smoke && st.update_restart_pending {
+            st.update_restart_pending = false;
+            if updater::relaunch_installed(st.update_installed_path[..], st.update_installed_is_app) {
+                break;
+            }
+            chat_state::notify_toast(st, theme::tr(st.zh, "Update installed; please reopen KChat.", "更新已安装，请手动重新打开 KChat。"));
+            changed = true;
+        }
         if !smoke && !st.session.active && st.wallet_launch_pending {
             st.wallet_launch_pending = false;
             if !window_frame::open_url(st.wallet_connect_url[..]) {
@@ -1412,6 +1439,38 @@ fn main() {
             }
         }
         if !smoke {
+            var uresp = async_net::UpdateResp { .. };
+            while async_net::poll_update(net_worker, uresp) {
+                if uresp.kind == async_net::RESP_UPDATE_CHECK && uresp.seq == net_worker.update_seq {
+                    if uresp.ok {
+                        st.update_release = uresp.release;
+                        if uresp.release.has_update {
+                            st.update_state = chat_state::UPD_AVAILABLE;
+                            chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "New version v", "发现新版本 v"), uresp.release.latest_version[..], theme::tr(st.zh, " ready to install", " 可立即更新")));
+                        } else {
+                            st.update_state = chat_state::UPD_UP_TO_DATE;
+                            chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Up to date (latest v", "已是最新版本（最新 v"), uresp.release.latest_version[..], ")"));
+                        }
+                    } else if st.update_state == chat_state::UPD_CHECKING {
+                        st.update_state = chat_state::UPD_ERROR;
+                        chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update check failed", "检查更新失败") });
+                    }
+                    changed = true;
+                } else if uresp.kind == async_net::RESP_UPDATE_APPLY && uresp.seq == net_worker.update_seq {
+                    if uresp.ok && uresp.update_apply.ok {
+                        st.update_state = chat_state::UPD_READY_RESTART;
+                        chat_state::set512(st.update_installed_path, uresp.update_apply.installed_path[..]);
+                        st.update_installed_is_app = uresp.update_apply.is_app_bundle;
+                        chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Replaced with v", "已校验并替换更新至 v"), uresp.update_apply.new_version[..], theme::tr(st.zh, " · Restart to apply", " · 请重启生效")));
+                        chat_state::notify_toast(st, st.update_status_msg[..]);
+                    } else {
+                        st.update_state = chat_state::UPD_ERROR;
+                        chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update failed (rolled back)", "更新失败（已自动回滚）") });
+                        chat_state::notify_toast(st, st.update_status_msg[..]);
+                    }
+                    changed = true;
+                }
+            }
             var nresp = async_net::NetResp { .. };
             while async_net::poll(net_worker, nresp) {
                 if nresp.kind == async_net::RESP_HEALTH && nresp.seq == net_worker.health_seq {

@@ -1,0 +1,229 @@
+// End-to-End Verification Suite for KChat GitHub Releases Updater:
+// 1. Pure domain SemVer, GitHub JSON, 6-arch target mapping & SHA256SUMS checks.
+// 2. Local HTTP Mock Release Server E2E:
+//    - Tampered SHA-256 fails closed and preserves original binary untouched.
+//    - Valid v0.2.2 archive downloads, verifies SHA-256, atomically replaces binary & sibling server in place,
+//      and executing the replaced binary prints v0.2.2.
+//    - Re-checking against v0.2.2 reports up-to-date (has_update == false).
+//    - async_net background worker REQ_UPDATE_CHECK / REQ_UPDATE_APPLY roundtrip.
+// 3. LIVE GitHub Releases E2E (when KCHAT_LIVE_UPDATE_E2E=1):
+//    - Queries live https://api.github.com/repos/kense-labs/kchat/releases/latest as simulated v0.2.0.
+//    - Downloads real SHA256SUMS + signed/notarized platform archive from GitHub Releases (302 auth-strip).
+//    - Atomically replaces a staged v0.2.0 KChat.app bundle in place, verifies codesign --verify --deep --strict,
+//      verifies Info.plist updated to the latest version, and runs the replaced binary's Metal GPU --smoke!
+
+import std;
+import os;
+import time;
+import src.domain.release_info;
+import src.infrastructure.updater;
+import src.infrastructure.async_net;
+
+fn test_domain_logic() {
+    // 1. SemVer parsing & ordering
+    assert(release_info::is_newer_version("0.2.0", "v0.2.1"));
+    assert(release_info::is_newer_version("0.2.1-rc.1", "0.2.1"));
+    assert(release_info::is_newer_version("0.2.9", "0.10.0"));
+    assert(release_info::is_newer_version("0.9.9", "1.0.0"));
+    assert(!release_info::is_newer_version("0.2.1", "v0.2.1"));
+    assert(!release_info::is_newer_version("0.2.1", "v0.2.0"));
+    assert(!release_info::is_newer_version("0.2.1", "0.2.1-rc.1"));
+    assert(!release_info::is_newer_version("0.2.1", "not-a-semver"));
+
+    // 2. All 6 platform target normalizations & archive suffixes
+    var tgt: u8[>..] = [];
+    assert(release_info::normalize_target("macos", "arm64", tgt) && tgt[..] == "darwin-arm64");
+    assert(release_info::expected_archive_suffix(tgt[..]) == "-darwin-arm64.tar.gz");
+    assert(release_info::normalize_target("darwin", "x86_64", tgt) && tgt[..] == "darwin-x64");
+    assert(release_info::expected_archive_suffix(tgt[..]) == "-darwin-x64.tar.gz");
+    assert(release_info::normalize_target("linux", "aarch64", tgt) && tgt[..] == "linux-arm64");
+    assert(release_info::expected_archive_suffix(tgt[..]) == "-linux-arm64.tar.gz");
+    assert(release_info::normalize_target("linux", "amd64", tgt) && tgt[..] == "linux-x64");
+    assert(release_info::expected_archive_suffix(tgt[..]) == "-linux-x64.tar.gz");
+    assert(release_info::normalize_target("windows", "arm64", tgt) && tgt[..] == "win32-arm64");
+    assert(release_info::expected_archive_suffix(tgt[..]) == "-win32-arm64.zip");
+    assert(release_info::normalize_target("win32", "x64", tgt) && tgt[..] == "win32-x64");
+    assert(release_info::expected_archive_suffix(tgt[..]) == "-win32-x64.zip");
+
+    // 3. GitHub Release JSON parsing (valid + draft rejection)
+    let sample = "{\"tag_name\":\"v0.2.1\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/kense-labs/kchat/releases/tag/v0.2.1\",\"body\":\"Release notes\",\"assets\":[{\"name\":\"SHA256SUMS\",\"url\":\"https://api.github.com/repos/kense-labs/kchat/releases/assets/1\",\"browser_download_url\":\"https://github.com/kense-labs/kchat/releases/download/v0.2.1/SHA256SUMS\",\"size\":1024},{\"name\":\"KChat-v0.2.1-darwin-arm64.tar.gz\",\"url\":\"https://api.github.com/repos/kense-labs/kchat/releases/assets/2\",\"browser_download_url\":\"https://github.com/kense-labs/kchat/releases/download/v0.2.1/KChat-v0.2.1-darwin-arm64.tar.gz\",\"size\":6100000}]}";
+    var rel = release_info::ReleaseCheck { .. };
+    var err: u8[>..] = [];
+    assert(release_info::parse_github_release(sample, "0.2.0", "darwin-arm64", rel, err));
+    assert(rel.has_update && rel.latest_version[..] == "0.2.1" && rel.asset_name[..] == "KChat-v0.2.1-darwin-arm64.tar.gz");
+    assert(rel.checksum_api_url.len > 0 && rel.asset_api_url.len > 0);
+    // Already on 0.2.1 -> has_update == false
+    assert(release_info::parse_github_release(sample, "0.2.1", "darwin-arm64", rel, err));
+    assert(!rel.has_update);
+    // Draft release must be rejected
+    let draft_json = "{\"tag_name\":\"v0.9.0\",\"draft\":true,\"assets\":[]}";
+    assert(!release_info::parse_github_release(draft_json, "0.2.0", "darwin-arm64", rel, err));
+
+    // 4. SHA256SUMS parser
+    let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  KChat-v0.2.1-linux-x64.tar.gz\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB *KChat-v0.2.1-darwin-arm64.tar.gz\n";
+    var hex64: u8[>..] = [];
+    assert(release_info::lookup_sha256sum(sums, "KChat-v0.2.1-darwin-arm64.tar.gz", hex64));
+    assert(hex64[..] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    assert(!release_info::lookup_sha256sum(sums, "missing.tar.gz", hex64));
+
+    // 5. Install target resolution (.app bundle vs standalone binary)
+    var dst: u8[>..] = [];
+    var is_app = false;
+    assert(updater::resolve_install_target("/Applications/KChat.app/Contents/MacOS/kchat", dst, is_app));
+    assert(is_app && dst[..] == "/Applications/KChat.app");
+    assert(updater::resolve_install_target("/usr/local/bin/kchat", dst, is_app));
+    assert(!is_app && dst[..] == "/usr/local/bin/kchat");
+
+    print("update_e2e: [1/3] domain SemVer, 6-arch target, JSON & SHA256SUMS tests PASSED\n");
+}
+
+fn run_capture(argv: const u8[:], out: u8[>..]&) -> i32 {
+    out.clear();
+    let h = proc_spawn_ex(argv, "", "", true, "", true, true);
+    if h < 0 { return -1; }
+    var chunk: u8[>..] = [];
+    loop {
+        chunk.clear();
+        let n = proc_read_out(h, chunk, 4096);
+        if n > 0 { out.append(chunk[..]); }
+        let st = proc_poll(h, 50);
+        if st < 0 || (st & 4) != 0 { break; }
+    }
+    chunk.clear();
+    let _ = proc_read_out(h, chunk, 4096);
+    if chunk.len > 0 { out.append(chunk[..]); }
+    let rc = proc_wait(h);
+    proc_close(h);
+    return rc;
+}
+
+fn test_mock_server_e2e() {
+    var mock_url: u8[>..] = [];
+    var bad_url: u8[>..] = [];
+    var fake_bin: u8[>..] = [];
+    var fake_srv: u8[>..] = [];
+    if !env("KCHAT_MOCK_UPDATE_URL", mock_url) || mock_url.len == 0 { return; }
+    let _ = env("KCHAT_MOCK_BAD_URL", bad_url);
+    assert(env("KCHAT_MOCK_BIN", fake_bin) && fake_bin.len > 0);
+    let _ = env("KCHAT_MOCK_SRV", fake_srv);
+
+    // A. Tampered SHA-256 release must FAIL CLOSED and leave original binary untouched
+    if bad_url.len > 0 {
+        var brel = release_info::ReleaseCheck { .. };
+        var berr: u8[>..] = [];
+        assert(updater::check_latest(brel, berr, "0.2.1", bad_url[..], ""));
+        assert(brel.has_update && brel.latest_version[..] == "0.2.2");
+        var bres = updater::UpdateApplyResult { .. };
+        assert(!updater::apply_release(brel, bres, fake_bin[..], 0, ""));
+        assert(find(bres.err[..], "SHA-256 mismatch") >= 0);
+        // Verify original v0.2.1 binary is still intact
+        var out_before: u8[>..] = [];
+        var av0: u8[>..] = []; updater::push_arg(av0, fake_bin[..]); av0.push(0);
+        assert(run_capture(av0[..], out_before) == 0 && trim(out_before[..]) == "kchat-mock-v0.2.1");
+    }
+
+    // B. Valid v0.2.2 release via async_net background worker (full non-blocking pipeline!)
+    var w = async_net::Worker { .. };
+    async_net::start(w);
+    defer async_net::stop(w);
+    assert(async_net::request_update_check(w, mock_url[..], "0.2.1"));
+    var resp = async_net::UpdateResp { .. };
+    var got_check = false;
+    for _ in 200 {
+        if async_net::poll_update(w, resp) && resp.kind == async_net::RESP_UPDATE_CHECK {
+            got_check = true;
+            break;
+        }
+        sleep_ms(20);
+    }
+    assert(got_check && resp.ok && resp.release.has_update && resp.release.latest_version[..] == "0.2.2");
+
+    assert(async_net::request_update_apply(w, resp.release, fake_bin[..]));
+    var got_apply = false;
+    for _ in 400 {
+        if async_net::poll_update(w, resp) && resp.kind == async_net::RESP_UPDATE_APPLY {
+            got_apply = true;
+            break;
+        }
+        sleep_ms(20);
+    }
+    assert(got_apply && resp.ok && resp.update_apply.ok && resp.update_apply.sha256.len == 64);
+
+    // Execute the replaced binary and verify it is now v0.2.2!
+    var out_after: u8[>..] = [];
+    var av1: u8[>..] = []; updater::push_arg(av1, fake_bin[..]); av1.push(0);
+    assert(run_capture(av1[..], out_after) == 0 && trim(out_after[..]) == "kchat-mock-v0.2.2");
+    if fake_srv.len > 0 {
+        var srv_after: u8[>..] = [];
+        var avs: u8[>..] = []; updater::push_arg(avs, fake_srv[..]); avs.push(0);
+        assert(run_capture(avs[..], srv_after) == 0 && trim(srv_after[..]) == "kchat-server-mock-v0.2.2");
+    }
+
+    // C. Re-checking as v0.2.2 must now report up-to-date (has_update == false)
+    var rel2 = release_info::ReleaseCheck { .. };
+    var err2: u8[>..] = [];
+    assert(updater::check_latest(rel2, err2, "0.2.2", mock_url[..], ""));
+    assert(!rel2.has_update && rel2.latest_version[..] == "0.2.2");
+
+    print("update_e2e: [2/3] mock HTTP release tampered-rollback + async atomic replace E2E PASSED\n");
+}
+
+fn test_live_github_release_e2e() {
+    var live_flag: u8[>..] = [];
+    if !(env("KCHAT_LIVE_UPDATE_E2E", live_flag) && live_flag[..] == "1") { return; }
+
+    var rel = release_info::ReleaseCheck { .. };
+    var err: u8[>..] = [];
+    assert(updater::check_latest(rel, err, "0.2.0"));
+    assert(rel.has_update);
+    assert(release_info::is_newer_version("0.2.0", rel.latest_version[..]));
+    assert(rel.asset_name.len > 0 && (rel.checksum_api_url.len > 0 || rel.checksum_browser_url.len > 0));
+    print(str("update_e2e: [live] detected GitHub Release ", rel.tag_name[..], " asset=", rel.asset_name[..], "\n"));
+
+    // Create a staged fake v0.2.0 KChat.app bundle and replace it in-place from LIVE GitHub Release!
+    var work_dir: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-live-upd-", work_dir));
+    defer { let _ = os::remove_dir_all(work_dir[..]); };
+
+    var fake_app: u8[>..] = [];
+    fake_app.append(work_dir[..]);
+    fake_app.append("/KChat.app");
+    var fake_macos: u8[>..] = [];
+    fake_macos.append(fake_app[..]);
+    fake_macos.append("/Contents/MacOS");
+    assert(os::make_dir_all(fake_macos[..]));
+    assert(os::write_file(str(fake_app[..], "/Contents/Info.plist")[..], "<string>0.2.0</string>"));
+    assert(os::write_file(str(fake_macos[..], "/kchat")[..], "#!/bin/sh\necho old-0.2.0\n"));
+
+    var res = updater::UpdateApplyResult { .. };
+    if !updater::apply_release(rel, res, fake_app[..], 1) {
+        print(str("update_e2e: LIVE apply_release FAILED: ", res.err[..], "\n"));
+        assert(false);
+    }
+    assert(res.ok && res.is_app_bundle && res.sha256.len == 64);
+
+    // Verify Info.plist now reflects the newly installed release version
+    var plist: u8[>..] = [];
+    assert(os::read_file(str(fake_app[..], "/Contents/Info.plist")[..], plist));
+    assert(find(plist[..], rel.latest_version[..]) >= 0);
+
+    // Run the replaced signed/notarized binary's real Metal GPU --smoke check!
+    var smoke_out: u8[>..] = [];
+    var sm_argv: u8[>..] = [];
+    updater::push_arg(sm_argv, str(fake_app[..], "/Contents/MacOS/kchat")[..]);
+    updater::push_arg(sm_argv, "--smoke");
+    sm_argv.push(0);
+    let sm_rc = run_capture(sm_argv[..], smoke_out);
+    assert(sm_rc == 0);
+    assert(find(smoke_out[..], "smoke passed") >= 0);
+
+    print(str("update_e2e: [3/3] LIVE GitHub Release ", rel.tag_name[..],
+              " download + SHA-256 (", res.sha256[0..12], "..) + codesign + atomic KChat.app replace + Metal --smoke PASSED!\n"));
+}
+
+fn main() {
+    test_domain_logic();
+    test_mock_server_e2e();
+    test_live_github_release_e2e();
+    print("update_e2e: ALL PASS\n");
+}

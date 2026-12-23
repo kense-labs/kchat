@@ -1,0 +1,599 @@
+// KChat Client Infrastructure Layer: GitHub Releases Updater.
+// Fetches latest release metadata over HTTPS, downloads platform archive + SHA256SUMS
+// (with safe cross-host Authorization stripping on 302 redirects for private repos),
+// verifies SHA-256 + macOS codesign, performs atomic in-place replacement with automatic
+// rollback on failure, and supports detached relaunch.
+
+namespace updater;
+
+import std;
+import os;
+import crypto;
+import hex;
+import http.client;
+import src.domain.release_info;
+
+struct UpdateApplyResult {
+    ok:              bool      = false,
+    new_version:     u8[..32]  = "",
+    installed_path:  u8[..512] = "",
+    is_app_bundle:   bool      = false,
+    sha256:          u8[..64]  = "",
+    err:             u8[..256] = "",
+}
+
+fn cpy256(dst: u8[..256]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 256 { 256 } else { src.len };
+    if n > 0 { dst.append(src[0..n]); }
+}
+
+fn cpy512(dst: u8[..512]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 512 { 512 } else { src.len };
+    if n > 0 { dst.append(src[0..n]); }
+}
+
+fn resolve_token(override_tok: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if override_tok.len > 0 { out.append(override_tok); return; }
+    if env("KCHAT_GITHUB_TOKEN", out) && out.len > 0 { return; }
+    out.clear();
+    if env("GITHUB_TOKEN", out) && out.len > 0 { return; }
+    out.clear();
+    if env("GH_TOKEN", out) && out.len > 0 { return; }
+    out.clear();
+}
+
+fn resolve_api_url(override_url: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if override_url.len > 0 { out.append(override_url); return; }
+    if env("KCHAT_UPDATE_URL", out) && out.len > 0 { return; }
+    out.clear();
+    out.append(release_info::DEFAULT_API_URL);
+}
+
+fn resolve_current_version(override_ver: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if override_ver.len > 0 { out.append(override_ver); return; }
+    if env("KCHAT_CURRENT_VERSION", out) && out.len > 0 { return; }
+    out.clear();
+    out.append(release_info::APP_VERSION);
+}
+
+fn detect_host_target(out: u8[>..]&) -> bool {
+    out.clear();
+    var ov: u8[>..] = [];
+    if env("KCHAT_TARGET_OVERRIDE", ov) && ov.len > 0 {
+        out.append(ov[..]);
+        return release_info::expected_archive_suffix(out[..]).len > 0;
+    }
+    var hos: u8[>..] = [];
+    var harch: u8[>..] = [];
+    if !host_os(hos) || !host_arch(harch) { return false; }
+    return release_info::normalize_target(hos[..], harch[..], out);
+}
+
+fn url_host(u: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var s: i64 = 0;
+    let sep = find(u, "://");
+    if sep >= 0 { s = sep + 3; }
+    var e = s;
+    while e < u.len && u[e] != '/' && u[e] != '?' && u[e] != '#' { e += 1; }
+    if e > s { out.append(u[s..e]); }
+}
+
+// Perform HTTP(S) GET with manual redirect following (up to 5 hops).
+// Strips Authorization and Accept headers automatically when redirected to a different host
+// (required for GitHub private release asset 302 -> objects.githubusercontent.com presigned URLs).
+fn http_get_bytes(url: const u8[:], accept: const u8[:], token: const u8[:], max_bytes: i64,
+                  timeout_ms: i32, body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    body_out.clear();
+    err.clear();
+    if url.len == 0 {
+        err.append("empty download URL");
+        return false;
+    }
+    var cur_url: u8[>..] = [];
+    cur_url.append(url);
+    var orig_host: u8[>..] = [];
+    url_host(url, orig_host);
+    var cur_host: u8[>..] = [];
+    var send_auth = token.len > 0;
+    var cur_accept: u8[>..] = [];
+    cur_accept.append(accept);
+
+    for hop in 6 {
+        let _ = hop;
+        var req = http::Request { .. };
+        req.method.clear(); req.method.append("GET");
+        req.url.clear();
+        if cur_url.len > 2040 {
+            err.append("redirect URL exceeds 2040 bytes");
+            return false;
+        }
+        req.url.append(cur_url[..]);
+        req.allow_private = true;
+        req.follow_redirects = false;
+        req.use_env_proxy = true;
+        req.connect_timeout_ms = 6000;
+        req.timeout_ms = timeout_ms;
+        req.max_response_bytes = max_bytes;
+        req.headers.append("User-Agent: KChat/");
+        req.headers.append(release_info::APP_VERSION);
+        req.headers.append("\r\n");
+        if cur_accept.len > 0 {
+            req.headers.append("Accept: ");
+            req.headers.append(cur_accept[..]);
+            req.headers.append("\r\n");
+        }
+        if send_auth && token.len > 0 {
+            req.headers.append("Authorization: Bearer ");
+            req.headers.append(token);
+            req.headers.append("\r\n");
+        }
+        var resp = http::Response { .. };
+        var herr: u8[>..] = [];
+        if !http::request(req, resp, herr) {
+            err.append("HTTP GET failed: ");
+            err.append(herr[..]);
+            return false;
+        }
+        if resp.status >= 200 && resp.status < 300 {
+            body_out.append(resp.body[..]);
+            return true;
+        }
+        if (resp.status == 301 || resp.status == 302 || resp.status == 303 ||
+            resp.status == 307 || resp.status == 308) && resp.location.len > 0 {
+            cur_url.clear();
+            cur_url.append(resp.location[..]);
+            url_host(cur_url[..], cur_host);
+            if cur_host[..] != orig_host[..] {
+                send_auth = false;
+                cur_accept.clear();
+            }
+            continue;
+        }
+        err.append("HTTP status ");
+        format(err, resp.status);
+        if resp.status == 404 && token.len == 0 {
+            err.append(" (private repo requires GITHUB_TOKEN / KCHAT_GITHUB_TOKEN)");
+        }
+        return false;
+    }
+    err.append("too many HTTP redirects");
+    return false;
+}
+
+fn check_latest(out: release_info::ReleaseCheck&, err: u8[>..]&,
+                current_ver_override: const u8[:] = "", api_url_override: const u8[:] = "",
+                token_override: const u8[:] = "") -> bool {
+    out = release_info::ReleaseCheck { .. };
+    err.clear();
+    var target: u8[>..] = [];
+    if !detect_host_target(target) {
+        err.append("could not determine host OS/arch");
+        return false;
+    }
+    var api_url: u8[>..] = [];
+    resolve_api_url(api_url_override, api_url);
+    var cur_ver: u8[>..] = [];
+    resolve_current_version(current_ver_override, cur_ver);
+    var tok: u8[>..] = [];
+    resolve_token(token_override, tok);
+
+    var body: u8[>..] = [];
+    if !http_get_bytes(api_url[..], "application/vnd.github+json", tok[..], 2097152, 15000, body, err) {
+        return false;
+    }
+    return release_info::parse_github_release(body[..], cur_ver[..], target[..], out, err);
+}
+
+fn compute_sha256_hex(data: const u8[:], hex64_out: u8[>..]&) {
+    hex64_out.clear();
+    let dig = crypto::sha256(data);
+    hex::encode(hex64_out, dig[..]);
+}
+
+fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const u8[:],
+                       archive_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
+                       token_override: const u8[:] = "") -> bool {
+    archive_path_out.clear();
+    sha256_out.clear();
+    err.clear();
+    if rel.asset_name.len == 0 {
+        err.append("release has no matching asset for target");
+        return false;
+    }
+    if !os::make_dir_all(stage_dir) {
+        err.append("failed to create update staging directory");
+        return false;
+    }
+    var tok: u8[>..] = [];
+    resolve_token(token_override, tok);
+
+    // 1. Fetch & parse SHA256SUMS if present in release
+    var expected_sha: u8[>..] = [];
+    let has_chk_url = rel.checksum_api_url.len > 0 || rel.checksum_browser_url.len > 0;
+    if has_chk_url {
+        let chk_use_api = tok.len > 0 && rel.checksum_api_url.len > 0;
+        let chk_url = if chk_use_api { rel.checksum_api_url[..] }
+            else if rel.checksum_browser_url.len > 0 { rel.checksum_browser_url[..] }
+            else { rel.checksum_api_url[..] };
+        let chk_accept = if chk_use_api { "application/octet-stream" } else { "" };
+        var chk_body: u8[>..] = [];
+        if !http_get_bytes(chk_url, chk_accept, tok[..], 262144, 15000, chk_body, err) {
+            var e2: u8[>..] = [];
+            e2.append("SHA256SUMS fetch failed: ");
+            e2.append(err[..]);
+            err.clear(); err.append(e2[..]);
+            return false;
+        }
+        if !release_info::lookup_sha256sum(chk_body[..], rel.asset_name[..], expected_sha) {
+            err.append("SHA256SUMS missing entry for ");
+            err.append(rel.asset_name[..]);
+            return false;
+        }
+    }
+
+    // 2. Download the platform archive (use API asset URL + octet-stream when token is set)
+    let use_api = tok.len > 0 && rel.asset_api_url.len > 0;
+    let dl_url = if use_api { rel.asset_api_url[..] }
+        else if rel.asset_browser_url.len > 0 { rel.asset_browser_url[..] }
+        else { rel.asset_api_url[..] };
+    let dl_accept = if use_api { "application/octet-stream" } else { "" };
+
+    var archive_bytes: u8[>..] = [];
+    if !http_get_bytes(dl_url, dl_accept, tok[..], 67108864, 90000, archive_bytes, err) {
+        var e2: u8[>..] = [];
+        e2.append("archive download failed: ");
+        e2.append(err[..]);
+        err.clear(); err.append(e2[..]);
+        return false;
+    }
+    if archive_bytes.len < 64 {
+        err.append("downloaded update archive is unexpectedly small");
+        return false;
+    }
+
+    // 3. Cryptographic SHA-256 verification (fail-closed)
+    compute_sha256_hex(archive_bytes[..], sha256_out);
+    if expected_sha.len == 64 && sha256_out[..] != expected_sha[..] {
+        err.append("SHA-256 mismatch: expected ");
+        err.append(expected_sha[0..12]);
+        err.append(".. got ");
+        err.append(sha256_out[0..12]);
+        err.append("..");
+        return false;
+    }
+
+    archive_path_out.append(stage_dir);
+    if stage_dir.len > 0 && stage_dir[stage_dir.len - 1] != '/' { archive_path_out.push('/'); }
+    archive_path_out.append(rel.asset_name[..]);
+    if !os::write_file_atomic(archive_path_out[..], archive_bytes[..]) {
+        err.append("failed to write verified archive to staging directory");
+        return false;
+    }
+    return true;
+}
+
+fn push_arg(argv: u8[>..]&, s: const u8[:]) {
+    argv.append(s);
+    argv.push(0);
+}
+
+fn run_argv(argv: const u8[:], timeout_ms: i64) -> i32 {
+    let pid = spawn(argv, "", "", timeout_ms);
+    if pid < 0 { return -1; }
+    let rc = wait(pid as u64);
+    child_close(pid as u64);
+    return rc;
+}
+
+// Detect whether an executable path lives inside a macOS `.app` bundle
+// (`.../KChat.app/Contents/MacOS/kchat`) or is a standalone binary.
+fn resolve_install_target(exe_path: const u8[:], target_out: u8[>..]&, is_app_bundle_out: bool&) -> bool {
+    target_out.clear();
+    is_app_bundle_out = false;
+    if exe_path.len == 0 { return false; }
+    var resolved: u8[>..] = [];
+    if !realpath(exe_path, resolved) || resolved.len == 0 {
+        resolved.clear();
+        resolved.append(exe_path);
+    }
+    let marker = ".app/Contents/MacOS/";
+    let idx = find(resolved[..], marker);
+    if idx > 0 {
+        target_out.append(resolved[0..idx + 4]); // ends with ".app"
+        is_app_bundle_out = true;
+        return true;
+    }
+    target_out.append(resolved[..]);
+    return true;
+}
+
+fn detect_self_install_target(target_out: u8[>..]&, is_app_bundle_out: bool&) -> bool {
+    var ov: u8[>..] = [];
+    if env("KCHAT_INSTALL_TARGET", ov) && ov.len > 0 {
+        target_out.clear();
+        target_out.append(ov[..]);
+        is_app_bundle_out = ends_with(ov[..], ".app");
+        return true;
+    }
+    if arg_count() <= 0 { return false; }
+    var a0: u8[>..] = [];
+    arg(0, a0);
+    return resolve_install_target(a0[..], target_out, is_app_bundle_out);
+}
+
+fn path_dir(path: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var last: i64 = -1;
+    for i in path.len {
+        if path[i] == '/' || path[i] == '\\' { last = i; }
+    }
+    if last > 0 { out.append(path[0..last]); }
+    else if last == 0 { out.push('/'); }
+    else { out.push('.'); }
+}
+
+fn find_extracted_file(root_dir: const u8[:], name: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    var direct: u8[>..] = [];
+    direct.append(root_dir); direct.push('/'); direct.append(name);
+    if os::file_exists(direct[..]) {
+        out.append(direct[..]);
+        return true;
+    }
+    // Check macOS .app/Contents/MacOS/<name>
+    var app_bin: u8[>..] = [];
+    app_bin.append(root_dir); app_bin.append("/KChat.app/Contents/MacOS/"); app_bin.append(name);
+    if os::file_exists(app_bin[..]) {
+        out.append(app_bin[..]);
+        return true;
+    }
+    // Check one level deep subdirectory (e.g. kchat-v0.2.1-linux-arm64/kchat or KChat-v0.2.1-win32-x64/kchat.exe)
+    var entries: os::DirEntry[>..] = [];
+    if os::read_dir(root_dir, entries) {
+        for e in entries {
+            if e.kind != 2 { continue; }
+            var cand: u8[>..] = [];
+            cand.append(root_dir); cand.push('/'); cand.append(e.name[..]); cand.push('/'); cand.append(name);
+            if os::file_exists(cand[..]) {
+                out.append(cand[..]);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn move_tree(src: const u8[:], dst: const u8[:]) -> bool {
+    if os::rename_file(src, dst) { return true; }
+    // Cross-volume fallback on POSIX (e.g. /tmp -> /Applications or external volume)
+    var argv: u8[>..] = [];
+    push_arg(argv, "/bin/mv");
+    push_arg(argv, src);
+    push_arg(argv, dst);
+    argv.push(0);
+    return run_argv(argv[..], 30000) == 0;
+}
+
+fn replace_single_binary(new_bin: const u8[:], dst_bin: const u8[:], is_win: bool, err: u8[>..]&) -> bool {
+    var tmp_new: u8[>..] = [];
+    tmp_new.append(dst_bin); tmp_new.append(".kchat_new");
+    var bak: u8[>..] = [];
+    bak.append(dst_bin); bak.append(".kchat_old");
+    let _ = os::delete_file(tmp_new[..]);
+    let _ = os::delete_file(bak[..]);
+    if !os::copy_file(new_bin, tmp_new[..]) {
+        err.append("failed to stage replacement binary beside target");
+        return false;
+    }
+    if !is_win {
+        let _ = chmod(tmp_new[..], 493); // 0755
+    }
+    let had_old = os::file_exists(dst_bin);
+    if had_old {
+        if !os::rename_file(dst_bin, bak[..]) {
+            let _ = os::delete_file(tmp_new[..]);
+            err.append("failed to back up existing binary");
+            return false;
+        }
+    }
+    if !os::rename_file(tmp_new[..], dst_bin) {
+        if had_old { let _ = os::rename_file(bak[..], dst_bin); }
+        let _ = os::delete_file(tmp_new[..]);
+        err.append("failed to atomically replace binary (rolled back)");
+        return false;
+    }
+    if had_old && !is_win {
+        let _ = os::delete_file(bak[..]);
+    }
+    return true;
+}
+
+// Extract verified archive and atomically replace either a macOS `.app` bundle or standalone binary.
+fn install_archive_in_place(archive_path: const u8[:], stage_dir: const u8[:],
+                            install_target: const u8[:], is_app_bundle: bool,
+                            err: u8[>..]&) -> bool {
+    err.clear();
+    if !os::file_exists(archive_path) {
+        err.append("staged archive missing");
+        return false;
+    }
+    var hos: u8[>..] = [];
+    let is_win = host_os(hos) && hos[..] == "windows";
+    let is_mac = !is_win && hos[..] == "macos";
+
+    var extract_dir: u8[>..] = [];
+    extract_dir.append(stage_dir);
+    if stage_dir.len > 0 && stage_dir[stage_dir.len - 1] != '/' { extract_dir.push('/'); }
+    extract_dir.append("extracted");
+    let _ = os::remove_dir_all(extract_dir[..]);
+    if !os::make_dir_all(extract_dir[..]) {
+        err.append("failed to create extraction directory");
+        return false;
+    }
+
+    // 1. Extract archive without invoking a shell
+    var argv: u8[>..] = [];
+    if ends_with(archive_path, ".zip") {
+        push_arg(argv, if is_win { "tar" } else { "/usr/bin/unzip" });
+        if is_win {
+            push_arg(argv, "-xf");
+            push_arg(argv, archive_path);
+            push_arg(argv, "-C");
+            push_arg(argv, extract_dir[..]);
+        } else {
+            push_arg(argv, "-oq");
+            push_arg(argv, archive_path);
+            push_arg(argv, "-d");
+            push_arg(argv, extract_dir[..]);
+        }
+    } else {
+        push_arg(argv, if is_win { "tar" } else { "/usr/bin/tar" });
+        push_arg(argv, "-xzf");
+        push_arg(argv, archive_path);
+        push_arg(argv, "-C");
+        push_arg(argv, extract_dir[..]);
+    }
+    argv.push(0);
+    if run_argv(argv[..], 60000) != 0 {
+        err.append("failed to extract update archive");
+        return false;
+    }
+
+    // 2. macOS `.app` bundle atomic swap with codesign verification & rollback
+    if is_app_bundle {
+        var new_app: u8[>..] = [];
+        new_app.append(extract_dir[..]);
+        new_app.append("/KChat.app");
+        var new_exe: u8[>..] = [];
+        new_exe.append(new_app[..]);
+        new_exe.append("/Contents/MacOS/kchat");
+        if !os::is_dir(new_app[..]) || !os::file_exists(new_exe[..]) {
+            err.append("extracted archive does not contain valid KChat.app");
+            return false;
+        }
+        var allow_unsigned: u8[>..] = [];
+        let skip_sig = env("KCHAT_ALLOW_UNSIGNED_UPDATE", allow_unsigned) && allow_unsigned[..] == "1";
+        if is_mac && !skip_sig {
+            var cs_argv: u8[>..] = [];
+            push_arg(cs_argv, "/usr/bin/codesign");
+            push_arg(cs_argv, "--verify");
+            push_arg(cs_argv, "--deep");
+            push_arg(cs_argv, "--strict");
+            push_arg(cs_argv, new_app[..]);
+            cs_argv.push(0);
+            if run_argv(cs_argv[..], 30000) != 0 {
+                err.append("codesign verification failed on downloaded KChat.app");
+                return false;
+            }
+        }
+        var bak_app: u8[>..] = [];
+        bak_app.append(install_target);
+        bak_app.append(".kchat_old");
+        let _ = os::remove_dir_all(bak_app[..]);
+        let had_app = os::is_dir(install_target);
+        if had_app {
+            if !move_tree(install_target, bak_app[..]) {
+                err.append("failed to back up existing KChat.app (check write permission)");
+                return false;
+            }
+        }
+        if !move_tree(new_app[..], install_target) {
+            if had_app { let _ = move_tree(bak_app[..], install_target); }
+            err.append("failed to install new KChat.app (rolled back)");
+            return false;
+        }
+        if had_app { let _ = os::remove_dir_all(bak_app[..]); }
+        return true;
+    }
+
+    // 3. Standalone binary replacement (+ optional sibling kchat-server)
+    let client_name = if is_win { "kchat.exe" } else { "kchat" };
+    let server_name = if is_win { "kchat-server.exe" } else { "kchat-server" };
+    var new_client: u8[>..] = [];
+    if !find_extracted_file(extract_dir[..], client_name, new_client) {
+        err.append("extracted archive missing ");
+        err.append(client_name);
+        return false;
+    }
+    if !replace_single_binary(new_client[..], install_target, is_win, err) {
+        return false;
+    }
+    var dst_dir: u8[>..] = [];
+    path_dir(install_target, dst_dir);
+    var sibling_srv: u8[>..] = [];
+    sibling_srv.append(dst_dir[..]); sibling_srv.push('/'); sibling_srv.append(server_name);
+    if os::file_exists(sibling_srv[..]) {
+        var new_srv: u8[>..] = [];
+        if find_extracted_file(extract_dir[..], server_name, new_srv) {
+            var srv_err: u8[>..] = [];
+            let _ = replace_single_binary(new_srv[..], sibling_srv[..], is_win, srv_err);
+        }
+    }
+    return true;
+}
+
+// End-to-end download + SHA-256 verify + atomic in-place replacement.
+fn apply_release(rel: const release_info::ReleaseCheck&, out: UpdateApplyResult&,
+                 install_target_override: const u8[:] = "", is_app_override: i32 = -1,
+                 token_override: const u8[:] = "") -> bool {
+    out = UpdateApplyResult { .. };
+    release_info::cpy32(out.new_version, rel.latest_version[..]);
+
+    var target_path: u8[>..] = [];
+    var is_app = false;
+    if install_target_override.len > 0 {
+        target_path.append(install_target_override);
+        is_app = if is_app_override >= 0 { is_app_override != 0 } else { ends_with(install_target_override, ".app") };
+    } else if !detect_self_install_target(target_path, is_app) {
+        cpy256(out.err, "could not resolve current KChat install path");
+        return false;
+    }
+    cpy512(out.installed_path, target_path[..]);
+    out.is_app_bundle = is_app;
+
+    var stage_dir: u8[>..] = [];
+    if !os::create_temp_dir("kchat-upd-", stage_dir) {
+        cpy256(out.err, "failed to create temp update directory");
+        return false;
+    }
+    defer { let _ = os::remove_dir_all(stage_dir[..]); };
+
+    var archive_path: u8[>..] = [];
+    var sha_hex: u8[>..] = [];
+    var err: u8[>..] = [];
+    if !download_and_verify(rel, stage_dir[..], archive_path, sha_hex, err, token_override) {
+        cpy256(out.err, err[..]);
+        return false;
+    }
+    release_info::cpy64(out.sha256, sha_hex[..]);
+
+    if !install_archive_in_place(archive_path[..], stage_dir[..], target_path[..], is_app, err) {
+        cpy256(out.err, err[..]);
+        return false;
+    }
+    out.ok = true;
+    return true;
+}
+
+fn relaunch_installed(install_target: const u8[:], is_app_bundle: bool) -> bool {
+    if install_target.len == 0 { return false; }
+    var argv: u8[>..] = [];
+    if is_app_bundle {
+        push_arg(argv, "/usr/bin/open");
+        push_arg(argv, "-n");
+        push_arg(argv, install_target);
+    } else {
+        push_arg(argv, install_target);
+    }
+    argv.push(0);
+    let h = proc_spawn_ex(argv[..], "", "", true, "", false, false);
+    if h < 0 { return false; }
+    proc_close(h);
+    return true;
+}

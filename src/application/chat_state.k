@@ -9,6 +9,7 @@ import time;
 import src.domain.json_codec;
 import src.domain.protocol;
 import src.domain.message;
+import src.domain.release_info;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.preferences;
@@ -28,6 +29,15 @@ const FILTER_ALL:    i32 = 0;
 const FILTER_UNREAD: i32 = 1;
 const FILTER_GROUPS: i32 = 2;
 const FILTER_PINNED: i32 = 3;
+
+// GitHub Releases auto-updater states
+const UPD_IDLE:          i32 = 0;
+const UPD_CHECKING:      i32 = 1;
+const UPD_UP_TO_DATE:    i32 = 2;
+const UPD_AVAILABLE:     i32 = 3;
+const UPD_DOWNLOADING:   i32 = 4;
+const UPD_READY_RESTART: i32 = 5;
+const UPD_ERROR:         i32 = 6;
 
 // Contacts tabs
 const TAB_REQUESTS: i32 = 3;
@@ -257,6 +267,18 @@ root struct KChatState {
     async_settings_pull_pending: bool     = false,
     async_group_sync_target:     u8[..128] = "",
     async_search_kw:             u8[..128] = "",
+
+    // GitHub Releases update state
+    update_state:                i32                        = 0, // UPD_*
+    update_check_pending:        bool                       = false,
+    update_apply_pending:        bool                       = false,
+    update_restart_pending:      bool                       = false,
+    update_banner_dismissed:     bool                       = false,
+    update_auto_checked:         bool                       = false,
+    update_release:              release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
+    update_installed_path:       u8[..512]                  = "",
+    update_installed_is_app:     bool                       = false,
+    update_status_msg:           u8[..256]                  = "",
 
     // Live WS status
     ws_connected:    bool      = false,

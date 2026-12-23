@@ -1,6 +1,6 @@
 package {
     name = "kchat"
-    version = "0.2.1"
+    version = "0.2.2"
     license = "MIT"
     description = "KChat — 100% Self-Contained Pure-K IM Platform (kact-managed backend services + kgpui native desktop client)."
     edition = "2026"
