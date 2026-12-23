@@ -632,3 +632,150 @@ fn upload_auth_bg(images: desktop::Images&, rev: i64&, t_sec: f32, ptr_x: f32, p
     assert(ok);
     return asset;
 }
+
+// KCode-inspired first-launch atmospheric backdrop:
+// - Act 1 (0..2.2s): ragged pixel-block decode curtain sweeps upward across the horizon
+// - Timelapse (0..4.2s): deep obsidian night -> indigo blue hour -> KChat dawn silk aurora
+// - Leave (leave_p 0..1): smoothly dims/converges into render_auth_bg obsidian center for zero-flash handoff
+fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
+    let tw = AUTH_BG_W;
+    let th = AUTH_BG_H;
+    out.clear();
+    out.resize(tw * th * 4, 0);
+
+    let inv_w = 1.0 / (tw as f32);
+    let inv_h = 1.0 / (th as f32);
+    let t = if t_sec < 0.0 { 0.0 } else { t_sec };
+    let lp = hf_clamp(leave_p, 0.0, 1.0);
+    let lp_ease = lp * lp * (3.0 - 2.0 * lp);
+
+    // KCode-style sweep progress (0 -> 1.35) + blue-hour & sunrise timelapse envelopes
+    let sweep_u = hf_clamp(t / 2.2, 0.0, 1.0);
+    let sweep_ease = 1.0 - (1.0 - sweep_u) * (1.0 - sweep_u) * (1.0 - sweep_u);
+    let front: f32 = sweep_ease * 1.38;
+    let blue_h = hf_smooth(0.55, 2.05, t);
+    let sunrise = hf_smooth(1.55, 3.40, t);
+    let pan_x = (0.03 - 0.06 * hf_clamp(t / 9.0, 0.0, 1.0)) + (ptr_x - 0.5) * 0.04;
+    let pan_y = (ptr_y - 0.5) * 0.03;
+
+    // Precompute per-column ragged frontier & soft silk wave curves
+    for ix in tw {
+        let u = (ix + 0.5) * inv_w;
+        let bx = (ix / 4) as f32;
+        let col_rag = (hf_hash(bx, 11.3) - 0.5) * 0.16 + 0.04 * (sin((bx * 0.45 + t * 1.1) as f64) as f32);
+        let u_pan = u + pan_x;
+        let w_arc0 = 0.66 - 0.14 * (sin((u_pan * 3.14159) as f64) as f32) + 0.025 * (sin((u_pan * 7.2 + t * 0.55) as f64) as f32) + pan_y;
+        let w_arc1 = 0.58 - 0.10 * (cos((u_pan * 2.8 - 0.6) as f64) as f32) + 0.020 * (sin((u_pan * 6.0 - t * 0.48) as f64) as f32) + pan_y * 0.7;
+        let w_arc2 = 0.74 - 0.08 * (sin((u_pan * 4.2 + 0.9) as f64) as f32) + 0.018 * (cos((u_pan * 5.4 + t * 0.62) as f64) as f32) - pan_y * 0.6;
+
+        for iy in th {
+            let v = (iy + 0.5) * inv_h;
+            let by = (iy / 4) as f32;
+            let cell_h = hf_hash(bx, by);
+            // Distance behind the rising decode frontier (bottom-up reveal with ragged edge)
+            let y_up = 1.0 - v;
+            let edge = front + col_rag + (cell_h - 0.5) * 0.12;
+            let rev = hf_smooth(edge + 0.24, edge - 0.06, y_up);
+            let band = hf_smooth(edge + 0.22, edge + 0.04, y_up) * hf_smooth(edge - 0.10, edge + 0.02, y_up);
+
+            // Base night sky gradient (#070912 -> #0f1630)
+            var r: f32 = hf_mix(0.028, 0.058, v);
+            var g: f32 = hf_mix(0.034, 0.086, v);
+            var b: f32 = hf_mix(0.066, 0.188, v);
+
+            // Blue hour cobalt atmosphere
+            let bh_glow = blue_h * (0.35 + 0.65 * hf_smooth(0.10, 0.88, v));
+            r += bh_glow * 0.045;
+            g += bh_glow * 0.115;
+            b += bh_glow * 0.340;
+
+            // Sunrise / KChat dawn horizon + royal indigo/rose-amber silk ribbons
+            let hor_d = v - 0.72;
+            let horizon = sunrise / (1.0 + hor_d * hor_d * 18.0);
+            let left_warm = hf_smooth(0.75, 0.12, u);
+            let right_cool = hf_smooth(0.25, 0.88, u);
+
+            r += horizon * (0.14 + 0.24 * left_warm);
+            g += horizon * (0.09 + 0.11 * left_warm + 0.06 * right_cool);
+            b += horizon * (0.20 + 0.22 * right_cool);
+
+            // Flowing optical silk filaments across the dawn sky
+            let d0 = v - w_arc0;
+            let d1 = v - w_arc1;
+            let d2 = v - w_arc2;
+            let rib0 = (0.32 + 0.68 * blue_h) / (1.0 + d0 * d0 * 140.0);
+            let rib1 = (0.25 + 0.75 * sunrise) / (1.0 + d1 * d1 * 220.0);
+            let rib2 = (0.20 + 0.80 * sunrise) / (1.0 + d2 * d2 * 180.0);
+
+            r += rib0 * (0.08 + 0.14 * left_warm) + rib1 * 0.22 * left_warm + rib2 * 0.06;
+            g += rib0 * 0.16 + rib1 * (0.11 * left_warm + 0.14 * right_cool) + rib2 * 0.14 * right_cool;
+            b += rib0 * 0.42 + rib1 * (0.18 + 0.28 * right_cool) + rib2 * 0.36 * right_cool;
+
+            // Subtle dark vignette in center-middle so headline stays razor-legible
+            let dx_c = (u - 0.5) * 1.4;
+            let dy_c = (v - 0.45) * 1.7;
+            let calm = 1.0 - 0.34 / (1.0 + (dx_c * dx_c + dy_c * dy_c) * 4.5);
+            r *= calm;
+            g *= calm;
+            b *= calm;
+
+            // Apply pixel-decode veil: unrevealed area stays deep night; active decode band shimmers in quantized cells
+            let veil_r: f32 = 0.024;
+            let veil_g: f32 = 0.028;
+            let veil_b: f32 = 0.052;
+            let cell_shimmer = band * (0.45 + 0.55 * hf_hash(bx + 3.1, by + floor((t * 9.0) as f64) as f32 * 0.13));
+            r = hf_mix(veil_r, r, rev) + cell_shimmer * 0.14;
+            g = hf_mix(veil_g, g, rev) + cell_shimmer * 0.22;
+            b = hf_mix(veil_b, b, rev) + cell_shimmer * 0.48;
+
+            // Leave transition: smooth convergence to obsidian #090a0e for seamless handoff to Auth/Workspace
+            if lp_ease > 0.001 {
+                r = hf_mix(r, 0.036, lp_ease);
+                g = hf_mix(g, 0.038, lp_ease);
+                b = hf_mix(b, 0.052, lp_ease);
+            }
+
+            // Filmic roll-off + micro dither
+            r = r / (1.0 + r * 0.52);
+            g = g / (1.0 + g * 0.52);
+            b = b / (1.0 + b * 0.52);
+            let grain = (hf_hash(ix, iy) - 0.5) * 0.007;
+
+            let off = (iy * tw + ix) * 4;
+            out[off]     = hf_byte(r + grain);
+            out[off + 1] = hf_byte(g + grain);
+            out[off + 2] = hf_byte(b + grain);
+            out[off + 3] = 255;
+        }
+    }
+
+    // Pinpoint starlight glints in the upper twilight sky
+    let star_vis = (1.0 - lp_ease) * hf_smooth(0.15, 0.90, t);
+    if star_vis > 0.05 {
+        for m in 28 {
+            let mf = m as f32;
+            let su = hf_fract(mf * 0.3819 + 0.07);
+            let sv = 0.06 + hf_fract(mf * 0.6180 + 0.19) * 0.48;
+            let twk = (0.35 + 0.65 * (sin((t * (1.4 + (m % 5) * 0.35) + mf * 2.9) as f64) as f32)) * star_vis * 0.58;
+            if twk <= 0.05 { continue; }
+            let cx = (su * tw) as! i64;
+            let cy = (sv * th) as! i64;
+            if cx >= 1 && cx < tw - 1 && cy >= 1 && cy < th - 1 {
+                let off = (cy * tw + cx) * 4;
+                out[off]     = hf_byte((out[off] / 255.0) + twk * 0.78);
+                out[off + 1] = hf_byte((out[off + 1] / 255.0) + twk * 0.86);
+                out[off + 2] = hf_byte((out[off + 2] / 255.0) + twk);
+            }
+        }
+    }
+}
+
+fn upload_intro_bg(images: desktop::Images&, rev: i64&, t_sec: f32, leave_p: f32,
+                   ptr_x: f32, ptr_y: f32, buf: u8[>..]&) -> kgpui::Asset {
+    render_intro_bg(t_sec, leave_p, ptr_x, ptr_y, buf);
+    rev += 1;
+    let asset = kgpui::Asset { AUTH_BG_KEY, rev, AUTH_BG_W, AUTH_BG_H };
+    let ok = desktop::upload_asset(images, asset, buf[..]);
+    assert(ok);
+    return asset;
+}

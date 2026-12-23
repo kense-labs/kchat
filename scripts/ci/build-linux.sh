@@ -4,7 +4,7 @@ set -euo pipefail
 ARCH="${1:?usage: build-linux.sh <arm64|x64>}"
 STAGE="${KCHAT_STAGE:-$HOME/kchat-cross}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.2}"
+VERSION="${VERSION:-0.2.3}"
 OUT="$STAGE/linux-$ARCH"
 DIST="$STAGE/dist"
 mkdir -p "$OUT/cmake" "$OUT/bin" "$DIST"

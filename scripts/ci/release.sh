@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
+VM_NAME="${KCHAT_LINUX_RUNNER:-krun-arm64}"
+
+BUMP_VER=""
+DRY_RUN=0
+SKIP_TESTS=0
+KEEP_VM=0
+PUBLISH=0
+TARGETS="darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-arm64,win32-x64"
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/ci/release.sh [options]
+  --bump X.Y.Z      Bump version across all KChat manifests/scripts + `k lock`
+  --targets CSV     Comma-separated targets (default: all 6 arches)
+  --dry-run         Validate kact DAG, version consistency & signing without building
+  --skip-tests      Skip `make check && make test`
+  --keep-vm         Leave krun-arm64 running after build completes
+  --publish         Commit, tag vX.Y.Z, push origin/main & create GitHub Release
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bump) BUMP_VER="${2:?missing version}"; shift 2 ;;
+    --targets) TARGETS="${2:?missing targets}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --skip-tests) SKIP_TESTS=1; shift ;;
+    --keep-vm) KEEP_VM=1; shift ;;
+    --publish) PUBLISH=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+cd "$ROOT"
+T_START=$(date +%s)
+
+bump_version() {
+  local new_v="$1"
+  if ! printf '%s' "$new_v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+    echo "[release] ERROR: invalid SemVer: $new_v" >&2
+    exit 1
+  fi
+  local cur_v
+  cur_v="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
+  if [ "$cur_v" = "$new_v" ]; then
+    echo "[release] version already $new_v"
+    return 0
+  fi
+  python3 - "$ROOT" "$new_v" <<'PY'
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+v = sys.argv[2]
+rules = [
+    ("k.kcl", r'(?m)^([ \t]+version\s*=\s*")[^"]+(")', rf'\g<1>{v}\2'),
+    ("assets/Info.plist", r'(<key>CFBundle(?:ShortVersionString|Version)</key><string>)[^<]+(</string>)', rf'\g<1>{v}\2'),
+    ("server/domain/types.k", r'(const KCHAT_VERSION\s*=\s*")[^"]+(")', rf'\g<1>{v}\2'),
+    ("server/interfaces/connect_gateway.k", r'(\\"version\\":\\")[^\\]+(\\")', rf'\g<1>{v}\2'),
+    ("src/domain/release_info.k", r'(const APP_VERSION\s*=\s*")[^"]+(")', rf'\g<1>{v}\2'),
+    ("scripts/ci/build-linux.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
+    ("scripts/ci/build-macos.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
+    ("scripts/ci/build-windows.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
+    ("scripts/ci/verify-pull.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
+]
+for rel, pat, rep in rules:
+    p = root / rel
+    txt = p.read_text(encoding="utf-8")
+    nxt, n = re.subn(pat, rep, txt)
+    assert n >= 1, f"version pattern not matched in {rel}"
+    p.write_text(nxt, encoding="utf-8")
+PY
+  k lock
+  echo "[release] bumped version $cur_v -> $new_v"
+}
+
+if [ -n "$BUMP_VER" ]; then
+  bump_version "$BUMP_VER"
+fi
+
+VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
+[ -n "$VERSION" ] || { echo "[release] ERROR: could not read version from k.kcl" >&2; exit 1; }
+echo "[release] KChat v${VERSION} targets=${TARGETS} dry_run=${DRY_RUN} publish=${PUBLISH}"
+
+# Preflight checks
+[ -x "$KACT_BIN" ] || { echo "[release] ERROR: kact binary not found: $KACT_BIN" >&2; exit 1; }
+if [ "$PUBLISH" = "1" ] && ! command -v gh >/dev/null 2>&1; then
+  echo "[release] ERROR: gh CLI required for --publish" >&2
+  exit 1
+fi
+if printf '%s' "$TARGETS" | grep -q 'darwin-' && [ "${REQUIRE_MACOS_SIGNED:-1}" = "1" ]; then
+  if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
+    # shellcheck disable=SC1091
+    source "$HOME/.config/kense-signing/env.sh"
+  fi
+  SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
+  security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$SIGN_ID" || {
+    echo "[release] ERROR: missing macOS signing identity: $SIGN_ID" >&2
+    exit 1
+  }
+fi
+
+T_TEST_0=$(date +%s)
+if [ "$SKIP_TESTS" = "0" ]; then
+  make check
+  make test
+fi
+T_TEST_1=$(date +%s)
+
+if [ "$DRY_RUN" = "1" ]; then
+  "$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency 2 --dir "$ROOT" --dry-run --wait
+  echo "[release] DRY-RUN PASS (elapsed $(( $(date +%s) - T_START ))s)"
+  exit 0
+fi
+
+NEED_VM=0
+if printf '%s' "$TARGETS" | grep -qE 'linux-|win32-'; then
+  NEED_VM=1
+fi
+
+VM_STARTED_BY_US=0
+cleanup() {
+  if [ "$VM_STARTED_BY_US" = "1" ] && [ "$KEEP_VM" = "0" ]; then
+    echo "[release] stopping $VM_NAME ..."
+    "$KACT_BIN" vm stop "$VM_NAME" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+T_VM_0=$(date +%s)
+if [ "$NEED_VM" = "1" ]; then
+  if ! "$KACT_BIN" vm probe "$VM_NAME" 2>/dev/null | grep -q '"sshTcpReachable":true'; then
+    VM_STARTED_BY_US=1
+  fi
+  "$KACT_BIN" vm start "$VM_NAME" --wait >/dev/null
+  bash scripts/ci/stage-c.sh
+fi
+T_VM_1=$(date +%s)
+
+T_BUILD_0=$(date +%s)
+"$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency 2 --dir "$ROOT" --wait
+T_BUILD_1=$(date +%s)
+
+# Verify artifacts & generate SHA256SUMS
+DIST="$ROOT/dist"
+FILES=()
+printf '%s' "$TARGETS" | grep -q 'darwin-arm64' && FILES+=("KChat-v${VERSION}-darwin-arm64.dmg" "KChat-v${VERSION}-darwin-arm64.tar.gz")
+printf '%s' "$TARGETS" | grep -q 'darwin-x64'   && FILES+=("KChat-v${VERSION}-darwin-x64.dmg" "KChat-v${VERSION}-darwin-x64.tar.gz")
+printf '%s' "$TARGETS" | grep -q 'linux-arm64'  && FILES+=("kchat_${VERSION}_arm64.deb" "KChat-v${VERSION}-linux-arm64.tar.gz")
+printf '%s' "$TARGETS" | grep -q 'linux-x64'    && FILES+=("kchat_${VERSION}_amd64.deb" "KChat-v${VERSION}-linux-x64.tar.gz")
+printf '%s' "$TARGETS" | grep -q 'win32-arm64'  && FILES+=("KChat-v${VERSION}-win32-arm64-setup.exe" "KChat-v${VERSION}-win32-arm64.zip")
+printf '%s' "$TARGETS" | grep -q 'win32-x64'    && FILES+=("KChat-v${VERSION}-win32-x64-setup.exe" "KChat-v${VERSION}-win32-x64.zip")
+
+(
+  cd "$DIST"
+  for f in "${FILES[@]}"; do
+    test -s "$f" || { echo "[release] ERROR: missing artifact dist/$f" >&2; exit 1; }
+  done
+  shasum -a 256 "${FILES[@]}" > SHA256SUMS
+  shasum -a 256 -c SHA256SUMS
+)
+
+T_PUB_0=$(date +%s)
+if [ "$PUBLISH" = "1" ]; then
+  if [ -n "$(git status --porcelain)" ]; then
+    git add -A
+    git commit -m "release(v${VERSION}): cross-platform 6-arch release"
+  fi
+  git fetch origin main
+  git rebase origin/main
+  git tag -f -a "v${VERSION}" -m "KChat v${VERSION}"
+  git push origin main "v${VERSION}"
+  UPLOAD_ARGS=()
+  for f in "${FILES[@]}"; do UPLOAD_ARGS+=("$DIST/$f"); done
+  UPLOAD_ARGS+=("$DIST/SHA256SUMS")
+  gh release create "v${VERSION}" --repo kense-labs/kchat \
+    --title "KChat v${VERSION}" --generate-notes "${UPLOAD_ARGS[@]}"
+fi
+T_END=$(date +%s)
+
+echo "[release] DONE v${VERSION}: check/test=$((T_TEST_1 - T_TEST_0))s | vm+stage=$((T_VM_1 - T_VM_0))s | build=$((T_BUILD_1 - T_BUILD_0))s | publish=$((T_END - T_PUB_0))s | total=$((T_END - T_START))s"

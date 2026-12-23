@@ -24,6 +24,7 @@ struct Desktop {
     notify_preview: bool = true,
     notify_dock_badge: bool = true,
     notify_mention_only: bool = false,
+    intro_seen: bool = false,
     notify_sound_name: u8[..32] = "Glass",
     device_id: u8[..64] = "",
     server_url: u8[..256] = "",
@@ -146,6 +147,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         notify_preview: json_codec::body_bool(raw[..],"notify_preview",true),
         notify_dock_badge: json_codec::body_bool(raw[..],"notify_dock_badge",true),
         notify_mention_only: json_codec::body_bool(raw[..],"notify_mention_only",false),
+        intro_seen: json_codec::body_bool(raw[..],"intro_seen",false),
         ..
     };
     out.notify_sound_name.clear();
@@ -177,6 +179,7 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_bool(buf, "notify_preview", prefs.notify_preview, true);
     json_codec::jb_bool(buf, "notify_dock_badge", prefs.notify_dock_badge, true);
     json_codec::jb_bool(buf, "notify_mention_only", prefs.notify_mention_only, true);
+    json_codec::jb_bool(buf, "intro_seen", prefs.intro_seen, true);
     json_codec::jb_str(buf, "notify_sound_name", if prefs.notify_sound_name.len > 0 { prefs.notify_sound_name[..] } else { "Glass" }, true);
     json_codec::jb_str(buf, "device_id", prefs.device_id[..], true);
     json_codec::jb_str(buf, "server_url", prefs.server_url[..], true);

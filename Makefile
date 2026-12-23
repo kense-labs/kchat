@@ -3,7 +3,7 @@ KACT ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kact
 KFIK ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kfik
 KACT_PORT ?= 10358
 
-.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check layers clean
+.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check layers clean dist release
 
 lock:
 	$(K) lock
@@ -91,3 +91,9 @@ check-smt:
 
 check-models: check-smt
 	bash scripts/model-check.sh
+
+dist:
+	bash scripts/ci/release.sh
+
+release:
+	bash scripts/ci/release.sh --publish

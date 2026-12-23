@@ -151,6 +151,7 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
         notify_preview: st.notify_preview,
         notify_dock_badge: st.notify_dock_badge,
         notify_mention_only: st.notify_mention_only,
+        intro_seen: st.intro_seen,
         ..
     };
     p.notify_sound_name = st.notify_sound_name;
@@ -167,7 +168,7 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.compact_density != b.compact_density || a.sidebar_width != b.sidebar_width ||
            a.composer_height != b.composer_height ||
            a.notify_preview != b.notify_preview || a.notify_dock_badge != b.notify_dock_badge ||
-           a.notify_mention_only != b.notify_mention_only ||
+           a.notify_mention_only != b.notify_mention_only || a.intro_seen != b.intro_seen ||
            a.notify_sound_name[..] != b.notify_sound_name[..] || a.device_id[..] != b.device_id[..] ||
            a.server_url[..] != b.server_url[..];
 }
@@ -360,6 +361,7 @@ fn main() {
             st.notify_preview = prefs.notify_preview;
             st.notify_dock_badge = prefs.notify_dock_badge;
             st.notify_mention_only = prefs.notify_mention_only;
+            st.intro_seen = prefs.intro_seen;
             if prefs.notify_sound_name.len > 0 { st.notify_sound_name = prefs.notify_sound_name; }
             if prefs.device_id.len > 0 { st.device_id = prefs.device_id; }
             if prefs.server_url.len > 0 &&
@@ -412,6 +414,15 @@ fn main() {
         }
         if !st.session.active {
             st.health_check_pending = true;
+        }
+        var show_intro_env: u8[>..] = [];
+        let force_intro = env("KCHAT_SHOW_INTRO", show_intro_env) && show_intro_env[..] == "1";
+        if !st.reduced_motion && (!st.intro_seen || force_intro) {
+            let t_intro = ws_client::now_ms();
+            st.intro_active = true;
+            st.intro_leaving = false;
+            st.intro_started_ms = t_intro;
+            st.intro_now_ms = t_intro;
         }
     }
     var net_worker = async_net::Worker { .. };
@@ -539,7 +550,13 @@ fn main() {
             st.toast_text.clear();
             changed = true;
         }
-        if !smoke && st.preedit.len == 0 && gfx::key_pressed("Escape") {
+        if !smoke && st.intro_active {
+            if gfx::key_pressed("Escape") ||
+               (kchat_ui::intro_elapsed_sec(st) >= 1.6 && (gfx::key_pressed("Return") || gfx::key_pressed("Space"))) {
+                changed = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_INTRO_ENTER);
+            }
+        }
+        if !smoke && !st.intro_active && st.preedit.len == 0 && gfx::key_pressed("Escape") {
             if !st.session.active && st.show_server_cfg {
                 changed = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_SRV_CFG);
             } else if st.mention_start >= 0 && active_field == kchat_ui::FLD_COMPOSER {
@@ -647,11 +664,11 @@ fn main() {
         suppress_drag_click = false;
         for ev in evs {
             if ev.kind == gfx::EVENT_MOUSE_WHEEL { has_wheel = true; }
-            if !smoke && !st.session.active && (ev.kind == gfx::EVENT_MOUSE_MOTION || ev.kind == gfx::EVENT_MOUSE_BUTTON) {
+            if !smoke && (st.intro_active || !st.session.active) && (ev.kind == gfx::EVENT_MOUSE_MOTION || ev.kind == gfx::EVENT_MOUSE_BUTTON) {
                 auth_mx = ev.x;
                 auth_my = ev.y;
             }
-            if smoke || !st.session.active { continue; }
+            if smoke || st.intro_active || !st.session.active { continue; }
             if ev.kind == gfx::EVENT_MOUSE_MOTION {
                 if st.resizing_sidebar {
                     let min_w, max_w = kchat_ui::sidebar_bounds(last_w / ui_dpi);
@@ -1617,7 +1634,53 @@ fn main() {
             if tr.tree_dirty { changed = true; }
             if tr.paint_dirty { host.dirty = true; }
             if tr.animating { let _ = host.request_animation_frame(); }
-            if !st.session.active && !st.reduced_motion && st.window_focused {
+            if st.intro_active {
+                let intro_now = ws_client::now_ms();
+                st.intro_now_ms = intro_now;
+                if st.intro_leaving && (intro_now - st.intro_leave_ms) >= 520 {
+                    st.intro_active = false;
+                    st.intro_leaving = false;
+                    st.intro_seen = true;
+                    changed = true;
+                    host.dirty = true;
+                } else if now_ms - heat_last_ms >= 16 {
+                    heat_last_ms = now_ms;
+                    let over_cta = host.state.hover == 3900;
+                    let ghov: f32 = if over_cta { 1.0 } else { 0.0 };
+                    heat_hov += (ghov - heat_hov) * 0.14;
+                    if auth_mx >= 0.0 && last_w > 1.0 && last_h > 1.0 {
+                        var bnx = auth_mx / last_w;
+                        var bny = auth_my / last_h;
+                        if bnx < 0.0 { bnx = 0.0; } else if bnx > 1.0 { bnx = 1.0; }
+                        if bny < 0.0 { bny = 0.0; } else if bny > 1.0 { bny = 1.0; }
+                        bg_px += (bnx - bg_px) * 0.08;
+                        bg_py += (bny - bg_py) * 0.08;
+                    }
+                    if over_cta && auth_mx >= 0.0 {
+                        for n in tree.nodes {
+                            if n.id == 3900 && n.bounds.w > 1.0 && n.bounds.h > 1.0 {
+                                var nx = (auth_mx - n.bounds.x) / n.bounds.w;
+                                var ny = 1.0 - (auth_my - n.bounds.y) / n.bounds.h;
+                                if nx < 0.0 { nx = 0.0; } else if nx > 1.0 { nx = 1.0; }
+                                if ny < 0.0 { ny = 0.0; } else if ny > 1.0 { ny = 1.0; }
+                                heat_gpx = nx;
+                                heat_gpy = ny;
+                                break;
+                            }
+                        }
+                    } else if !over_cta {
+                        heat_gpx = 0.34;
+                        heat_gpy = 0.52;
+                    }
+                    heat_px += (heat_gpx - heat_px) * 0.16;
+                    heat_py += (heat_gpy - heat_py) * 0.16;
+                    changed = true;
+                    host.dirty = true;
+                    let _ = host.request_animation_frame();
+                } else {
+                    let _ = host.request_animation_frame();
+                }
+            } else if !st.session.active && !st.reduced_motion && st.window_focused {
                 let over_cta = host.state.hover == 39;
                 let min_dt: i64 = if over_cta || heat_hov > 0.02 { 16 } else { 33 };
                 if now_ms - heat_last_ms >= min_dt {
@@ -1774,7 +1837,77 @@ fn main() {
                 }
                 true
             });
-            if !st.session.active {
+            if st.intro_active {
+                var cta_box = kgpui::Rect { .. };
+                for n in tree.nodes {
+                    if n.id == 3900 { cta_box = n.bounds; break; }
+                }
+                let bg_now_ms = (gfx::time() * 1000.0) as! i64;
+                let it_sec = kchat_ui::intro_elapsed_sec(st);
+                let lp = kchat_ui::intro_leave_progress(st);
+                let bg_x = if smoke || st.reduced_motion { 0.5 as f32 } else { bg_px };
+                let bg_y = if smoke || st.reduced_motion { 0.5 as f32 } else { bg_py };
+                if smoke || !auth_bg_rendered || (bg_now_ms - last_bg_draw_ms >= 24) {
+                    auth_bg = brand::upload_intro_bg(images, auth_bg_rev, it_sec, lp, bg_x, bg_y, auth_bg_buf);
+                    auth_bg_rendered = true;
+                    last_bg_draw_ms = bg_now_ms;
+                }
+                let bg_rect = auth_bg.fit_rect(host.viewport, kgpui::Fit.Cover);
+                let bg_cmd = kgpui::Command { host.viewport, bg_rect, kgpui::gray(255), kgpui::Paint.Asset { auth_bg.key, auth_bg.version }, 1.0 };
+                var patched: kgpui::Command[>..] = [];
+                patched.push(bg_cmd);
+                let cta_a = kchat_ui::intro_cta_alpha(st);
+                var has_heat = false;
+                var heat_cmd = kgpui::Command { .. };
+                if cta_box.w > 0.0 && cta_box.h > 0.0 && cta_a > 0.01 {
+                    let ht = if smoke { 3.2 as f32 } else { gfx::time() as f32 };
+                    let hpx = if smoke { 0.34 as f32 } else { heat_px };
+                    let hpy = if smoke { 0.52 as f32 } else { heat_py };
+                    let hhov = if smoke { 0.35 as f32 } else { heat_hov };
+                    let hpress = !smoke && host.state.capture == 3900 && host.state.hover == 3900;
+                    if smoke || !heat_rendered || hpress != last_heat_press || (bg_now_ms - last_heat_draw_ms >= 16) {
+                        heat_asset = brand::upload_heat_pill(images, heat_rev, ht, hpx, hpy, hhov, hpress, true, heat_buf);
+                        heat_rendered = true;
+                        last_heat_draw_ms = bg_now_ms;
+                        last_heat_press = hpress;
+                    }
+                    let margin = brand::HEAT_PAD * ui_dpi;
+                    let press_dx = if hpress { 2.0 * ui_dpi } else { 0.0 };
+                    let press_dy = if hpress { 0.8 * ui_dpi } else { 0.0 };
+                    let heat_rect = kgpui::Rect { cta_box.x - margin + press_dx, cta_box.y - margin + press_dy, cta_box.w + 2.0 * (margin - press_dx), cta_box.h + 2.0 * (margin - press_dy) };
+                    heat_cmd = kgpui::Command { host.viewport, heat_rect, kgpui::gray(255), kgpui::Paint.Asset { heat_asset.key, heat_asset.version }, cta_a };
+                    has_heat = true;
+                }
+                var inserted_heat = false;
+                for c in scene.commands {
+                    let is_root_bg = c.rect.x <= 1.0 && c.rect.y <= 1.0 && c.rect.w >= host.viewport.w - 1.0 && c.rect.h >= host.viewport.h - 1.0;
+                    let cy = c.rect.y + c.rect.h * 0.5;
+                    let in_cta_y = has_heat && cy >= cta_box.y - 2.0 && cy <= cta_box.y + cta_box.h + 2.0;
+                    match c.paint {
+                        Fill _ => {
+                            if !is_root_bg { patched.push(c); }
+                        },
+                        Text _ => {
+                            if in_cta_y && !inserted_heat {
+                                patched.push(heat_cmd);
+                                inserted_heat = true;
+                            }
+                            if cy > 60.0 * ui_dpi {
+                                var shadow = c;
+                                shadow.rect.y += 2.0 * ui_dpi;
+                                shadow.ink = theme::hex(0x02030c);
+                                shadow.opacity = c.opacity * (if in_cta_y { 0.48 } else { 0.52 });
+                                patched.push(shadow);
+                            }
+                            patched.push(c);
+                        },
+                        _ => { patched.push(c); },
+                    }
+                }
+                if has_heat && !inserted_heat { patched.push(heat_cmd); }
+                scene.commands.clear();
+                scene.commands.append(patched[..]);
+            } else if !st.session.active {
                 var cta_box = kgpui::Rect { .. };
                 for n in tree.nodes {
                     if n.id == 39 { cta_box = n.bounds; break; }
@@ -1872,8 +2005,29 @@ fn main() {
             }
             if details.w > 0 && details.x > messages_clip.x { messages_clip.w = details.x-messages_clip.x; }
             gallery::begin(media,st,images);
-            gallery::paint_people(media,st,wsc,scene,tree,host.viewport,popup,false);
+            if !st.intro_active {
+                gallery::paint_people(media,st,wsc,scene,tree,host.viewport,popup,false);
+            }
             for n in tree.nodes {
+                if st.intro_active {
+                    if n.id >= 3910 && n.id <= 3916 && n.bounds.w > 4.0 && n.bounds.h > 4.0 {
+                        let ti = n.id - 3910;
+                        let ta = kchat_ui::intro_tile_alpha(st, ti);
+                        if ta > 0.01 {
+                            if ti == 0 {
+                                scene.draw(host.viewport, n.bounds, kgpui::gray(255), kgpui::Paint.Asset { logo.key, logo.version }, ta);
+                            } else {
+                                let icon_id: i64 = if ti == 1 { 102 } else if ti == 2 { 901 } else if ti == 3 { 551 } else if ti == 4 { 249 } else if ti == 5 { 903 } else { 160 };
+                                let icon_acc: i32 = if ti == 1 { theme::ACCENT_BLUE } else if ti == 2 { theme::ACCENT_VIOLET } else if ti == 3 { theme::ACCENT_TEAL } else if ti == 4 { theme::ACCENT_ROSE } else if ti == 5 { theme::ACCENT_AMBER } else { theme::ACCENT_BLUE };
+                                let ic = brand::icon(icon_id, true, icon_acc, false);
+                                let gs = n.bounds.w * 0.50;
+                                let gbox = kgpui::Rect { n.bounds.x + (n.bounds.w - gs) * 0.5, n.bounds.y + (n.bounds.h - gs) * 0.5, gs, gs };
+                                scene.draw(host.viewport, gbox, kgpui::gray(255), kgpui::Paint.Asset { ic.key, ic.version }, ta);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !st.session.active && n.id == 7 {
                     let _ = scene.image_asset(host.viewport, n.bounds, logo, kgpui::Fit.Contain);
                 }

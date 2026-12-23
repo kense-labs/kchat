@@ -1,6 +1,6 @@
 KLOCK	1
-project	kchat	.	0.2.2	dd545c179cde23f81606260f91a423f722e3023adcdccef8a6a0080c3ecdf63a
-git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	692721c1e15c0ee8a9ac92565c5853b859d13dfa	55a16311a671ee0384a3202bcb9a4fda9035bec1534874eabcef4db1180b533c	main
+project	kchat	.	0.2.3	a4cdb0079fb6845e5edd216b8f94752219f389718930601bbbd06f09752019af
+git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	e5bbdb36da5d75b3e4837065dbb5eb32b885d54d	0f978fee30a4184157d08aed9e04cff55917f0cb5731766d4cf09c3180a87d69	e5bbdb36da5d75b3e4837065dbb5eb32b885d54d
 git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	940a322697700b7f325fabc192c4f8bf05e467c9	8211ab0095824198badf8110d81df86b14a0a8912f5cbb285675098f9f6374f1	main
 git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f38e54dbe7	06c7b08653ed56d9891fd06547e14d293410491e5d23db5e11f1e73537739484	main
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	fd6cc4ade48149ac7c90c40644565f0e8ed1dea4	5d0883cf6ea179fbf90cf0703f1d083715e539495c850b00a78c5e00dc8fc2a4	main
@@ -9,7 +9,7 @@ git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	c77c8b
 git	kboot_http	https://github.com/kense-labs/kboot-http	0.5.0	17b7ef42c5bc3654230179da4dde736e05cfa460	ab8d85ccdb62b31e8b0949d9acc83543459a2af70f9e7dd854bcf560031421d7	main
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	143a4cb17fe83e438db014b08b92bd7fd5b83ca2	4526d55646ae5480eefb5993830e1c10645b9d510da51064e837efb693850245	main
 git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	f3549df3d0f129ee6315030ab19b854b3109e64c	b87328d1f68a4edaf040f2601335e29d1172026a0747a795a1169876049f77eb	main
-edge	0	1	run	main
+edge	0	1	run	e5bbdb36da5d75b3e4837065dbb5eb32b885d54d
 edge	0	2	run	main
 edge	0	3	run	main
 edge	0	4	run	main
@@ -25,4 +25,4 @@ edge	7	6	run	main
 edge	8	4	run	main
 edge	9	4	run	main
 edge	9	7	run	main
-checksum	ee3a1955295dfab07e5a113b5835948f0363bed199ca6f38aa1d4c87d0676ca7
+checksum	8743a66d1f267d98eb5569cbe1716e2608d48e6a67c8471e853e19257282cf40

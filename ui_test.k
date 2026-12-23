@@ -2135,5 +2135,42 @@ fn main() {
         }
     }
 
+    // 17. First-launch KCode-style animated intro (choreography, Gaussian tile shadows, CTA/Skip, Replay & prefs roundtrip)
+    {
+        var in_st = chat_state::KChatState { .. };
+        in_st.zh = true;
+        in_st.intro_active = true;
+        in_st.intro_started_ms = 1000;
+        in_st.intro_now_ms = 4200; // t = 3.2s: all 7 tiles + 3 headline words + subtitle + CTA + Skip visible
+        var in_ui = kgpui::Elements { .. };
+        var in_tree = kgpui::Tree { .. };
+        var in_state = kgpui::State { .. };
+        var in_scene = kgpui::Scene { .. };
+        let in_vp = kgpui::Rect { 0, 0, 1120, 740 };
+        assert(kchat_ui::render_kchat(in_ui, in_tree, in_state, in_vp, in_st, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(in_tree, 3900).w > 200); // Heat-Flow CTA
+        assert(bounds_of(in_tree, 3901).w > 50);  // Skip pill
+        for i in 7 { assert(bounds_of(in_tree, 3910 + i).w > 40); } // 7 floating constellation tiles
+        assert(bounds_of(in_tree, 3920).w > 20 && bounds_of(in_tree, 3921).w > 20 && bounds_of(in_tree, 3922).w > 20);
+        assert(in_ui.paint_elements(in_tree, in_state, in_scene));
+        assert(in_ui.shadows.len == 14 && in_scene.shadow_pixels.len > 0); // 7 tiles x 2 Gaussian shadow layers
+        var in_wsc = ws_client::WsClient { .. };
+        var in_fld = kchat_ui::FLD_NONE;
+        assert(kchat_ui::handle_action(in_st, in_wsc, in_fld, kchat_ui::ACT_INTRO_ENTER));
+        assert(in_st.intro_seen && in_st.intro_leaving && in_st.intro_leave_ms == 4200);
+        in_st.intro_now_ms = 4460; // halfway through 520ms leave transition
+        assert(kchat_ui::intro_leave_progress(in_st) > 0.45 && kchat_ui::intro_leave_progress(in_st) < 0.55);
+        assert(kchat_ui::handle_action(in_st, in_wsc, in_fld, kchat_ui::ACT_INTRO_REPLAY));
+        assert(in_st.intro_active && !in_st.intro_leaving);
+        // Prefs persistence round-trip for intro_seen
+        var pdir: u8[>..] = [];
+        format(pdir, "/tmp/kchat_intro_prefs_", ws_client::now_ms());
+        var pd = preferences::Desktop { intro_seen: true, .. };
+        assert(preferences::save(pdir[..], pd));
+        var pd_back = preferences::Desktop { intro_seen: false, .. };
+        assert(preferences::load(pdir[..], pd_back) && pd_back.intro_seen);
+        let _ = remove_dir_all(pdir[..]);
+    }
+
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");
 }

@@ -67,7 +67,7 @@ fn position_buttons(window: u64) {
     for i in 3 {
         let button = macos::call(window,"standardWindowButton:",i as u64);
         if button == 0 { continue; }
-        var rect = macos::ax_rect(macos::system.msg,button,macos::selector("frame"));
+        var rect = macos::ax_rect(macos::system.msg_stret,button,macos::selector("frame"));
         if rect.w <= 0 || rect.w > 22 { continue; }
         let bw: i64 = if rect.w < 10.0 { 10 } else if rect.w > 16.0 { 16 } else { (rect.w + 0.5) as! i64 };
         let x: f64 = traffic_button_x_pt(i, bw, 60);

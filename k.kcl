@@ -1,6 +1,6 @@
 package {
     name = "kchat"
-    version = "0.2.2"
+    version = "0.2.3"
     license = "MIT"
     description = "KChat — 100% Self-Contained Pure-K IM Platform (kact-managed backend services + kgpui native desktop client)."
     edition = "2026"
@@ -8,7 +8,7 @@ package {
 toolchain { version = ">=0.8.3" }
 
 dependencies {
-    kgpui            = { git = "kense-labs/kgpui" ref = "main" }
+    kgpui            = { git = "kense-labs/kgpui" ref = "e5bbdb36da5d75b3e4837065dbb5eb32b885d54d" }
     gfx              = { git = "kense-labs/k-gfx" ref = "main" }
     ui               = { git = "kense-labs/k-ui" ref = "main" }
     kboot_ddd        = { git = "kense-labs/kboot-ddd" ref = "main" }
@@ -67,5 +67,13 @@ tasks {
     check = {
         desc = "Typecheck all KChat client, server, and test modules"
         run = ["make check"]
+    }
+    dist = {
+        desc = "Build & verify KChat packages for 3 OS x 6 Arch via kact (signed & notarized macOS)"
+        run = ["bash scripts/ci/release.sh {{ARGS}}"]
+    }
+    release = {
+        desc = "Build, verify, tag, push main, and publish KChat GitHub Release via kact"
+        run = ["bash scripts/ci/release.sh --publish {{ARGS}}"]
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STAGE="${KCHAT_STAGE:-/tmp/kchat_cross_stage}"
 REMOTE_HOST="${KCHAT_LINUX_RUNNER:-krun-arm64}"

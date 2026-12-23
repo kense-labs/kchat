@@ -25,6 +25,13 @@ jobs:
       - name: Build & Package Linux arm64 (.deb + .tar.gz)
         run: bash "$HOME/kchat-cross/scripts/build-linux.sh" arm64
 
+  linux-arm64-verify:
+    needs: linux-arm64
+    runs-on: macos-14
+    steps:
+      - name: Pull & Verify Linux arm64 Artifacts
+        run: bash scripts/ci/verify-pull.sh linux-arm64
+
   linux-x64-cross:
     runs-on: [self-hosted, linux, arm64]
     steps:

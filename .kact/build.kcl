@@ -13,10 +13,15 @@ host {
   reserve_host_gb = 7
   max_guest_ram_gb = 13
   max_parallel_vms = 2
-  max_parallel_native = 1
+  max_parallel_native = 2
   swap_pause_gb = 8
   min_free_disk_gb = 30
   vm_root = "${env.KACT_VM_ROOT}"
+}
+
+cross_route "linux-arm64" {
+  compile_runner = "krun-arm64"
+  verify_runner = "macos-local"
 }
 
 cross_route "linux-x64" {

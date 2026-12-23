@@ -103,6 +103,8 @@ const ACT_RESTART_UPDATED:     i64 = 298;
 const ACT_DISMISS_UPDATE:      i64 = 299;
 const ACT_LOGOUT_CANCEL:       i64 = 386;
 const ACT_LOGOUT_KEEP:         i64 = 387;
+const ACT_INTRO_ENTER:         i64 = 388;
+const ACT_INTRO_REPLAY:        i64 = 389;
 const ACT_ROW_DELETE:          i64 = 384;
 const ACT_BLOCK_PEER:          i64 = 385;
 const ACT_MENTION_ALL:         i64 = 3199999999;
@@ -1223,6 +1225,30 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
     if action == ACT_DISMISS_UPDATE {
         st.update_banner_dismissed = true;
+        return true;
+    }
+    if action == ACT_INTRO_ENTER {
+        st.intro_seen = true;
+        if st.intro_active && !st.intro_leaving {
+            if st.reduced_motion {
+                st.intro_active = false;
+                st.intro_leaving = false;
+            } else {
+                st.intro_leaving = true;
+                let now_i = if st.intro_now_ms > 0 { st.intro_now_ms } else { ws_client::now_ms() };
+                st.intro_leave_ms = now_i;
+            }
+        }
+        return true;
+    }
+    if action == ACT_INTRO_REPLAY {
+        let now_i = ws_client::now_ms();
+        st.intro_active = true;
+        st.intro_leaving = false;
+        st.intro_started_ms = now_i;
+        st.intro_now_ms = now_i;
+        st.intro_leave_ms = 0;
+        active_field = FLD_NONE;
         return true;
     }
     if action == ACT_SUBMIT_FEEDBACK && st.session.active {
@@ -4168,6 +4194,9 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                         .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.ink, dp(12, dpi)).on_click(ACT_CHECK_UPDATE),
                                         theme::tr(zh, "Check Updates", "检查更新"));
                                 }
+                                let _ = ur.child(urp, paint_tone(kgpui::div(525205).w(dp(84, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 525205, ctrl_bg, ctrl_hv, p.line_strong)
+                                    .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.ink, dp(12, dpi)).on_click(ACT_INTRO_REPLAY),
+                                    theme::tr(zh, "Intro", "重播开屏"));
                             };
                             var disp_fb: u8[>..] = [];
                             format_input_display(st.in_feedback[..], theme::tr(zh, "Share feedback or report an issue…", "输入产品建议或问题反馈…"), active_field == FLD_FEEDBACK, disp_fb, if active_field == FLD_FEEDBACK { st.preedit[..] } else { "" });
@@ -4894,6 +4923,198 @@ fn clamp_composer_height(st_h: i32, win_h: f32) -> f32 {
     return if h < min_h { min_h } else if h > max_h { max_h } else { h };
 }
 
+fn intro_clamp01(v: f32) -> f32 {
+    if v < 0.0 { return 0.0; }
+    if v > 1.0 { return 1.0; }
+    return v;
+}
+
+fn intro_ease_out4(u: f32) -> f32 {
+    let t = 1.0 - intro_clamp01(u);
+    let t2 = t * t;
+    return 1.0 - t2 * t2;
+}
+
+fn intro_ease_out_expo(u: f32) -> f32 {
+    let c = intro_clamp01(u);
+    if c >= 0.999 { return 1.0; }
+    return 1.0 - (pow(2.0, (-10.0 * c) as f64) as f32);
+}
+
+fn intro_elapsed_sec(st: const chat_state::KChatState&) -> f32 {
+    if !st.intro_active { return 0.0; }
+    let dt = st.intro_now_ms - st.intro_started_ms;
+    if dt <= 0 { return 0.0; }
+    return (dt as! f32) / 1000.0;
+}
+
+fn intro_leave_progress(st: const chat_state::KChatState&) -> f32 {
+    if !st.intro_active || !st.intro_leaving { return 0.0; }
+    let dt = st.intro_now_ms - st.intro_leave_ms;
+    if dt <= 0 { return 0.0; }
+    return intro_clamp01(dt / 520.0);
+}
+
+// Per-tile choreography opacity (shared by ui.k layout and main.k icon compositing).
+fn intro_tile_alpha(st: const chat_state::KChatState&, idx: i64) -> f32 {
+    let delays: f32[7] = [0.65, 0.82, 0.94, 1.08, 1.18, 1.30, 1.40];
+    let d = if idx >= 0 && idx < 7 { delays[idx] } else { 0.85 };
+    let t = intro_elapsed_sec(st);
+    let lp = intro_leave_progress(st);
+    let enter = intro_ease_out4((t - d) / 0.82);
+    let leave_fade = 1.0 - intro_clamp01(lp * 1.55);
+    return enter * leave_fade;
+}
+
+fn intro_cta_alpha(st: const chat_state::KChatState&) -> f32 {
+    let t = intro_elapsed_sec(st);
+    let lp = intro_leave_progress(st);
+    let enter = intro_ease_out_expo((t - 2.15) / 0.72);
+    let leave_fade = 1.0 - intro_clamp01(lp * 2.2);
+    return enter * leave_fade;
+}
+
+fn elevate_intro_tile(el: kgpui::Element, dpi: f32) -> kgpui::Element {
+    let ambient = kgpui::BoxShadow {
+        offset: kgpui::Point { 0.0, dp(16.0, dpi) },
+        blur_radius: dp(20.0, dpi),
+        spread_radius: dp(-4.0, dpi),
+        ink: theme::hex(0x0b1a6b),
+        opacity: 0.44,
+        inset: false,
+    };
+    let contact = kgpui::BoxShadow {
+        offset: kgpui::Point { 0.0, dp(3.0, dpi) },
+        blur_radius: dp(5.0, dpi),
+        spread_radius: dp(-1.0, dpi),
+        ink: theme::hex(0x05091c),
+        opacity: 0.24,
+        inset: false,
+    };
+    return el.shadow(ambient, contact);
+}
+
+fn intro_view(draft: kgpui::Elements&, st: const chat_state::KChatState&, dpi: f32, width: f32, vp_h: f32) {
+    let zh = st.zh;
+    let t = intro_elapsed_sec(st);
+    let lp = intro_leave_progress(st);
+    let leave_fade = 1.0 - intro_clamp01(lp * 1.8);
+    let leave_out = lp * lp;
+
+    // 7 floating constellation tiles: [0] Hero KChat logo + [1..6] core capability badges
+    let rel_x: f32[7] = [ 0.00, -0.32,  0.31, -0.39,  0.38, -0.25,  0.26];
+    let rel_y: f32[7] = [ 0.20,  0.22,  0.19,  0.52,  0.48,  0.76,  0.75];
+    let sizes: f32[7] = [ 78.0,  60.0,  58.0,  54.0,  62.0,  52.0,  56.0];
+    let fly_x: f32[7] = [  0.0, -110.0, 110.0, -140.0, 140.0, -90.0,  95.0];
+    let fly_y: f32[7] = [-90.0,  -55.0, -70.0,   12.0, -16.0,  92.0,  86.0];
+    let dly:   f32[7] = [ 0.65,   0.82,  0.94,   1.08,  1.18,  1.30,  1.40];
+    let dr_dx: f32[7] = [  0.0,    4.5,  -4.0,    3.5,  -4.5,   3.0,  -3.5];
+    let dr_dy: f32[7] = [ -6.0,   -9.0,  -8.0,   -7.5,  -9.5,  -7.0,  -8.5];
+    let freq:  f32[7] = [ 0.72,   0.62,  0.68,   0.58,  0.66,  0.54,  0.64];
+
+    let _ = draft.container(-1,
+        kgpui::div(3905).column(0).w_full().h_full().bg(kgpui::rgba(theme::hex(0x090a0e))).relative(),
+        "KChat Intro") { stage, root =>
+
+        // Floating capability constellation cards
+        for i in 7 {
+            let u = (t - dly[i]) / 0.82;
+            let e = intro_ease_out4(u);
+            let a = intro_tile_alpha(st, i);
+            if a > 0.01 {
+                let sc: f32 = 0.68 + 0.32 * e - 0.10 * leave_out;
+                let s = sizes[i] * sc;
+                let drift_t = if t > dly[i] + 0.55 { t - (dly[i] + 0.55) } else { 0.0 };
+                let phase = (i as f32) * 1.17;
+                let dx = dr_dx[i] * (sin((drift_t * freq[i] + phase) as f64) as f32);
+                let dy = dr_dy[i] * (0.5 - 0.5 * (cos((drift_t * freq[i] * 0.92 + phase) as f64) as f32));
+                let cx = width * (0.5 + rel_x[i]) + fly_x[i] * (1.0 - e) + fly_x[i] * 0.35 * leave_out + dx;
+                let cy = vp_h * rel_y[i] + fly_y[i] * (1.0 - e) + fly_y[i] * 0.35 * leave_out + dy;
+                if i == 0 {
+                    // Hero KChat app icon floats directly without an outer dark border box
+                    let _ = stage.child(root,
+                        elevate_intro_tile(
+                            kgpui::div(3910).absolute().left(dp(cx - s * 0.5, dpi)).top(dp(cy - s * 0.5, dpi))
+                                .w(dp(s, dpi)).h(dp(s, dpi)).rounded(dp(s * 0.24, dpi)).opacity(a),
+                            dpi),
+                        "");
+                } else {
+                    let _ = stage.child(root,
+                        elevate_intro_tile(
+                            kgpui::div(3910 + i).absolute().left(dp(cx - s * 0.5, dpi)).top(dp(cy - s * 0.5, dpi))
+                                .w(dp(s, dpi)).h(dp(s, dpi)).rounded(dp(s * 0.25, dpi))
+                                .bg(kgpui::rgba(theme::hex(0xf8f9fc)))
+                                .outline(kgpui::rgba(theme::hex(0xffffff), 0.88), dp(1, dpi)).opacity(a),
+                            dpi),
+                        "");
+                }
+            }
+        }
+
+        // Staggered 3-part editorial headline (tight continuous CJK with zero inter-word gap)
+        let title_y = vp_h * 0.40;
+        let w0_a = intro_ease_out_expo((t - 1.55) / 0.78) * leave_fade;
+        let w1_a = intro_ease_out_expo((t - 1.69) / 0.78) * leave_fade;
+        let w2_a = intro_ease_out_expo((t - 1.83) / 0.78) * leave_fade;
+        let w0_dy = 20.0 * (1.0 - intro_ease_out_expo((t - 1.55) / 0.78));
+        let w1_dy = 20.0 * (1.0 - intro_ease_out_expo((t - 1.69) / 0.78));
+        let w2_dy = 20.0 * (1.0 - intro_ease_out_expo((t - 1.83) / 0.78));
+        let head_sz: f32 = if width < 760.0 { 36.0 } else { 46.0 };
+        let _ = stage.container(root,
+            kgpui::div(3919).absolute().left(0).top(dp(title_y, dpi)).w_full().h(dp(64, dpi))
+                .row(dp(if zh { 0 } else { 12 }, dpi)).items_center().justify_center(),
+            "IntroHeadline") { hr, hp =>
+            let w0_w: f32 = if zh { head_sz * 2.0 } else { head_sz * 4.35 };
+            let w1_w: f32 = if zh { head_sz * 2.0 } else { head_sz * 3.55 };
+            let w2_w: f32 = if zh { head_sz * 2.0 } else { head_sz * 2.35 };
+            if w0_a > 0.01 {
+                let _ = hr.child(hp, kgpui::div(3920).w(dp(w0_w, dpi)).h(dp(58, dpi)).pt(dp(w0_dy, dpi))
+                    .foreground(theme::hex(0xf4f6ff), dp(head_sz, dpi)).font_weight(700).opacity(w0_a),
+                    theme::tr(zh, "Connect", "连接"));
+            }
+            if w1_a > 0.01 {
+                let _ = hr.child(hp, kgpui::div(3921).w(dp(w1_w, dpi)).h(dp(58, dpi)).pt(dp(w1_dy, dpi))
+                    .foreground(theme::hex(0xf4f6ff), dp(head_sz, dpi)).font_weight(700).opacity(w1_a),
+                    theme::tr(zh, "People", "人与"));
+            }
+            if w2_a > 0.01 {
+                let _ = hr.child(hp, kgpui::div(3922).w(dp(w2_w, dpi)).h(dp(58, dpi)).pt(dp(w2_dy, dpi))
+                    .foreground(theme::hex(0xa5b4ff), dp(head_sz, dpi)).font_weight(700).opacity(w2_a),
+                    theme::tr(zh, "& AI", "智能"));
+            }
+        };
+
+        // Signature Heat-Flow CTA pill (`3900`, composited with brand::upload_heat_pill in main.k)
+        let cta_a = intro_cta_alpha(st);
+        if cta_a > 0.01 {
+            let cta_w: f32 = 228.0;
+            let cta_h: f32 = 46.0;
+            let cta_u = intro_ease_out_expo((t - 2.15) / 0.72);
+            let cta_y = title_y + 88.0 + 14.0 * (1.0 - cta_u);
+            let _ = stage.child(root,
+                kgpui::div(3900).absolute().left(dp((width - cta_w) * 0.5, dpi)).top(dp(cta_y, dpi))
+                    .w(dp(cta_w, dpi)).h(dp(cta_h, dpi)).rounded_full()
+                    .foreground(theme::hex(0xffffff), dp(15, dpi)).font_weight(600)
+                    .opacity(cta_a).on_click(ACT_INTRO_ENTER),
+                theme::tr(zh, "Get Started  ›", "开始使用  ›"));
+        }
+
+        // Subtle top-right Skip pill (available immediately so users can skip anytime)
+        let skip_a = intro_clamp01((t - 0.15) / 0.40) * leave_fade;
+        if skip_a > 0.01 {
+            let _ = stage.child(root,
+                kgpui::div(3901).absolute().top(dp(18, dpi)).right(dp(22, dpi))
+                    .w(dp(88, dpi)).h(dp(30, dpi)).rounded_full()
+                    .bg(kgpui::rgba(theme::hex(0x141724), 0.72))
+                    .hover(kgpui::rgba(theme::hex(0x22273d), 0.90))
+                    .outline(kgpui::rgba(theme::hex(0xffffff), 0.14), dp(1, dpi))
+                    .foreground(theme::hex(0xd4d8ee), dp(12, dpi)).opacity(skip_a)
+                    .on_click(ACT_INTRO_ENTER),
+                theme::tr(zh, "Skip  Esc", "跳过  Esc"));
+        }
+    };
+}
+
 fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                 viewport: kgpui::Rect, st: const chat_state::KChatState&, active_field: i32,
                 dpi: f32 = 1.0, faces: const kgpui::TrueTypeFace[:] = [],
@@ -4920,7 +5141,9 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
     let blue = p.primary;
 
     return ui.render_elements(tree, state, viewport) { draft =>
-        if !st.session.active {
+        if st.intro_active {
+            intro_view(draft, st, dpi, width, vp_h);
+        } else if !st.session.active {
             let auth_bg_col = theme::hex(0x121317);
             let auth_hover = theme::hex(0x252730);
             let auth_press = theme::hex(0x2f323d);
