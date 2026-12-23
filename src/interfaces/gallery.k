@@ -133,7 +133,7 @@ fn portrait(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, 
 }
 
 fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scene: kgpui::Scene&,
-                tree: const kgpui::Tree&, viewport: kgpui::Rect, popup: kgpui::Rect) {
+                tree: const kgpui::Tree&, viewport: kgpui::Rect, popup: kgpui::Rect, modal_only: bool = false) {
     if !st.session.active { return; }
     var list = viewport;
     var chat = viewport;
@@ -149,14 +149,14 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
     for n in tree.nodes {
         let r = n.bounds;
         let id = n.id;
-        if id >= 72001 && id < 74000 && (id-72001)%4 == 0 && (id-72001)/4 < st.group_members.len {
+        if !modal_only && id >= 72001 && id < 74000 && (id-72001)%4 == 0 && (id-72001)/4 < st.group_members.len {
             portrait(g,st,ws,scene,r,popup,st.group_members[(id-72001)/4].user_id[..]);
             continue;
         }
-        if popup.w > 0 && r.x < popup.x+popup.w && r.x+r.w > popup.x && r.y < popup.y+popup.h && r.y+r.h > popup.y { continue; }
+        if !modal_only && popup.w > 0 && r.x < popup.x+popup.w && r.x+r.w > popup.x && r.y < popup.y+popup.h && r.y+r.h > popup.y { continue; }
         if id >= 5000000000 && id < 5070000000 {
             let area = (id-5000000000)/10000000;
-            if (area == 4) != (st.modal != chat_state::MODAL_NONE) { continue; }
+            if (area == 4) != modal_only { continue; }
             let index = (id%10000000)/10;
             let j = id%10;
             if index >= st.groups.len || j >= st.groups[index].faces.len { continue; }
@@ -172,7 +172,7 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
             }
             continue;
         }
-        if st.modal != chat_state::MODAL_NONE {
+        if modal_only {
             if id < 30000001 || (id-30000001)%4 != 0 { continue; }
             let i = (id-30000001)/4;
             if st.modal == chat_state::MODAL_MEMBERS && i < st.group_members.len {

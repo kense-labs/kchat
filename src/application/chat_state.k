@@ -382,6 +382,11 @@ root struct KChatState {
     scroll_restore_y: f32 = 0,
     view_epoch: i64 = 0,
     confirm_clear: bool = false,
+    confirm_logout: bool = false,
+    confirm_clear_cache: bool = false,
+    menu_above: bool = false,
+    saved_server: u8[..256] = "",
+    saved_org: u8[..64] = "",
     clear_target: u8[..128] = "",
     clear_channel: i32 = 0,
     history_busy: bool = false,
@@ -421,6 +426,7 @@ root struct KChatState {
     attachment_bytes: u8[>..] = [],
     attachment_revision: i64 = 0,
     picker_query: u8[..128] = "",
+    picker_cursor: i64 = 0,
     picked: api_client::StrItem[>..] = [],
     finding: bool = false,
     find_query: u8[..128] = "",
@@ -535,7 +541,9 @@ fn format_chat_time(ms: i64, now: i64, zh: bool, compact: bool, out: u8[>..]&) {
         let short = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
         if zh { out.append(names[date.weekday]); } else { out.append(short[date.weekday]); }
     } else {
-        if date.year != time::unix_to_utc(today).year { format(out,date.year,"/"); }
+        if date.year != time::unix_to_utc(today).year {
+            if compact { format(out, date.year % 100, "/"); } else { format(out, date.year, "/"); }
+        }
         format(out,date.month,"/",date.day);
     }
     if !compact || age == 1 {

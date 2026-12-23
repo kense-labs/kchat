@@ -49,7 +49,7 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 552 { return "M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21M12 6A2 2 0 1 1 8 6A2 2 0 1 1 12 6ZM18 12A2 2 0 1 1 14 12A2 2 0 1 1 18 12ZM10 18A2 2 0 1 1 6 18A2 2 0 1 1 10 18Z"; }
     if id == 102 { return "M6 19C0 16 0 4 12 4C25 4 25 20 12 20L9 19.6L5 22Z"; }
     if id == 103 { return "M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7ZM1 20C1 12 17 12 17 20ZM16 8H23M17 12H22M19 16H22"; }
-    if id == 105 { return "M3 6H21M3 12H21M3 18H21"; }
+    if id == 105 { return "M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12ZM12 2.5V5M12 19V21.5M2.5 12H5M19 12H21.5M5.3 5.3L7.1 7.1M16.9 16.9L18.7 18.7M18.7 5.3L16.9 7.1M7.1 16.9L5.3 18.7M19 12A7 7 0 1 1 5 12A7 7 0 1 1 19 12Z"; }
     if id == 24042 { return "M12 21L3 12C-1 5 6 0 12 6C18 0 25 5 21 12Z"; }
     if id == 202 || id == 311 || id == 24040 || id == 916 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     if id == 210 { return "M12 6V18M6 12H18"; }
@@ -129,7 +129,7 @@ fn load_icons(images: desktop::Images&) -> bool {
                             else if is_menu_icon(id) { 4.2 }
                             else if id == 208 || id == 249 { 4.2 }
                             else if id == 243 || id == 247 || id == 103 || (id >= 550 && id <= 555) { 4.5 }
-                            else if active && id == 105 { 6.2 }
+                            else if active && id == 105 { 4.8 }
                             else { 4.8 };
                         if !mask.stroke_svg(path, sw) { return false; }
                     }
@@ -172,7 +172,7 @@ fn load_icons(images: desktop::Images&) -> bool {
             } else {
                 var mask = kgpui::StrokeMask { .. };
                 if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
-                let neutral_tail = if dark { theme::hex(0x1e1e22) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xebedf2) };
+                let neutral_tail = if dark { theme::hex(0x22232a) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xebedf2) };
                 mask.tint(neutral_tail);
                 if !desktop::upload_asset(images, tail(side != 0, dark, side == 2), mask.rgba[..]) { return false; }
             }

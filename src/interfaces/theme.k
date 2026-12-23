@@ -147,7 +147,7 @@ fn palette(dark: bool, accent: i32) -> Palette {
             tray:            hex(0x1a1a1e),
             chip:            hex(0x232328),
             hover:           hex(0x202025),
-            bubble_in:       hex(0x1e1e22),
+            bubble_in:       hex(0x22232a),
             brand_soft:      hex(0x1a1a1e),
             line:            hex(0x27272c),
             line_strong:     hex(0x3a3a42),

@@ -144,7 +144,7 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     assert(incoming.x == 908 && incoming.h == 74);
     assert(face.w == 72 && face.h == 72 && face.x == 2866);
     assert(outgoing.x+outgoing.w == 2842 && outgoing.h == 74);
-    assert(composer.x == 788 && composer.y == 1823 && composer.h == 262);
+    assert(composer.x == 788 && composer.y == 1887 && composer.h == 198);
     assert(send.w == 96 && send.h == 56);
     // Emoji picker must never overlap ConvSidebar
     st.faces_open = true;
@@ -180,7 +180,7 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     assert(kchat_ui::render_kchat(ui,tree,state,viewport,st,kchat_ui::FLD_COMPOSER,2.0));
     let panel = bounds_of(tree,24001);
     let trigger = bounds_of(tree,243);
-    assert(panel.w == 932 && panel.h == 772 && panel.x == head.x + 32);
+    assert(panel.w == 932 && panel.h == 752 && panel.x == head.x + 32);
     st.faces_open = false;
 }
 
@@ -762,7 +762,7 @@ fn main() {
     chat_state::format_chat_time(57600000,57600000+172800000,true,false,stamp);
     assert(stamp[..] == "星期五 00:00");
     chat_state::format_chat_time(57600000,57600000+366*86400000,true,true,stamp);
-    assert(stamp[..] == "1970/1/2");
+    assert(stamp[..] == "70/1/2");
     check_chat_geometry(st);
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
     // Pin and mute the intended row even if an arrival changes list order.
@@ -1138,12 +1138,12 @@ fn main() {
     assert(st.picked.len == 1);
     assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_MODAL_CLOSE));
 
-    // Settings: Profile & Password validation + Theme/Accent/Lang toggles
+    // Settings: Full-workspace 2-column layout + Profile & Theme/Accent/Lang toggles
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
-    assert(bounds_of(tree,500).w == 760 && bounds_of(tree,500).h == 620);
-    assert(bounds_of(tree,530).w == 190 && bounds_of(tree,540).h == 40);
-    assert(bounds_of(tree,591).w == 498 && bounds_of(tree,5011).w == 46);
+    assert(bounds_of(tree,500).w == 1044 && bounds_of(tree,500).h == 740);
+    assert(bounds_of(tree,530).w == 208 && bounds_of(tree,540).h == 40);
+    assert(bounds_of(tree,591).w == 660 && bounds_of(tree,5011).w == 46);
     assert(bounds_of(tree,502).w == 218);
     assert(click_node(drv,app,tree,keymap,contexts,router,elements,5011) == kchat_ui::ACT_PORTRAIT);
     st.in_nick.clear();
@@ -1342,7 +1342,8 @@ fn main() {
     assert(kchat_ui::handle_text_input(st, active_field, "Great Obsidian UI"));
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SUBMIT_FEEDBACK));
     assert(st.in_feedback.len == 0);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CLEAR_CACHE));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CLEAR_CACHE) && st.confirm_clear_cache);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_CLEAR_CACHE) && !st.confirm_clear_cache);
     assert(st.drafts.len == 0 && st.recent_faces.len == 0);
 
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_PREFERENCES + 2));
@@ -1550,8 +1551,9 @@ fn main() {
     assert(scrim_b.x == 0 && scrim_b.w == 1120 && scrim_b.h == 740);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_MODAL_CLOSE));
 
-    // Logout clears session and resets all user data with zero leak
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT));
+    // Logout requires 2-step confirmation and then clears session and resets all user data with zero leak
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT) && st.confirm_logout && st.session.active);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_LOGOUT) && !st.confirm_logout);
     assert(!st.session.active && active_field == kchat_ui::FLD_NONE);
     assert(st.conversations.len == 0 && st.messages.len == 0 && st.blocked_users.len == 0 && st.favorites.len == 0 && st.drafts.len == 0 && st.online_entries.len == 0);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_SRV_CFG));

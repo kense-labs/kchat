@@ -174,7 +174,7 @@ fn is_interactive_hover(id: i64) -> bool {
     // Message bubble static wrappers (keep context menu items 16000000..19999999 & bubble actions interactive!)
     if id >= 100000 && id < 16000000 {
         let slot = (id - 100000) % 16;
-        if slot == 3 || slot == 4 || slot == 9 || slot == 10 { return true; }
+        if slot == 1 || slot == 3 || slot == 4 || slot == 6 || slot == 9 || slot == 10 || slot == 11 { return true; }
         return false;
     }
     return true;
