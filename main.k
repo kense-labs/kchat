@@ -1412,16 +1412,38 @@ fn main() {
                 let _ = async_net::request_search_users(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], skw[..]);
             }
         }
-        if !smoke && !st.update_auto_checked {
-            st.update_auto_checked = true;
+        if !smoke {
             var dis_upd: u8[>..] = [];
-            if !(env("KCHAT_DISABLE_AUTO_UPDATE", dis_upd) && dis_upd[..] == "1") {
-                let _ = async_net::request_update_check(net_worker);
+            let auto_upd_enabled = !(env("KCHAT_DISABLE_AUTO_UPDATE", dis_upd) && dis_upd[..] == "1");
+            let unow = ws_client::mono_ms();
+            let auto_due = auto_upd_enabled && (
+                !st.update_auto_checked ||
+                (st.update_next_auto_ms > 0 && unow >= st.update_next_auto_ms &&
+                 st.update_state != chat_state::UPD_DOWNLOADING &&
+                 st.update_state != chat_state::UPD_READY_RESTART)
+            );
+            if st.update_check_pending || auto_due {
+                var feed_url: u8[>..] = [];
+                var env_u: u8[>..] = [];
+                if env("KCHAT_UPDATE_URL", env_u) && trim(env_u[..]).len > 0 {
+                    feed_url.append(trim(env_u[..]));
+                } else {
+                    let srv_base = if st.session.active && st.session.server_url.len > 0 { st.session.server_url[..] }
+                        else if trim(st.in_server[..]).len > 0 { trim(st.in_server[..]) }
+                        else { chat_state::DEFAULT_SERVER_URL };
+                    updater::normalize_feed_url(srv_base, feed_url);
+                }
+                if st.update_check_pending {
+                    st.update_check_pending = false;
+                    st.update_auto_checked = true;
+                    st.update_next_auto_ms = unow + 14400000;
+                    let _ = async_net::request_update_check(net_worker, feed_url[..]);
+                } else if !net_worker.update_inflight {
+                    st.update_auto_checked = true;
+                    st.update_next_auto_ms = unow + 14400000;
+                    let _ = async_net::request_update_check(net_worker, feed_url[..]);
+                }
             }
-        }
-        if !smoke && st.update_check_pending {
-            st.update_check_pending = false;
-            let _ = async_net::request_update_check(net_worker);
         }
         if !smoke && st.update_apply_pending {
             st.update_apply_pending = false;
@@ -1459,18 +1481,28 @@ fn main() {
             var uresp = async_net::UpdateResp { .. };
             while async_net::poll_update(net_worker, uresp) {
                 if uresp.kind == async_net::RESP_UPDATE_CHECK && uresp.seq == net_worker.update_seq {
+                    let unow2 = ws_client::mono_ms();
                     if uresp.ok {
+                        let prev_ver = st.update_release.latest_version;
                         st.update_release = uresp.release;
+                        st.update_next_auto_ms = unow2 + 14400000; // 4h periodic check
                         if uresp.release.has_update {
+                            if prev_ver[..] != uresp.release.latest_version[..] {
+                                st.update_banner_dismissed = false;
+                            }
                             st.update_state = chat_state::UPD_AVAILABLE;
                             chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "New version v", "发现新版本 v"), uresp.release.latest_version[..], theme::tr(st.zh, " ready to install", " 可立即更新")));
                         } else {
                             st.update_state = chat_state::UPD_UP_TO_DATE;
                             chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Up to date (latest v", "已是最新版本（最新 v"), uresp.release.latest_version[..], ")"));
                         }
-                    } else if st.update_state == chat_state::UPD_CHECKING {
-                        st.update_state = chat_state::UPD_ERROR;
-                        chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update check failed", "检查更新失败") });
+                    } else {
+                        // Retry silent background checks in 5 min if server/network was temporarily offline
+                        st.update_next_auto_ms = unow2 + 300000;
+                        if st.update_state == chat_state::UPD_CHECKING {
+                            st.update_state = chat_state::UPD_ERROR;
+                            chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update check failed", "检查更新失败") });
+                        }
                     }
                     changed = true;
                 } else if uresp.kind == async_net::RESP_UPDATE_APPLY && uresp.seq == net_worker.update_seq {

@@ -275,6 +275,7 @@ root struct KChatState {
     update_restart_pending:      bool                       = false,
     update_banner_dismissed:     bool                       = false,
     update_auto_checked:         bool                       = false,
+    update_next_auto_ms:         i64                        = 0,
     update_release:              release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
     update_installed_path:       u8[..512]                  = "",
     update_installed_is_app:     bool                       = false,

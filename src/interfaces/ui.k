@@ -849,6 +849,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         active_field = FLD_NONE;
         st.gateway_online = 0;
         st.health_check_pending = true;
+        st.update_auto_checked = false;
         chat_state::set128(st.server_status, theme::tr(st.zh, "Checking gateway…", "正在检测连通性…"));
         return true;
     }
@@ -1207,7 +1208,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         st.update_state = chat_state::UPD_CHECKING;
         st.update_check_pending = true;
         st.update_banner_dismissed = false;
-        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Checking GitHub Releases…", "正在检查 GitHub Releases 新版本…"));
+        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Checking for updates…", "正在检查新版本…"));
         return true;
     }
     if action == ACT_INSTALL_UPDATE {
@@ -3806,6 +3807,9 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             let _ = row.child(rx, kgpui::div(560 + i).flex_1().h(dp(22, dpi)).text_left().truncate()
                                 .foreground(if chosen { p.strong } else { p.ink }, dp(13.5, dpi))
                                 .font_weight(if chosen { 600 } else { 400 }), settings_title(i, zh));
+                            if i == 5 && (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART) {
+                                let _ = row.child(rx, kgpui::div(569).w(dp(7, dpi)).h(dp(7, dpi)).flex_none().rounded_full().bg(kgpui::rgba(p.primary)), "");
+                            }
                         };
                     }
                 };
@@ -4170,7 +4174,7 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                     let _ = uc.child(ucp, kgpui::div(525202).h(dp(20, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(13.5, dpi)),
                                         str(theme::tr(zh, "KChat Desktop  v", "KChat 桌面端  v"), release_info::APP_VERSION, theme::tr(zh, "  ·  Pure K + Metal", "  ·  纯 K + Metal")));
                                     let upd_sub: u8[>..] = if st.update_status_msg.len > 0 { str(st.update_status_msg[..]) }
-                                        else { str(theme::tr(zh, "Checks GitHub Releases & verifies SHA-256 before replacing.", "自动检测 GitHub Releases 并校验 SHA-256 后原子替换更新。")) };
+                                        else { str(theme::tr(zh, "Auto-checks for updates & verifies SHA-256 before replacing.", "自动检测新版本并校验 SHA-256 后原子替换更新。")) };
                                     let upd_col = if st.update_state == chat_state::UPD_ERROR { p.danger }
                                         else if st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART { theme::accent_ink(st.accent, p.dark) }
                                         else if st.update_state == chat_state::UPD_UP_TO_DATE { p.green_ink }
@@ -5374,6 +5378,34 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let _ = sb.child(sbp, kgpui::div(170).w(dp(20, dpi)).h(dp(20, dpi)).flex_none(), "");
                     };
                 };
+                if !st.update_banner_dismissed && (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART) {
+                    let _ = body.container(root,
+                        kgpui::div(18).absolute().bottom(dp(20, dpi)).left(dp(20, dpi)).right(dp(20, dpi))
+                            .row(0).items_center().justify_center(),
+                        "AuthUpdateWrap") { uw, uwp =>
+                        let _ = uw.container(uwp,
+                            elevate_popover(kgpui::div(180).row(dp(10, dpi)).items_center().h(dp(36, dpi)).pl(dp(14, dpi)).pr(dp(8, dpi)).rounded_full()
+                                .bg(kgpui::rgba(theme::hex(0x16171d), 0.94))
+                                .outline(kgpui::rgba(blue, 0.45), dp(1, dpi)), true, dpi),
+                            "AuthUpdatePill") { up, upp =>
+                            let _ = up.child(upp, kgpui::div(181).w(dp(7, dpi)).h(dp(7, dpi)).flex_none().rounded_full().bg(kgpui::rgba(blue)), "");
+                            let au_txt: u8[>..] = if st.update_state == chat_state::UPD_READY_RESTART {
+                                str(theme::tr(zh, "KChat v", "KChat v"), st.update_release.latest_version[..], theme::tr(zh, " installed · Restart to apply", " 已替换安装 · 重启生效"))
+                            } else {
+                                str(theme::tr(zh, "New version v", "发现新版本 v"), st.update_release.latest_version[..], theme::tr(zh, " available", " 可更新"))
+                            };
+                            let _ = up.child(upp, kgpui::div(182).h(dp(20, dpi)).foreground(theme::hex(0xf4f4f7), dp(12, dpi)).font_weight(500), au_txt[..]);
+                            let _ = up.child(upp, paint_tone(kgpui::div(183).px(dp(11, dpi)).h(dp(24, dpi)).rounded_full(), 183, p.primary, p.primary_hover, p.primary_pressed)
+                                .foreground(p.on_primary, dp(11.5, dpi)).font_weight(600)
+                                .on_click(if st.update_state == chat_state::UPD_READY_RESTART { ACT_RESTART_UPDATED } else { ACT_INSTALL_UPDATE }),
+                                if st.update_state == chat_state::UPD_READY_RESTART { theme::tr(zh, "Restart", "立即重启") } else { theme::tr(zh, "Update", "立即更新") });
+                            let _ = up.child(upp, kgpui::div(184).px(dp(8, dpi)).h(dp(24, dpi)).rounded_full()
+                                .hover(kgpui::rgba(theme::hex(0xffffff), 0.08))
+                                .foreground(theme::hex(0xa1a1aa), dp(11.5, dpi))
+                                .on_click(ACT_DISMISS_UPDATE), theme::tr(zh, "Later", "稍后"));
+                        };
+                    };
+                }
             };
         } else {
             let _ = draft.container(-1,
@@ -5408,6 +5440,11 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let _ = nav.child(np, rail_nav_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, 40, p, dpi), "", theme::tr(zh, "Contacts", "通讯录"));
                         let _ = nav.child(np, kgpui::div(109).flex_1().w_full(), "");
                         let _ = nav.child(np, rail_nav_btn(105, ACT_NAV_SETTINGS, st.nav == chat_state::NAV_SETTINGS, 40, p, dpi), "", theme::tr(zh, "Settings", "设置"));
+                        if st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART {
+                            let _ = nav.child(np, kgpui::div(13012).absolute().bottom(dp(38, dpi)).right(dp(11, dpi))
+                                .w(dp(8, dpi)).h(dp(8, dpi)).rounded_full().bg(kgpui::rgba(p.primary))
+                                .outline(kgpui::rgba(p.rail), dp(1.5, dpi)).on_click(ACT_PREF_NETWORK), "");
+                        }
                         let _ = nav.child(np, kgpui::div(1091).absolute().right(0).top(0).w(dp(1, dpi)).h_full().bg(kgpui::rgba(p.line)), "");
                         let pending = chat_state::incoming_count(st);
                         if pending > 0 {

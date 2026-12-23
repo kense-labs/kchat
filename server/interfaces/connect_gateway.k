@@ -17,6 +17,7 @@ import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
 import server.infrastructure.ext_repo;
 import server.infrastructure.ws_hub;
+import server.infrastructure.update_proxy;
 import server.application.auth_service;
 import server.application.messaging_service;
 import server.interfaces.http_envelope;
@@ -282,6 +283,43 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         build_metamask_connect_html(cid[..], ak[..], msg[..], !valid, is_zh, html);
         kboot_http::resp_bytes(resp, 200, "text/html; charset=utf-8", html[..]);
         kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
+        return;
+    }
+
+    if sub == "/updates/latest" && req.method[..] == "GET" {
+        var pub_base: u8[>..] = [];
+        http_envelope::resolve_public_url(req, "", 9000, pub_base);
+        var feed: u8[>..] = [];
+        var uerr: u8[>..] = [];
+        if !update_proxy::get_latest_feed_json(pub_base[..], feed, uerr) {
+            http_envelope::err_json(resp, 502, 18502, if uerr.len > 0 { uerr[..] } else { "update feed unavailable" });
+            return;
+        }
+        kboot_http::resp_json(resp, 200, feed[..]);
+        kboot_http::resp_set_header(resp, "Cache-Control", "public, max-age=60");
+        return;
+    }
+
+    if starts_with(sub, "/updates/assets/") && req.method[..] == "GET" {
+        let rest = sub[16..];
+        let sl = find(rest, "/");
+        if sl <= 0 || sl + 1 >= rest.len {
+            kboot_http::resp_empty(resp, 400);
+            return;
+        }
+        let tag = rest[0..sl];
+        let fname = rest[sl + 1..];
+        var cdir: u8[>..] = [];
+        var rel: u8[>..] = [];
+        var uerr: u8[>..] = [];
+        let st_code = update_proxy::ensure_asset_cached(tag, fname, cdir, rel, uerr);
+        if st_code != 200 {
+            http_envelope::err_json(resp, st_code, 18504, if uerr.len > 0 { uerr[..] } else { "update asset unavailable" });
+            return;
+        }
+        if !kboot_http::serve_static_file(req, resp, cdir[..], rel[..], "public, max-age=86400") {
+            kboot_http::resp_empty(resp, 404);
+        }
         return;
     }
 
@@ -1556,7 +1594,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.3\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.4\"}");
         return;
     }
     if p == "/metrics" {

@@ -4,7 +4,7 @@ namespace types;
 
 import std;
 
-const KCHAT_VERSION   = "0.2.3";
+const KCHAT_VERSION   = "0.2.4";
 const DEFAULT_APP_KEY = "kchat";
 const DEFAULT_ALIAS   = "100001";
 const DEFAULT_GW_HOST = "127.0.0.1:9000";

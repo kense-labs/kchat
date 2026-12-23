@@ -45,12 +45,38 @@ fn resolve_token(override_tok: const u8[:], out: u8[>..]&) {
     out.clear();
 }
 
+fn normalize_feed_url(raw_url: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let trimmed = trim(raw_url);
+    if trimmed.len == 0 { return; }
+    if find(trimmed, "/updates/") >= 0 || find(trimmed, "/releases/") >= 0 || ends_with(trimmed, ".json") {
+        out.append(trimmed);
+        return;
+    }
+    var n = trimmed.len;
+    while n > 0 && trimmed[n - 1] == '/' { n -= 1; }
+    out.append(trimmed[0..n]);
+    out.append("/kchat/v1/updates/latest");
+}
+
 fn resolve_api_url(override_url: const u8[:], out: u8[>..]&) {
     out.clear();
-    if override_url.len > 0 { out.append(override_url); return; }
-    if env("KCHAT_UPDATE_URL", out) && out.len > 0 { return; }
-    out.clear();
+    if override_url.len > 0 { normalize_feed_url(override_url, out); return; }
+    var env_u: u8[>..] = [];
+    if env("KCHAT_UPDATE_URL", env_u) && trim(env_u[..]).len > 0 {
+        normalize_feed_url(env_u[..], out);
+        return;
+    }
     out.append(release_info::DEFAULT_API_URL);
+}
+
+fn is_github_url(u: const u8[:]) -> bool {
+    var h: u8[>..] = [];
+    url_host(u, h);
+    let colon = find(h[..], ":");
+    let host = if colon >= 0 { h[0..colon] } else { h[..] };
+    return host == "api.github.com" || host == "github.com"
+        || ends_with(host, ".github.com") || ends_with(host, ".githubusercontent.com");
 }
 
 fn resolve_current_version(override_ver: const u8[:], out: u8[>..]&) {
@@ -157,8 +183,8 @@ fn http_get_bytes(url: const u8[:], accept: const u8[:], token: const u8[:], max
         }
         err.append("HTTP status ");
         format(err, resp.status);
-        if resp.status == 404 && token.len == 0 {
-            err.append(" (private repo requires GITHUB_TOKEN / KCHAT_GITHUB_TOKEN)");
+        if resp.status == 404 && token.len == 0 && is_github_url(cur_url[..]) {
+            err.append(" (GitHub private repo requires token; configure KChat update server)");
         }
         return false;
     }
@@ -183,8 +209,23 @@ fn check_latest(out: release_info::ReleaseCheck&, err: u8[>..]&,
     var tok: u8[>..] = [];
     resolve_token(token_override, tok);
 
+    let gh_primary = is_github_url(api_url[..]);
+    let primary_tok = if gh_primary { tok[..] } else { "" };
+    let primary_accept = if gh_primary { "application/vnd.github+json" } else { "application/json" };
+
     var body: u8[>..] = [];
-    if !http_get_bytes(api_url[..], "application/vnd.github+json", tok[..], 2097152, 15000, body, err) {
+    if !http_get_bytes(api_url[..], primary_accept, primary_tok, 2097152, 15000, body, err) {
+        // Fallback to direct GitHub Releases only if caller had an explicit token and no KCHAT_UPDATE_URL override
+        var env_u: u8[>..] = [];
+        let has_env_u = env("KCHAT_UPDATE_URL", env_u) && trim(env_u[..]).len > 0;
+        if !gh_primary && !has_env_u && tok.len > 0 {
+            var fb_err: u8[>..] = [];
+            body.clear();
+            if http_get_bytes(release_info::DEFAULT_API_URL, "application/vnd.github+json", tok[..], 2097152, 15000, body, fb_err) {
+                err.clear();
+                return release_info::parse_github_release(body[..], cur_ver[..], target[..], out, err);
+            }
+        }
         return false;
     }
     return release_info::parse_github_release(body[..], cur_ver[..], target[..], out, err);
@@ -217,13 +258,14 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
     var expected_sha: u8[>..] = [];
     let has_chk_url = rel.checksum_api_url.len > 0 || rel.checksum_browser_url.len > 0;
     if has_chk_url {
-        let chk_use_api = tok.len > 0 && rel.checksum_api_url.len > 0;
+        let chk_use_api = tok.len > 0 && rel.checksum_api_url.len > 0 && is_github_url(rel.checksum_api_url[..]);
         let chk_url = if chk_use_api { rel.checksum_api_url[..] }
             else if rel.checksum_browser_url.len > 0 { rel.checksum_browser_url[..] }
             else { rel.checksum_api_url[..] };
+        let chk_tok = if is_github_url(chk_url) { tok[..] } else { "" };
         let chk_accept = if chk_use_api { "application/octet-stream" } else { "" };
         var chk_body: u8[>..] = [];
-        if !http_get_bytes(chk_url, chk_accept, tok[..], 262144, 15000, chk_body, err) {
+        if !http_get_bytes(chk_url, chk_accept, chk_tok, 262144, 15000, chk_body, err) {
             var e2: u8[>..] = [];
             e2.append("SHA256SUMS fetch failed: ");
             e2.append(err[..]);
@@ -237,15 +279,16 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
         }
     }
 
-    // 2. Download the platform archive (use API asset URL + octet-stream when token is set)
-    let use_api = tok.len > 0 && rel.asset_api_url.len > 0;
+    // 2. Download the platform archive (only send GitHub token to GitHub hosts)
+    let use_api = tok.len > 0 && rel.asset_api_url.len > 0 && is_github_url(rel.asset_api_url[..]);
     let dl_url = if use_api { rel.asset_api_url[..] }
         else if rel.asset_browser_url.len > 0 { rel.asset_browser_url[..] }
         else { rel.asset_api_url[..] };
+    let dl_tok = if is_github_url(dl_url) { tok[..] } else { "" };
     let dl_accept = if use_api { "application/octet-stream" } else { "" };
 
     var archive_bytes: u8[>..] = [];
-    if !http_get_bytes(dl_url, dl_accept, tok[..], 67108864, 90000, archive_bytes, err) {
+    if !http_get_bytes(dl_url, dl_accept, dl_tok, 67108864, 90000, archive_bytes, err) {
         var e2: u8[>..] = [];
         e2.append("archive download failed: ");
         e2.append(err[..]);
