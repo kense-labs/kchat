@@ -5,10 +5,17 @@ export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
 ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STAGE="${KCHAT_STAGE:-/tmp/kchat_cross_stage}"
+if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
+  # shellcheck disable=SC1091
+  source "$HOME/.config/kense-signing/env.sh"
+fi
+
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 DIST="$ROOT/dist"
-SIGN_ID="${MACOS_SIGN_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}"
+SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
+REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
+DO_NOTARIZE="${MACOS_NOTARIZE:-1}"
 
 mkdir -p "$DIST" "$ROOT/build/macos-$ARCH"
 cd "$ROOT"
@@ -77,21 +84,54 @@ cp -f "$ROOT/assets/KChat-Flat.icns" "$APP_STAGE/KChat.app/Contents/Resources/KC
 cp -f "$ROOT/assets/Info.plist" "$APP_STAGE/KChat.app/Contents/Info.plist"
 chmod +x "$APP_STAGE/KChat.app/Contents/MacOS/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
 
+notary_submit() {
+  local artifact="$1"
+  if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER_ID:-}" ]; then
+    xcrun notarytool submit "$artifact" \
+      --key "$APPLE_API_KEY_PATH" \
+      --key-id "$APPLE_API_KEY_ID" \
+      --issuer "$APPLE_API_ISSUER_ID" \
+      --wait
+  elif [ -n "${NOTARY_PROFILE:-${APPLE_NOTARY_KEYCHAIN_PROFILE:-}}" ]; then
+    xcrun notarytool submit "$artifact" \
+      --keychain-profile "${NOTARY_PROFILE:-$APPLE_NOTARY_KEYCHAIN_PROFILE}" \
+      --wait
+  else
+    echo "[macos-$ARCH] ERROR: notarization requested but no Apple API key or keychain profile found" >&2
+    return 1
+  fi
+}
+
 SIGNED_MODE="ad-hoc"
 if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$SIGN_ID"; then
-  if codesign --force --options runtime --timestamp=none --sign "$SIGN_ID" \
-      "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server" \
-      "$APP_STAGE/KChat.app/Contents/MacOS/kchat" \
-      "$APP_STAGE/KChat.app" 2>/dev/null; then
-    SIGNED_MODE="Developer ID ($SIGN_ID)"
-  else
-    codesign --force --deep --sign - "$APP_STAGE/KChat.app"
-  fi
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
+    "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
+    "$APP_STAGE/KChat.app/Contents/MacOS/kchat"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
+    "$APP_STAGE/KChat.app"
+  SIGNED_MODE="Developer ID ($SIGN_ID)"
+elif [ "$REQUIRE_SIGNED" = "1" ]; then
+  echo "[macos-$ARCH] ERROR: required Developer ID identity not found in keychain: $SIGN_ID" >&2
+  exit 1
 else
   codesign --force --deep --sign - "$APP_STAGE/KChat.app"
 fi
-codesign --verify --deep --strict "$APP_STAGE/KChat.app"
+codesign --verify --deep --strict --verbose=2 "$APP_STAGE/KChat.app"
 echo "[macos-$ARCH] signed KChat.app: $SIGNED_MODE"
+
+if [ "$DO_NOTARIZE" = "1" ] && [ "$SIGNED_MODE" != "ad-hoc" ]; then
+  APP_ZIP="$ROOT/build/macos-$ARCH/KChat-v${VERSION}-darwin-${ARCH}-app.zip"
+  rm -f "$APP_ZIP"
+  ditto -c -k --keepParent "$APP_STAGE/KChat.app" "$APP_ZIP"
+  echo "[macos-$ARCH] notarizing KChat.app ..."
+  notary_submit "$APP_ZIP"
+  xcrun stapler staple "$APP_STAGE/KChat.app"
+  xcrun stapler validate "$APP_STAGE/KChat.app"
+  spctl --assess --type exec -vv "$APP_STAGE/KChat.app"
+  rm -f "$APP_ZIP"
+  echo "[macos-$ARCH] KChat.app notarized & stapled PASS"
+fi
 
 DMG_STAGE="$ROOT/build/macos-$ARCH/dmg"
 rm -rf "$DMG_STAGE"
@@ -105,12 +145,23 @@ rm -f "$DMG_PATH" "$TAR_PATH"
 
 hdiutil create -volname "KChat v${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
 if [ "$SIGNED_MODE" != "ad-hoc" ]; then
-  codesign --force --timestamp=none --sign "$SIGN_ID" "$DMG_PATH" 2>/dev/null || true
+  codesign --force --timestamp --sign "$SIGN_ID" "$DMG_PATH"
+  codesign --verify --verbose=2 "$DMG_PATH"
+  if [ "$DO_NOTARIZE" = "1" ]; then
+    echo "[macos-$ARCH] notarizing $(basename "$DMG_PATH") ..."
+    notary_submit "$DMG_PATH"
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+    spctl --assess --type open --context context:primary-signature -vv "$DMG_PATH"
+    echo "[macos-$ARCH] $(basename "$DMG_PATH") notarized & stapled PASS"
+  fi
 fi
 hdiutil verify "$DMG_PATH" >/dev/null
 
-tar -C "$APP_STAGE" -czf "$TAR_PATH" KChat.app
 cp -f "$OUT_BIN_DIR/kchat-server" "$APP_STAGE/kchat-server"
+if [ "$SIGNED_MODE" != "ad-hoc" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP_STAGE/kchat-server"
+fi
 tar -C "$APP_STAGE" -czf "$TAR_PATH" KChat.app kchat-server
 
 echo "[macos-$ARCH] PASS:"

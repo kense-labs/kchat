@@ -16,9 +16,10 @@ import src.application.chat_state;
 import src.interfaces.theme;
 import src.interfaces.emoji;
 import src.interfaces.motion;
+import src.interfaces.syntax;
 
-// Left navigation rail width (leaves generous horizontal clearance for macOS traffic lights)
-const RAIL_W: f32 = 76.0;
+// Compact left ActivityBar width (macOS traffic lights are tightened inside window_frame.k)
+const RAIL_W: f32 = 60.0;
 
 // Static action IDs
 const ACT_AUTH_MODE_LOGIN:   i64 = 101;
@@ -2696,12 +2697,8 @@ fn bubble_width(text: const u8[:], font_sz: f32 = 14.0) -> f32 {
             w = 26.0;
             i += 1;
         } else if b < 0x80 {
-            // Tighter proportional Latin metrics eliminate 50-100dp phantom trailing padding
-            let cw: f32 = if b == ' ' || b == 'i' || b == 'l' || b == 'I' || b == 't' || b == 'f' || b == '.' || b == ',' || b == ':' || b == ';' || b == '!' || b == '|' { 4.2 }
-                else if b == 'm' || b == 'w' || b == 'M' || b == 'W' || b == '@' || b == '%' { 10.2 }
-                else if b >= 'A' && b <= 'Z' { 8.4 }
-                else { 6.8 };
-            w += cw * sc;
+            // Exact FiraCode monospace advance (1200/1950 = 0.6154em -> 8.62dp @ 14dp)
+            w += 8.7 * sc;
             i += 1;
         } else if (b & 0xe0) == 0xc0 {
             w += 11.5 * sc;
@@ -2724,6 +2721,90 @@ fn bubble_width(text: const u8[:], font_sz: f32 = 14.0) -> f32 {
 fn is_fenced_code(text: const u8[:]) -> bool {
     let t = trim(text);
     return t.len >= 6 && starts_with(t, "```") && ends_with(t, "```");
+}
+
+fn find_fenced_code(text: const u8[:], start_out: i64&, end_out: i64&) -> bool {
+    start_out = -1;
+    end_out = -1;
+    let open = find(text, "```");
+    if open < 0 { return false; }
+    let nl = find(text[open + 3..], "\n");
+    if nl < 0 { return false; }
+    let body_start = open + 3 + nl + 1;
+    if body_start > text.len { return false; }
+    let close_rel = find(text[body_start..], "```");
+    if close_rel < 0 { return false; }
+    start_out = open;
+    end_out = body_start + close_rel + 3;
+    return true;
+}
+
+fn render_code_block(bc: kgpui::Elements&, bp2: i64, msg_idx: i64, card_id: i64, fenced: const u8[:],
+                     limit: f32, fsc: f32, zh: bool, st: const chat_state::KChatState&,
+                     p: const theme::Palette&, dpi: f32, cb_act: i64) {
+    let code_body = strip_code_fence(fenced);
+    var code_lang: u8[>..] = [];
+    code_fence_lang(fenced, code_lang);
+    let cw = bubble_width(code_body, 12.5 * fsc) + 36.0;
+    let cb_min: f32 = if limit < 248.0 { limit } else { 248.0 };
+    let cb_div = kgpui::div(card_id).w(dp(if cw > limit { limit } else if cw < cb_min { cb_min } else { cw }, dpi))
+        .column(0).rounded(dp(8, dpi)).overflow_hidden()
+        .bg(kgpui::rgba(theme::code_bg(p.dark))).outline(kgpui::rgba(p.line_strong), dp(1, dpi));
+    let _ = bc.container(bp2, if cb_act > 0 { cb_div.on_click(cb_act) } else { cb_div }, "CodeBlock") { cb, cbp =>
+        let _ = cb.container(cbp, kgpui::div(25400000 + msg_idx).row(0).items_center().w_full().h(dp(28, dpi)).px(dp(10, dpi))
+            .bg(kgpui::rgba(if p.dark { theme::hex(0x1c1c21) } else { theme::hex(0xe8e8ed) })), "CodeHead") { ch2, chp2 =>
+            let _ = ch2.child(chp2, kgpui::div(25450000 + msg_idx).flex_1().h(dp(16, dpi)).text_left().foreground(p.ink, dp(10.5, dpi)).font_weight(600), code_lang[..]);
+            let _ = ch2.child(chp2, kgpui::div(25500000 + msg_idx).w(dp(44, dpi)).h(dp(20, dpi)).rounded(dp(5, dpi))
+                .hover(kgpui::rgba(p.hover)).foreground(theme::accent_ink(st.accent, p.dark), dp(11, dpi)).font_weight(500)
+                .on_click(ACT_COPY_BASE + msg_idx), theme::tr(zh, "Copy", "复制"));
+        };
+        let _ = cb.child(cbp, kgpui::div(25490000 + msg_idx).w_full().h(dp(1, dpi)).bg(kgpui::rgba(p.line)), "");
+        let _ = cb.container(cbp, kgpui::div(25600000 + msg_idx).column(dp(2, dpi)).items_start().w_full().padding(dp(12, dpi), dp(10, dpi)), "CodeLines") { cl, clp =>
+            let syn_lang = syntax::lang_id(code_lang[..]);
+            var syn_state = syntax::LexState { .. };
+            var syn_spans: kgpui::TextHighlight[>..] = [];
+            var ls: i64 = 0;
+            var ln_idx: i64 = 0;
+            var extra_lines: i64 = 0;
+            while ls <= code_body.len {
+                var le = ls;
+                while le < code_body.len && code_body[le] != '\n' { le += 1; }
+                if ln_idx < 24 {
+                    var disp_ln: u8[>..] = [];
+                    var k = ls;
+                    var lead = true;
+                    while k < le {
+                        let ch_b = code_body[k];
+                        if ch_b == '\r' { k += 1; continue; }
+                        if lead && ch_b == ' ' {
+                            disp_ln.push(0xc2); disp_ln.push(0xa0);
+                        } else {
+                            lead = false;
+                            disp_ln.push(ch_b);
+                        }
+                        k += 1;
+                    }
+                    if disp_ln.len == 0 { disp_ln.push(0xc2); disp_ln.push(0xa0); }
+                    syntax::highlight_line(disp_ln[..], syn_lang, p.dark, syn_state, syn_spans);
+                    let ln_el = cl.child(clp, kgpui::div(25610000 + msg_idx * 32 + ln_idx).w_full().min_h(dp(17 * fsc, dpi))
+                        .text_left().whitespace_normal().foreground(theme::code_ink(p.dark), dp(12.5 * fsc, dpi)), disp_ln[..]);
+                    if syn_spans.len > 0 && kgpui::valid_highlights(disp_ln[..], syn_spans[..]) {
+                        let _ = cl.styled_text(ln_el, syn_spans[..]);
+                    }
+                    ln_idx += 1;
+                } else {
+                    extra_lines += 1;
+                }
+                if le >= code_body.len { break; }
+                ls = le + 1;
+            }
+            if extra_lines > 0 {
+                let _ = cl.child(clp, kgpui::div(25610000 + msg_idx * 32 + 25).w_full().h(dp(18, dpi)).pt(dp(2, dpi))
+                    .text_left().foreground(p.faint, dp(11, dpi)),
+                    str("… ", theme::tr(zh, "+", "还有 "), extra_lines, theme::tr(zh, " more lines (Copy for full)", " 行（点击复制查看完整代码）")));
+            }
+        };
+    };
 }
 
 fn code_fence_lang(text: const u8[:], out: u8[>..]&) {
@@ -2862,9 +2943,9 @@ fn format_message_display(raw: const u8[:], outgoing: bool, accent: i32, p: cons
             let rel = find(raw[pos + 1..], "`");
             if rel > 0 && find(raw[pos + 1..pos + 1 + rel], "\n") < 0 {
                 let s = out.len;
-                out.push(' ');
+                out.push(0xc2); out.push(0xa0);
                 out.append(raw[pos + 1..pos + 1 + rel]);
-                out.push(' ');
+                out.push(0xc2); out.push(0xa0);
                 let e = out.len;
                 spans.push(kgpui::TextHighlight { s, e, kgpui::HighlightStyle {
                     has_color: true, color: code_fg_c,
@@ -2926,9 +3007,9 @@ fn format_message_display(raw: const u8[:], outgoing: bool, accent: i32, p: cons
                 let prio = is_priority_mention(mname, my_nick, my_group_nick);
                 let m_fg, m_bg, m_ba = theme::mention_style_colors(mname, prio, p.dark, outgoing, accent);
                 let s_out = out.len;
-                out.push(' ');
+                out.push(0xc2); out.push(0xa0);
                 out.append(raw[pos..e]);
-                out.push(' ');
+                out.push(0xc2); out.push(0xa0);
                 spans.push(kgpui::TextHighlight { s_out, out.len, kgpui::HighlightStyle {
                     has_color: true, color: m_fg,
                     has_background: true, background: m_bg, bg_alpha: m_ba,
@@ -3989,7 +4070,7 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                 .foreground(p.strong, dp(13, dpi)).font_weight(600), theme::tr(zh, "About & Feedback", "关于与反馈"));
                             let _ = sv.child(svp, kgpui::div(575).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
                             let _ = sv.child(svp, kgpui::div(52520).h(dp(36, dpi)).w_full().flex_none().text_left().foreground(p.muted, dp(12.5, dpi)),
-                                theme::tr(zh, "KChat Desktop  v0.2.0  ·  Pure K + Metal", "KChat 桌面端  v0.2.0  ·  纯 K + Metal"));
+                                theme::tr(zh, "KChat Desktop  v0.2.1  ·  Pure K + Metal", "KChat 桌面端  v0.2.1  ·  纯 K + Metal"));
                             var disp_fb: u8[>..] = [];
                             format_input_display(st.in_feedback[..], theme::tr(zh, "Share feedback or report an issue…", "输入产品建议或问题反馈…"), active_field == FLD_FEEDBACK, disp_fb, if active_field == FLD_FEEDBACK { st.preedit[..] } else { "" });
                             let fb_ready = trim(st.in_feedback[..]).len > 0;
@@ -4972,7 +5053,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let _ = nav.child(np, kgpui::div(1091).absolute().right(0).top(0).w(dp(1, dpi)).h_full().bg(kgpui::rgba(p.line)), "");
                         let pending = chat_state::incoming_count(st);
                         if pending > 0 {
-                            let _ = nav.child(np, kgpui::div(13011).absolute().top(dp(135,dpi)).right(dp(14,dpi))
+                            let _ = nav.child(np, kgpui::div(13011).absolute().top(dp(135,dpi)).right(dp(6,dpi))
                                 .w(dp(18,dpi)).h(dp(16,dpi)).rounded_full().bg(kgpui::rgba(theme::hex(0xf54e53)))
                                 .outline(kgpui::rgba(p.rail), dp(1.5, dpi))
                                 .foreground(theme::hex(0xffffff),dp(10,dpi)).font_weight(600).on_click(ACT_INBOX),str(pending));
@@ -4980,7 +5061,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let unread = chat_state::total_unread(st);
                         if unread > 0 {
                             let unread_lbl: u8[>..] = if unread > 99 { str("99+") } else { str(unread) };
-                            let _ = nav.child(np, kgpui::div(13010).absolute().top(dp(87, dpi)).right(dp(if unread > 99 { 10 } else { 14 }, dpi))
+                            let _ = nav.child(np, kgpui::div(13010).absolute().top(dp(87, dpi)).right(dp(if unread > 99 { 3 } else if unread > 9 { 5 } else { 6 }, dpi))
                                 .w(dp(if unread > 99 { 26 } else if unread > 9 { 20 } else { 16 }, dpi)).h(dp(16, dpi)).rounded_full().bg(kgpui::rgba(theme::hex(0xf54e53)))
                                 .outline(kgpui::rgba(p.rail), dp(1.5, dpi))
                                 .foreground(theme::hex(0xffffff), dp(10, dpi)).font_weight(600).on_click(ACT_NAV_CHATS), unread_lbl[..]);
@@ -5501,64 +5582,9 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                                     str(theme::tr(zh, "Chat History · ", "聊天记录 · "), mcnt, theme::tr(zh, " messages", " 条消息")));
                                                             };
                                                         } else if is_fenced_code(m.text[..]) {
-                                                            let code_body = strip_code_fence(m.text[..]);
-                                                            var code_lang: u8[>..] = [];
-                                                            code_fence_lang(m.text[..], code_lang);
-                                                            let cw = bubble_width(code_body, 12.5 * fsc) + 28.0;
                                                             let cb_act: i64 = if st.multi_select && m.msg_id.len > 0 { ACT_MULTI_TOGGLE_BASE + i }
                                                                 else if m.msg_id.len > 0 { ACT_MENU_BASE + i } else { 0 };
-                                                            let cb_min: f32 = if limit < 240.0 { limit } else { 240.0 };
-                                                            let cb_div = kgpui::div(base + 1).w(dp(if cw > limit { limit } else if cw < cb_min { cb_min } else { cw }, dpi))
-                                                                .column(0).rounded(dp(8, dpi)).overflow_hidden()
-                                                                .bg(kgpui::rgba(theme::code_bg(p.dark))).outline(kgpui::rgba(p.line_strong), dp(1, dpi));
-                                                            let _ = bc.container(bp2, if cb_act > 0 { cb_div.on_click(cb_act) } else { cb_div }, "CodeBlock") { cb, cbp =>
-                                                                let _ = cb.container(cbp, kgpui::div(25400000 + i).row(0).items_center().w_full().h(dp(28, dpi)).px(dp(10, dpi))
-                                                                    .bg(kgpui::rgba(if p.dark { theme::hex(0x1c1c21) } else { theme::hex(0xe8e8ed) })), "CodeHead") { ch2, chp2 =>
-                                                                    let _ = ch2.child(chp2, kgpui::div(25450000 + i).flex_1().h(dp(16, dpi)).text_left().foreground(p.ink, dp(10.5, dpi)).font_weight(600), code_lang[..]);
-                                                                    let _ = ch2.child(chp2, kgpui::div(25500000 + i).w(dp(44, dpi)).h(dp(20, dpi)).rounded(dp(5, dpi))
-                                                                        .hover(kgpui::rgba(p.hover)).foreground(theme::accent_ink(st.accent, p.dark), dp(11, dpi)).font_weight(500)
-                                                                        .on_click(ACT_COPY_BASE + i), theme::tr(zh, "Copy", "复制"));
-                                                                };
-                                                                let _ = cb.child(cbp, kgpui::div(25490000 + i).w_full().h(dp(1, dpi)).bg(kgpui::rgba(p.line)), "");
-                                                                let _ = cb.container(cbp, kgpui::div(25600000 + i).column(dp(2, dpi)).items_start().w_full().padding(dp(12, dpi), dp(10, dpi)), "CodeLines") { cl, clp =>
-                                                                    var ls: i64 = 0;
-                                                                    var ln_idx: i64 = 0;
-                                                                    var extra_lines: i64 = 0;
-                                                                    while ls <= code_body.len {
-                                                                        var le = ls;
-                                                                        while le < code_body.len && code_body[le] != '\n' { le += 1; }
-                                                                        if ln_idx < 24 {
-                                                                            var disp_ln: u8[>..] = [];
-                                                                            var k = ls;
-                                                                            var lead = true;
-                                                                            while k < le {
-                                                                                let ch_b = code_body[k];
-                                                                                if ch_b == '\r' { k += 1; continue; }
-                                                                                if lead && ch_b == ' ' {
-                                                                                    disp_ln.push(0xc2); disp_ln.push(0xa0);
-                                                                                } else {
-                                                                                    lead = false;
-                                                                                    disp_ln.push(ch_b);
-                                                                                }
-                                                                                k += 1;
-                                                                            }
-                                                                            if disp_ln.len == 0 { disp_ln.push(0xc2); disp_ln.push(0xa0); }
-                                                                            let _ = cl.child(clp, kgpui::div(25610000 + i * 32 + ln_idx).w_full().min_h(dp(17 * fsc, dpi))
-                                                                                .text_left().whitespace_normal().foreground(theme::code_ink(p.dark), dp(12.5 * fsc, dpi)), disp_ln[..]);
-                                                                            ln_idx += 1;
-                                                                        } else {
-                                                                            extra_lines += 1;
-                                                                        }
-                                                                        if le >= code_body.len { break; }
-                                                                        ls = le + 1;
-                                                                    }
-                                                                    if extra_lines > 0 {
-                                                                        let _ = cl.child(clp, kgpui::div(25610000 + i * 32 + 25).w_full().h(dp(18, dpi)).pt(dp(2, dpi))
-                                                                            .text_left().foreground(p.faint, dp(11, dpi)),
-                                                                            str("… ", theme::tr(zh, "+", "还有 "), extra_lines, theme::tr(zh, " more lines (Copy for full)", " 行（点击复制查看完整代码）")));
-                                                                    }
-                                                                };
-                                                            };
+                                                            render_code_block(bc, bp2, i, base + 1, m.text[..], limit, fsc, zh, st, p, dpi, cb_act);
                                                         } else {
                                                             var my_gnick: u8[>..] = [];
                                                             if st.active_ch_type == 2 {
@@ -5570,23 +5596,56 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                                 }
                                                             }
                                                             let edit_tag = if m.is_edited { theme::tr(zh, " (edited)", "（已编辑）") } else { "" };
-                                                            var disp_text: u8[>..] = [];
-                                                            var msg_spans: kgpui::TextHighlight[>..] = [];
-                                                            format_message_display(m.text[..], m.is_send, st.accent, p, disp_text, msg_spans,
-                                                                st.session.nickname[..], my_gnick[..], edit_tag, st.group_members[..]);
                                                             let menu_hit = st.message_menu.len > 0 && st.message_menu[..] == m.msg_id[..];
                                                             let b_font = 14.0 * fsc;
-                                                            var bubble = bubble_el(base + 1, m.is_send, disp_text[..], limit, p, dpi)
-                                                                .w(dp(bubble_width(disp_text[..], b_font), dpi))
-                                                                .foreground(if m.is_send { p.on_primary } else { p.ink }, dp(b_font, dpi));
-                                                            if menu_hit {
-                                                                bubble = bubble.outline(kgpui::rgba(if m.is_send { theme::hex(0xffffff) } else { p.primary }, if m.is_send { 0.42 } else { 0.65 }), dp(1.5, dpi));
-                                                            }
                                                             let click_act = if st.multi_select && m.msg_id.len > 0 { ACT_MULTI_TOGGLE_BASE + i }
                                                                 else if m.msg_id.len > 0 { ACT_MENU_BASE + i } else { 0 };
-                                                            let b_idx = bc.child(bp2, if click_act != 0 { bubble.on_click(click_act) } else { bubble }, disp_text[..]);
-                                                            if msg_spans.len > 0 && kgpui::valid_highlights(disp_text[..], msg_spans[..]) {
-                                                                let _ = bc.styled_text(b_idx, msg_spans[..]);
+                                                            var fc_s: i64 = 0; var fc_e: i64 = 0;
+                                                            if find_fenced_code(m.text[..], fc_s, fc_e) {
+                                                                let pre_txt = trim(m.text[..fc_s]);
+                                                                let post_txt = trim(m.text[fc_e..]);
+                                                                if pre_txt.len > 0 {
+                                                                    var disp_pre: u8[>..] = [];
+                                                                    var pre_spans: kgpui::TextHighlight[>..] = [];
+                                                                    format_message_display(pre_txt, m.is_send, st.accent, p, disp_pre, pre_spans,
+                                                                        st.session.nickname[..], my_gnick[..], "", st.group_members[..]);
+                                                                    var bpre = bubble_el(base + 1, m.is_send, disp_pre[..], limit, p, dpi)
+                                                                        .w(dp(bubble_width(disp_pre[..], b_font), dpi))
+                                                                        .foreground(if m.is_send { p.on_primary } else { p.ink }, dp(b_font, dpi));
+                                                                    let p_idx = bc.child(bp2, if click_act != 0 { bpre.on_click(click_act) } else { bpre }, disp_pre[..]);
+                                                                    if pre_spans.len > 0 && kgpui::valid_highlights(disp_pre[..], pre_spans[..]) {
+                                                                        let _ = bc.styled_text(p_idx, pre_spans[..]);
+                                                                    }
+                                                                }
+                                                                render_code_block(bc, bp2, i, if pre_txt.len > 0 { 25390000 + i } else { base + 1 }, m.text[fc_s..fc_e], limit, fsc, zh, st, p, dpi, click_act);
+                                                                if post_txt.len > 0 || edit_tag.len > 0 {
+                                                                    var disp_post: u8[>..] = [];
+                                                                    var post_spans: kgpui::TextHighlight[>..] = [];
+                                                                    format_message_display(post_txt, m.is_send, st.accent, p, disp_post, post_spans,
+                                                                        st.session.nickname[..], my_gnick[..], edit_tag, st.group_members[..]);
+                                                                    var bpost = bubble_el(25395000 + i, m.is_send, disp_post[..], limit, p, dpi)
+                                                                        .w(dp(bubble_width(disp_post[..], b_font), dpi))
+                                                                        .foreground(if m.is_send { p.on_primary } else { p.ink }, dp(b_font, dpi));
+                                                                    let po_idx = bc.child(bp2, if click_act != 0 { bpost.on_click(click_act) } else { bpost }, disp_post[..]);
+                                                                    if post_spans.len > 0 && kgpui::valid_highlights(disp_post[..], post_spans[..]) {
+                                                                        let _ = bc.styled_text(po_idx, post_spans[..]);
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                var disp_text: u8[>..] = [];
+                                                                var msg_spans: kgpui::TextHighlight[>..] = [];
+                                                                format_message_display(m.text[..], m.is_send, st.accent, p, disp_text, msg_spans,
+                                                                    st.session.nickname[..], my_gnick[..], edit_tag, st.group_members[..]);
+                                                                var bubble = bubble_el(base + 1, m.is_send, disp_text[..], limit, p, dpi)
+                                                                    .w(dp(bubble_width(disp_text[..], b_font), dpi))
+                                                                    .foreground(if m.is_send { p.on_primary } else { p.ink }, dp(b_font, dpi));
+                                                                if menu_hit {
+                                                                    bubble = bubble.outline(kgpui::rgba(if m.is_send { theme::hex(0xffffff) } else { p.primary }, if m.is_send { 0.42 } else { 0.65 }), dp(1.5, dpi));
+                                                                }
+                                                                let b_idx = bc.child(bp2, if click_act != 0 { bubble.on_click(click_act) } else { bubble }, disp_text[..]);
+                                                                if msg_spans.len > 0 && kgpui::valid_highlights(disp_text[..], msg_spans[..]) {
+                                                                    let _ = bc.styled_text(b_idx, msg_spans[..]);
+                                                                }
                                                             }
                                                         }
                                                         if m.msg_type[..] == message::MSG_TEXT {

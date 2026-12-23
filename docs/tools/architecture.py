@@ -34,7 +34,7 @@ def build_technical_overview() -> str:
         "  </marker>",
         "</defs>",
         f'<rect x="0" y="0" width="680" height="470" rx="14" fill="{PAPER}"/>',
-        '<g font-family="Menlo, SFMono-Regular, Consolas, monospace">',
+        '<g font-family="Fira Code, Menlo, SFMono-Regular, Consolas, monospace">',
         # Top row: Desktop client (skeleton) <-> CLI/E2E
         f'<rect x="230" y="20" width="220" height="46" rx="8" fill="{INK}"/>',
         f'<text x="340" y="39" font-size="12.5" fill="{CARD}" text-anchor="middle">KChat Desktop · kgpui</text>',
@@ -120,7 +120,7 @@ def build_ddd_layers() -> str:
         "  </marker>",
         "</defs>",
         f'<rect x="0" y="0" width="680" height="386" rx="14" fill="{PAPER}"/>',
-        '<g font-family="Menlo, SFMono-Regular, Consolas, monospace">',
+        '<g font-family="Fira Code, Menlo, SFMono-Regular, Consolas, monospace">',
         # Header title block (skeleton)
         f'<rect x="24" y="18" width="632" height="36" rx="8" fill="{INK}"/>',
         f'<text x="340" y="41" font-size="12.5" fill="{CARD}" text-anchor="middle">KChat · Strict Inward DDD Layers (Server + Desktop Client)</text>',

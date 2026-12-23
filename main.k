@@ -279,30 +279,23 @@ fn main() {
     var icons: kgpui::Asset[>..] = [];
     let _ = emoji::read_icons(images, icons);
 
-    // System UI sans (SF / Helvetica Neue) plus CJK fallback. FiraCode remains a last-resort
-    // embedded face so the client still boots if host fonts are unavailable.
-    var ui_bytes: u8[>..] = [];
+    // Primary embedded FiraCode family (Regular 400 / Medium 500 / SemiBold 600 / Bold 700)
+    // across all UI copy, badges, timestamps, wallet addresses, and syntax-highlighted code,
+    // with native system CJK (PingFang SC / Noto Sans CJK) and Apple Symbols fallbacks.
     var cjk_bytes: u8[>..] = [];
     var faces: kgpui::TrueTypeFace[>..] = [];
-    let ui_paths = [
-        "/System/Library/Fonts/SFNS.ttf",
-        "/System/Library/Fonts/HelveticaNeue.ttc",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ];
-    if try_load_font_file(ui_paths[..], ui_bytes) {
-        let uf, uok = kgpui::truetype(ui_bytes[..], 0);
-        if uok { faces.push(uf); }
-    }
-    if faces.len == 0 {
-        let fira_reg, fok_reg = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
-        assert(fok_reg);
-        faces.push(fira_reg);
-        let fira_bold, fok_bold = kgpui::truetype(embed_file("assets/fonts/FiraCode-Bold.ttf"), 0);
-        assert(fok_bold);
-        faces.push(fira_bold);
-    }
+    let fira_reg, fok_reg = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
+    assert(fok_reg);
+    faces.push(fira_reg);
+    let fira_med, fok_med = kgpui::truetype(embed_file("assets/fonts/FiraCode-Medium.ttf"), 0);
+    assert(fok_med);
+    faces.push(fira_med);
+    let fira_semi, fok_semi = kgpui::truetype(embed_file("assets/fonts/FiraCode-SemiBold.ttf"), 0);
+    assert(fok_semi);
+    faces.push(fira_semi);
+    let fira_bold, fok_bold = kgpui::truetype(embed_file("assets/fonts/FiraCode-Bold.ttf"), 0);
+    assert(fok_bold);
+    faces.push(fira_bold);
     let cjk_paths = [
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -1193,7 +1186,10 @@ fn main() {
                 }
                 if !smoke && act >= kchat_ui::ACT_COPY_BASE && act < kchat_ui::ACT_COPY_BASE+st.messages.len {
                     let text = st.messages[act-kchat_ui::ACT_COPY_BASE].text;
-                    let copy_slice = if kchat_ui::is_fenced_code(text[..]) { kchat_ui::strip_code_fence(text[..]) } else { text[..] };
+                    var cfs: i64 = 0; var cfe: i64 = 0;
+                    let copy_slice = if kchat_ui::is_fenced_code(text[..]) { kchat_ui::strip_code_fence(text[..]) }
+                        else if kchat_ui::find_fenced_code(text[..], cfs, cfe) { kchat_ui::strip_code_fence(text[cfs..cfe]) }
+                        else { text[..] };
                     let ok = gfx::set_clipboard(copy_slice);
                     kchat_ui::dismiss_context(st);
                     chat_state::notify_toast(st,if ok { theme::tr(st.zh,"Copied","已复制") } else { theme::tr(st.zh,"Copy failed","复制失败") });
@@ -1653,6 +1649,7 @@ fn main() {
             assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
             host.dirty = true;
         }
+        if !smoke && native_window != 0 { window_frame::position_buttons(native_window); }
         if changed && native_window != 0 { window_frame::layout(tree,ui_dpi,st.modal != chat_state::MODAL_NONE); }
         if host.dirty {
             kchat_ui::position_history(st,tree);
@@ -2418,7 +2415,7 @@ fn main() {
                 chat_state::set128(gm2.sender_id, "bob");
                 chat_state::set128(gm2.sender_name, "Bob");
                 chat_state::set64(gm2.msg_type, message::MSG_TEXT);
-                gm2.text.append("```k\nfn hello() {\n    print(\"KChat Pure-K!\");\n}\n```");
+                gm2.text.append("```k\n// Pure-K greeting\nfn hello(count: i64) -> bool {\n    print(\"KChat Pure-K!\");\n    return count > 0;\n}\n```");
                 st.messages.push(gm2);
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
                 host.dirty = true;

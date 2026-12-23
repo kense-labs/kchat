@@ -210,7 +210,7 @@ fn code_bg(dark: bool) -> kgpui::Color {
 }
 
 fn code_ink(dark: bool) -> kgpui::Color {
-    return if dark { hex(0xd4e2ff) } else { hex(0x18181b) };
+    return if dark { hex(0xe2e8f0) } else { hex(0x1f2328) };
 }
 
 // Semantic @mention palette:

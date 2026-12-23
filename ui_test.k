@@ -12,6 +12,8 @@ import src.interfaces.composer;
 import src.application.chat_state;
 import src.infrastructure.ws_client;
 import src.interfaces.motion;
+import src.interfaces.syntax;
+import src.interfaces.window_frame;
 import src.interfaces.ui;
 
 fn click_node(drv: kgpui::TestDriver&, app: kgpui::App<i64>&, tree: kgpui::Tree&,
@@ -137,14 +139,14 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     let face = bounds_of(tree,100022);
     let composer = bounds_of(tree,240);
     let send = bounds_of(tree,242);
-    assert(rail.w == 152 && bounds_of(tree,101).y == 96);
-    assert(search.x == 178 && search.y == 22 && search.w == 496 && search.h == 52);
-    assert(row.x == 152 && row.y == 166 && row.h == 128 && row.w == 620);
-    assert(head.x == 772 && head.h == 94);
-    assert(incoming.x == 908 && incoming.h == 74);
+    assert(rail.w == 120 && bounds_of(tree,101).y == 96);
+    assert(search.x == 146 && search.y == 22 && search.w == 496 && search.h == 52);
+    assert(row.x == 120 && row.y == 166 && row.h == 128 && row.w == 620);
+    assert(head.x == 740 && head.h == 94);
+    assert(incoming.x == 876 && incoming.h == 74);
     assert(face.w == 72 && face.h == 72 && face.x == 2866);
     assert(outgoing.x+outgoing.w == 2842 && outgoing.h == 74);
-    assert(composer.x == 788 && composer.y == 1887 && composer.h == 198);
+    assert(composer.x == 756 && composer.y == 1887 && composer.h == 198);
     assert(send.w == 96 && send.h == 56);
     // Emoji picker must never overlap ConvSidebar
     st.faces_open = true;
@@ -622,8 +624,16 @@ fn check_desktop_regressions() {
     kchat_ui::ui_motion.caret_on = true;
     kchat_ui::format_input_display("hello", "搜索", true, fmt_a);
     assert(fmt_a[..] == "hello");
-    // Verify NavRail width leaves full macOS traffic-light clearance (>= 76dp -> >= 152px @2x)
-    assert(bounds_of(tree, 100).w == 152.0);
+    // Verify compact 60dp ActivityBar (120px @2x) and tightened macOS traffic-light placement inside it
+    assert(bounds_of(tree, 100).w == 120.0);
+    let tl0 = window_frame::traffic_button_x_pt(0, 14, 60);
+    let tl1 = window_frame::traffic_button_x_pt(1, 14, 60);
+    let tl2 = window_frame::traffic_button_x_pt(2, 14, 60);
+    assert(tl0 == 6 && tl1 == 23 && tl2 == 40);
+    assert(tl0 + 14 < tl1 && tl1 + 14 < tl2 && tl2 + 14 == 54 && tl2 + 14 < 60);
+    let tl0_sm = window_frame::traffic_button_x_pt(0, 12, 60);
+    let tl2_sm = window_frame::traffic_button_x_pt(2, 12, 60);
+    assert(tl0_sm == 7 && tl2_sm + 12 == 53);
     st.in_composer = "你好";
     st.preedit = "shijie";
     st.preedit_start = 3;
@@ -869,8 +879,15 @@ fn main() {
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     // An unsupported music note must not invalidate the entire element tree.
     let face, valid_face = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
-    assert(valid_face);
-    let fallback = [face];
+    let face_med, valid_med = kgpui::truetype(embed_file("assets/fonts/FiraCode-Medium.ttf"), 0);
+    let face_semi, valid_semi = kgpui::truetype(embed_file("assets/fonts/FiraCode-SemiBold.ttf"), 0);
+    let face_bold, valid_bold = kgpui::truetype(embed_file("assets/fonts/FiraCode-Bold.ttf"), 0);
+    assert(valid_face && valid_med && valid_semi && valid_bold);
+    let fallback = [face, face_med, face_semi, face_bold];
+    assert(kgpui::match_font(fallback[..], "Fira Code", 400) == 0);
+    assert(kgpui::match_font(fallback[..], "Fira Code", 500) == 1);
+    assert(kgpui::match_font(fallback[..], "Fira Code", 600) == 2);
+    assert(kgpui::match_font(fallback[..], "Fira Code", 700) == 3);
     var measured = kgpui::Elements { .. };
     var measured_tree = kgpui::Tree { .. };
     var measured_state = kgpui::State { .. };
@@ -1141,7 +1158,7 @@ fn main() {
     // Settings: Full-workspace 2-column layout + Profile & Theme/Accent/Lang toggles
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
-    assert(bounds_of(tree,500).w == 1044 && bounds_of(tree,500).h == 740);
+    assert(bounds_of(tree,500).w == 1060 && bounds_of(tree,500).h == 740);
     assert(bounds_of(tree,530).w == 208 && bounds_of(tree,540).h == 40);
     assert(bounds_of(tree,591).w == 660 && bounds_of(tree,5011).w == 46);
     assert(bounds_of(tree,502).w == 218);
@@ -1470,6 +1487,75 @@ fn main() {
     assert(kchat_ui::is_fenced_code("```k\nfn main() {}\n```"));
     assert(!kchat_ui::is_fenced_code("plain text `inline`"));
 
+    // Syntax highlighting unit tests (multi-language, multi-line state, NBSP indentation, UTF-8 safety)
+    {
+        var st_lex = syntax::LexState { .. };
+        var sp: kgpui::TextHighlight[>..] = [];
+        // K language: keyword + func + type + number + string + comment
+        let k_line = "fn hello(n: i64) -> bool { print(\"你好\"); return n > 42; } // 注释";
+        syntax::highlight_line(k_line, syntax::lang_id("K"), true, st_lex, sp);
+        assert(kgpui::valid_highlights(k_line, sp[..]));
+        assert(sp.len >= 8);
+        assert(sp[0].start == 0 && sp[0].end == 2 && sp[0].style.weight == 600); // `fn` keyword
+        assert(sp[1].start == 3 && sp[1].end == 8); // `hello` func
+        // Leading UTF-8 NBSP indentation must never break UTF-8 boundaries
+        var nbsp_ln: u8[>..] = [];
+        nbsp_ln.push(0xc2); nbsp_ln.push(0xa0); nbsp_ln.push(0xc2); nbsp_ln.push(0xa0);
+        nbsp_ln.append("return true;");
+        syntax::highlight_line(nbsp_ln[..], syntax::lang_id("K"), false, st_lex, sp);
+        assert(kgpui::valid_highlights(nbsp_ln[..], sp[..]));
+        assert(sp.len >= 2 && sp[0].start == 4 && sp[0].end == 10); // `return` after 2 NBSPs
+        // Multi-line block comment state across lines
+        var ml = syntax::LexState { .. };
+        syntax::highlight_line("let x = 1; /* start", syntax::lang_id("RS"), true, ml, sp);
+        assert(ml.in_block_comment && kgpui::valid_highlights("let x = 1; /* start", sp[..]));
+        syntax::highlight_line("still comment", syntax::lang_id("RS"), true, ml, sp);
+        assert(ml.in_block_comment && sp.len == 1 && sp[0].start == 0 && sp[0].end == 13);
+        syntax::highlight_line("end */ fn ok() {}", syntax::lang_id("RS"), true, ml, sp);
+        assert(!ml.in_block_comment && sp.len >= 3);
+        // Python triple-quote & decorator + SQL case-insensitive + JSON keys + Shell vars
+        var py = syntax::LexState { .. };
+        syntax::highlight_line("@dataclass", syntax::lang_id("PYTHON"), true, py, sp);
+        assert(sp.len == 1 && sp[0].start == 0 && sp[0].end == 10);
+        syntax::highlight_line("select id from orders where total > 100 -- sql", syntax::lang_id("SQL"), true, py, sp);
+        assert(kgpui::valid_highlights("select id from orders where total > 100 -- sql", sp[..]) && sp.len >= 5);
+        syntax::highlight_line("{\"host\": \"kense.dev\", \"port\": 9000}", syntax::lang_id("JSON"), true, py, sp);
+        assert(kgpui::valid_highlights("{\"host\": \"kense.dev\", \"port\": 9000}", sp[..]) && sp.len >= 6);
+        syntax::highlight_line("export PATH=\"$HOME/bin\" --verbose # env", syntax::lang_id("SH"), true, py, sp);
+        assert(kgpui::valid_highlights("export PATH=\"$HOME/bin\" --verbose # env", sp[..]) && sp.len >= 4);
+
+        // Verify CodeBlock lines actually attach styled_text highlights inside render_kchat
+        var cbst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(cbst);
+        cbst.messages.clear();
+        var cbm = chat_state::ChatMessage { channel_type: 1, msg_time: 1730000030000, is_send: false, .. };
+        chat_state::set128(cbm.conv_target, "bob");
+        chat_state::set128(cbm.msg_id, "syn-code-1");
+        chat_state::set128(cbm.sender_id, "bob");
+        chat_state::set128(cbm.sender_name, "Bob");
+        chat_state::set64(cbm.msg_type, message::MSG_TEXT);
+        cbm.text.append("```k\nfn hello(x: i64) {\n    print(\"hi\");\n}\n```");
+        cbst.messages.push(cbm);
+        var cbui = kgpui::Elements { .. };
+        var cbtree = kgpui::Tree { .. };
+        var cbstate = kgpui::State { .. };
+        assert(kchat_ui::render_kchat(cbui, cbtree, cbstate, kgpui::Rect { 0, 0, 1280, 820 }, cbst, kchat_ui::FLD_COMPOSER, 2.0));
+        assert(cbui.highlights.len >= 6);
+        // Verify mixed prose + fenced code block renders both prose bubble and highlighted CodeBlock
+        var cbm2 = chat_state::ChatMessage { channel_type: 1, msg_time: 1730000040000, is_send: true, .. };
+        chat_state::set128(cbm2.conv_target, "bob");
+        chat_state::set128(cbm2.msg_id, "syn-code-2");
+        chat_state::set128(cbm2.sender_id, "alice");
+        chat_state::set128(cbm2.sender_name, "Alice");
+        chat_state::set64(cbm2.msg_type, message::MSG_TEXT);
+        cbm2.text.append("帮我看下：\n```python\ndef add(a: int, b: int) -> int:\n    return a + b\n```\n谢谢 @Bob");
+        cbst.messages.push(cbm2);
+        var fs2: i64 = 0; var fe2: i64 = 0;
+        assert(kchat_ui::find_fenced_code(cbm2.text[..], fs2, fe2));
+        assert(kchat_ui::render_kchat(cbui, cbtree, cbstate, kgpui::Rect { 0, 0, 1280, 820 }, cbst, kchat_ui::FLD_COMPOSER, 2.0));
+        assert(bounds_of(cbtree, 25390001).w > 0 && bounds_of(cbtree, 25395001).w > 0 && cbui.highlights.len >= 12);
+    }
+
     var ob_in = preferences::SavedOutbox { .. };
     var obe = preferences::OutboxEntry { channel: 1, created_ms: 1730000000000, .. };
     preferences::cpy128(obe.client_uid, "ob-cuid-1");
@@ -1524,13 +1610,14 @@ fn main() {
         assert(kgpui::valid_highlights(m_out[..], m_spans[..]));
         // Expect 8 spans: @林晓蓝, @Bob(me), @Alice Chen, **核心方案**, ~~旧版~~, URL(no 。), @所有人, （已编辑）; email NOT highlighted
         assert(m_spans.len == 8);
-        assert(m_out[m_spans[0].start..m_spans[0].end] == " @林晓蓝 ");
-        assert(m_out[m_spans[1].start..m_spans[1].end] == " @Bob ");
-        assert(m_out[m_spans[2].start..m_spans[2].end] == " @Alice Chen ");
+        var nbsp: u8[>..] = []; nbsp.push(0xc2); nbsp.push(0xa0);
+        assert(m_out[m_spans[0].start..m_spans[0].end] == str(nbsp[..], "@林晓蓝", nbsp[..])[..]);
+        assert(m_out[m_spans[1].start..m_spans[1].end] == str(nbsp[..], "@Bob", nbsp[..])[..]);
+        assert(m_out[m_spans[2].start..m_spans[2].end] == str(nbsp[..], "@Alice Chen", nbsp[..])[..]);
         assert(m_out[m_spans[3].start..m_spans[3].end] == "核心方案" && m_spans[3].style.weight == 700);
         assert(m_out[m_spans[4].start..m_spans[4].end] == "旧版" && m_spans[4].style.strikethrough);
         assert(m_out[m_spans[5].start..m_spans[5].end] == "https://kense.ai" && m_spans[5].style.underline);
-        assert(m_out[m_spans[6].start..m_spans[6].end] == " @所有人 " && m_spans[6].style.weight == 600);
+        assert(m_out[m_spans[6].start..m_spans[6].end] == str(nbsp[..], "@所有人", nbsp[..])[..] && m_spans[6].style.weight == 600);
         assert(m_out[m_spans[7].start..m_spans[7].end] == "（已编辑）");
         // @林晓蓝 (user) has a different color from @Bob (@me amber) and from plain body text
         let c_lin = m_spans[0].style.color;
@@ -1725,7 +1812,7 @@ fn main() {
         let smin, smax = kchat_ui::sidebar_bounds(1491.0);
         assert(smin == 240.0 && smax == 400.0);
         let _, smax_narrow = kchat_ui::sidebar_bounds(820.0);
-        assert(smax_narrow == 324.0);
+        assert(smax_narrow == 340.0);
         rs.sidebar_width = 360;
         assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
         assert(bounds_of(rtree, 201).w == 360.0);

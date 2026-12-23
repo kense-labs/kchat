@@ -30,8 +30,15 @@ var drag_start: f32 = 0;
 var drag_end: f32 = 0;
 
 fn draggable(x: i32, y: i32) -> bool {
-    if x < 76 || y < 0 || y >= 46 { return false; }
+    if x < 60 || y < 0 || y >= 46 { return false; }
     return y < 8 || (x >= drag_start && x < drag_end);
+}
+
+// Pure layout calculation for macOS traffic lights inside a fixed-width ActivityBar.
+// Tightens the system button group width (pitch 17pt, centered on rail_w / 2) so all
+// three buttons stay strictly inside a compact 60dp ActivityBar without widening it.
+fn traffic_button_x_pt(index: i64, btn_w_pt: i64, rail_w_pt: i64) -> i64 {
+    return (rail_w_pt / 2) + (index - 1) * 17 - (btn_w_pt / 2);
 }
 
 // SDL calls this synchronously on the main thread, in window points.
@@ -55,12 +62,17 @@ fn layout(tree: const kgpui::Tree&, dpi: f32, modal: bool) {
 
 fn position_buttons(window: u64) {
     if window == 0 || (macos::get(window,"styleMask") & FULL_SCREEN) != 0 { return; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
     for i in 3 {
         let button = macos::call(window,"standardWindowButton:",i as u64);
         if button == 0 { continue; }
         var rect = macos::ax_rect(macos::system.msg,button,macos::selector("frame"));
-        let x: f64 = 18.0 + 20.0 * i - rect.w / 2.0;
-        if rect.x == x || rect.w <= 0 || rect.w > 22 { continue; }
+        if rect.w <= 0 || rect.w > 22 { continue; }
+        let bw: i64 = if rect.w < 10.0 { 10 } else if rect.w > 16.0 { 16 } else { (rect.w + 0.5) as! i64 };
+        let x: f64 = traffic_button_x_pt(i, bw, 60);
+        let dx = if rect.x >= x { rect.x - x } else { x - rect.x };
+        if dx < 0.25 { continue; }
         rect.x = x;
         macos::ax_set_rect(macos::system.msg,button,macos::selector("setFrame:"),rect);
     }

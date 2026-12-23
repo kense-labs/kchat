@@ -8,7 +8,7 @@
   </marker>
 </defs>
 <rect x="0" y="0" width="680" height="386" rx="14" fill="#F8F6F0"/>
-<g font-family="Menlo, SFMono-Regular, Consolas, monospace">
+<g font-family="Fira Code, Menlo, SFMono-Regular, Consolas, monospace">
 <rect x="24" y="18" width="632" height="36" rx="8" fill="#141413"/>
 <text x="340" y="41" font-size="12.5" fill="#FDFCF9" text-anchor="middle">KChat · Strict Inward DDD Layers (Server + Desktop Client)</text>
 <rect x="24" y="66" width="306" height="254" rx="8" fill="none" stroke="#141413" stroke-width="0.9" stroke-dasharray="3 5" opacity="0.45"/>
