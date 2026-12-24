@@ -8,6 +8,8 @@ namespace updater;
 
 import std;
 import os;
+import sync;
+import time;
 import crypto;
 import hex;
 import http.client;
@@ -237,9 +239,107 @@ fn compute_sha256_hex(data: const u8[:], hex64_out: u8[>..]&) {
     hex::encode(hex64_out, dig[..]);
 }
 
-fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const u8[:],
-                       archive_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
-                       token_override: const u8[:] = "") -> bool {
+// Perform streaming HTTP(S) GET in 32 KB chunks, invoking `OnProgress(downloaded, total, speed_bps)`
+// every ~80ms and at completion so the desktop UI renders real byte-level download progress & speed.
+fn http_get_stream_bytes<OnProgress>(url: const u8[:], accept: const u8[:], token: const u8[:],
+                                     expected_total: i64, max_bytes: i64, timeout_ms: i32,
+                                     body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    body_out.clear();
+    err.clear();
+    if url.len == 0 {
+        err.append("empty download URL");
+        return false;
+    }
+    if url.len > 2040 {
+        err.append("download URL exceeds 2040 bytes");
+        return false;
+    }
+    var req = http::Request { .. };
+    req.method.clear(); req.method.append("GET");
+    req.url.clear(); req.url.append(url);
+    req.allow_private = true;
+    req.follow_redirects = true;
+    req.max_redirects = 5;
+    req.use_env_proxy = true;
+    req.connect_timeout_ms = 6000;
+    req.timeout_ms = timeout_ms;
+    req.max_response_bytes = max_bytes;
+    req.headers.append("User-Agent: KChat/");
+    req.headers.append(release_info::APP_VERSION);
+    req.headers.append("\r\n");
+    if accept.len > 0 {
+        req.headers.append("Accept: ");
+        req.headers.append(accept);
+        req.headers.append("\r\n");
+    }
+    if token.len > 0 {
+        req.headers.append("Authorization: Bearer ");
+        req.headers.append(token);
+        req.headers.append("\r\n");
+    }
+
+    var stream = http::Stream { .. };
+    var herr: u8[>..] = [];
+    if !http::stream_start(req, sync::cancel_token_none(), 0, stream, herr) {
+        err.append("HTTP stream failed: ");
+        err.append(herr[..]);
+        return false;
+    }
+    defer http::stream_close(stream);
+
+    if stream.status < 200 || stream.status >= 300 {
+        err.append("HTTP status ");
+        format(err, stream.status);
+        return false;
+    }
+    let total = if stream.content_length > 0 { stream.content_length } else { expected_total };
+    if total > max_bytes {
+        err.append("download size exceeds limit");
+        return false;
+    }
+    let t0_ns = time::monotonic_ns();
+    var last_emit_ns = t0_ns;
+    OnProgress(0, total, 0);
+
+    var chunk: u8[>..] = [];
+    chunk.resize(32768, 0);
+    let deadline_ns = if timeout_ms > 0 { t0_ns + (timeout_ms as i64) * 1000000 } else { 0 };
+    loop {
+        if deadline_ns > 0 && time::monotonic_ns() > deadline_ns {
+            err.append("download timed out");
+            return false;
+        }
+        let n = http::stream_read(stream, chunk[..], 5000);
+        if n == 0 { break; }
+        if n == -3 { continue; }
+        if n < 0 {
+            err.append("HTTP stream read error");
+            return false;
+        }
+        if body_out.len + n > max_bytes {
+            err.append("download exceeds max_bytes");
+            return false;
+        }
+        body_out.append(chunk[0..n]);
+        let now_ns = time::monotonic_ns();
+        if now_ns - last_emit_ns >= 80000000 {
+            let elapsed_ms = (now_ns - t0_ns) / 1000000;
+            let bps = if elapsed_ms > 0 { (body_out.len * 1000) / elapsed_ms } else { 0 };
+            let eff_tot = if total > body_out.len { total } else { body_out.len };
+            OnProgress(body_out.len, eff_tot, bps);
+            last_emit_ns = now_ns;
+        }
+    }
+    let elapsed_ms = (time::monotonic_ns() - t0_ns) / 1000000;
+    let final_bps = if elapsed_ms > 0 { (body_out.len * 1000) / elapsed_ms } else { 0 };
+    let final_tot = if total > body_out.len { total } else { body_out.len };
+    OnProgress(body_out.len, final_tot, final_bps);
+    return true;
+}
+
+fn download_and_verify_progress<OnProgress>(rel: const release_info::ReleaseCheck&, stage_dir: const u8[:],
+                                            archive_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
+                                            token_override: const u8[:] = "") -> bool {
     archive_path_out.clear();
     sha256_out.clear();
     err.clear();
@@ -279,7 +379,7 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
         }
     }
 
-    // 2. Download the platform archive (only send GitHub token to GitHub hosts)
+    // 2. Stream the platform archive in 32 KB chunks with real-time byte & speed progress
     let use_api = tok.len > 0 && rel.asset_api_url.len > 0 && is_github_url(rel.asset_api_url[..]);
     let dl_url = if use_api { rel.asset_api_url[..] }
         else if rel.asset_browser_url.len > 0 { rel.asset_browser_url[..] }
@@ -288,7 +388,10 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
     let dl_accept = if use_api { "application/octet-stream" } else { "" };
 
     var archive_bytes: u8[>..] = [];
-    if !http_get_bytes(dl_url, dl_accept, dl_tok, 67108864, 90000, archive_bytes, err) {
+    let ok_stream = http_get_stream_bytes(dl_url, dl_accept, dl_tok, rel.asset_size, 67108864, 90000, archive_bytes, err) { dl, tot, bps =>
+        OnProgress(dl, tot, bps);
+    };
+    if !ok_stream {
         var e2: u8[>..] = [];
         e2.append("archive download failed: ");
         e2.append(err[..]);
@@ -319,6 +422,14 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
         return false;
     }
     return true;
+}
+
+fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const u8[:],
+                       archive_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
+                       token_override: const u8[:] = "") -> bool {
+    return download_and_verify_progress(rel, stage_dir, archive_path_out, sha256_out, err, token_override) { dl, tot, bps =>
+        let _ = dl; let _ = tot; let _ = bps;
+    };
 }
 
 fn push_arg(argv: u8[>..]&, s: const u8[:]) {

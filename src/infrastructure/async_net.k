@@ -96,14 +96,17 @@ struct UpdateReq {
 }
 
 struct UpdateResp {
-    kind:           i32                        = 0,
-    seq:            i64                        = 0,
-    ok:             bool                       = false,
-    progress_pct:   i32                        = 0,
-    progress_stage: i32                        = 0,
-    err:            u8[..256]                  = "",
-    release:        release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
-    update_apply:   updater::UpdateApplyResult = updater::UpdateApplyResult { .. },
+    kind:             i32                        = 0,
+    seq:              i64                        = 0,
+    ok:               bool                       = false,
+    progress_pct:     i32                        = 0,
+    progress_stage:   i32                        = 0,
+    downloaded_bytes: i64                        = 0,
+    total_bytes:      i64                        = 0,
+    speed_bps:        i64                        = 0,
+    err:              u8[..256]                  = "",
+    release:          release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
+    update_apply:     updater::UpdateApplyResult = updater::UpdateApplyResult { .. },
 }
 
 struct Worker {
@@ -370,11 +373,29 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
 
             let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
-                progress_pct: 28, progress_stage: UPD_STAGE_DOWNLOAD, ..
+                progress_pct: 5, progress_stage: UPD_STAGE_PREPARE,
+                total_bytes: req.release.asset_size, ..
             });
             var archive_path: u8[>..] = [];
             var sha_hex: u8[>..] = [];
-            if !updater::download_and_verify(req.release, stage_dir[..], archive_path, sha_hex, err) {
+            var last_dl: i64 = 0;
+            var last_tot: i64 = req.release.asset_size;
+            var last_bps: i64 = 0;
+            let ok_dl = updater::download_and_verify_progress(req.release, stage_dir[..], archive_path, sha_hex, err) { dl, tot, bps =>
+                last_dl = dl;
+                if tot > 0 { last_tot = tot; }
+                last_bps = bps;
+                let pct: i32 = if last_tot > 0 {
+                    let raw_p = 8 + ((dl * 77) / last_tot);
+                    (if raw_p > 85 { 85 } else if raw_p < 8 { 8 } else { raw_p }) as! i32
+                } else { 30 };
+                let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+                    kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                    progress_pct: pct, progress_stage: UPD_STAGE_DOWNLOAD,
+                    downloaded_bytes: dl, total_bytes: last_tot, speed_bps: bps, ..
+                });
+            };
+            if !ok_dl {
                 cpy256(resp.update_apply.err, err[..]);
                 cpy256(resp.err, err[..]);
                 let _ = channel::try_send<UpdateResp>(resp_ch, resp);
@@ -384,7 +405,8 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
 
             let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
-                progress_pct: 76, progress_stage: UPD_STAGE_VERIFY_INSTALL, ..
+                progress_pct: 90, progress_stage: UPD_STAGE_VERIFY_INSTALL,
+                downloaded_bytes: last_dl, total_bytes: last_tot, speed_bps: last_bps, ..
             });
             if !updater::install_archive_in_place(archive_path[..], stage_dir[..], target_path[..], is_app, err) {
                 cpy256(resp.update_apply.err, err[..]);
@@ -396,7 +418,8 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
             resp.ok = true;
             let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
-                progress_pct: 100, progress_stage: UPD_STAGE_DONE, ..
+                progress_pct: 100, progress_stage: UPD_STAGE_DONE,
+                downloaded_bytes: last_dl, total_bytes: last_tot, speed_bps: last_bps, ..
             });
             let _ = channel::try_send<UpdateResp>(resp_ch, resp);
         }
@@ -408,7 +431,7 @@ fn start(w: Worker&) {
     w.req_ch = channel::open<NetReq>(64);
     w.resp_ch = channel::open<NetResp>(256);
     w.upd_req_ch = channel::open<UpdateReq>(8);
-    w.upd_resp_ch = channel::open<UpdateResp>(16);
+    w.upd_resp_ch = channel::open<UpdateResp>(64);
     w.tid_a = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_b = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_upd = thread_spawn(update_worker, w.upd_req_ch, w.upd_resp_ch);

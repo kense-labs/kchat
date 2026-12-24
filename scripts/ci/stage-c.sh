@@ -3,7 +3,7 @@ set -euo pipefail
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-STAGE="${KCHAT_STAGE:-/tmp/kchat_cross_stage}"
+STAGE="${KCHAT_STAGE:-$HOME/.cache/kchat-cross-stage}"
 REMOTE_HOST="${KCHAT_LINUX_RUNNER:-krun-arm64}"
 
 mkdir -p "$STAGE/src" "$STAGE/native/deps" "$STAGE/assets" "$STAGE/scripts"
@@ -42,17 +42,21 @@ else
   echo "[stage-c] reusing up-to-date $STAGE/src/kchat_server.c"
 fi
 
-if [ ! -f "$STAGE/native/k-gfx/CMakeLists.txt" ]; then
-  KGFX_DIR="$(ls -td "$HOME/.klang/pkg/github.com/kense-labs/k-gfx"/* 2>/dev/null | head -n 1)"
-  SDL_DIR="$(find "$HOME/.klang/build/native" -maxdepth 3 -type d -name k_sdl-src 2>/dev/null | head -n 1)"
-  NK_DIR="$(find "$HOME/.klang/build/native" -maxdepth 3 -type d -name k_nuklear-src 2>/dev/null | head -n 1)"
-  [ -n "$KGFX_DIR" ] && [ -n "$SDL_DIR" ] && [ -n "$NK_DIR" ] || {
-    echo "[stage-c] ERROR: missing cached k-gfx / k_sdl-src / k_nuklear-src in ~/.klang" >&2
+if [ ! -f "$STAGE/native/k-gfx/CMakeLists.txt" ] || [ ! -d "$STAGE/native/deps/k_sdl-src" ]; then
+  KGFX_DIR="$(ls -td "$HOME/.klang/pkg/github.com/kense-labs/k-gfx"/* 2>/dev/null | grep -v '\.lock$' | head -n 1 || true)"
+  SDL_DIR="$(find "$HOME/.klang" -maxdepth 5 -type d -name k_sdl-src 2>/dev/null | head -n 1 || true)"
+  NK_DIR="$(find "$HOME/.klang" -maxdepth 5 -type d -name k_nuklear-src 2>/dev/null | head -n 1 || true)"
+  if [ -n "$KGFX_DIR" ] && [ -n "$SDL_DIR" ] && [ -n "$NK_DIR" ]; then
+    rsync -a --delete "$KGFX_DIR/" "$STAGE/native/k-gfx/"
+    rsync -a --delete "$SDL_DIR/" "$STAGE/native/deps/k_sdl-src/"
+    rsync -a --delete "$NK_DIR/" "$STAGE/native/deps/k_nuklear-src/"
+  elif ssh -o BatchMode=yes "$REMOTE_HOST" "test -f ~/kchat-cross/native/k-gfx/CMakeLists.txt && test -d ~/kchat-cross/native/deps/k_sdl-src"; then
+    echo "[stage-c] hydrating persistent native cache from $REMOTE_HOST:~/kchat-cross/native/ ..."
+    rsync -az "$REMOTE_HOST:~/kchat-cross/native/" "$STAGE/native/"
+  else
+    echo "[stage-c] ERROR: missing cached k-gfx / k_sdl-src / k_nuklear-src locally and on $REMOTE_HOST" >&2
     exit 1
-  }
-  rsync -a --delete "$KGFX_DIR/" "$STAGE/native/k-gfx/"
-  rsync -a --delete "$SDL_DIR/" "$STAGE/native/deps/k_sdl-src/"
-  rsync -a --delete "$NK_DIR/" "$STAGE/native/deps/k_nuklear-src/"
+  fi
 fi
 
 cp -f "$ROOT/assets/kchat.ico" "$STAGE/src/kchat.ico"

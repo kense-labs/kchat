@@ -2027,16 +2027,16 @@ fn main() {
         var utree = kgpui::Tree { .. };
         var ustate = kgpui::State { .. };
         assert(kchat_ui::render_kchat(uui, utree, ustate, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
-        assert(bounds_of(utree, 525204).w > 0 && bounds_of(utree, 1195).h > 0);
+        assert(bounds_of(utree, 525204).w > 0 && bounds_of(utree, 104).h > 0);
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_INSTALL_UPDATE));
-        assert(ust.update_state == chat_state::UPD_DOWNLOADING && ust.update_apply_pending);
+        assert(ust.update_state == chat_state::UPD_DOWNLOADING && ust.update_apply_pending && ust.update_popover_open);
         ust.update_state = chat_state::UPD_READY_RESTART;
         assert(kchat_ui::render_kchat(uui, utree, ustate, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
-        assert(bounds_of(utree, 1197).w > 0);
+        assert(bounds_of(utree, 106).w > 0 && bounds_of(utree, 29518).w > 0);
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_RESTART_UPDATED));
         assert(ust.update_restart_pending);
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_DISMISS_UPDATE));
-        assert(ust.update_banner_dismissed);
+        assert(!ust.update_popover_open);
     }
 
     // 15. Rich message text (@mentions + bold/strike/code/URL + edited) & 60-frame render budget benchmark
@@ -2172,15 +2172,16 @@ fn main() {
         let _ = remove_dir_all(pdir[..]);
     }
 
-    // 18. Auto-update UI: Auth pill, Settings badge dots, Release Notes preview & live progress bar
+    // 18. Auto-update UI: Auth pill, ActivityBar button above Settings, Anchored Popover, live byte progress & Release Notes
     {
         var ust = chat_state::KChatState { .. };
         ust.zh = true;
         ust.update_state = chat_state::UPD_AVAILABLE;
         ust.update_release.has_update = true;
-        ust.update_release.latest_version.append("0.2.5");
-        ust.update_release.asset_name.append("KChat-v0.2.5-darwin-arm64.tar.gz");
-        ust.update_release.notes.append("• Server-side authenticated update proxy\n• Live download progress & singleflight cache");
+        ust.update_release.latest_version.append("0.2.6");
+        ust.update_release.asset_name.append("KChat-v0.2.6-darwin-arm64.tar.gz");
+        ust.update_release.asset_size = 6350000;
+        ust.update_release.notes.append("• Real-time byte streaming download progress\n• ActivityBar update popover above Settings");
         var uui = kgpui::Elements { .. };
         var utree = kgpui::Tree { .. };
         var ustate = kgpui::State { .. };
@@ -2188,19 +2189,45 @@ fn main() {
         // Auth screen pill visible before login
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
         assert(bounds_of(utree, 180).w > 180 && bounds_of(utree, 183).w > 40);
-        // Workspace Settings -> Network: badge dots + Release Notes card
+
+        // Workspace: no intrusive top banner (id=1195), dedicated ActivityBar update button (104) directly above Settings (105)
         chat_state::seed_demo_state(ust);
+        ust.nav = chat_state::NAV_CHATS;
+        ust.update_state = chat_state::UPD_AVAILABLE;
+        ust.update_popover_open = true;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
+        for n in utree.nodes { assert(n.id != 1195); } // top banner removed!
+        let b_upd = bounds_of(utree, 104);
+        let b_set = bounds_of(utree, 105);
+        assert(b_upd.w == 40 && b_upd.h == 40 && b_upd.y + b_upd.h <= b_set.y);
+        // Anchored popover renders beside ActivityBar with Release Notes & action buttons
+        let b_pop = bounds_of(utree, 29501);
+        assert(b_pop.w > 280 && b_pop.x >= 60 && bounds_of(utree, 29508).w > 200 && bounds_of(utree, 29518).w > 60);
+
+        // Downloading state: ActivityBar live progress tile (1040 + 1043 + 1044) + Popover live progress bar (29510 + 29511)
+        ust.update_state = chat_state::UPD_DOWNLOADING;
+        ust.update_progress_pct = 58;
+        ust.update_downloaded_bytes = 3683000;
+        ust.update_total_bytes = 6350000;
+        ust.update_speed_bps = 2950000;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
+        let b_dl = bounds_of(utree, 1040);
+        assert(b_dl.w == 40 && b_dl.y + b_dl.h <= bounds_of(utree, 105).y);
+        assert(bounds_of(utree, 1043).w == 28 && bounds_of(utree, 1044).w > 10);
+        assert(bounds_of(utree, 29510).w > 200 && bounds_of(utree, 29511).w > 100);
+
+        // Ready-to-restart state: emerald restart icon (106) above Settings + Restart CTA in popover
+        ust.update_state = chat_state::UPD_READY_RESTART;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
+        let b_rdy = bounds_of(utree, 106);
+        assert(b_rdy.w == 40 && b_rdy.y + b_rdy.h <= bounds_of(utree, 105).y);
+
+        // Settings -> Network view keeps synchronized Release Notes & live progress bar
         ust.nav = chat_state::NAV_SETTINGS;
         ust.settings_page = 5;
-        ust.update_state = chat_state::UPD_AVAILABLE;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
-        assert(bounds_of(utree, 13012).w > 0 && bounds_of(utree, 569).w > 0);
-        assert(bounds_of(utree, 525209).w > 200 && bounds_of(utree, 525209).h > 30);
-        // Downloading state: live progress bar in both banner & settings
+        ust.update_popover_open = false;
         ust.update_state = chat_state::UPD_DOWNLOADING;
-        ust.update_progress_pct = 62;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
-        assert(bounds_of(utree, 1199).w > 80 && bounds_of(utree, 11990).w > 40);
         assert(bounds_of(utree, 525207).w > 100 && bounds_of(utree, 525208).w > 50);
     }
 

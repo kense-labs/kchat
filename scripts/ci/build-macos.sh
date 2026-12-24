@@ -4,14 +4,14 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-STAGE="${KCHAT_STAGE:-/tmp/kchat_cross_stage}"
+STAGE="${KCHAT_STAGE:-$HOME/.cache/kchat-cross-stage}"
 if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
   # shellcheck disable=SC1091
   source "$HOME/.config/kense-signing/env.sh"
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.5}"
+VERSION="${VERSION:-0.2.6}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
@@ -25,10 +25,10 @@ mkdir -p "$OUT_BIN_DIR"
 
 if [ "$ARCH" = "arm64" ]; then
   if [ ! -x "$ROOT/build/kchat" ] || find "$ROOT/main.k" "$ROOT/src" "$ROOT/k.kcl" "$ROOT/k.lock" "$ROOT/assets/Info.plist" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" -type f -newer "$ROOT/build/kchat" 2>/dev/null | grep -q .; then
-    k build --locked --offline main.k -O2 -o "$ROOT/build/kchat"
+    k build --locked --offline main.k -O2 -o "$ROOT/build/kchat" || k build --locked main.k -O2 -o "$ROOT/build/kchat"
   fi
   if [ ! -x "$ROOT/build/kchat-server" ] || find "$ROOT/server_main.k" "$ROOT/server" "$ROOT/k.kcl" "$ROOT/k.lock" -type f -newer "$ROOT/build/kchat-server" 2>/dev/null | grep -q .; then
-    k build --locked --offline server_main.k -O2 -o "$ROOT/build/kchat-server"
+    k build --locked --offline server_main.k -O2 -o "$ROOT/build/kchat-server" || k build --locked server_main.k -O2 -o "$ROOT/build/kchat-server"
   fi
   cp -f "$ROOT/build/kchat" "$OUT_BIN_DIR/kchat"
   cp -f "$ROOT/build/kchat-server" "$OUT_BIN_DIR/kchat-server"

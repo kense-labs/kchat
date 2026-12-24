@@ -216,12 +216,16 @@ fn test_live_github_release_e2e() {
     var uresp = async_net::UpdateResp { .. };
     var prog_events: i32 = 0;
     var max_pct: i32 = 0;
+    var max_dl_bytes: i64 = 0;
+    var max_tot_bytes: i64 = 0;
     var got_apply = false;
     for _ in 3000 {
         if async_net::poll_update(w, uresp) {
             if uresp.kind == async_net::RESP_UPDATE_PROGRESS {
                 prog_events += 1;
                 if uresp.progress_pct > max_pct { max_pct = uresp.progress_pct; }
+                if uresp.downloaded_bytes > max_dl_bytes { max_dl_bytes = uresp.downloaded_bytes; }
+                if uresp.total_bytes > max_tot_bytes { max_tot_bytes = uresp.total_bytes; }
             } else if uresp.kind == async_net::RESP_UPDATE_APPLY {
                 got_apply = true;
                 break;
@@ -233,7 +237,8 @@ fn test_live_github_release_e2e() {
         print(str("update_e2e: LIVE apply_release FAILED: ", uresp.err[..], "\n"));
         assert(false);
     }
-    assert(prog_events >= 4 && max_pct == 100);
+    assert(prog_events >= 5 && max_pct == 100 && max_dl_bytes > 1000000 && max_tot_bytes >= max_dl_bytes);
+    print(str("update_e2e: [live] streamed ", max_dl_bytes, "/", max_tot_bytes, " bytes across ", prog_events, " live progress ticks\n"));
     let res = uresp.update_apply;
     assert(res.ok && res.is_app_bundle && res.sha256.len == 64);
 

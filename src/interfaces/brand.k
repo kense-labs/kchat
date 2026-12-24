@@ -19,7 +19,7 @@ const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
     160, 170, 550, 551, 552, 553, 554, 555,
-    202, 311, 102, 103, 105, 210, 224, 227,
+    202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 249, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
     // Action menu & utility vector icons (901..916)
@@ -49,7 +49,9 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 552 { return "M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21M12 6A2 2 0 1 1 8 6A2 2 0 1 1 12 6ZM18 12A2 2 0 1 1 14 12A2 2 0 1 1 18 12ZM10 18A2 2 0 1 1 6 18A2 2 0 1 1 10 18Z"; }
     if id == 102 { return "M6 19C0 16 0 4 12 4C25 4 25 20 12 20L9 19.6L5 22Z"; }
     if id == 103 { return "M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7ZM1 20C1 12 17 12 17 20ZM16 8H23M17 12H22M19 16H22"; }
+    if id == 104 { return "M12 4V15M7.5 10.5L12 15L16.5 10.5M5 19H19"; }
     if id == 105 { return "M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12ZM12 2.5V5M12 19V21.5M2.5 12H5M19 12H21.5M5.3 5.3L7.1 7.1M16.9 16.9L18.7 18.7M18.7 5.3L16.9 7.1M7.1 16.9L5.3 18.7M19 12A7 7 0 1 1 5 12A7 7 0 1 1 19 12Z"; }
+    if id == 106 { return "M20 12A8 8 0 1 1 17.4 6.2M20 4V9H15"; }
     if id == 24042 { return "M12 21L3 12C-1 5 6 0 12 6C18 0 25 5 21 12Z"; }
     if id == 202 || id == 311 || id == 24040 || id == 916 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     if id == 210 { return "M12 6V18M6 12H18"; }
@@ -91,7 +93,7 @@ fn is_menu_icon(id: i64) -> bool {
 }
 
 fn is_accent_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 105 || id == 227 || (id >= 550 && id <= 555);
+    return id == 102 || id == 103 || id == 104 || id == 105 || id == 227 || (id >= 550 && id <= 555);
 }
 
 fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {
@@ -135,6 +137,8 @@ fn load_icons(images: desktop::Images&) -> bool {
                     }
                     let tint = if id == 908 {
                         if active { theme::hex(0xdc2626) } else { theme::hex(0xf87171) }
+                    } else if id == 106 {
+                        if active { theme::hex(0x059669) } else { theme::hex(0x34d399) }
                     } else if is_menu_icon(id) {
                         // active == false -> dark theme neutral zinc; active == true -> light theme neutral charcoal
                         if active { kgpui::Color { 82, 82, 92 } } else { kgpui::Color { 172, 172, 182 } }

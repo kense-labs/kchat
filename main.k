@@ -1507,23 +1507,22 @@ fn main() {
                     changed = true;
                 } else if uresp.kind == async_net::RESP_UPDATE_PROGRESS && uresp.seq == net_worker.update_seq {
                     st.update_progress_pct = uresp.progress_pct;
+                    st.update_downloaded_bytes = uresp.downloaded_bytes;
+                    if uresp.total_bytes > 0 { st.update_total_bytes = uresp.total_bytes; }
+                    st.update_speed_bps = uresp.speed_bps;
                     if uresp.progress_stage == async_net::UPD_STAGE_PREPARE {
-                        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Preparing update staging & checking SHA256SUMS…", "正在准备更新目录并获取 SHA256SUMS…"));
+                        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "Fetching SHA256SUMS manifest…", "正在获取 SHA256SUMS 校验清单…"));
                     } else if uresp.progress_stage == async_net::UPD_STAGE_DOWNLOAD {
-                        let mb_tenths = if st.update_release.asset_size > 0 { (st.update_release.asset_size * 10 + 524288) / 1048576 } else { 0 };
-                        if mb_tenths > 0 {
-                            chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Downloading v", "正在下载安装包 v"), st.update_release.latest_version[..], " (", mb_tenths / 10, ".", mb_tenths % 10, " MB)…"));
-                        } else {
-                            chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Downloading v", "正在下载安装包 v"), st.update_release.latest_version[..], "…"));
-                        }
+                        chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Downloading KChat v", "正在下载 KChat v"), st.update_release.latest_version[..], "…"));
                     } else if uresp.progress_stage == async_net::UPD_STAGE_VERIFY_INSTALL {
-                        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "SHA-256 verified · Verifying signature & replacing…", "SHA-256 校验通过 · 正在验证签名并原子替换…"));
+                        chat_state::set256(st.update_status_msg, theme::tr(st.zh, "SHA-256 verified · Checking codesign & replacing…", "SHA-256 校验通过 · 正在验证签名并原子替换…"));
                     }
                     changed = true;
                 } else if uresp.kind == async_net::RESP_UPDATE_APPLY && uresp.seq == net_worker.update_seq {
                     if uresp.ok && uresp.update_apply.ok {
                         st.update_state = chat_state::UPD_READY_RESTART;
                         st.update_progress_pct = 100;
+                        st.update_popover_open = true;
                         chat_state::set512(st.update_installed_path, uresp.update_apply.installed_path[..]);
                         st.update_installed_is_app = uresp.update_apply.is_app_bundle;
                         chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Replaced with v", "已校验并替换更新至 v"), uresp.update_apply.new_version[..], theme::tr(st.zh, " · Restart to apply", " · 请重启生效")));
@@ -1531,6 +1530,7 @@ fn main() {
                     } else {
                         st.update_state = chat_state::UPD_ERROR;
                         st.update_progress_pct = 0;
+                        st.update_popover_open = true;
                         chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update failed (rolled back)", "更新失败（已自动回滚）") });
                         chat_state::notify_toast(st, st.update_status_msg[..]);
                     }
@@ -2152,10 +2152,12 @@ fn main() {
                     if id != n.id && !(id == 202 && (n.id == 27901 || n.id == 3112) && !covered) { continue; }
                     let active = (id == 550+st.settings_page) || (id == 102 && st.nav == chat_state::NAV_CHATS) ||
                                  (id == 103 && st.nav == chat_state::NAV_CONTACTS) ||
+                                 (id == 104) ||
                                  (id == 105 && st.nav == chat_state::NAV_SETTINGS) ||
+                                 (id == 106 && !st.dark) ||
                                  (id == 227 && st.inspector_open);
                     let search = id == 202 || id == 311;
-                    let size = (if search || (id >= 3065 && id <= 3067) { 14.0 } else if id == 3061 { 24.0 } else if id == 2701 { 37.0 } else if id == 103 { 22.0 } else if id <= 105 { 24.0 } else { 20.0 }) * ui_dpi;
+                    let size = (if search || (id >= 3065 && id <= 3067) { 14.0 } else if id == 3061 { 24.0 } else if id == 2701 { 37.0 } else if id == 103 { 22.0 } else if id == 104 || id == 106 { 20.0 } else if id <= 105 { 24.0 } else { 20.0 }) * ui_dpi;
                     let box = kgpui::Rect { r.x + (if search { (if n.id == 3112 { 8 } else { 6 }) * ui_dpi } else { (r.w - size) / 2 + (if id == 103 { ui_dpi } else { 0.0 }) }), r.y + (r.h - size) / 2, size, size };
                     let _ = scene.image_asset(if id == 2701 { details } else { host.viewport }, box, brand::icon(id, active, st.accent, st.dark), kgpui::Fit.Contain);
                 }
@@ -2853,6 +2855,51 @@ fn main() {
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
                 host.dirty = true;
             } else if smoke_frame == 61 {
+                // Frame 62: Light mode — ActivityBar Update Available above Settings + Anchored Popover
+                st.reduced_motion = true;
+                st.nav = chat_state::NAV_CHATS;
+                st.dark = false;
+                st.theme_mode = 2;
+                st.accent = theme::ACCENT_BLUE;
+                st.update_state = chat_state::UPD_AVAILABLE;
+                st.update_popover_open = true;
+                st.update_release.has_update = true;
+                st.update_release.latest_version.clear(); st.update_release.latest_version.append("0.2.6");
+                st.update_release.asset_name.clear(); st.update_release.asset_name.append("KChat-v0.2.6-darwin-arm64.tar.gz");
+                st.update_release.asset_size = 6352413;
+                st.update_release.notes.clear();
+                st.update_release.notes.append("• ActivityBar 设置上方独立更新入口与浮层\n• 32KB 流式下载进度、速率与字节遥测\n• 服务端单飞缓存锁与每日热备");
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
+                host.dirty = true;
+            } else if smoke_frame == 62 {
+                // Frame 63: Light mode — Live Streaming Download Progress (58%, 3.7 MB / 6.1 MB · 4.2 MB/s)
+                st.update_state = chat_state::UPD_DOWNLOADING;
+                st.update_progress_pct = 58;
+                st.update_downloaded_bytes = 3684400;
+                st.update_total_bytes = 6352413;
+                st.update_speed_bps = 4404019;
+                chat_state::set256(st.update_status_msg, "正在下载 KChat v0.2.6…");
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
+                host.dirty = true;
+            } else if smoke_frame == 63 {
+                // Frame 64: Light mode — Ready to Restart (emerald ActivityBar icon + Restart popover)
+                st.update_state = chat_state::UPD_READY_RESTART;
+                st.update_progress_pct = 100;
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
+                host.dirty = true;
+            } else if smoke_frame == 64 {
+                // Frame 65: Dark mode — Live Streaming Download Progress in Obsidian Dark theme
+                st.dark = true;
+                st.theme_mode = 1;
+                st.update_state = chat_state::UPD_DOWNLOADING;
+                st.update_progress_pct = 64;
+                st.update_downloaded_bytes = 4065544;
+                st.update_total_bytes = 6352413;
+                st.update_speed_bps = 5138022;
+                chat_state::set256(st.update_status_msg, "正在下载 KChat v0.2.6…");
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale));
+                host.dirty = true;
+            } else if smoke_frame == 65 {
                 break;
             }
             smoke_frame += 1;
@@ -2860,7 +2907,7 @@ fn main() {
     }
 
     if smoke {
-        assert(smoke_frame == 61);
-        print("kchat pure-K GPU smoke passed (", gfx::driver(), ", 62 rendered views + RGBA readback)\n");
+        assert(smoke_frame == 65);
+        print("kchat pure-K GPU smoke passed (", gfx::driver(), ", 66 rendered views + RGBA readback)\n");
     }
 }
