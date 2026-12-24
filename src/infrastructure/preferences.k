@@ -99,11 +99,33 @@ fn env_locale(out: u8[>..]&) -> bool {
     return false;
 }
 
+fn home_dir(out: u8[>..]&) -> bool {
+    out.clear();
+    if env("HOME", out) && trim(out[..]).len > 0 { return true; }
+    out.clear();
+    if env("USERPROFILE", out) && trim(out[..]).len > 0 { return true; }
+    out.clear();
+    return false;
+}
+
 fn directory() -> u8[>..] {
-    var home: u8[>..] = [];
-    if !env("HOME",home) || home.len == 0 { return home; }
-    home.append("/.config/kchat");
-    return home;
+    var dir: u8[>..] = [];
+    if env("HOME", dir) && trim(dir[..]).len > 0 {
+        dir.append("/.config/kchat");
+        return dir;
+    }
+    dir.clear();
+    if env("APPDATA", dir) && trim(dir[..]).len > 0 {
+        dir.append("/kchat");
+        return dir;
+    }
+    dir.clear();
+    if env("USERPROFILE", dir) && trim(dir[..]).len > 0 {
+        dir.append("/.config/kchat");
+        return dir;
+    }
+    dir.clear();
+    return dir;
 }
 
 fn load(dir: const u8[:], out: Desktop&) -> bool {

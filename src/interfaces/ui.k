@@ -5,6 +5,7 @@
 namespace kchat_ui;
 
 import std;
+import os;
 import kgpui;
 import src.domain.protocol;
 import src.domain.message;
@@ -18,6 +19,20 @@ import src.interfaces.theme;
 import src.interfaces.emoji;
 import src.interfaces.motion;
 import src.interfaces.syntax;
+
+fn is_macos_host() -> bool {
+    var hos: u8[>..] = [];
+    return !host_os(hos) || hos[..] == "macos";
+}
+
+fn host_platform_label() -> const u8[:] {
+    var hos: u8[>..] = [];
+    if host_os(hos) {
+        if hos[..] == "windows" { return "Windows"; }
+        if hos[..] == "linux" { return "Linux"; }
+    }
+    return "macOS";
+}
 
 // Compact left ActivityBar width (macOS traffic lights are tightened inside window_frame.k)
 const RAIL_W: f32 = 60.0;
@@ -4006,8 +4021,8 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             if st.sessions.len == 0 {
                                 let _ = sv.container(svp, kgpui::div(50875).row(dp(10, dpi)).items_center().h(dp(56, dpi)).w_full().flex_none(), "CurrDevRow") { cd, cdp =>
                                     let _ = cd.container(cdp, kgpui::div(50876).column(dp(2, dpi)).justify_center().flex_1().h_full(), "CurrDevCopy") { cdc, cdcp =>
-                                        let _ = cdc.child(cdcp, kgpui::div(50877).h(dp(19, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(13, dpi)), theme::tr(zh, "KChat Desktop · macOS", "KChat 桌面端 · macOS"));
-                                        let _ = cdc.child(cdcp, kgpui::div(50878).h(dp(15, dpi)).w_full().text_left().truncate().foreground(p.faint, dp(11.5, dpi)), theme::tr(zh, "Active on this Mac", "当前活跃会话"));
+                                        let _ = cdc.child(cdcp, kgpui::div(50877).h(dp(19, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(13, dpi)), str(theme::tr(zh, "KChat Desktop · ", "KChat 桌面端 · "), host_platform_label()));
+                                        let _ = cdc.child(cdcp, kgpui::div(50878).h(dp(15, dpi)).w_full().text_left().truncate().foreground(p.faint, dp(11.5, dpi)), theme::tr(zh, "Active on this device", "当前活跃会话"));
                                     };
                                     let _ = cd.child(cdp, kgpui::div(50879).h(dp(22, dpi)).px(dp(8, dpi)).rounded(dp(6, dpi)).flex_none()
                                         .bg(kgpui::rgba(p.green_ink, if st.dark { 0.14 } else { 0.12 }))
@@ -4060,8 +4075,9 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             let _ = sv.child(svp, kgpui::div(579).h(dp(28, dpi)).w_full().flex_none().text_left()
                                 .foreground(p.strong, dp(13, dpi)).font_weight(600), theme::tr(zh, "Sending", "发送方式"));
                             let _ = sv.child(svp, kgpui::div(5730).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
-                            pref_switch(sv, svp, 595, ACT_SEND_KEY, theme::tr(zh, "⌘ / Ctrl + Enter to send", "用组合键发送"),
-                                theme::tr(zh, "Press Enter for a new line and ⌘ + Enter to send.", "开启后按 Enter 换行，按 ⌘ + Enter 发送消息。"), st.modified_return, p, dpi);
+                            let is_mac_ui = is_macos_host();
+                            pref_switch(sv, svp, 595, ACT_SEND_KEY, if is_mac_ui { theme::tr(zh, "⌘ / Ctrl + Enter to send", "用组合键发送") } else { theme::tr(zh, "Ctrl + Enter to send", "用组合键发送") },
+                                if is_mac_ui { theme::tr(zh, "Press Enter for a new line and ⌘ + Enter to send.", "开启后按 Enter 换行，按 ⌘ + Enter 发送消息。") } else { theme::tr(zh, "Press Enter for a new line and Ctrl + Enter to send.", "开启后按 Enter 换行，按 Ctrl + Enter 发送消息。") }, st.modified_return, p, dpi);
                             let _ = sv.child(svp, kgpui::div(5961).h(dp(16, dpi)).w_full().flex_none(), "");
                             let _ = sv.child(svp, kgpui::div(5962).h(dp(28, dpi)).w_full().flex_none().text_left()
                                 .foreground(p.strong, dp(13, dpi)).font_weight(600), theme::tr(zh, "Keyboard shortcuts", "全部快捷键"));
@@ -4094,12 +4110,13 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                             .bg(kgpui::rgba(cap_bg)).outline(kgpui::rgba(cap_rim), dp(1, dpi))
                                             .foreground(p.ink, dp(11.5, dpi)), single);
                                     } else {
-                                        let mod_k = if j == 1 { "⇧" } else { "⌘" };
+                                        let mod_k = if j == 1 { if is_mac_ui { "⇧" } else { "Shift" } } else if is_mac_ui { "⌘" } else { "Ctrl" };
+                                        let mod_w: f32 = if is_mac_ui { 24 } else if j == 1 { 40 } else { 34 };
                                         let sec_k = if j == 0 || j == 1 { "Enter" } else if j == 2 { "F" } else if j == 3 { "K" }
                                             else if j == 5 { "V" } else if j == 6 { "R" } else { "," };
                                         let sec_w: f32 = if j == 0 || j == 1 { 48 } else { 24 };
                                         let _ = row.container(t, kgpui::div(6002 + 3 * j).row(dp(4, dpi)).items_center().h(dp(24, dpi)).flex_none(), "ComboKeys") { ck, ckp =>
-                                            let _ = ck.child(ckp, kgpui::div(6060 + 2 * j).w(dp(24, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi))
+                                            let _ = ck.child(ckp, kgpui::div(6060 + 2 * j).w(dp(mod_w, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi))
                                                 .bg(kgpui::rgba(cap_bg)).outline(kgpui::rgba(cap_rim), dp(1, dpi))
                                                 .foreground(p.ink, dp(11.5, dpi)), mod_k);
                                             let _ = ck.child(ckp, kgpui::div(6061 + 2 * j).w(dp(sec_w, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi))
@@ -4117,7 +4134,7 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                 .foreground(p.strong, dp(13, dpi)).font_weight(600), theme::tr(zh, "Notifications", "消息通知"));
                             let _ = sv.child(svp, kgpui::div(5730).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
                             pref_switch(sv, svp, 52400, ACT_TOGGLE_SOUND, theme::tr(zh, "Notification sound", "新消息提示音"),
-                                theme::tr(zh, "Play a native macOS chime when a new message arrives.", "收到新消息时播放 macOS 原生提示音。"), st.notify_sound, p, dpi);
+                                theme::tr(zh, "Play a system chime when a new message arrives.", "收到新消息时播放系统提示音。"), st.notify_sound, p, dpi);
                             let _ = sv.child(svp, kgpui::div(57410).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
                             let _ = sv.container(svp, kgpui::div(52405).row(dp(12, dpi)).items_center().h(dp(54, dpi)).w_full().flex_none(), "SoundPickerRow") { spr, sprp =>
                                 let _ = spr.container(sprp, kgpui::div(52406).column(dp(2, dpi)).justify_center().flex_1().h_full(), "SoundCopy") { sc3, scp3 =>
@@ -4139,8 +4156,8 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             pref_switch(sv, svp, 52401, ACT_TOGGLE_DND, theme::tr(zh, "Do Not Disturb", "全局免打扰"),
                                 theme::tr(zh, "Silence notifications across all conversations.", "开启后暂停所有会话提醒与提示音。"), st.notify_dnd, p, dpi);
                             let _ = sv.child(svp, kgpui::div(57411).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
-                            pref_switch(sv, svp, 52402, ACT_TOGGLE_DOCK_BADGE, theme::tr(zh, "Dock unread badge", "程序坞未读角标"),
-                                theme::tr(zh, "Display total unread count on the macOS Dock icon.", "在 macOS Dock 图标上显示未读消息总数。"), st.notify_dock_badge, p, dpi);
+                            pref_switch(sv, svp, 52402, ACT_TOGGLE_DOCK_BADGE, theme::tr(zh, "App unread badge", "应用图标未读角标"),
+                                theme::tr(zh, "Display total unread count on the app icon.", "在应用图标上显示未读消息总数。"), st.notify_dock_badge, p, dpi);
                             let _ = sv.child(svp, kgpui::div(57412).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
                             pref_switch(sv, svp, 52403, ACT_TOGGLE_MENTION_ONLY, theme::tr(zh, "Groups: @mentions only", "群聊仅 @提醒时通知"),
                                 theme::tr(zh, "Only chime in groups when someone mentions you or @all.", "群聊仅在有人 @我 或 @所有人 时播放提示音。"), st.notify_mention_only, p, dpi);
@@ -4306,7 +4323,7 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             let _ = sv.container(svp, kgpui::div(5210).row(dp(12, dpi)).items_center().h(dp(60, dpi)).flex_none().w_full(), "ThemeRow") { trw, trp =>
                                 let _ = trw.container(trp, kgpui::div(5211).column(dp(3, dpi)).justify_center().flex_1().h_full(), "ThemeCopy") { tc, tcp =>
                                     let _ = tc.child(tcp, kgpui::div(5212).h(dp(20, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(14, dpi)), theme::tr(zh, "Appearance", "外观主题"));
-                                    let _ = tc.child(tcp, kgpui::div(5213).h(dp(16, dpi)).w_full().text_left().truncate().foreground(p.faint, dp(12, dpi)), theme::tr(zh, "Follow macOS or lock dark/light mode.", "支持跟随 macOS 系统外观或手动锁定。"));
+                                    let _ = tc.child(tcp, kgpui::div(5213).h(dp(16, dpi)).w_full().text_left().truncate().foreground(p.faint, dp(12, dpi)), theme::tr(zh, "Follow system appearance or lock dark/light mode.", "支持跟随系统外观或手动锁定。"));
                                 };
                                 let seg_act_bg = if st.dark { theme::hex(0x30323c) } else { theme::hex(0xffffff) };
                                 let tm_idx: f32 = if st.theme_mode == 1 { 1.0 } else if st.theme_mode == 2 { 2.0 } else { 0.0 };
@@ -6356,7 +6373,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                         if shown_draft.len == 0 && !focused {
                                                             let _ = field.child(fp, kgpui::div(2410).absolute().left(dp(4, dpi)).top(dp(2, dpi)).w_full().h(dp(22, dpi))
                                                                 .text_left().foreground(p.faint, dp(13.5, dpi)).on_click(ACT_FIELD_BASE + FLD_COMPOSER),
-                                                                if st.modified_return { theme::tr(zh, "Type a message (⌘ + Enter to send)…", "输入消息，按 ⌘ + Enter 发送…") }
+                                                                if st.modified_return { if is_macos_host() { theme::tr(zh, "Type a message (⌘ + Enter to send)…", "输入消息，按 ⌘ + Enter 发送…") } else { theme::tr(zh, "Type a message (Ctrl + Enter to send)…", "输入消息，按 Ctrl + Enter 发送…") } }
                                                                 else { theme::tr(zh, "Type a message (Enter to send)…", "输入消息，按 Enter 发送…") });
                                                         }
                                                         let input = field.child(fp, kgpui::div(241).w_full().min_h(dp(22, dpi)).flex_none().text_left().whitespace_normal()
@@ -6959,22 +6976,27 @@ fn picker_open(modal: i32) -> bool {
            modal == chat_state::MODAL_INVITE || modal == chat_state::MODAL_FORWARD;
 }
 
-fn paste_image(st: chat_state::KChatState&, field: i32&, item: kgpui::ClipboardItem&) -> bool {
+fn paste_image_bytes(st: chat_state::KChatState&, field: i32&, raw: const u8[:]) -> bool {
     if field != FLD_COMPOSER || st.modal != chat_state::MODAL_NONE || st.finding ||
-       st.nav != chat_state::NAV_CHATS || !st.has_active_conv || item.entries.len != 1 || !item.valid_item() { return false; }
-    let entry = item.entries[0];
-    if entry.kind != kgpui::ClipboardKind.Png && entry.kind != kgpui::ClipboardKind.Jpeg { return false; }
-    if !chat_state::stage_pasted_image(st,item.bytes[entry.start..entry.end]) {
-        chat_state::notify_toast(st,theme::tr(st.zh,"Paste a PNG or JPEG up to 8 MiB","请粘贴不超过 8 MiB 的 PNG 或 JPEG 图片"));
+       st.nav != chat_state::NAV_CHATS || !st.has_active_conv || raw.len == 0 { return false; }
+    if !chat_state::stage_pasted_image(st, raw) {
+        chat_state::notify_toast(st, theme::tr(st.zh, "Paste a PNG or JPEG up to 8 MiB", "请粘贴不超过 8 MiB 的 PNG 或 JPEG 图片"));
         return true;
     }
     dismiss_context(st);
     st.faces_open = false;
     st.mention_start = -1;
     st.inspector_open = false;
-    open_picker(st,chat_state::MODAL_ATTACHMENT);
+    open_picker(st, chat_state::MODAL_ATTACHMENT);
     field = FLD_NONE;
     return true;
+}
+
+fn paste_image(st: chat_state::KChatState&, field: i32&, item: kgpui::ClipboardItem&) -> bool {
+    if item.entries.len != 1 || !item.valid_item() { return false; }
+    let entry = item.entries[0];
+    if entry.kind != kgpui::ClipboardKind.Png && entry.kind != kgpui::ClipboardKind.Jpeg { return false; }
+    return paste_image_bytes(st, field, item.bytes[entry.start..entry.end]);
 }
 
 fn open_picker(st: chat_state::KChatState&, modal: i32) {

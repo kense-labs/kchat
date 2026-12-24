@@ -265,6 +265,8 @@ fn main() {
     var ime_input = macos_ime::Input { .. };
     let ime_ready = !smoke && ime_input.open(host);
     defer if ime_ready { ime_input.close(); };
+    if !smoke && !ime_ready { gfx::text_input(true); }
+    defer if !smoke && !ime_ready { gfx::text_input(false); };
     var images = desktop::Images { .. };
     defer host.close(images);
 
@@ -303,6 +305,9 @@ fn main() {
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/simsun.ttc",
     ];
     var system_cjk: u8[>..] = [];
     if !add_system_cjk(system_cjk,faces) && try_load_font_file(cjk_paths[..], cjk_bytes) {
@@ -315,7 +320,11 @@ fn main() {
         }
     }
     var symbols: u8[>..] = [];
-    if read_file("/System/Library/Fonts/Apple Symbols.ttf", symbols) {
+    let sym_paths = [
+        "/System/Library/Fonts/Apple Symbols.ttf",
+        "C:/Windows/Fonts/seguisym.ttf",
+    ];
+    if try_load_font_file(sym_paths[..], symbols) {
         let sf, ok = kgpui::truetype(symbols[..], 0);
         if ok { faces.push(sf); }
     }
@@ -378,7 +387,9 @@ fn main() {
             chat_state::set256(st.in_server, trim(env_srv[..]));
         }
         if st.device_id.len == 0 {
-            let gen_id = str("mac-", ws_client::now_ms());
+            var hos: u8[>..] = [];
+            let pfx = if host_os(hos) && hos[..] == "windows" { "win-" } else if hos[..] == "linux" { "lin-" } else { "mac-" };
+            let gen_id = str(pfx, ws_client::now_ms());
             chat_state::set64(st.device_id, gen_id[..]);
             let _ = preferences::save(prefs_dir[..], make_prefs(st));
         }
@@ -1085,7 +1096,13 @@ fn main() {
                         let staged = paste_from_board(st,active_field,board,clip);
                         board.close();
                         if staged { changed = true; continue; }
-                    } else { let _ = desktop::exchange_clipboard(false,clip); }
+                    } else {
+                        var win_img: u8[>..] = [];
+                        if active_field == kchat_ui::FLD_COMPOSER && !demo && window_frame::read_clipboard_image(win_img) {
+                            if kchat_ui::paste_image_bytes(st, active_field, win_img[..]) { changed = true; continue; }
+                        }
+                        let _ = desktop::exchange_clipboard(false,clip);
+                    }
                     if clip.len > 0 {
                         if kchat_ui::handle_text_input(st,active_field,clip[..]) { changed = true; }
                         else if active_field == kchat_ui::FLD_COMPOSER {
@@ -1174,11 +1191,11 @@ fn main() {
                 let act = if resolved > 0 { resolved } else { raw_act };
                 if !smoke && act == kchat_ui::ACT_REVEAL_DOWNLOADS {
                     var home_dir: u8[>..] = [];
-                    if env("HOME", home_dir) && home_dir.len > 0 {
+                    if preferences::home_dir(home_dir) {
                         let dl_dir = str(home_dir[..], "/Downloads/KChat");
                         let _ = make_dir_all(dl_dir[..]);
                         if !window_frame::reveal_in_finder(dl_dir[..]) {
-                            chat_state::notify_toast(st, theme::tr(st.zh, "Could not open Finder", "无法在访达中打开"));
+                            chat_state::notify_toast(st, theme::tr(st.zh, "Could not open downloads folder", "无法打开下载目录"));
                         }
                         changed = true;
                     }

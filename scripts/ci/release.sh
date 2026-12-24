@@ -4,6 +4,8 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
+K_BIN="${K_BIN:-k}"
+export K_BIN
 VM_NAME="${KCHAT_LINUX_RUNNER:-krun-arm64}"
 
 BUMP_VER=""
@@ -75,7 +77,7 @@ for rel, pat, rep in rules:
     assert n >= 1, f"version pattern not matched in {rel}"
     p.write_text(nxt, encoding="utf-8")
 PY
-  k lock
+  "$K_BIN" lock
   echo "[release] bumped version $cur_v -> $new_v"
 }
 
@@ -107,8 +109,8 @@ fi
 
 T_TEST_0=$(date +%s)
 if [ "$SKIP_TESTS" = "0" ]; then
-  make check
-  make test
+  make K="$K_BIN" check
+  make K="$K_BIN" test
 fi
 T_TEST_1=$(date +%s)
 

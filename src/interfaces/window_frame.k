@@ -1,11 +1,107 @@
 // Keep the native macOS title and system buttons for Mission Control,
 // accessibility, resizing and fullscreen, but draw the chat all the way up.
 namespace window_frame;
+import std;
+import os;
 import ffi;
 import kgpui;
 import kgpui.macos;
 
 extern ptr fn named_font(fp: u64, cls: u64, selector: u64, name: u64, size: f64) -> u64;
+extern ptr fn win_call0(fp: u64) -> u64;
+extern ptr fn win_call1(fp: u64, a0: u64) -> u64;
+extern ptr fn win_call1_i32(fp: u64, a0: u32) -> i32;
+extern ptr fn win_call1_ptr_i32(fp: u64, a0: u64) -> i32;
+extern ptr fn win_call2_i32(fp: u64, a0: u64, a1: i32) -> i32;
+extern ptr fn win_shell_exec_w(fp: u64, hwnd: u64, op: u64, file: u64, params: u64, dir: u64, show: i32) -> u64;
+extern ptr fn win_reg_get_w(fp: u64, hkey: u64, subkey: u64, val: u64, flags: u32, ptype: u64, pdata: u64, pcb: u64) -> i32;
+
+fn is_windows_host() -> bool {
+    var hos: u8[>..] = [];
+    return host_os(hos) && hos[..] == "windows";
+}
+
+fn push_u16_le(out: u8[>..]&, v: u32) {
+    out.push((v & 0xff) as! u8);
+    out.push(((v >> 8) & 0xff) as! u8);
+}
+
+fn utf8_to_utf16(src: const u8[:], out: u8[>..]&, slash_to_backslash: bool = false) {
+    out.clear();
+    var i: i64 = 0;
+    while i < src.len {
+        let b0 = src[i] as u32;
+        var cp: u32 = 0xfffd;
+        if b0 < 0x80 {
+            cp = if slash_to_backslash && b0 == 47 { 92 } else { b0 };
+            i += 1;
+        } else if (b0 & 0xe0) == 0xc0 && i + 1 < src.len {
+            cp = ((b0 & 0x1f) << 6) | ((src[i + 1] as u32) & 0x3f);
+            i += 2;
+        } else if (b0 & 0xf0) == 0xe0 && i + 2 < src.len {
+            cp = ((b0 & 0x0f) << 12) | (((src[i + 1] as u32) & 0x3f) << 6) | ((src[i + 2] as u32) & 0x3f);
+            i += 3;
+        } else if (b0 & 0xf8) == 0xf0 && i + 3 < src.len {
+            cp = ((b0 & 0x07) << 18) | (((src[i + 1] as u32) & 0x3f) << 12)
+               | (((src[i + 2] as u32) & 0x3f) << 6) | ((src[i + 3] as u32) & 0x3f);
+            i += 4;
+        } else {
+            i += 1;
+        }
+        if cp <= 0xffff {
+            push_u16_le(out, cp);
+        } else {
+            let u = cp - 0x10000;
+            push_u16_le(out, 0xd800 | (u >> 10));
+            push_u16_le(out, 0xdc00 | (u & 0x3ff));
+        }
+    }
+    push_u16_le(out, 0);
+}
+
+fn utf16_to_utf8(ptr: u64, max_wchars: i64, out: u8[>..]&) -> bool {
+    out.clear();
+    if ptr == 0 || max_wchars <= 0 { return false; }
+    var i: i64 = 0;
+    while i < max_wchars {
+        let lo = ffi::load_u8(ptr + (i * 2) as u64) as u32;
+        let hi = ffi::load_u8(ptr + (i * 2 + 1) as u64) as u32;
+        let w0 = lo | (hi << 8);
+        if w0 == 0 { break; }
+        var cp: u32 = w0;
+        if w0 >= 0xd800 && w0 <= 0xdbff && i + 1 < max_wchars {
+            let lo2 = ffi::load_u8(ptr + ((i + 1) * 2) as u64) as u32;
+            let hi2 = ffi::load_u8(ptr + ((i + 1) * 2 + 1) as u64) as u32;
+            let w1 = lo2 | (hi2 << 8);
+            if w1 >= 0xdc00 && w1 <= 0xdfff {
+                cp = 0x10000 + (((w0 - 0xd800) << 10) | (w1 - 0xdc00));
+                i += 1;
+            }
+        }
+        if cp < 0x80 {
+            out.push(cp as! u8);
+        } else if cp < 0x800 {
+            out.push((0xc0 | (cp >> 6)) as! u8);
+            out.push((0x80 | (cp & 0x3f)) as! u8);
+        } else if cp < 0x10000 {
+            out.push((0xe0 | (cp >> 12)) as! u8);
+            out.push((0x80 | ((cp >> 6) & 0x3f)) as! u8);
+            out.push((0x80 | (cp & 0x3f)) as! u8);
+        } else {
+            out.push((0xf0 | (cp >> 18)) as! u8);
+            out.push((0x80 | ((cp >> 12) & 0x3f)) as! u8);
+            out.push((0x80 | ((cp >> 6) & 0x3f)) as! u8);
+            out.push((0x80 | (cp & 0x3f)) as! u8);
+        }
+        i += 1;
+    }
+    return out.len > 0;
+}
+
+fn push_utf16_ascii(out: u8[>..]&, s: const u8[:]) {
+    for b in s { push_u16_le(out, b); }
+    push_u16_le(out, 0);
+}
 
 // Resolve installed system assets by PostScript name. Their directory and
 // face order vary between macOS releases. Do not package system fonts.
@@ -23,6 +119,7 @@ fn cjk_path(out: u8[>..]&) -> bool {
 }
 
 extern fn hit_test(window: u64, callback: u64, data: u64) -> bool = "SDL_SetWindowHitTest";
+extern fn sdl_open_url(url: u64) -> bool = "SDL_OpenURL";
 
 const FULL_CONTENT: u64 = 32768;
 const FULL_SCREEN: u64 = 16384;
@@ -78,42 +175,90 @@ fn position_buttons(window: u64) {
     }
 }
 
+fn is_valid_url(url_str: const u8[:]) -> bool {
+    return url_str.len > 0 && (starts_with(url_str, "http://") || starts_with(url_str, "https://"));
+}
+
 fn open_url(url_str: const u8[:]) -> bool {
-    if url_str.len == 0 || (!starts_with(url_str, "http://") && !starts_with(url_str, "https://")) { return false; }
-    if !macos::load_appkit() { return false; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let ns_str = macos::string(url_str);
-    if ns_str == 0 { return false; }
-    let ns_url = macos::call(macos::cls("NSURL"), "URLWithString:", ns_str);
-    if ns_url == 0 { return false; }
-    let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
-    if ws == 0 { return false; }
-    return macos::call(ws, "openURL:", ns_url) != 0;
+    if !is_valid_url(url_str) { return false; }
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let ns_str = macos::string(url_str);
+        if ns_str == 0 { return false; }
+        let ns_url = macos::call(macos::cls("NSURL"), "URLWithString:", ns_str);
+        if ns_url == 0 { return false; }
+        let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
+        if ws == 0 { return false; }
+        return macos::call(ws, "openURL:", ns_url) != 0;
+    }
+    var z: u8[>..] = [];
+    z.append(url_str);
+    z.push(0);
+    return sdl_open_url(ffi::slice_ptr(z[..]));
 }
 
 fn system_locale(out: u8[>..]&) -> bool {
     out.clear();
-    if !macos::load_appkit() { return false; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let langs = macos::get(macos::cls("NSLocale"), "preferredLanguages");
-    if langs == 0 || macos::get(langs, "count") == 0 { return false; }
-    let first = macos::call(langs, "objectAtIndex:", 0);
-    if first == 0 { return false; }
-    return ffi::cstr(macos::get(first, "UTF8String"), out) && out.len > 0;
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let langs = macos::get(macos::cls("NSLocale"), "preferredLanguages");
+        if langs == 0 || macos::get(langs, "count") == 0 { return false; }
+        let first = macos::call(langs, "objectAtIndex:", 0);
+        if first == 0 { return false; }
+        return ffi::cstr(macos::get(first, "UTF8String"), out) && out.len > 0;
+    }
+    if is_windows_host() {
+        let k32 = ffi::dlopen("kernel32.dll");
+        if k32 == 0 { return false; }
+        defer ffi::dlclose(k32);
+        let p_fn = ffi::dlsym(k32, "GetUserDefaultLocaleName");
+        if p_fn == 0 { return false; }
+        let buf = ffi::alloc(256);
+        if buf == 0 { return false; }
+        defer ffi::free(buf);
+        let n = win_call2_i32(p_fn, buf, 128);
+        if n <= 1 { return false; }
+        return utf16_to_utf8(buf, 128, out);
+    }
+    return false;
 }
 
 fn system_is_dark() -> bool {
-    if !macos::load_appkit() { return true; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let defs = macos::get(macos::cls("NSUserDefaults"), "standardUserDefaults");
-    if defs == 0 { return true; }
-    let val = macos::call(defs, "stringForKey:", macos::string("AppleInterfaceStyle"));
-    if val == 0 { return false; }
-    var out: u8[>..] = [];
-    return ffi::cstr(macos::get(val, "UTF8String"), out) && out[..] == "Dark";
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let defs = macos::get(macos::cls("NSUserDefaults"), "standardUserDefaults");
+        if defs == 0 { return true; }
+        let val = macos::call(defs, "stringForKey:", macos::string("AppleInterfaceStyle"));
+        if val == 0 { return false; }
+        var out: u8[>..] = [];
+        return ffi::cstr(macos::get(val, "UTF8String"), out) && out[..] == "Dark";
+    }
+    if is_windows_host() {
+        let adv = ffi::dlopen("advapi32.dll");
+        if adv == 0 { return true; }
+        defer ffi::dlclose(adv);
+        let p_reg = ffi::dlsym(adv, "RegGetValueW");
+        if p_reg == 0 { return true; }
+        var sub_w: u8[>..] = [];
+        utf8_to_utf16("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", sub_w, false);
+        var val_w: u8[>..] = [];
+        utf8_to_utf16("AppsUseLightTheme", val_w, false);
+        let data_buf = ffi::alloc(16);
+        if data_buf == 0 { return true; }
+        defer ffi::free(data_buf);
+        ffi::store_u32(data_buf, 0);
+        ffi::store_u32(data_buf + 8, 4);
+        // HKEY_CURRENT_USER on Win64 = 0xFFFFFFFF80000001; RRF_RT_REG_DWORD = 0x10
+        let rc = win_reg_get_w(p_reg, 0xffffffff80000001, ffi::slice_ptr(sub_w[..]),
+                               ffi::slice_ptr(val_w[..]), 0x10, 0, data_buf, data_buf + 8);
+        if rc == 0 {
+            return ffi::load_u32(data_buf) == 0;
+        }
+    }
+    return true;
 }
 
 fn set_dock_badge(count: i64) {
@@ -143,13 +288,22 @@ fn bounce_dock() {
 }
 
 fn play_sound(name: const u8[:]) {
-    if !macos::load_appkit() { return; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let sname = if name.len > 0 { name } else { "Glass" };
-    let snd = macos::call(macos::cls("NSSound"), "soundNamed:", macos::string(sname));
-    if snd != 0 {
-        let _ = macos::get(snd, "play");
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let sname = if name.len > 0 { name } else { "Glass" };
+        let snd = macos::call(macos::cls("NSSound"), "soundNamed:", macos::string(sname));
+        if snd != 0 {
+            let _ = macos::get(snd, "play");
+        }
+        return;
+    }
+    if is_windows_host() {
+        let usr32 = ffi::dlopen("user32.dll");
+        if usr32 == 0 { return; }
+        defer ffi::dlclose(usr32);
+        let p_beep = ffi::dlsym(usr32, "MessageBeep");
+        if p_beep != 0 { let _ = win_call1_i32(p_beep, 0x40); }
     }
 }
 
@@ -202,31 +356,145 @@ fn post_notification(title: const u8[:], subtitle: const u8[:], body: const u8[:
 }
 
 fn reveal_in_finder(path: const u8[:]) -> bool {
-    if path.len == 0 || !macos::load_appkit() { return false; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
-    if ws == 0 { return false; }
-    return macos::pair(ws, "selectFile:inFileViewerRootedAtPath:", macos::string(path), macos::string("")) != 0;
+    if path.len == 0 { return false; }
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
+        if ws == 0 { return false; }
+        return macos::pair(ws, "selectFile:inFileViewerRootedAtPath:", macos::string(path), macos::string("")) != 0;
+    }
+    if is_windows_host() {
+        let sh = ffi::dlopen("shell32.dll");
+        if sh == 0 { return false; }
+        defer ffi::dlclose(sh);
+        let p_exec = ffi::dlsym(sh, "ShellExecuteW");
+        if p_exec == 0 { return false; }
+        var op_w: u8[>..] = [];
+        utf8_to_utf16("open", op_w, false);
+        var path_w: u8[>..] = [];
+        utf8_to_utf16(path, path_w, true);
+        return win_shell_exec_w(p_exec, 0, ffi::slice_ptr(op_w[..]), ffi::slice_ptr(path_w[..]), 0, 0, 1) > 32;
+    }
+    var uri: u8[>..] = [];
+    uri.append("file://");
+    uri.append(path);
+    uri.push(0);
+    return sdl_open_url(ffi::slice_ptr(uri[..]));
 }
 
 fn pick_open_file(images_only: bool, path_out: u8[>..]&) -> bool {
     path_out.clear();
-    if !macos::load_appkit() { return false; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let panel = macos::get(macos::cls("NSOpenPanel"), "openPanel");
-    if panel == 0 { return false; }
-    macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseFiles:"), 1);
-    macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseDirectories:"), 0);
-    macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), 0);
-    let _ = images_only;
-    if macos::get(panel, "runModal") != 1 { return false; }
-    let url = macos::get(panel, "URL");
-    if url == 0 { return false; }
-    let p = macos::get(url, "path");
-    if p == 0 { return false; }
-    return ffi::cstr(macos::get(p, "UTF8String"), path_out) && path_out.len > 0;
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let panel = macos::get(macos::cls("NSOpenPanel"), "openPanel");
+        if panel == 0 { return false; }
+        macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseFiles:"), 1);
+        macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseDirectories:"), 0);
+        macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), 0);
+        let _ = images_only;
+        if macos::get(panel, "runModal") != 1 { return false; }
+        let url = macos::get(panel, "URL");
+        if url == 0 { return false; }
+        let p = macos::get(url, "path");
+        if p == 0 { return false; }
+        return ffi::cstr(macos::get(p, "UTF8String"), path_out) && path_out.len > 0;
+    }
+    if is_windows_host() {
+        let cd = ffi::dlopen("comdlg32.dll");
+        if cd == 0 { return false; }
+        defer ffi::dlclose(cd);
+        let p_open = ffi::dlsym(cd, "GetOpenFileNameW");
+        if p_open == 0 { return false; }
+        var owner: u64 = 0;
+        let usr32 = ffi::dlopen("user32.dll");
+        if usr32 != 0 {
+            let p_fg = ffi::dlsym(usr32, "GetForegroundWindow");
+            if p_fg != 0 { owner = win_call0(p_fg); }
+            ffi::dlclose(usr32);
+        }
+        // Double-NUL terminated UTF-16 filter pairs
+        var flt: u8[>..] = [];
+        if images_only {
+            push_utf16_ascii(flt, "Images (*.png;*.jpg;*.jpeg)");
+            push_utf16_ascii(flt, "*.png;*.jpg;*.jpeg");
+            push_utf16_ascii(flt, "All Files (*.*)");
+            push_utf16_ascii(flt, "*.*");
+        } else {
+            push_utf16_ascii(flt, "All Files (*.*)");
+            push_utf16_ascii(flt, "*.*");
+            push_utf16_ascii(flt, "Images (*.png;*.jpg;*.jpeg)");
+            push_utf16_ascii(flt, "*.png;*.jpg;*.jpeg");
+        }
+        push_u16_le(flt, 0);
+
+        let file_wchars: i64 = 4096;
+        let file_buf = ffi::alloc(file_wchars * 2);
+        if file_buf == 0 { return false; }
+        defer ffi::free(file_buf);
+        ffi::store_u32(file_buf, 0);
+
+        // Win64 OPENFILENAMEW (sizeof == 152, offsets verified against Windows SDK commdlg.h)
+        let ofn = ffi::alloc(152);
+        if ofn == 0 { return false; }
+        defer ffi::free(ofn);
+        for off in 19 { ffi::store_u64(ofn + (off * 8) as u64, 0); }
+        ffi::store_u32(ofn, 152);
+        ffi::store_u64(ofn + 8, owner);
+        ffi::store_u64(ofn + 24, ffi::slice_ptr(flt[..]));
+        ffi::store_u32(ofn + 44, 1);
+        ffi::store_u64(ofn + 48, file_buf);
+        ffi::store_u32(ofn + 56, file_wchars as! u32);
+        // OFN_FILEMUSTEXIST (0x1000) | OFN_PATHMUSTEXIST (0x0800) | OFN_NOCHANGEDIR (0x0008) | OFN_HIDEREADONLY (0x0004)
+        ffi::store_u32(ofn + 96, 0x0000180c);
+
+        if win_call1_ptr_i32(p_open, ofn) == 0 { return false; }
+        return utf16_to_utf8(file_buf, file_wchars, path_out);
+    }
+    return false;
+}
+
+fn read_clipboard_image(out: u8[>..]&) -> bool {
+    out.clear();
+    if !is_windows_host() { return false; }
+    let usr32 = ffi::dlopen("user32.dll");
+    let k32 = ffi::dlopen("kernel32.dll");
+    if usr32 == 0 || k32 == 0 {
+        if usr32 != 0 { ffi::dlclose(usr32); }
+        if k32 != 0 { ffi::dlclose(k32); }
+        return false;
+    }
+    defer { ffi::dlclose(usr32); ffi::dlclose(k32); };
+    let p_reg = ffi::dlsym(usr32, "RegisterClipboardFormatW");
+    let p_open = ffi::dlsym(usr32, "OpenClipboard");
+    let p_close = ffi::dlsym(usr32, "CloseClipboard");
+    let p_get = ffi::dlsym(usr32, "GetClipboardData");
+    let p_lock = ffi::dlsym(k32, "GlobalLock");
+    let p_unlock = ffi::dlsym(k32, "GlobalUnlock");
+    let p_size = ffi::dlsym(k32, "GlobalSize");
+    if p_reg == 0 || p_open == 0 || p_close == 0 || p_get == 0 || p_lock == 0 || p_unlock == 0 || p_size == 0 {
+        return false;
+    }
+    var fmt_png_w: u8[>..] = [];
+    utf8_to_utf16("PNG", fmt_png_w, false);
+    var fmt_jpg_w: u8[>..] = [];
+    utf8_to_utf16("JFIF", fmt_jpg_w, false);
+    let fmt_png = win_call1_ptr_i32(p_reg, ffi::slice_ptr(fmt_png_w[..])) as u32;
+    let fmt_jpg = win_call1_ptr_i32(p_reg, ffi::slice_ptr(fmt_jpg_w[..])) as u32;
+    if win_call1_ptr_i32(p_open, 0) == 0 { return false; }
+    defer { let _ = win_call0(p_close); };
+    var hmem: u64 = 0;
+    if fmt_png != 0 { hmem = win_call1(p_get, fmt_png); }
+    if hmem == 0 && fmt_jpg != 0 { hmem = win_call1(p_get, fmt_jpg); }
+    if hmem == 0 { return false; }
+    let sz = win_call1(p_size, hmem) as i64;
+    if sz <= 8 || sz > 8388608 { return false; }
+    let ptr = win_call1(p_lock, hmem);
+    if ptr == 0 { return false; }
+    let ok = ffi::bytes(ptr, sz, out);
+    let _ = win_call1(p_unlock, hmem);
+    return ok && out.len > 8 && (starts_with(out[..], "\x89PNG\r\n\x1a\n") || starts_with(out[..], "\xff\xd8\xff"));
 }
 
 fn install(handle: u64) -> u64 {

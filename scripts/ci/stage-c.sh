@@ -16,11 +16,12 @@ need_emit_from() {
   return 1
 }
 
+K_BIN="${K_BIN:-k}"
 emit_if_changed() {
   local entry="$1" out="$2" label="$3"
   local tmp="${out}.tmp"
   echo "[stage-c] emitting standalone ${label} ..."
-  k --locked --offline -o "$tmp" --standalone -O2 "$entry"
+  "$K_BIN" --locked --offline -o "$tmp" --standalone -O2 "$entry"
   if [ -f "$out" ] && cmp -s "$tmp" "$out"; then
     rm -f "$tmp"
     echo "[stage-c] ${label} unchanged (preserving mtime to skip recompiles)"

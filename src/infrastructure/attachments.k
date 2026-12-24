@@ -19,10 +19,19 @@ fn valid_name(name: const u8[:]) -> bool {
     return true;
 }
 
+fn resolve_home(out: u8[>..]&) -> bool {
+    out.clear();
+    if env("HOME", out) && trim(out[..]).len > 0 { return true; }
+    out.clear();
+    if env("USERPROFILE", out) && trim(out[..]).len > 0 { return true; }
+    out.clear();
+    return false;
+}
+
 fn browse(folder: const u8[:], entries: Entry[>..]&, path: u8[>..]&) -> bool {
     var dir: u8[>..] = [];
     if folder.len == 0 {
-        if !env("HOME", dir) { return false; }
+        if !resolve_home(dir) { return false; }
     } else { dir.append(folder); }
     var items: os::DirEntry[>..] = [];
     if !read_dir(dir[..], items) { return false; }
@@ -56,7 +65,7 @@ fn read_local(folder: const u8[:], name: const u8[:], bytes: u8[>..]&) -> bool {
 
 fn save_download(name: const u8[:], bytes: const u8[:], out: u8[>..]&) -> bool {
     var home: u8[>..] = [];
-    if !env("HOME", home) || home.len == 0 { return false; }
+    if !resolve_home(home) { return false; }
     return save_in(str(home[..], "/Downloads/KChat"),name,bytes,out);
 }
 

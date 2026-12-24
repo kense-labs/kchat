@@ -3936,18 +3936,37 @@ fn save_portrait(st: KChatState&) -> bool {
     return true;
 }
 
+fn split_file_path(full_path: const u8[:], dir_out: u8[>..]&, name_out: u8[>..]&) {
+    dir_out.clear();
+    name_out.clear();
+    var sep: i64 = -1;
+    for i in full_path.len {
+        if full_path[i] == '/' || full_path[i] == '\\' { sep = i; }
+    }
+    if sep > 0 {
+        dir_out.append(full_path[..sep]);
+        if dir_out.len == 2 && dir_out[1] == ':' { dir_out.push('/'); }
+    } else if sep == 0 {
+        dir_out.push('/');
+    } else {
+        dir_out.push('.');
+    }
+    if sep >= 0 { name_out.append(full_path[sep + 1..]); }
+    else { name_out.append(full_path); }
+}
+
 fn stage_file_path(st: KChatState&, full_path: const u8[:]) -> bool {
     if full_path.len == 0 { return false; }
-    let slash = rfind(full_path, "/");
-    let dir = if slash > 0 { full_path[..slash] } else if slash == 0 { "/" } else { "." };
-    let name = if slash >= 0 { full_path[slash + 1..] } else { full_path };
+    var dir: u8[>..] = [];
+    var name: u8[>..] = [];
+    split_file_path(full_path, dir, name);
     clear_attachment(st);
-    if !attachments::read_local(dir, name, st.attachment_bytes) {
+    if !attachments::read_local(dir[..], name[..], st.attachment_bytes) {
         st.attachment_bytes.clear();
         set128(st.err_modal, message::tr(st.zh, "Unreadable, empty, name too long or over 8 MiB", "无法读取、空文件、名称过长或超过 8 MiB"));
         return false;
     }
-    set128(st.attachment_name, name);
+    set128(st.attachment_name, name[..]);
     st.attachment_image = starts_with(st.attachment_bytes[..], "\x89PNG\r\n\x1a\n") || starts_with(st.attachment_bytes[..], "\xff\xd8\xff");
     st.err_modal.clear();
     return true;

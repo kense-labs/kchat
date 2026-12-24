@@ -2231,5 +2231,32 @@ fn main() {
         assert(bounds_of(utree, 525207).w > 100 && bounds_of(utree, 525208).w > 50);
     }
 
+    // Cross-platform URL launch validation, Windows path splitting, UTF-16 codec & home/prefs dirs
+    assert(!window_frame::is_valid_url(""));
+    assert(!window_frame::is_valid_url("javascript:alert(1)"));
+    assert(!window_frame::is_valid_url("ftp://example.com"));
+    assert(window_frame::is_valid_url("http://169.40.32.237:9000/kchat/v1/auth/wallet/connect?id=abc"));
+    assert(window_frame::is_valid_url("https://example.com"));
+    var hdir_chk: u8[>..] = [];
+    assert(preferences::home_dir(hdir_chk) && hdir_chk.len > 0);
+    assert(preferences::directory().len > 0);
+
+    var sp_dir: u8[>..] = [];
+    var sp_name: u8[>..] = [];
+    chat_state::split_file_path("C:\\Users\\admin\\图片\\photo.png", sp_dir, sp_name);
+    assert(sp_dir[..] == "C:\\Users\\admin\\图片" && sp_name[..] == "photo.png");
+    chat_state::split_file_path("C:\\root.txt", sp_dir, sp_name);
+    assert(sp_dir[..] == "C:/" && sp_name[..] == "root.txt");
+    chat_state::split_file_path("/tmp/sub/file.pdf", sp_dir, sp_name);
+    assert(sp_dir[..] == "/tmp/sub" && sp_name[..] == "file.pdf");
+    chat_state::split_file_path("plain.txt", sp_dir, sp_name);
+    assert(sp_dir[..] == "." && sp_name[..] == "plain.txt");
+
+    var u16_buf: u8[>..] = [];
+    var u8_back: u8[>..] = [];
+    window_frame::utf8_to_utf16("C:/Users/中文/🚀.png", u16_buf, true);
+    assert(window_frame::utf16_to_utf8(ffi::slice_ptr(u16_buf[..]), u16_buf.len / 2, u8_back));
+    assert(u8_back[..] == "C:\\Users\\中文\\🚀.png");
+
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");
 }

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+K_BIN="${K_BIN:-k}"
 ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STAGE="${KCHAT_STAGE:-$HOME/.cache/kchat-cross-stage}"
@@ -24,11 +25,11 @@ OUT_BIN_DIR="$ROOT/build/macos-$ARCH/bin"
 mkdir -p "$OUT_BIN_DIR"
 
 if [ "$ARCH" = "arm64" ]; then
-  if [ ! -x "$ROOT/build/kchat" ] || find "$ROOT/main.k" "$ROOT/src" "$ROOT/k.kcl" "$ROOT/k.lock" "$ROOT/assets/Info.plist" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" -type f -newer "$ROOT/build/kchat" 2>/dev/null | grep -q .; then
-    k build --locked --offline main.k -O2 -o "$ROOT/build/kchat" || k build --locked main.k -O2 -o "$ROOT/build/kchat"
+  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$ROOT/build/kchat" ] || find "$ROOT/main.k" "$ROOT/src" "$ROOT/k.kcl" "$ROOT/k.lock" "$ROOT/assets/Info.plist" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" -type f -newer "$ROOT/build/kchat" 2>/dev/null | grep -q .; then
+    "$K_BIN" build --locked --offline main.k -O2 -o "$ROOT/build/kchat" || "$K_BIN" build --locked main.k -O2 -o "$ROOT/build/kchat"
   fi
-  if [ ! -x "$ROOT/build/kchat-server" ] || find "$ROOT/server_main.k" "$ROOT/server" "$ROOT/k.kcl" "$ROOT/k.lock" -type f -newer "$ROOT/build/kchat-server" 2>/dev/null | grep -q .; then
-    k build --locked --offline server_main.k -O2 -o "$ROOT/build/kchat-server" || k build --locked server_main.k -O2 -o "$ROOT/build/kchat-server"
+  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$ROOT/build/kchat-server" ] || find "$ROOT/server_main.k" "$ROOT/server" "$ROOT/k.kcl" "$ROOT/k.lock" -type f -newer "$ROOT/build/kchat-server" 2>/dev/null | grep -q .; then
+    "$K_BIN" build --locked --offline server_main.k -O2 -o "$ROOT/build/kchat-server" || "$K_BIN" build --locked server_main.k -O2 -o "$ROOT/build/kchat-server"
   fi
   cp -f "$ROOT/build/kchat" "$OUT_BIN_DIR/kchat"
   cp -f "$ROOT/build/kchat-server" "$OUT_BIN_DIR/kchat-server"
@@ -55,12 +56,12 @@ elif [ "$ARCH" = "x64" ]; then
   fi
   PID_SRV=""
   PID_CLI=""
-  if [ ! -x "$XOUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$XOUT/bin/kchat-server" ]; then
+  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$XOUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$XOUT/bin/kchat-server" ]; then
     ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
       "$STAGE/src/kchat_server.c" -o "$XOUT/bin/kchat-server" -lm -pthread &
     PID_SRV=$!
   fi
-  if [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
+  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
     ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
       "$STAGE/src/kchat_client.c" \
       "$XOUT/cmake/libk_gfx.a" "$XOUT/cmake/libk_audio.a" "$XOUT/cmake/SDL/libSDL3.a" "$XOUT/cmake/libk_ui.a" \
