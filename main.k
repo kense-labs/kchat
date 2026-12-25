@@ -36,6 +36,12 @@ import src.infrastructure.ws_client;
 import src.interfaces.motion;
 import src.interfaces.ui;
 
+// Auto-update cadence: 5 min periodic check (server caches GitHub metadata for 60s),
+// immediate re-check on window focus / tray resume if >= 60s since last check, 60s error retry.
+const AUTO_UPDATE_INTERVAL_MS:   i64 = 300000;
+const AUTO_UPDATE_RESUME_GAP_MS: i64 = 60000;
+const AUTO_UPDATE_RETRY_MS:      i64 = 60000;
+
 // SDL expects window coordinates, while kgpui lays out in drawable pixels.
 extern fn input_windows(count: u64) -> u64 = "SDL_GetWindows";
 extern fn free_window_list(list: u64) = "SDL_free";
@@ -346,6 +352,9 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
     p.rtl_mode = st.rtl_mode;
     p.voice_engine = st.voice_engine;
     p.voice_device = st.voice_device;
+    p.voice_model.clear();
+    p.voice_model.append(voice::model_id(st.voice_model_idx));
+    p.voice_auto_translate = st.voice_auto_translate;
     return p;
 }
 
@@ -353,6 +362,7 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
     return a.dark != b.dark || a.zh != b.zh || a.lang_manual != b.lang_manual ||
            a.lang != b.lang || a.rtl_mode != b.rtl_mode ||
            a.voice_engine != b.voice_engine || a.voice_device[..] != b.voice_device[..] ||
+           a.voice_model[..] != b.voice_model[..] || a.voice_auto_translate != b.voice_auto_translate ||
            a.reduced_motion != b.reduced_motion || a.modified_return != b.modified_return ||
            a.accent != b.accent || a.notify_sound != b.notify_sound || a.notify_dnd != b.notify_dnd ||
            a.theme_mode != b.theme_mode || a.font_size_level != b.font_size_level ||
@@ -362,6 +372,41 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.notify_mention_only != b.notify_mention_only || a.intro_seen != b.intro_seen ||
            a.notify_sound_name[..] != b.notify_sound_name[..] || a.device_id[..] != b.device_id[..] ||
            a.server_url[..] != b.server_url[..] || a.zhipu_api_key[..] != b.zhipu_api_key[..];
+}
+
+fn dispatch_os_notification(st: const chat_state::KChatState&, media: const gallery::Gallery&, faces: const kgpui::TrueTypeFace[:]) {
+    let sid = if st.notify_sender_id.len > 0 { st.notify_sender_id[..] } else { st.notify_target[..] };
+    let sname = if st.notify_sender_name.len > 0 { st.notify_sender_name[..] } else { st.notify_title[..] };
+    var av_png: u8[>..] = [];
+    var got_av = gallery::avatar_png(media, sid, av_png);
+    if !got_av && st.notify_channel == 2 && st.notify_target.len > 0 {
+        got_av = gallery::avatar_png(media, st.notify_target[..], av_png);
+    }
+    if !got_av {
+        var init_lbl: u8[>..] = [];
+        kchat_ui::avatar_label(sname, init_lbl);
+        let seed = if sid.len > 0 { sid } else { sname };
+        let _ = gallery::render_monogram_png(faces, seed, init_lbl[..], av_png);
+    }
+    let _ = window_frame::post_notification(st.notify_title[..], st.notify_subtitle[..], st.notify_body[..],
+        sid, sname, st.notify_target[..], st.notify_channel, av_png[..]);
+}
+
+fn voice_refresh_models(st: chat_state::KChatState&) {
+    var root: u8[>..] = [];
+    let ok_r = voice_client::models_root_dir(root);
+    for i in 3 {
+        st.voice_model_installed[i] = ok_r && voice_client::is_model_installed(root[..], i as! i32);
+    }
+    let sel = voice::clamp_model_idx(st.voice_model_idx);
+    if !st.voice_model_installed[sel] {
+        for i in 3 {
+            if st.voice_model_installed[i] {
+                st.voice_model_idx = i as! i32;
+                break;
+            }
+        }
+    }
 }
 
 fn voice_refresh_devices(st: chat_state::KChatState&) {
@@ -389,6 +434,19 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
         return false;
     }
     if voice::is_active_phase(st.voice_phase) { return false; }
+    // Aster-style download-first gate: require a downloaded speech model (or configured cloud key in Zhipu/Auto mode)
+    if !chat_state::has_any_voice_model(st) { voice_refresh_models(st); }
+    let has_model = chat_state::has_any_voice_model(st);
+    let has_cloud = voice_client::has_cloud_asr_config(st.zhipu_api_key[..]);
+    if !voice::can_start_dictation(has_model, has_cloud, st.voice_engine) {
+        st.nav = chat_state::NAV_SETTINGS;
+        st.settings_page = 2;
+        st.settings_scroll_voice = true;
+        chat_state::notify_toast(st, theme::tr(st.zh,
+            "Download a speech model first to enable voice input",
+            "请先下载语音模型以启用语音输入"));
+        return false;
+    }
     let perm = voice_io::macos_mic_permission_status();
     if perm == -1 {
         chat_state::notify_toast(st, theme::tr(st.zh,
@@ -444,6 +502,32 @@ fn voice_finish_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     let lang_hint = if st.lang == message::LANG_ZH { "zh" }
         else if st.lang == message::LANG_FA { "fa" }
         else { "en" };
+    // Prefer verified downloaded local Whisper GGML model when whisper-cli is available
+    if st.voice_engine != voice::ENGINE_ZHIPU && chat_state::has_any_voice_model(st) {
+        var mroot: u8[>..] = [];
+        var cli_probe: u8[>..] = [];
+        if voice_client::models_root_dir(mroot) && voice_client::find_whisper_cli(mroot[..], cli_probe) {
+            let sel = voice::clamp_model_idx(st.voice_model_idx);
+            var mpath: u8[>..] = [];
+            if st.voice_model_installed[sel] {
+                voice_client::model_file_path(mroot[..], sel, mpath);
+            } else {
+                for i in 3 {
+                    if st.voice_model_installed[i] {
+                        voice_client::model_file_path(mroot[..], i as! i32, mpath);
+                        break;
+                    }
+                }
+            }
+            if mpath.len > 0 {
+                if !async_net::request_voice_asr(net_worker, st.voice_serial, wav[..], lang_hint, st.zhipu_api_key[..], mroot[..], mpath[..]) {
+                    voice_cancel_all(st, vcap);
+                    chat_state::notify_toast(st, theme::tr(st.zh, "Voice transcription busy, try again", "语音识别队列繁忙，请重试"));
+                }
+                return true;
+            }
+        }
+    }
     if engine == voice::ENGINE_ZHIPU {
         if !async_net::request_voice_asr(net_worker, st.voice_serial, wav[..], lang_hint, st.zhipu_api_key[..]) {
             voice_cancel_all(st, vcap);
@@ -768,7 +852,12 @@ fn main() {
             if prefs.voice_device.len > 0 {
                 chat_state::set_voice_device(st, prefs.voice_device[..]);
             }
+            if prefs.voice_model.len > 0 {
+                chat_state::set_voice_model(st, voice::model_index_by_id(prefs.voice_model[..]));
+            }
+            st.voice_auto_translate = prefs.voice_auto_translate;
         }
+        voice_refresh_models(st);
         st.dev_mode = dev_mode;
         if dev_mode {
             chat_state::set256(st.in_server, chat_state::DEV_SERVER_URL);
@@ -872,6 +961,7 @@ fn main() {
     if !smoke {
         screen_cap::install_global_hotkey();
         window_frame::install_background_tray(logo_pixels[..], lw, lh, st.zh);
+        window_frame::init_notifications();
     }
     defer {
         for lte in link_thumbs.entries { if lte.asset.key > 0 { let _ = desktop::unload_asset(images, lte.asset.key); } }
@@ -983,7 +1073,7 @@ fn main() {
                 window_frame::show_from_background(native_window, ime_window);
                 hidden_in_bg = false;
                 let rnow = ws_client::mono_ms();
-                if st.update_next_auto_ms > 0 && rnow >= st.update_next_auto_ms - 14100000 {
+                if st.update_next_auto_ms > 0 && rnow >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
                     st.update_next_auto_ms = rnow;
                 }
                 host.dirty = true;
@@ -1005,7 +1095,7 @@ fn main() {
                         window_frame::play_sound(st.notify_sound_name[..]);
                     }
                     if !st.notify_dnd || force_os {
-                        let _ = window_frame::post_notification(st.notify_title[..], st.notify_subtitle[..], st.notify_body[..]);
+                        dispatch_os_notification(st, media, faces[..]);
                     }
                 }
                 let bg_badge: i64 = if st.notify_dock_badge { chat_state::total_unread(st) + chat_state::incoming_count(st) } else { 0 };
@@ -1458,7 +1548,8 @@ fn main() {
                                 voice_mic_was_idle = !voice::is_active_phase(st.voice_phase);
                                 if voice_mic_was_idle {
                                     active_field = kchat_ui::FLD_COMPOSER;
-                                    if voice_begin_session(st, vcap, voice_asking_mic, true, voice_mic_down_ms) {
+                                    if voice_begin_session(st, vcap, voice_asking_mic, true, voice_mic_down_ms) ||
+                                       st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
                                         changed = true;
                                     }
                                 }
@@ -1635,6 +1726,9 @@ fn main() {
                 if focused != st.window_focused {
                     st.window_focused = focused;
                     if native_window != 0 { window_frame::position_buttons(native_window); }
+                    if focused && st.update_next_auto_ms > 0 && fnow_ms >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
+                        st.update_next_auto_ms = fnow_ms;
+                    }
                     if !focused && st.preedit.len > 0 { st.preedit.clear(); st.preedit_start = 0; st.preedit_len = 0; }
                     changed = true;
                 }
@@ -1872,6 +1966,8 @@ fn main() {
                         active_field = kchat_ui::FLD_COMPOSER;
                         if voice_begin_session(st, vcap, voice_asking_mic, true, ws_client::now_ms()) {
                             voice_key_active = true;
+                            changed = true;
+                        } else if st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
                             changed = true;
                         }
                     }
@@ -2209,7 +2305,7 @@ fn main() {
                 let vis = macos::window_visibility(native_window);
                 let is_bg = !st.window_focused || vis.minimized || vis.occluded;
                 if (is_bg && !st.notify_dnd) || force_os {
-                    let _ = window_frame::post_notification(st.notify_title[..], st.notify_subtitle[..], st.notify_body[..]);
+                    dispatch_os_notification(st, media, faces[..]);
                 }
             }
             if st.theme_mode == 0 {
@@ -2333,11 +2429,11 @@ fn main() {
                 if st.update_check_pending {
                     st.update_check_pending = false;
                     st.update_auto_checked = true;
-                    st.update_next_auto_ms = unow + 14400000;
+                    st.update_next_auto_ms = unow + AUTO_UPDATE_INTERVAL_MS;
                     let _ = async_net::request_update_check(net_worker, feed_url[..]);
                 } else if !net_worker.update_inflight {
                     st.update_auto_checked = true;
-                    st.update_next_auto_ms = unow + 14400000;
+                    st.update_next_auto_ms = unow + AUTO_UPDATE_INTERVAL_MS;
                     let _ = async_net::request_update_check(net_worker, feed_url[..]);
                 }
             }
@@ -2382,7 +2478,7 @@ fn main() {
                     if uresp.ok {
                         let prev_ver = st.update_release.latest_version;
                         st.update_release = uresp.release;
-                        st.update_next_auto_ms = unow2 + 14400000; // 4h periodic check
+                        st.update_next_auto_ms = unow2 + AUTO_UPDATE_INTERVAL_MS;
                         if uresp.release.has_update {
                             if prev_ver[..] != uresp.release.latest_version[..] {
                                 st.update_banner_dismissed = false;
@@ -2394,8 +2490,8 @@ fn main() {
                             chat_state::set256(st.update_status_msg, str(theme::tr(st.zh, "Up to date (latest v", "已是最新版本（最新 v"), uresp.release.latest_version[..], ")"));
                         }
                     } else {
-                        // Retry silent background checks in 5 min if server/network was temporarily offline
-                        st.update_next_auto_ms = unow2 + 300000;
+                        // Retry silent background checks in 60s if server/network was temporarily offline
+                        st.update_next_auto_ms = unow2 + AUTO_UPDATE_RETRY_MS;
                         if st.update_state == chat_state::UPD_CHECKING {
                             st.update_state = chat_state::UPD_ERROR;
                             chat_state::set256(st.update_status_msg, if uresp.err.len > 0 { uresp.err[..] } else { theme::tr(st.zh, "Update check failed", "检查更新失败") });
@@ -2746,15 +2842,49 @@ fn main() {
                 let vnow = ws_client::now_ms();
                 if st.nav == chat_state::NAV_SETTINGS && st.settings_page == 2 && !voice_devices_loaded {
                     voice_refresh_devices(st);
+                    voice_refresh_models(st);
                     voice_devices_loaded = true;
                 } else if st.nav != chat_state::NAV_SETTINGS {
                     voice_devices_loaded = false;
+                }
+                if st.voice_dl_req_idx >= 0 {
+                    let dl_i = voice::clamp_model_idx(st.voice_dl_req_idx);
+                    st.voice_dl_req_idx = -1;
+                    var mroot: u8[>..] = [];
+                    if st.voice_dl_idx < 0 && voice_client::models_root_dir(mroot) {
+                        st.voice_dl_serial += 1;
+                        st.voice_dl_idx = dl_i;
+                        st.voice_dl_done = 0;
+                        st.voice_dl_total = voice::model_size(dl_i);
+                        st.voice_dl_bps = 0;
+                        if !async_net::request_voice_model_download(net_worker, st.voice_dl_serial, mroot[..], dl_i) {
+                            st.voice_dl_idx = -1;
+                            chat_state::notify_toast(st, theme::tr(st.zh, "Download queue busy, try again", "下载队列繁忙，请重试"));
+                        }
+                        changed = true;
+                    }
+                }
+                if st.voice_dl_cancel_req {
+                    st.voice_dl_cancel_req = false;
+                    async_net::cancel_voice_model_download(net_worker);
+                    changed = true;
+                }
+                if st.voice_rm_req_idx >= 0 {
+                    let rm_i = voice::clamp_model_idx(st.voice_rm_req_idx);
+                    st.voice_rm_req_idx = -1;
+                    var mroot: u8[>..] = [];
+                    if voice_client::models_root_dir(mroot) && voice_client::remove_model(mroot[..], rm_i) {
+                        voice_refresh_models(st);
+                        chat_state::notify_toast(st, theme::tr(st.zh, "Speech model removed", "已删除语音模型"));
+                        changed = true;
+                    }
                 }
                 if st.voice_action_req != 0 {
                     let vreq = st.voice_action_req;
                     st.voice_action_req = 0;
                     if vreq == 1 {
-                        if voice_begin_session(st, vcap, voice_asking_mic, false, vnow) { changed = true; }
+                        if voice_begin_session(st, vcap, voice_asking_mic, false, vnow) ||
+                           st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 { changed = true; }
                     } else if vreq == 3 {
                         if voice_finish_session(st, vcap, net_worker, vnow) { changed = true; }
                     } else if vreq == 4 {
@@ -2806,6 +2936,8 @@ fn main() {
                             active_field = kchat_ui::FLD_COMPOSER;
                             if voice_begin_session(st, vcap, voice_asking_mic, true, vnow) {
                                 voice_fn_active = true;
+                                changed = true;
+                            } else if st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
                                 changed = true;
                             }
                         }
@@ -2868,10 +3000,31 @@ fn main() {
                         changed = true;
                     }
                 }
-                // Poll cloud ASR worker responses
+                // Poll voice model download & cloud/local ASR worker responses
                 var vresp = async_net::VoiceResp { .. };
                 while async_net::poll_voice(net_worker, vresp) {
-                    if vresp.serial == st.voice_serial && st.voice_phase == voice::PHASE_FINALIZING {
+                    if vresp.kind == async_net::RESP_VOICE_DL_PROGRESS && vresp.serial == st.voice_dl_serial && st.voice_dl_idx >= 0 {
+                        st.voice_dl_done = vresp.done_bytes;
+                        if vresp.total_bytes > 0 { st.voice_dl_total = vresp.total_bytes; }
+                        st.voice_dl_bps = vresp.speed_bps;
+                        changed = true;
+                    } else if vresp.kind == async_net::RESP_VOICE_DL_DONE && vresp.serial == st.voice_dl_serial {
+                        let fin_i = voice::clamp_model_idx(vresp.model_idx);
+                        st.voice_dl_idx = -1;
+                        st.voice_dl_done = 0;
+                        st.voice_dl_total = 0;
+                        st.voice_dl_bps = 0;
+                        voice_refresh_models(st);
+                        if vresp.ok {
+                            chat_state::set_voice_model(st, fin_i);
+                            chat_state::notify_toast(st, theme::tr(st.zh, "Speech model ready", "语音模型已就绪"));
+                        } else if vresp.err.len > 0 {
+                            chat_state::notify_toast(st, vresp.err[..]);
+                        } else {
+                            chat_state::notify_toast(st, theme::tr(st.zh, "Model download failed", "语音模型下载失败"));
+                        }
+                        changed = true;
+                    } else if vresp.kind == async_net::RESP_VOICE_ASR && vresp.serial == st.voice_serial && st.voice_phase == voice::PHASE_FINALIZING {
                         if vresp.ok && vresp.text.len > 0 {
                             composer::undo_push(undo_ring, st.in_composer[..], st.draft_cursor);
                             if chat_state::apply_voice_transcript(st, vresp.serial, vresp.text[..]) {
@@ -3108,6 +3261,11 @@ fn main() {
             }
             host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
             assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+            if st.settings_scroll_voice && st.nav == chat_state::NAV_SETTINGS && st.settings_page == 2 {
+                st.settings_scroll_voice = false;
+                let _ = kgpui::scroll_handle(582).scroll_to_bottom(tree);
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+            }
             if !smoke && motion::engine.animating { let _ = host.request_animation_frame(); }
             host.dirty = true;
         }
@@ -3356,12 +3514,14 @@ fn main() {
                 scene.draw(draw_clip, caret, theme::accent_color(st.accent, st.dark), kgpui::Paint.Fill { 0 });
             }
             var details = kgpui::Rect { .. };
+            var settings_clip = kgpui::Rect { .. };
             var messages_clip = kgpui::Rect { .. };
             var list_clip = kgpui::Rect { .. };
             var popup = kgpui::Rect { .. };
             var pill = kgpui::Rect { .. };
             for n in tree.nodes {
                 if n.id == 260 { details = n.bounds; }
+                if n.id == 580 + st.settings_page { settings_clip = n.bounds; }
                 if n.id == 230 { messages_clip = n.bounds; }
                 if n.id == 212 { list_clip = n.bounds; }
                 if n.id == 24001 || n.id == 29001 || n.id == 29100 || n.id == 29501 || n.id == 29601 || n.id == 71000 { popup = n.bounds; }
@@ -3493,8 +3653,8 @@ fn main() {
                     let _ = scene.image_asset(host.viewport, cbox, brand::icon(926, false), kgpui::Fit.Contain);
                     continue;
                 }
-                if n.id == 251 && !covered {
-                    let ts = 15.5 * ui_dpi;
+                if (n.id == 251 || n.id == 238501) && !covered {
+                    let ts = (if n.id == 238501 { 13.5 } else { 15.5 }) * ui_dpi;
                     let tbox = kgpui::Rect { r.x + (r.w - ts) * 0.5, r.y + (r.h - ts) * 0.5, ts, ts };
                     let _ = scene.image_asset(host.viewport, tbox, brand::icon(919, !st.dark), kgpui::Fit.Contain);
                     continue;
@@ -3506,6 +3666,33 @@ fn main() {
                         let cbox = kgpui::Rect { r.x + (r.w - sz) * 0.5, r.y + (r.h - sz) * 0.5, sz, sz };
                         let clip = if n.id == 26042 && details.w > 0 { details } else { host.viewport };
                         let _ = scene.image_asset(clip, cbox, brand::icon(920, !st.dark), kgpui::Fit.Contain);
+                    }
+                    continue;
+                }
+                if n.id >= kchat_ui::IC_SLOT_BASE && n.id < kchat_ui::IC_SLOT_BASE + 500000 {
+                    let serial = (n.id - kchat_ui::IC_SLOT_BASE) / 1000;
+                    let in_pop = serial >= 400;
+                    if in_pop || !covered {
+                        let ic_id = 900 + (n.id % 100);
+                        let tmode = (n.id / 100) % 10;
+                        let pal = theme::palette(st.dark, st.accent);
+                        let col = if tmode == kchat_ui::IC_TINT_MUTED { pal.muted }
+                            else if tmode == kchat_ui::IC_TINT_ACCENT { theme::accent_ink(st.accent, st.dark) }
+                            else if tmode == kchat_ui::IC_TINT_WHITE { pal.on_primary }
+                            else if tmode == kchat_ui::IC_TINT_DANGER { pal.danger }
+                            else if tmode == kchat_ui::IC_TINT_GREEN { pal.green_ink }
+                            else { pal.ink };
+                        let sz = if r.w < r.h { r.w } else { r.h };
+                        if sz > 2.0 {
+                            let gbox = kgpui::Rect { r.x + (r.w - sz) * 0.5, r.y + (r.h - sz) * 0.5, sz, sz };
+                            let clip = if in_pop && popup.w > 0 { popup }
+                                else if details.w > 0 && kchat_ui::inside(details, r.x + 1.0, r.y + 1.0) { details }
+                                else if messages_clip.w > 0 && st.nav == chat_state::NAV_CHATS && kchat_ui::inside(messages_clip, r.x + 1.0, r.y + 1.0) { messages_clip }
+                                else if settings_clip.w > 0 && st.nav == chat_state::NAV_SETTINGS && kchat_ui::inside(settings_clip, r.x + 1.0, r.y + 1.0) { settings_clip }
+                                else { host.viewport };
+                            let g = brand::glyph(ic_id);
+                            scene.draw(clip, gbox, col, kgpui::Paint.Asset { g.key, g.version });
+                        }
                     }
                     continue;
                 }
@@ -3596,7 +3783,31 @@ fn main() {
             }
             if any_modal {
                 gallery::paint_people(media, st, wsc, scene, tree, host.viewport, popup, true);
+                var modal_list_clip = kgpui::Rect { .. };
                 for n in tree.nodes {
+                    if n.id == 28606 || n.id == 27905 || n.id == 28806 || n.id == 28506 { modal_list_clip = n.bounds; }
+                }
+                for n in tree.nodes {
+                    if n.id >= kchat_ui::IC_SLOT_BASE + 500000 && n.id < kchat_ui::IC_SLOT_BASE + 1000000 {
+                        let serial = (n.id - kchat_ui::IC_SLOT_BASE) / 1000;
+                        let ic_id = 900 + (n.id % 100);
+                        let tmode = (n.id / 100) % 10;
+                        let pal = theme::palette(st.dark, st.accent);
+                        let col = if tmode == kchat_ui::IC_TINT_MUTED { pal.muted }
+                            else if tmode == kchat_ui::IC_TINT_ACCENT { theme::accent_ink(st.accent, st.dark) }
+                            else if tmode == kchat_ui::IC_TINT_WHITE { pal.on_primary }
+                            else if tmode == kchat_ui::IC_TINT_DANGER { pal.danger }
+                            else if tmode == kchat_ui::IC_TINT_GREEN { pal.green_ink }
+                            else { pal.ink };
+                        let sz = if n.bounds.w < n.bounds.h { n.bounds.w } else { n.bounds.h };
+                        if sz > 2.0 {
+                            let gbox = kgpui::Rect { n.bounds.x + (n.bounds.w - sz) * 0.5, n.bounds.y + (n.bounds.h - sz) * 0.5, sz, sz };
+                            let clip = if serial >= 600 && modal_list_clip.w > 0 { modal_list_clip } else { host.viewport };
+                            let g = brand::glyph(ic_id);
+                            scene.draw(clip, gbox, col, kgpui::Paint.Asset { g.key, g.version });
+                        }
+                        continue;
+                    }
                     if !paint_photo_lb && n.id == 28006 && preview.key != 0 {
                         let inset = 16 * ui_dpi;
                         let avail_w = if n.bounds.w > 2 * inset { n.bounds.w - 2 * inset } else { n.bounds.w };
@@ -4380,6 +4591,19 @@ fn main() {
                 assert(sc_dec[roff] == 0xff && sc_dec[roff + 1] == 0x3b && sc_dec[roff + 2] == 0x30);
                 shot.shapes.clear();
                 screenshot::cap.rgba.clear();
+                // Regression: verify screen_cap::run_argv double-NUL + real macOS capture_display never returns CAP_FAILED
+                if screen_cap::is_macos() {
+                    var ok_av: u8[>..] = [];
+                    screen_cap::push_arg(ok_av, "/usr/bin/true");
+                    assert(screen_cap::run_argv(ok_av[..], 5000) == 0);
+                    var live_cap = screen_cap::CaptureResult { .. };
+                    let cap_ok = screen_cap::capture_display(false, 0, 0, live_cap);
+                    assert(live_cap.status != screen_cap::CAP_FAILED);
+                    if cap_ok {
+                        assert(live_cap.status == screen_cap::CAP_OK && live_cap.pixel_w > 0 && live_cap.pixel_h > 0 &&
+                               live_cap.rgba.len == live_cap.pixel_w * live_cap.pixel_h * 4);
+                    }
+                }
                 break;
             }
             smoke_frame += 1;

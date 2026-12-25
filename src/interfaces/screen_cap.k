@@ -42,6 +42,8 @@ root struct CaptureResult {
     screen_y:     f64         = 0.0,
     screen_w:     f64         = 0.0,
     screen_h:     f64         = 0.0,
+    cocoa_x:      f64         = 0.0,
+    cocoa_y:      f64         = 0.0,
     scale:        f32         = 1.0,
     windows:      WinRect[>..] = [],
     direct_png:   u8[>..]     = [],
@@ -82,6 +84,7 @@ extern fn sdl_set_win_top(w: u64, on_top: bool) -> bool = "SDL_SetWindowAlwaysOn
 extern fn sdl_hide_win(w: u64) -> bool = "SDL_HideWindow";
 extern fn sdl_show_win(w: u64) -> bool = "SDL_ShowWindow";
 extern fn sdl_raise_win(w: u64) -> bool = "SDL_RaiseWindow";
+extern fn sdl_get_global_mouse(x: u64, y: u64) -> u32 = "SDL_GetGlobalMouseState";
 
 // CoreGraphics / CoreFoundation / Carbon FFI pointers
 extern ptr fn cg_preflight(fp: u64) -> u8;
@@ -157,11 +160,52 @@ fn push_arg(argv: u8[>..]&, s: const u8[:]) {
 }
 
 fn run_argv(argv: const u8[:], timeout_ms: i64) -> i32 {
-    let pid = spawn(argv, "", "", timeout_ms);
+    // os::spawn requires a flat NUL-terminated argv list ending with an empty final argument (double NUL).
+    var buf: u8[>..] = [];
+    buf.append(argv);
+    if buf.len == 0 || buf[buf.len - 1] != 0 { buf.push(0); }
+    buf.push(0);
+    let pid = spawn(buf[..], "", "", timeout_ms);
     if pid < 0 { return -1; }
     let rc = wait(pid as u64);
     child_close(pid as u64);
     return rc;
+}
+
+fn set_overlay_cursor(crosshair: bool) {
+    if !is_macos() || !macos::load_appkit() { return; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    let cls_cur = macos::cls("NSCursor");
+    if cls_cur == 0 { return; }
+    let cur = macos::get(cls_cur, if crosshair { "crosshairCursor" } else { "arrowCursor" });
+    if cur != 0 { macos::notify0(macos::system.msg, cur, macos::selector("set")); }
+}
+
+fn current_mouse_in_capture(cap: const CaptureResult&, mx_out: f32&, my_out: f32&) -> bool {
+    let bx = ffi::alloc(8);
+    let by = ffi::alloc(8);
+    if bx == 0 || by == 0 {
+        if bx != 0 { ffi::free(bx); }
+        if by != 0 { ffi::free(by); }
+        return false;
+    }
+    defer { ffi::free(bx); ffi::free(by); };
+    ffi::store_u32(bx, 0);
+    ffi::store_u32(by, 0);
+    let _ = sdl_get_global_mouse(bx, by);
+    let gx = ffi::load_f32(bx) as f64;
+    let gy = ffi::load_f32(by) as f64;
+    let sc = if cap.scale > 0.0 { cap.scale as f64 } else { 1.0 };
+    var px = (gx - cap.screen_x) * sc;
+    var py = (gy - cap.screen_y) * sc;
+    if px < 0.0 { px = 0.0; }
+    if py < 0.0 { py = 0.0; }
+    if cap.pixel_w > 0 && px >= cap.pixel_w { px = cap.pixel_w - 1; }
+    if cap.pixel_h > 0 && py >= cap.pixel_h { py = cap.pixel_h - 1; }
+    mx_out = px as f32;
+    my_out = py as f32;
+    return true;
 }
 
 // Installs macOS global hotkey (Ctrl+Shift+Cmd+A primary; Ctrl+Cmd+A opportunistic if unclaimed by WeChat).
@@ -334,7 +378,41 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
             sleep_ms(140);
         }
 
-        let did = cg_main_display(p_did);
+        var did = cg_main_display(p_did);
+        var disp_idx: i64 = 1;
+        var cocoa_frame = macos::AXRect { .. };
+        var has_cocoa_frame = false;
+        if macos::load_appkit() {
+            let pool = macos::pool_push(macos::system.push);
+            defer macos::pool_pop(macos::system.pop, pool);
+            let cls_scr = macos::cls("NSScreen");
+            var target_scr: u64 = if native_window != 0 { macos::get(native_window, "screen") } else { 0 };
+            if target_scr == 0 && cls_scr != 0 { target_scr = macos::get(cls_scr, "mainScreen"); }
+            if target_scr != 0 {
+                cocoa_frame = macos::ax_rect(macos::system.msg_stret, target_scr, macos::selector("frame"));
+                has_cocoa_frame = cocoa_frame.w > 0.0 && cocoa_frame.h > 0.0;
+                let desc = macos::get(target_scr, "deviceDescription");
+                if desc != 0 {
+                    let num = macos::call(desc, "objectForKey:", macos::string("NSScreenNumber"));
+                    if num != 0 {
+                        let dval = macos::get(num, "unsignedIntValue");
+                        if dval != 0 { did = dval as! u32; }
+                    }
+                }
+                if cls_scr != 0 {
+                    let arr = macos::get(cls_scr, "screens");
+                    if arr != 0 {
+                        let scnt = macos::get(arr, "count") as! i64;
+                        for si in scnt {
+                            if macos::call(arr, "objectAtIndex:", si as u64) == target_scr {
+                                disp_idx = si + 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let bnds = cg_display_bounds(p_bnds, did);
         var pw: i64 = 0;
         var ph: i64 = 0;
@@ -367,25 +445,36 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
             }
         }
 
-        // macOS 15+ / 26+ / 27+ compatibility: if CGDisplayCreateImage is obsoleted/returns NULL,
-        // capture the full primary display silently (non-interactive `-x -m`) via Apple's ScreenCaptureKit
-        // backend and feed the Retina pixels straight into our own WeChat-aligned interactive overlay!
+        // macOS 15+ / 26+ / 27+ compatibility: CGDisplayCreateImage is obsoleted/returns NULL.
+        // Capture the active display silently via Apple's ScreenCaptureKit-backed `/usr/sbin/screencapture -x -D <n> -t jpg`
+        // (~150 ms for 5K Retina vs ~575 ms PNG) and feed the pixels straight into our WeChat-aligned interactive overlay!
         if !captured_ok {
             var tmp_dir: u8[>..] = [];
             if os::create_temp_dir("kchat-sc-", tmp_dir) {
                 defer { let _ = os::remove_dir_all(tmp_dir[..]); };
-                let tmp_png = str(tmp_dir[..], "/full.png");
+                let tmp_jpg = str(tmp_dir[..], "/full.jpg");
                 var argv: u8[>..] = [];
                 push_arg(argv, "/usr/sbin/screencapture");
                 push_arg(argv, "-x");
-                push_arg(argv, "-m");
+                push_arg(argv, "-D");
+                push_arg(argv, str(disp_idx));
                 push_arg(argv, "-t");
-                push_arg(argv, "png");
-                push_arg(argv, tmp_png);
-                let rc = run_argv(argv[..], 15000);
-                var png_buf: u8[>..] = [];
-                if rc == 0 && read_file(tmp_png, png_buf) && png_buf.len > 0 {
-                    let dw, dh, dok = media_io::decode_image_fast(out.rgba, png_buf[..], 8192);
+                push_arg(argv, "jpg");
+                push_arg(argv, tmp_jpg);
+                var rc = run_argv(argv[..], 15000);
+                if rc != 0 && disp_idx != 1 {
+                    argv.clear();
+                    push_arg(argv, "/usr/sbin/screencapture");
+                    push_arg(argv, "-x");
+                    push_arg(argv, "-m");
+                    push_arg(argv, "-t");
+                    push_arg(argv, "jpg");
+                    push_arg(argv, tmp_jpg);
+                    rc = run_argv(argv[..], 15000);
+                }
+                var img_buf: u8[>..] = [];
+                if rc == 0 && read_file(tmp_jpg, img_buf) && img_buf.len > 0 {
+                    let dw, dh, dok = media_io::decode_image_fast(out.rgba, img_buf[..], 8192);
                     if dok && dw > 0 && dh > 0 {
                         pw = dw;
                         ph = dh;
@@ -410,6 +499,8 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
         out.screen_y = bnds.y;
         out.screen_w = if bnds.w > 0.0 { bnds.w } else { pw };
         out.screen_h = if bnds.h > 0.0 { bnds.h } else { ph };
+        out.cocoa_x = if has_cocoa_frame { cocoa_frame.x } else { 0.0 };
+        out.cocoa_y = if has_cocoa_frame { cocoa_frame.y } else { 0.0 };
         out.scale = if out.screen_w > 0.0 { pw / (out.screen_w as f32) } else { 1.0 };
 
         // Collect visible layer-0 window bounds for WeChat-style instant hover window snap.
@@ -586,11 +677,15 @@ fn enter_overlay(saved: SavedWindow&, native_window: u64, sdl_window: u64, cap: 
         saved.mac_style = macos::get(native_window, "styleMask");
         saved.mac_behavior = macos::get(native_window, "collectionBehavior");
 
-        let main_screen = macos::get(macos::cls("NSScreen"), "mainScreen");
-        let scr_frame = if main_screen != 0 {
-            macos::ax_rect(macos::system.msg_stret, main_screen, macos::selector("frame"))
+        let scr_frame = if cap.screen_w > 0.0 && cap.screen_h > 0.0 {
+            macos::AXRect { cap.cocoa_x, cap.cocoa_y, cap.screen_w, cap.screen_h }
         } else {
-            macos::AXRect { 0.0, 0.0, cap.screen_w, cap.screen_h }
+            let main_screen = macos::get(macos::cls("NSScreen"), "mainScreen");
+            if main_screen != 0 {
+                macos::ax_rect(macos::system.msg_stret, main_screen, macos::selector("frame"))
+            } else {
+                macos::AXRect { 0.0, 0.0, cap.screen_w, cap.screen_h }
+            }
         };
         // Borderless style (0), NSScreenSaverWindowLevel (1000) above menu bar & Dock.
         macos::notify1(macos::system.msg, native_window, macos::selector("setStyleMask:"), 0);
@@ -643,6 +738,7 @@ fn exit_overlay(saved: SavedWindow&) {
         objc_set_frame(macos::system.msg, saved.native_window, macos::selector("setFrame:display:"), saved.mac_frame, 1);
         macos::notify1(macos::system.msg, saved.native_window, macos::selector("makeKeyAndOrderFront:"), 0);
         window_frame::position_buttons(saved.native_window);
+        set_overlay_cursor(false);
         return;
     }
     if saved.sdl_window != 0 {

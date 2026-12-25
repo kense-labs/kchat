@@ -33,6 +33,8 @@ struct Desktop {
     rtl_mode: i32 = message::RTL_AUTO,
     voice_engine: i32 = 0,
     voice_device: u8[..128] = "",
+    voice_model: u8[..64] = "whisper-tiny",
+    voice_auto_translate: bool = false,
 }
 
 struct OutboxEntry {
@@ -193,6 +195,8 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let ve: i32 = if ve_raw >= 0 && ve_raw <= 2 { ve_raw as! i32 } else { 0 };
     var vdev: u8[>..] = [];
     let _ = json_codec::body_str(raw[..], "voice_device", vdev);
+    var vmod: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..], "voice_model", vmod);
     out = Desktop {
         dark: dark_v,
         zh: resolved_lang == message::LANG_ZH,
@@ -214,6 +218,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         lang: resolved_lang,
         rtl_mode: rm,
         voice_engine: ve,
+        voice_auto_translate: json_codec::body_bool(raw[..],"voice_auto_translate",false),
         ..
     };
     out.notify_sound_name.clear();
@@ -223,6 +228,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     cpy256(out.server_url, surl[..]);
     cpy128(out.zhipu_api_key, zkey[..]);
     cpy128(out.voice_device, vdev[..]);
+    cpy64(out.voice_model, if vmod.len > 0 { vmod[..] } else { "whisper-tiny" });
     return true;
 }
 
@@ -258,6 +264,8 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_i64(buf, "rtl_mode", prefs.rtl_mode, true);
     json_codec::jb_i64(buf, "voice_engine", prefs.voice_engine, true);
     json_codec::jb_str(buf, "voice_device", prefs.voice_device[..], true);
+    json_codec::jb_str(buf, "voice_model", if prefs.voice_model.len > 0 { prefs.voice_model[..] } else { "whisper-tiny" }, true);
+    json_codec::jb_bool(buf, "voice_auto_translate", prefs.voice_auto_translate, true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }

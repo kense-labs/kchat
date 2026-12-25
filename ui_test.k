@@ -20,6 +20,7 @@ import src.infrastructure.ws_client;
 import src.interfaces.motion;
 import src.interfaces.syntax;
 import src.interfaces.media_io;
+import src.interfaces.gallery;
 import src.interfaces.text_select;
 import src.interfaces.window_frame;
 import src.interfaces.ui;
@@ -110,13 +111,16 @@ fn test_files() {
     assert(!preferences::locale_prefers_zh("en-US") && !preferences::locale_prefers_zh("ja-JP") && !preferences::locale_prefers_zh(""));
     assert(preferences::locale_prefers_fa("fa-IR") && preferences::locale_prefers_fa("fa_IR.UTF-8") && preferences::locale_prefers_fa("FA") && preferences::locale_prefers_fa("pes-IR"));
     assert(!preferences::locale_prefers_fa("en-US") && !preferences::locale_prefers_fa("zh-CN") && !preferences::locale_prefers_fa(""));
-    let fa_prefs = preferences::Desktop { lang_manual: true, zh: false, lang: message::LANG_FA, rtl_mode: message::RTL_RTL, voice_engine: voice::ENGINE_ZHIPU, .. };
+    let fa_prefs = preferences::Desktop { lang_manual: true, zh: false, lang: message::LANG_FA, rtl_mode: message::RTL_RTL, voice_engine: voice::ENGINE_ZHIPU, voice_auto_translate: true, .. };
     var fa_save = fa_prefs;
     fa_save.voice_device.append("MacBook Pro Microphone");
+    fa_save.voice_model.clear();
+    fa_save.voice_model.append("whisper-small-q5");
     var fa_restored = preferences::Desktop { .. };
     assert(preferences::save(dir[..], fa_save) && preferences::load(dir[..], fa_restored));
     assert(fa_restored.lang_manual && !fa_restored.zh && fa_restored.lang == message::LANG_FA && fa_restored.rtl_mode == message::RTL_RTL);
     assert(fa_restored.voice_engine == voice::ENGINE_ZHIPU && fa_restored.voice_device[..] == "MacBook Pro Microphone");
+    assert(fa_restored.voice_model[..] == "whisper-small-q5" && fa_restored.voice_auto_translate);
     assert(write_file_atomic(str(dir[..],"/desktop.json"),"{\"version\":1,\"accent\":-1}"));
     assert(!preferences::load(dir[..],restored) && restored.modified_return);
     data.resize(196611, 7);
@@ -2932,7 +2936,7 @@ fn main() {
         chat_state::set128(ux.hover_msg_id, "msg-tr-1");
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let qtr_r = bounds_of(utree, 21600000 + tidx);
-        assert(qtr_r.w == 26.0 && qtr_r.h == 26.0);
+        assert(qtr_r.w == 28.0 && qtr_r.h == 26.0);
         let qtr_act = click_node(drv, app, utree, keymap, contexts, router, uui, 21600000 + tidx);
         assert(qtr_act == kchat_ui::ACT_MSG_TRANSLATE_BASE + tidx);
         var dummy_fld = kchat_ui::FLD_NONE;
@@ -3121,29 +3125,57 @@ fn main() {
         assert(voice::parse_asr_response("{\"text\":\"  哈喽，今天三点开会  \"}", asr_txt, asr_err) && asr_txt[..] == "哈喽，今天三点开会");
         assert(!voice::parse_asr_response("{\"error\":{\"message\":\"Invalid key\"}}", asr_txt, asr_err) && asr_err[..] == "Invalid key");
 
-        // Composer microphone button (250) sits cleanly next to screenshot (248), transparent at rest
+        // Aster-aligned speech model manifest & download-first gate contracts
+        assert(voice::model_size(voice::MODEL_TINY) == 77691713 && voice::model_size(voice::MODEL_BASE) == 147951465 && voice::model_size(voice::MODEL_SMALL) == 190085487);
+        assert(voice::model_sha256(voice::MODEL_TINY).len == 64 && voice::model_sha256(voice::MODEL_BASE).len == 64 && voice::model_sha256(voice::MODEL_SMALL).len == 64);
+        assert(voice::model_index_by_id("whisper-base") == voice::MODEL_BASE && voice::model_index_by_id("whisper-small-q5") == voice::MODEL_SMALL && voice::model_index_by_id("unknown") == voice::MODEL_TINY);
+        var m_url: u8[>..] = [];
+        voice::model_download_url(voice::MODEL_TINY, "", m_url);
+        assert(find(m_url[..], "huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin") >= 0);
+        voice::model_download_url(voice::MODEL_SMALL, "https://hf-mirror.com/", m_url);
+        assert(m_url[..] == "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin");
+        var m_mark: u8[>..] = [];
+        voice::model_marker(voice::MODEL_TINY, m_mark);
+        assert(find(m_mark[..], "ggml-tiny.bin") >= 0 && find(m_mark[..], voice::model_sha256(voice::MODEL_TINY)) == 0);
+        assert(!voice::can_start_dictation(false, false, voice::ENGINE_AUTO));
+        assert(voice::can_start_dictation(true, false, voice::ENGINE_AUTO));
+        assert(voice::can_start_dictation(false, true, voice::ENGINE_AUTO));
+        assert(!voice::can_start_dictation(false, true, voice::ENGINE_SYSTEM));
+        assert(voice::can_start_dictation(true, false, voice::ENGINE_SYSTEM));
+        assert(!voice::can_start_dictation(true, false, voice::ENGINE_ZHIPU));
+        assert(voice::can_start_dictation(false, true, voice::ENGINE_ZHIPU));
+
+        // Composer microphone button (250) sits directly to the LEFT of Send (242), transparent at rest;
+        // Translate button (251) is HIDDEN when composer is empty and APPEARS once text is typed.
         ux.nav = chat_state::NAV_CHATS;
         ux.has_active_conv = true;
         ux.voice_phase = voice::PHASE_IDLE;
+        ux.in_composer.clear();
+        chat_state::clear_draft_translation(ux);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
-        let b248 = bounds_of(utree, 248);
+        let b242 = bounds_of(utree, 242);
         let b250 = bounds_of(utree, 250);
-        assert(b250.w == 28.0 && b250.h == 28.0 && b250.x > b248.x);
+        assert(b250.w == 28.0 && b250.h == 28.0);
+        assert(b250.x + b250.w < b242.x && b242.x - (b250.x + b250.w) <= 12.0);
+        for n in utree.nodes { assert(n.id != 251); }
         for rec in uui.records {
             if rec.element.id == 250 { assert(rec.element.background.is_transparent()); }
         }
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 250) == kchat_ui::ACT_VOICE_TOGGLE);
 
-        // Active listening state renders green active mic + KCode VoiceWaveBar (2462) with 24 bars + cancel button (2466)
+        // Active listening state renders green active mic + VoiceWaveBar (2462) with 24 bars, inline Tr pill (2467) & cancel (2466)
         ux.voice_serial = 7;
         ux.voice_phase = voice::PHASE_LISTENING;
         ux.voice_elapsed_sec = 4;
+        ux.voice_auto_translate = false;
         chat_state::set128(ux.voice_target, ux.active_target[..]);
         ux.voice_ch_type = ux.active_ch_type;
         ux.voice_levels.clear();
         ux.voice_levels.append(vm.bars[..]);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
         assert(bounds_of(utree, 2462).w > 120.0 && bounds_of(utree, 24650).w > 0.0 && bounds_of(utree, 24673).w > 0.0);
+        assert(bounds_of(utree, 2467).w > 12.0);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 2467) == kchat_ui::ACT_VOICE_AUTO_TR);
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 2466) == kchat_ui::ACT_VOICE_CANCEL);
 
         // Transcript insertion lands at caret with smart ASCII spacing and rejects stale serials
@@ -3154,13 +3186,38 @@ fn main() {
         assert(chat_state::apply_voice_transcript(ux, 7, "world"));
         assert(ux.in_composer[..] == "Hello world" && ux.voice_phase == voice::PHASE_IDLE);
 
-        // Settings -> General Voice Input section controls (engine segmented control + mic device switcher)
+        // Voice -> Translation integration: enabling inline Tr toggle (ACT_VOICE_AUTO_TR) automatically translates spoken text
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_VOICE_AUTO_TR) && ux.voice_auto_translate);
+        ux.in_composer.clear();
+        ux.voice_serial = 8;
+        ux.voice_phase = voice::PHASE_FINALIZING;
+        chat_state::set128(ux.voice_target, ux.active_target[..]);
+        ux.voice_ch_type = ux.active_ch_type;
+        assert(chat_state::apply_voice_transcript(ux, 8, "语音测试翻译"));
+        assert(ux.in_composer[..] == "语音测试翻译" && ux.draft_tr_open && ux.draft_tr_text[..] == "[EN] 语音测试翻译");
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_VOICE_AUTO_TR) && !ux.voice_auto_translate);
+        chat_state::clear_draft_translation(ux);
+
+        // Settings -> General Voice Input section controls (engine, mic device, Aster speech models Download/Use/Remove, auto-translate toggle)
         ux.nav = chat_state::NAV_SETTINGS;
         ux.settings_page = 2;
+        ux.voice_model_installed = [false, true, false];
+        ux.voice_model_idx = voice::MODEL_BASE;
+        ux.voice_dl_idx = -1;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
-        let _ = utree.scroll_at(600.0, 400.0, 400.0);
+        let _ = kgpui::scroll_handle(582).scroll_to_bottom(utree);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         assert(bounds_of(utree, 52964).w > 120.0 && bounds_of(utree, 52974).w > 120.0);
+        assert(bounds_of(utree, 52980).h >= 50.0 && bounds_of(utree, 52990).h >= 50.0 && bounds_of(utree, 53000).h >= 50.0);
+        let dl_tiny = click_node(drv, app, utree, keymap, contexts, router, uui, 52988);
+        assert(dl_tiny == kchat_ui::ACT_VOICE_DL_BASE);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, dl_tiny) && ux.voice_dl_req_idx == voice::MODEL_TINY);
+        ux.voice_dl_req_idx = -1;
+        let rm_base = click_node(drv, app, utree, keymap, contexts, router, uui, 52999);
+        assert(rm_base == kchat_ui::ACT_VOICE_RM_BASE + 1);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, rm_base) && ux.voice_rm_req_idx == voice::MODEL_BASE);
+        ux.voice_rm_req_idx = -1;
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 53010) == kchat_ui::ACT_VOICE_AUTO_TR);
         let zeng = click_node(drv, app, utree, keymap, contexts, router, uui, 52967);
         assert(zeng == kchat_ui::ACT_VOICE_ENG_ZHIPU);
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, zeng) && ux.voice_engine == voice::ENGINE_ZHIPU);
@@ -3180,17 +3237,20 @@ fn main() {
         ux.voice_phase = voice::PHASE_IDLE;
         ux.in_composer.clear();
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        // Empty composer hides translate icon (251), and shortcut on empty draft stays closed
+        for n in utree.nodes { assert(n.id != 251); }
+        assert(!kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_DRAFT_TR_TOGGLE) && !ux.draft_tr_open);
+
+        // Type Chinese -> Translate icon (251) appears to the left of Mic (250) & Send (242); clicking opens DraftTranslateBar
+        ux.in_composer.append("明天三点开会");
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
         let b250_pos = bounds_of(utree, 250);
         let b251_pos = bounds_of(utree, 251);
-        assert(b251_pos.w == 28.0 && b251_pos.h == 28.0 && b251_pos.x > b250_pos.x);
-        // Clicking translate on empty draft shows hint without opening bar
+        let b242_pos = bounds_of(utree, 242);
+        assert(b251_pos.w == 28.0 && b251_pos.h == 28.0 && b251_pos.x + b251_pos.w < b250_pos.x && b250_pos.x + b250_pos.w < b242_pos.x);
         let tr_tog = click_node(drv, app, utree, keymap, contexts, router, uui, 251);
         assert(tr_tog == kchat_ui::ACT_DRAFT_TR_TOGGLE);
-        assert(!kchat_ui::handle_action(ux, wsc, dummy_fld, tr_tog) && !ux.draft_tr_open);
-
-        // Type Chinese, trigger translate -> opens DraftTranslateBar (2385) defaulting to English
-        ux.in_composer.append("明天三点开会");
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_DRAFT_TR_TOGGLE));
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, tr_tog));
         assert(ux.draft_tr_open && ux.draft_tr_target == translator::TARGET_EN && ux.draft_tr_status == translator::STATUS_READY);
         assert(ux.draft_tr_text[..] == "[EN] 明天三点开会");
         // Stale sequence result is ignored
@@ -3233,6 +3293,91 @@ fn main() {
         assert(snd_act == kchat_ui::ACT_DRAFT_TR_SEND && kchat_ui::handle_action(ux, wsc, dummy_fld, snd_act));
         assert(!ux.draft_tr_open && ux.in_composer.len == 0 && ux.messages.len == before_send_cnt + 1);
         assert(ux.messages[ux.messages.len - 1].text[..] == "[EN] 收到，马上处理");
+
+        // Universal dynamic-tint vector icon slots across Favorites modal, DraftTranslateBar & ReplyBar
+        assert(kchat_ui::icon_slot_id(903, kchat_ui::IC_TINT_ACCENT, 506) == 93506203);
+        assert(kchat_ui::icon_slot_id(927, kchat_ui::IC_TINT_ACCENT, 602) == 93602227);
+        ux.favorites.clear();
+        var fitem = protocol::FavoriteMsgPb { created_time: ws_client::now_ms(), .. };
+        chat_state::set128(fitem.msg.msg_id, "fav-ic-1");
+        chat_state::set128(fitem.msg.sender_id, "peer-a");
+        chat_state::set128(fitem.msg.sender_name, "0x8060...c22b");
+        chat_state::set128(fitem.msg.target_id, "peer-a");
+        chat_state::set64(fitem.msg.msg_type, message::MSG_TEXT);
+        chat_state::set4096(fitem.msg.msg_content, "{\"content\":\"hello saved\"}");
+        ux.favorites.push(fitem);
+        ux.modal = chat_state::MODAL_FAVORITES;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, kchat_ui::icon_slot_id(903, kchat_ui::IC_TINT_ACCENT, 506)).w >= 16.0);
+        assert(bounds_of(utree, kchat_ui::icon_slot_id(909, kchat_ui::IC_TINT_INK, 600)).w >= 11.0);
+        assert(bounds_of(utree, kchat_ui::icon_slot_id(911, kchat_ui::IC_TINT_INK, 601)).w >= 11.0);
+        assert(bounds_of(utree, kchat_ui::icon_slot_id(927, kchat_ui::IC_TINT_ACCENT, 602)).w >= 11.0);
+        assert(bounds_of(utree, kchat_ui::icon_slot_id(908, kchat_ui::IC_TINT_DANGER, 603)).w >= 11.0);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 28709) == kchat_ui::ACT_FAV_COPY_BASE);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 28950) == kchat_ui::ACT_FAV_FWD_BASE);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 28707) == kchat_ui::ACT_FAV_JUMP_BASE);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 28708) == kchat_ui::ACT_FAV_DEL_BASE);
+        ux.modal = chat_state::MODAL_NONE;
+
+        // Notification user avatar: sender tracking, pure-K monogram PNG synthesis & in-app NotifyBanner avatar (1141)
+        chat_state::queue_notification(ux, "Ramin", "", "okay", "peer-ramin", 1, true, false, "peer-ramin", "Ramin");
+        assert(ux.notify_sender_id[..] == "peer-ramin" && ux.notify_sender_name[..] == "Ramin");
+        var empty_faces: kgpui::TrueTypeFace[>..] = [];
+        var mono_png: u8[>..] = [];
+        assert(gallery::render_monogram_png(empty_faces[..], "peer-ramin", "R", mono_png));
+        assert(mono_png.len > 64 && mono_png[0] == 137 && mono_png[1] == 80 && mono_png[2] == 78 && mono_png[3] == 71);
+        var dec_rgba: u8[>..<] = [];
+        let dec_w, dec_h, dec_ok = media_io::decode_image_fast(dec_rgba, mono_png[..]);
+        assert(dec_ok && dec_w == 128 && dec_h == 128);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let b1141 = bounds_of(utree, 1141);
+        assert(b1141.w == 36.0 && b1141.h == 36.0);
+        chat_state::dismiss_notification_banner(ux);
+
+        // Full searchable emoji reactions: QuickReact '+' (29110) -> search all 200 emojis -> react with 🔥 -> dynamic reaction pill + toggle!
+        assert(kchat_ui::reaction_glyph("🔥") == "🔥" && kchat_ui::reaction_glyph("+1") == "👍");
+        assert(kchat_ui::canonical_reaction_key("👍") == "+1" && kchat_ui::canonical_reaction_key("🔥") == "🔥");
+        ux.nav = chat_state::NAV_CHATS;
+        ux.has_active_conv = true;
+        ux.modal = chat_state::MODAL_NONE;
+        ux.faces_open = false;
+        assert(ux.messages.len > 0);
+        let rmsg_idx = ux.messages.len - 1;
+        let rmsg_id = ux.messages[rmsg_idx].msg_id;
+        ux.message_menu = rmsg_id;
+        ux.menu_x = 420.0; ux.menu_y = 260.0;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        let more_act = click_node(drv, app, utree, keymap, contexts, router, uui, 29119);
+        assert(more_act == kchat_ui::ACT_REACT_MORE_BASE + rmsg_idx);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, more_act));
+        assert(ux.faces_open && ux.react_picker_mid[..] == rmsg_id[..] && dummy_fld == kchat_ui::FLD_FACE_SEARCH);
+        assert(kchat_ui::handle_text_input(ux, dummy_fld, "fire"));
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
+        let fire_idx = emoji::index_of("🔥");
+        assert(fire_idx >= 0);
+        let pick_fire = click_node(drv, app, utree, keymap, contexts, router, uui, 25000 + fire_idx);
+        assert(pick_fire == kchat_ui::ACT_FACE_BASE + fire_idx);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, pick_fire));
+        assert(!ux.faces_open && ux.react_picker_mid.len == 0 && kchat_ui::user_reacted_key(ux, rmsg_id[..], "🔥"));
+        // Verify dynamic reaction pill renders and clicking it toggles 🔥 back off
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(utree, 23550000 + rmsg_idx).w > 18.0);
+        let pill_act = click_node(drv, app, utree, keymap, contexts, router, uui, 23000000 + rmsg_idx * 16);
+        assert(pill_act == kchat_ui::ACT_REACT_PILL_BASE + rmsg_idx * 16);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, pill_act));
+        assert(!kchat_ui::user_reacted_key(ux, rmsg_id[..], "🔥"));
+
+        // Hover quick-action toolbar (Feishu/Slack style): hovering a message row renders segmented pill [Like | Emoji | Quote | Fwd | Translate | More]
+        chat_state::set128(ux.hover_msg_id, chat_state::msg_translate_key(ux.messages[rmsg_idx]));
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(utree, 21560000 + rmsg_idx).w >= 140.0 && bounds_of(utree, 21560000 + rmsg_idx).h == 28.0);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21570000 + rmsg_idx) == kchat_ui::ACT_REACT_ALT_BASE + rmsg_idx * 4);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21575000 + rmsg_idx) == kchat_ui::ACT_REACT_MORE_BASE + rmsg_idx);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21580000 + rmsg_idx) == kchat_ui::ACT_MSG_REPLY_BASE + rmsg_idx);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21585000 + rmsg_idx) == kchat_ui::ACT_MSG_FWD_BASE + rmsg_idx);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21600000 + rmsg_idx) == kchat_ui::ACT_MSG_TRANSLATE_BASE + rmsg_idx);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21590000 + rmsg_idx) == kchat_ui::ACT_MENU_BASE + rmsg_idx);
+        ux.hover_msg_id.clear();
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

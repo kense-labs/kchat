@@ -17,6 +17,103 @@ const ENGINE_AUTO:   i32 = 0;
 const ENGINE_SYSTEM: i32 = 1;
 const ENGINE_ZHIPU:  i32 = 2;
 
+// Pinned multilingual speech models (Aster-style manifest: exact byte size + SHA-256 verification).
+// Supports 99 languages including Chinese (zh), English (en), and Persian (fa).
+const MODEL_TINY:  i32 = 0;
+const MODEL_BASE:  i32 = 1;
+const MODEL_SMALL: i32 = 2;
+const MODEL_COUNT: i32 = 3;
+
+const HF_DEFAULT_BASE: const u8[:] = "https://huggingface.co";
+const HF_WHISPER_REPO: const u8[:] = "/ggerganov/whisper.cpp/resolve/main/";
+
+fn clamp_model_idx(idx: i32) -> i32
+    ensures valid_model_idx: result >= 0 && result < MODEL_COUNT
+{
+    if idx == MODEL_BASE { return MODEL_BASE; }
+    if idx == MODEL_SMALL { return MODEL_SMALL; }
+    return MODEL_TINY;
+}
+
+fn model_id(idx: i32) -> const u8[:] {
+    let i = clamp_model_idx(idx);
+    if i == MODEL_BASE { return "whisper-base"; }
+    if i == MODEL_SMALL { return "whisper-small-q5"; }
+    return "whisper-tiny";
+}
+
+fn model_name(idx: i32) -> const u8[:] {
+    let i = clamp_model_idx(idx);
+    if i == MODEL_BASE { return "Whisper Base"; }
+    if i == MODEL_SMALL { return "Whisper Small Q5"; }
+    return "Whisper Tiny";
+}
+
+fn model_file(idx: i32) -> const u8[:] {
+    let i = clamp_model_idx(idx);
+    if i == MODEL_BASE { return "ggml-base.bin"; }
+    if i == MODEL_SMALL { return "ggml-small-q5_1.bin"; }
+    return "ggml-tiny.bin";
+}
+
+fn model_size(idx: i32) -> i64
+    ensures pos_size: result > 0
+{
+    let i = clamp_model_idx(idx);
+    if i == MODEL_BASE { return 147951465; }
+    if i == MODEL_SMALL { return 190085487; }
+    return 77691713;
+}
+
+fn model_sha256(idx: i32) -> const u8[:] {
+    let i = clamp_model_idx(idx);
+    if i == MODEL_BASE { return "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"; }
+    if i == MODEL_SMALL { return "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"; }
+    return "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21";
+}
+
+fn model_index_by_id(id: const u8[:]) -> i32
+    ensures valid_lookup: result >= 0 && result < MODEL_COUNT
+{
+    if id == "whisper-base" { return MODEL_BASE; }
+    if id == "whisper-small-q5" { return MODEL_SMALL; }
+    return MODEL_TINY;
+}
+
+fn model_marker(idx: i32, out: u8[>..]&) {
+    out.clear();
+    out.append(model_sha256(idx));
+    out.append("  ");
+    out.append(model_file(idx));
+    out.push('\n');
+}
+
+fn model_download_url(idx: i32, mirror_base: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let base = trim(mirror_base);
+    if base.len > 0 {
+        var n = base.len;
+        while n > 0 && base[n - 1] == '/' { n -= 1; }
+        out.append(base[0..n]);
+    } else {
+        out.append(HF_DEFAULT_BASE);
+    }
+    out.append(HF_WHISPER_REPO);
+    out.append(model_file(idx));
+}
+
+// Aster-style download-first gate: local/auto dictation requires an installed speech model
+// unless cloud ASR (Zhipu/custom) is explicitly configured.
+fn can_start_dictation(has_installed_model: bool, has_cloud_key: bool, engine: i32) -> bool
+    ensures gate_system: engine != ENGINE_SYSTEM || result == has_installed_model
+    ensures gate_zhipu: engine != ENGINE_ZHIPU || result == has_cloud_key
+    ensures gate_auto: engine != ENGINE_AUTO || result == (has_installed_model || has_cloud_key)
+{
+    if engine == ENGINE_SYSTEM { return has_installed_model; }
+    if engine == ENGINE_ZHIPU { return has_cloud_key; }
+    return has_installed_model || has_cloud_key;
+}
+
 const SAMPLE_RATE:   i32 = 16000;
 const MAX_SECONDS:   i64 = 60;
 const MAX_PCM_BYTES: i64 = 1920000; // 16000 Hz * 2 bytes * 60 s

@@ -247,6 +247,7 @@ root struct KChatState {
     faces_open:      bool = false,
     face_tab:        i32 = 1,
     face_query:      u8[..128] = "",
+    react_picker_mid: u8[..128] = "",
     recent_faces:    i64[>..] = [],
     saved_faces:     i64[>..] = [],
     inspector_open:  bool    = false,
@@ -347,6 +348,8 @@ root struct KChatState {
     notify_subtitle:       u8[..128] = "",
     notify_body:           u8[..256] = "",
     notify_target:         u8[..128] = "",
+    notify_sender_id:      u8[..128] = "",
+    notify_sender_name:    u8[..128] = "",
     notify_channel:        i32      = 0,
     notify_banner_until:   i64      = 0,
     ws_rtt_ms:             i32      = 0,
@@ -534,6 +537,18 @@ root struct KChatState {
     voice_target: u8[..128] = "",
     voice_ch_type: i32 = 0,
     voice_elapsed_sec: i32 = 0,
+    voice_model_idx: i32 = voice::MODEL_TINY,
+    voice_model_installed: bool[3] = [false, false, false],
+    voice_dl_idx: i32 = -1,
+    voice_dl_serial: i64 = 0,
+    voice_dl_done: i64 = 0,
+    voice_dl_total: i64 = 0,
+    voice_dl_bps: i64 = 0,
+    voice_dl_req_idx: i32 = -1,
+    voice_dl_cancel_req: bool = false,
+    voice_rm_req_idx: i32 = -1,
+    voice_auto_translate: bool = false,
+    settings_scroll_voice: bool = false,
     search_hits: ChatMessage[>..] = [],
     search_serial: i64 = 0,
     search_tag: u8[..128] = "",
@@ -712,11 +727,14 @@ fn down_msg_to_chat(dm: const protocol::DownMsgPb&, my_uid: const u8[:], out: Ch
 
 fn queue_notification(st: KChatState&, title: const u8[:], subtitle: const u8[:],
                       body: const u8[:], target: const u8[:], channel: i32,
-                      bounce: bool, force_os: bool = false) {
+                      bounce: bool, force_os: bool = false,
+                      sender_id: const u8[:] = "", sender_name: const u8[:] = "") {
     set128(st.notify_title, if title.len > 0 { title } else { "KChat" });
     set128(st.notify_subtitle, subtitle);
     set256(st.notify_body, body);
     set128(st.notify_target, target);
+    set128(st.notify_sender_id, sender_id);
+    set128(st.notify_sender_name, sender_name);
     st.notify_channel = channel;
     st.notify_event_pending = true;
     st.notify_event_bounce = bounce;
@@ -1478,6 +1496,8 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.notify_subtitle.clear();
     st.notify_body.clear();
     st.notify_target.clear();
+    st.notify_sender_id.clear();
+    st.notify_sender_name.clear();
     st.notify_channel = 0;
     st.notify_banner_until = 0;
     st.last_sync_ms = 0;
@@ -1505,6 +1525,7 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.quick_open = false;
     st.faces_open = false;
     st.face_query.clear();
+    st.react_picker_mid.clear();
     st.recent_faces.clear();
     st.saved_faces.clear();
     st.show_password = false;
@@ -3592,8 +3613,12 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                         n_title.append("KChat");
                         n_body.append(message::tr(st.zh, "You have a new message", "收到一条新消息"));
                     }
+                    let s_name = if cm.sender_name.len > 0 { cm.sender_name[..] }
+                        else if cm.channel_type == 1 && n_title.len > 0 { n_title[..] }
+                        else { cm.sender_id[..] };
                     queue_notification(st, n_title[..], n_sub[..], n_body[..],
-                        cm.conv_target[..], cm.channel_type, !st.window_focused, false);
+                        cm.conv_target[..], cm.channel_type, !st.window_focused, false,
+                        cm.sender_id[..], s_name);
                 }
             }
         }
@@ -3815,8 +3840,10 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
             var req_sub: u8[>..] = [];
             var req_body: u8[>..] = [];
             if st.notify_preview {
+                var req_uid: u8[>..] = [];
                 for r in st.requests {
                     if !r.outgoing {
+                        req_uid.append(r.user_id[..]);
                         req_sub.append(if r.nickname.len > 0 { r.nickname[..] } else { r.user_id[..] });
                         if r.greeting.len > 0 { req_body.append(r.greeting[..]); }
                         else { req_body.append(message::tr(st.zh, "Wants to add you as a contact", "请求添加你为好友")); }
@@ -3827,8 +3854,10 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
             if req_body.len == 0 {
                 req_body.append(message::tr(st.zh, "You have a new friend request", "收到一条新的好友申请"));
             }
+            var req_sender_id: u8[>..] = [];
+            for r in st.requests { if !r.outgoing { req_sender_id.append(r.user_id[..]); break; } }
             queue_notification(st, message::tr(st.zh, "New friend request", "新的好友申请"),
-                req_sub[..], req_body[..], "", 3, !st.window_focused, false);
+                req_sub[..], req_body[..], "", 3, !st.window_focused, false, req_sender_id[..], req_sub[..]);
         }
     }
     return true;
@@ -4470,8 +4499,27 @@ fn apply_voice_transcript(st: KChatState&, serial: i64, spoken: const u8[:]) -> 
     st.draft_cursor = if new_cursor < st.in_composer.len { new_cursor } else { -1 };
     st.draft_anchor = -1;
     st.drafts_dirty = true;
-    st.voice_send_on_done = should_send;
+    if st.draft_tr_open || st.voice_auto_translate {
+        let tgt = if st.draft_tr_open { st.draft_tr_target } else { 0 };
+        let _ = open_draft_translation(st, tgt);
+        st.voice_send_on_done = false;
+    } else {
+        st.voice_send_on_done = should_send;
+    }
     return true;
+}
+
+fn has_any_voice_model(st: const KChatState&) -> bool {
+    return st.voice_model_installed[0] || st.voice_model_installed[1] || st.voice_model_installed[2];
+}
+
+fn selected_voice_model_installed(st: const KChatState&) -> bool {
+    let idx = voice::clamp_model_idx(st.voice_model_idx);
+    return st.voice_model_installed[idx];
+}
+
+fn set_voice_model(st: KChatState&, idx: i32) {
+    st.voice_model_idx = voice::clamp_model_idx(idx);
 }
 
 fn set_voice_engine(st: KChatState&, engine: i32) {

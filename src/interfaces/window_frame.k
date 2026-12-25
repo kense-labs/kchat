@@ -8,6 +8,13 @@ import kgpui;
 import kgpui.macos;
 
 extern ptr fn named_font(fp: u64, cls: u64, selector: u64, name: u64, size: f64) -> u64;
+extern ptr fn objc_msg_3(fp: u64, obj: u64, sel: u64, a0: u64, a1: u64, a2: u64) -> u64;
+extern ptr fn objc_msg_7(fp: u64, obj: u64, sel: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64;
+extern ptr fn objc_msg_8(fp: u64, obj: u64, sel: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64) -> u64;
+extern ptr fn objc_alloc_cls(fp: u64, sup: u64, name: u64, extra: u64) -> u64;
+extern ptr fn objc_add_method(fp: u64, cls: u64, sel: u64, imp: u64, types: u64) -> u8;
+extern ptr fn objc_reg_cls(fp: u64, cls: u64);
+extern ptr fn block_call_u64(fp: u64, blk: u64, arg: u64);
 extern ptr fn win_call0(fp: u64) -> u64;
 extern ptr fn win_call1(fp: u64, a0: u64) -> u64;
 extern ptr fn win_call1_i32(fp: u64, a0: u32) -> i32;
@@ -406,10 +413,99 @@ fn escape_applescript(src: const u8[:], out: u8[>..]&) {
     }
 }
 
-fn post_notification(title: const u8[:], subtitle: const u8[:], body: const u8[:]) -> bool {
-    if !macos::load_appkit() { return false; }
+var g_un_loaded: bool = false;
+var g_un_ready: bool = false;
+var g_un_auth_block: u64 = 0;
+var g_un_delegate: u64 = 0;
+var g_un_seq: i64 = 0;
+
+export raw fn un_auth_block_invoke(_blk: u64, _granted: u8, _err: u64) {
+}
+
+export raw fn un_will_present(_self: u64, _cmd: u64, _center: u64, _notif: u64, handler: u64) {
+    if handler != 0 {
+        let invoke = ffi::load_u64(handler + 16);
+        if invoke != 0 {
+            // UNNotificationPresentationOptionBanner (16) | List (8) | Sound (2) = 26
+            block_call_u64(invoke, handler, 26);
+        }
+    }
+}
+
+fn un_make_auth_block() -> u64 {
+    if g_un_auth_block != 0 { return g_un_auth_block; }
+    let isa = ffi::dlsym(0, "_NSConcreteGlobalBlock");
+    if isa == 0 { return 0; }
+    let mem = ffi::alloc(48);
+    if mem == 0 { return 0; }
+    ffi::store_u64(mem + 0, isa);
+    ffi::store_u32(mem + 8, 1 << 28); // BLOCK_IS_GLOBAL
+    ffi::store_u32(mem + 12, 0);
+    ffi::store_u64(mem + 16, c_fn_ptr(un_auth_block_invoke));
+    ffi::store_u64(mem + 24, mem + 32);
+    ffi::store_u64(mem + 32, 0);
+    ffi::store_u64(mem + 40, 32);
+    g_un_auth_block = mem;
+    return mem;
+}
+
+fn has_macos_bundle_id() -> bool {
+    let bundle = macos::get(macos::cls("NSBundle"), "mainBundle");
+    if bundle == 0 { return false; }
+    return macos::get(bundle, "bundleIdentifier") != 0;
+}
+
+fn init_notifications() {
+    if g_un_loaded { return; }
+    g_un_loaded = true;
+    if !macos::load_appkit() { return; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
+    // UNUserNotificationCenter throws an ObjC exception when executed outside a .app bundle.
+    if !has_macos_bundle_id() { return; }
+    let un_fw = ffi::dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications");
+    if un_fw == 0 { return; }
+    let _ = ffi::dlopen("/System/Library/Frameworks/Intents.framework/Intents");
+    let cls_center = macos::cls("UNUserNotificationCenter");
+    if cls_center == 0 { return; }
+    let center = macos::get(cls_center, "currentNotificationCenter");
+    if center == 0 { return; }
+    // Register foreground presentation delegate so Settings -> Test notification shows native banner too.
+    let libobjc = ffi::dlopen("/usr/lib/libobjc.A.dylib");
+    if libobjc != 0 && g_un_delegate == 0 {
+        let f_alloc = ffi::dlsym(libobjc, "objc_allocateClassPair");
+        let f_add = ffi::dlsym(libobjc, "class_addMethod");
+        let f_reg = ffi::dlsym(libobjc, "objc_registerClassPair");
+        let ns_obj = macos::cls("NSObject");
+        if f_alloc != 0 && f_add != 0 && f_reg != 0 && ns_obj != 0 {
+            var dcls = macos::cls("KChatUNDelegate");
+            if dcls == 0 {
+                let cname = "KChatUNDelegate\0";
+                dcls = objc_alloc_cls(f_alloc, ns_obj, ffi::slice_ptr(cname), 0);
+                if dcls != 0 {
+                    let sig = "v@:@@@\0";
+                    let sel = macos::selector("userNotificationCenter:willPresentNotification:withCompletionHandler:");
+                    let _ = objc_add_method(f_add, dcls, sel, c_fn_ptr(un_will_present), ffi::slice_ptr(sig));
+                    objc_reg_cls(f_reg, dcls);
+                }
+            }
+            if dcls != 0 {
+                g_un_delegate = macos::get(macos::get(dcls, "alloc"), "init");
+                if g_un_delegate != 0 {
+                    macos::notify1(macos::system.msg, center, macos::selector("setDelegate:"), g_un_delegate);
+                }
+            }
+        }
+    }
+    let blk = un_make_auth_block();
+    if blk != 0 {
+        // UNAuthorizationOptionBadge (1) | Sound (2) | Alert (4) = 7
+        let _ = macos::pair(center, "requestAuthorizationWithOptions:completionHandler:", 7, blk);
+    }
+    g_un_ready = true;
+}
+
+fn post_notification_applescript(title: const u8[:], subtitle: const u8[:], body: const u8[:]) -> bool {
     var e_body: u8[>..] = [];
     var e_title: u8[>..] = [];
     var e_sub: u8[>..] = [];
@@ -436,6 +532,110 @@ fn post_notification(title: const u8[:], subtitle: const u8[:], body: const u8[:
     macos::notify1(macos::system.msg, task, macos::selector("setLaunchPath:"), macos::string("/usr/bin/osascript"));
     macos::notify1(macos::system.msg, task, macos::selector("setArguments:"), arr);
     let _ = macos::get(task, "launch");
+    return true;
+}
+
+// Posts a native macOS Communication Notification (UNUserNotificationCenter + INSendMessageIntent)
+// displaying the sender's circular avatar on the left with KChat's app icon badged in the corner.
+// Falls back cleanly to AppleScript when executed unbundled (no CFBundleIdentifier).
+fn post_notification(title: const u8[:], subtitle: const u8[:], body: const u8[:],
+                     sender_id: const u8[:] = "", sender_name: const u8[:] = "",
+                     conv_id: const u8[:] = "", channel: i32 = 0,
+                     avatar_png: const u8[:] = "") -> bool {
+    if !macos::load_appkit() { return false; }
+    if !g_un_loaded { init_notifications(); }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+
+    if !g_un_ready {
+        return post_notification_applescript(title, subtitle, body);
+    }
+
+    let cls_center = macos::cls("UNUserNotificationCenter");
+    let cls_content = macos::cls("UNMutableNotificationContent");
+    let cls_req = macos::cls("UNNotificationRequest");
+    if cls_center == 0 || cls_content == 0 || cls_req == 0 {
+        return post_notification_applescript(title, subtitle, body);
+    }
+    let center = macos::get(cls_center, "currentNotificationCenter");
+    let content = macos::get(macos::get(cls_content, "alloc"), "init");
+    if center == 0 || content == 0 {
+        return post_notification_applescript(title, subtitle, body);
+    }
+
+    let eff_title = if title.len > 0 { title } else { "KChat" };
+    let eff_body = if body.len > 0 { body } else { "New message" };
+    macos::notify1(macos::system.msg, content, macos::selector("setTitle:"), macos::string(eff_title));
+    if subtitle.len > 0 {
+        macos::notify1(macos::system.msg, content, macos::selector("setSubtitle:"), macos::string(subtitle));
+    }
+    macos::notify1(macos::system.msg, content, macos::selector("setBody:"), macos::string(eff_body));
+    let thread_id = if conv_id.len > 0 { conv_id } else if sender_id.len > 0 { sender_id } else { "kchat-general" };
+    macos::notify1(macos::system.msg, content, macos::selector("setThreadIdentifier:"), macos::string(thread_id));
+
+    var final_content = content;
+    let cls_img = macos::cls("INImage");
+    let cls_handle = macos::cls("INPersonHandle");
+    let cls_person = macos::cls("INPerson");
+    let cls_intent = macos::cls("INSendMessageIntent");
+    let cls_inter = macos::cls("INInteraction");
+    if avatar_png.len > 8 && cls_img != 0 && cls_handle != 0 && cls_person != 0 && cls_intent != 0 {
+        let ns_data = macos::data(avatar_png);
+        let in_img = if ns_data != 0 { macos::call(cls_img, "imageWithImageData:", ns_data) } else { 0 };
+        let eff_sid = if sender_id.len > 0 { sender_id } else { thread_id };
+        let eff_sname = if sender_name.len > 0 { sender_name } else { eff_title };
+        let h_alloc = macos::get(cls_handle, "alloc");
+        let handle = if h_alloc != 0 {
+            macos::pair(h_alloc, "initWithValue:type:", macos::string(eff_sid), 0)
+        } else { 0 };
+        let p_alloc = macos::get(cls_person, "alloc");
+        let sender = if p_alloc != 0 && handle != 0 {
+            objc_msg_7(macos::system.msg, p_alloc,
+                macos::selector("initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:isMe:"),
+                handle, 0, macos::string(eff_sname), in_img, 0, macos::string(eff_sid), 0)
+        } else { 0 };
+        var grp_speak: u64 = 0;
+        if channel == 2 {
+            let cls_sp = macos::cls("INSpeakableString");
+            if cls_sp != 0 {
+                let sp_alloc = macos::get(cls_sp, "alloc");
+                if sp_alloc != 0 {
+                    grp_speak = macos::call(sp_alloc, "initWithSpokenPhrase:", macos::string(eff_title));
+                }
+            }
+        }
+        let i_alloc = macos::get(cls_intent, "alloc");
+        let intent = if i_alloc != 0 && sender != 0 {
+            objc_msg_8(macos::system.msg, i_alloc,
+                macos::selector("initWithRecipients:outgoingMessageType:content:speakableGroupName:conversationIdentifier:serviceName:sender:attachments:"),
+                0, 1, macos::string(eff_body), grp_speak, macos::string(thread_id), macos::string("KChat"), sender, 0)
+        } else { 0 };
+        if intent != 0 {
+            if cls_inter != 0 {
+                let ia = macos::get(cls_inter, "alloc");
+                let inter = if ia != 0 { macos::pair(ia, "initWithIntent:response:", intent, 0) } else { 0 };
+                if inter != 0 {
+                    // INInteractionDirectionIncoming = 2
+                    macos::notify1(macos::system.msg, inter, macos::selector("setDirection:"), 2);
+                    let _ = macos::call(inter, "donateInteractionWithCompletion:", 0);
+                }
+            }
+            var err_slot: u8[8] = [0; 8];
+            let err_ptr = ffi::slice_ptr(err_slot[..]);
+            let updated = macos::pair(content, "contentByUpdatingWithProvider:error:", intent, err_ptr);
+            if updated != 0 && ffi::load_u64(err_ptr) == 0 {
+                final_content = updated;
+            }
+        }
+    }
+
+    g_un_seq += 1;
+    let req_id: u8[>..] = str("kchat-msg-", g_un_seq);
+    let req = objc_msg_3(macos::system.msg, cls_req,
+        macos::selector("requestWithIdentifier:content:trigger:"),
+        macos::string(req_id[..]), final_content, 0);
+    if req == 0 { return false; }
+    let _ = macos::pair(center, "addNotificationRequest:withCompletionHandler:", req, 0);
     return true;
 }
 

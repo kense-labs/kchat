@@ -7,6 +7,7 @@ namespace async_net;
 
 import std;
 import os;
+import sync;
 import channel;
 import src.domain.release_info;
 import src.domain.link_preview;
@@ -41,6 +42,7 @@ const REQ_ATT_DOWNLOAD:  i32 = 16;
 const REQ_LINK_PREVIEW:  i32 = 17;
 const REQ_TRANSLATE:     i32 = 18;
 const REQ_VOICE_ASR:     i32 = 19;
+const REQ_VOICE_DL:      i32 = 20;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -195,22 +197,32 @@ struct TranslateResp {
     translation: translator::Translation = translator::Translation { .. },
 }
 
-const RESP_VOICE_ASR: i32 = 27;
+const RESP_VOICE_ASR:         i32 = 27;
+const RESP_VOICE_DL_PROGRESS: i32 = 28;
+const RESP_VOICE_DL_DONE:     i32 = 29;
 
 struct VoiceReq {
-    kind:      i32       = 0,
-    serial:    i64       = 0,
-    wav_path:  u8[..256] = "",
-    lang_hint: u8[..16]  = "",
-    api_key:   u8[..128] = "",
+    kind:       i32               = 0,
+    serial:     i64               = 0,
+    model_idx:  i32               = 0,
+    cancel_tok: sync::CancelToken = sync::cancel_token_none(),
+    models_dir: u8[..256]         = "",
+    model_path: u8[..256]         = "",
+    wav_path:   u8[..256]         = "",
+    lang_hint:  u8[..16]          = "",
+    api_key:    u8[..128]         = "",
 }
 
 struct VoiceResp {
-    kind:   i32        = 0,
-    serial: i64        = 0,
-    ok:     bool       = false,
-    text:   u8[..2048] = "",
-    err:    u8[..128]  = "",
+    kind:       i32        = 0,
+    serial:     i64        = 0,
+    model_idx:  i32        = 0,
+    ok:         bool       = false,
+    done_bytes: i64        = 0,
+    total_bytes: i64       = 0,
+    speed_bps:  i64        = 0,
+    text:       u8[..2048] = "",
+    err:        u8[..128]  = "",
 }
 
 struct Worker {
@@ -234,6 +246,7 @@ struct Worker {
     tr_resp_ch:      channel::Channel<TranslateResp> = channel::Channel<TranslateResp> { id: 0 },
     voice_req_ch:    channel::Channel<VoiceReq>      = channel::Channel<VoiceReq> { id: 0 },
     voice_resp_ch:   channel::Channel<VoiceResp>     = channel::Channel<VoiceResp> { id: 0 },
+    voice_dl_cancel: sync::CancelToken               = sync::cancel_token_none(),
     att_tmp_dir:     u8[..256]                    = "",
     health_seq:      i64                          = 0,
     auth_seq:        i64                          = 0,
@@ -695,26 +708,64 @@ thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: chan
 
 thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Channel<VoiceResp>) {
     loop {
-        let req, ok = channel::recv_blocking<VoiceReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN { break; }
-        if req.kind == REQ_VOICE_ASR {
-            var resp = VoiceResp { kind: RESP_VOICE_ASR, serial: req.serial, .. };
-            var wav: u8[>..] = [];
-            let read_ok = req.wav_path.len > 0 && read_file(req.wav_path[..], wav);
-            if req.wav_path.len > 0 { let _ = os::delete_file(req.wav_path[..]); }
-            if !read_ok || wav.len <= 44 {
-                resp.err.append("No speech audio captured");
+        var req, ok = channel::recv_blocking<VoiceReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN {
+            if ok && req.cancel_tok.h != 0 { sync::cancel_token_release(req.cancel_tok); }
+            break;
+        }
+        if req.kind == REQ_VOICE_DL {
+            var resp = VoiceResp { kind: RESP_VOICE_DL_DONE, serial: req.serial, model_idx: req.model_idx, .. };
+            var derr: u8[>..] = [];
+            let ok_dl = voice_client::download_model_progress(req.models_dir[..], req.model_idx, req.cancel_tok, derr) { done, tot, bps =>
+                var pr = VoiceResp {
+                    kind: RESP_VOICE_DL_PROGRESS,
+                    serial: req.serial,
+                    model_idx: req.model_idx,
+                    done_bytes: done,
+                    total_bytes: tot,
+                    speed_bps: bps,
+                    ..
+                };
+                let _ = channel::try_send<VoiceResp>(resp_ch, pr);
+            };
+            if req.cancel_tok.h != 0 { sync::cancel_token_release(req.cancel_tok); }
+            if ok_dl {
+                resp.ok = true;
             } else {
-                var out_txt: u8[>..] = [];
-                var err_txt: u8[>..] = [];
-                if voice_client::transcribe_wav_http(wav[..], req.lang_hint[..], req.api_key[..], out_txt, err_txt) {
-                    translator::cpy2048(resp.text, out_txt[..]);
-                    resp.ok = resp.text.len > 0;
-                    if !resp.ok { resp.err.append("No speech detected"); }
-                } else {
-                    translator::cpy128(resp.err, err_txt[..]);
+                translator::cpy128(resp.err, derr[..]);
+            }
+            let _ = channel::try_send<VoiceResp>(resp_ch, resp);
+        } else if req.kind == REQ_VOICE_ASR {
+            var resp = VoiceResp { kind: RESP_VOICE_ASR, serial: req.serial, .. };
+            var out_txt: u8[>..] = [];
+            var err_txt: u8[>..] = [];
+            var done_local = false;
+            if req.model_path.len > 0 && req.wav_path.len > 0 {
+                var cli_path: u8[>..] = [];
+                if voice_client::find_whisper_cli(req.models_dir[..], cli_path) {
+                    if voice_client::transcribe_local_whisper(cli_path[..], req.model_path[..], req.wav_path[..], req.lang_hint[..], out_txt, err_txt) {
+                        translator::cpy2048(resp.text, out_txt[..]);
+                        resp.ok = resp.text.len > 0;
+                        done_local = true;
+                    }
                 }
             }
+            if !done_local {
+                var wav: u8[>..] = [];
+                let read_ok = req.wav_path.len > 0 && read_file(req.wav_path[..], wav);
+                if !read_ok || wav.len <= 44 {
+                    resp.err.append("No speech audio captured");
+                } else {
+                    if voice_client::transcribe_wav_http(wav[..], req.lang_hint[..], req.api_key[..], out_txt, err_txt) {
+                        translator::cpy2048(resp.text, out_txt[..]);
+                        resp.ok = resp.text.len > 0;
+                        if !resp.ok { resp.err.append("No speech detected"); }
+                    } else {
+                        translator::cpy128(resp.err, err_txt[..]);
+                    }
+                }
+            }
+            if req.wav_path.len > 0 { let _ = os::delete_file(req.wav_path[..]); }
             let _ = channel::try_send<VoiceResp>(resp_ch, resp);
         }
     }
@@ -733,7 +784,8 @@ fn start(w: Worker&) {
     w.tr_req_ch = channel::open<TranslateReq>(16);
     w.tr_resp_ch = channel::open<TranslateResp>(16);
     w.voice_req_ch = channel::open<VoiceReq>(4);
-    w.voice_resp_ch = channel::open<VoiceResp>(8);
+    w.voice_resp_ch = channel::open<VoiceResp>(32);
+    w.voice_dl_cancel = sync::cancel_token_new();
     var tdir: u8[>..] = [];
     if os::create_temp_dir("kchat-att-", tdir) {
         cpy256(w.att_tmp_dir, tdir[..]);
@@ -757,6 +809,7 @@ fn stop(w: Worker&) {
     let _ = channel::try_send<LinkReq>(w.link_req_ch, LinkReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<TranslateReq>(w.tr_req_ch, TranslateReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<VoiceReq>(w.voice_req_ch, VoiceReq { kind: REQ_SHUTDOWN, .. });
+    if w.voice_dl_cancel.h != 0 { sync::cancel_token_cancel(w.voice_dl_cancel); }
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
     channel::close<UpdateReq>(w.upd_req_ch);
@@ -788,6 +841,7 @@ fn stop(w: Worker&) {
     channel::release<TranslateResp>(w.tr_resp_ch);
     channel::release<VoiceReq>(w.voice_req_ch);
     channel::release<VoiceResp>(w.voice_resp_ch);
+    sync::cancel_token_release(w.voice_dl_cancel);
     if w.att_tmp_dir.len > 0 {
         let _ = os::remove_dir_all(w.att_tmp_dir[..]);
         w.att_tmp_dir.clear();
@@ -1055,12 +1109,15 @@ fn poll_translate(w: Worker&, out: TranslateResp&) -> bool {
     return true;
 }
 
-fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], lang_hint: const u8[:], api_key: const u8[:]) -> bool {
+fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], lang_hint: const u8[:], api_key: const u8[:],
+                     models_dir: const u8[:] = "", model_path: const u8[:] = "") -> bool {
     if !w.started || wav.len <= 44 || w.att_tmp_dir.len == 0 { return false; }
     let wpath: u8[>..] = str(w.att_tmp_dir[..], "/voice-", serial, ".wav");
     if !write_file_atomic(wpath[..], wav) { return false; }
     var req = VoiceReq { kind: REQ_VOICE_ASR, serial: serial, .. };
     cpy256(req.wav_path, wpath[..]);
+    if models_dir.len > 0 { cpy256(req.models_dir, models_dir); }
+    if model_path.len > 0 { cpy256(req.model_path, model_path); }
     let lcap = if lang_hint.len > 16 { 16 } else { lang_hint.len };
     if lcap > 0 { req.lang_hint.append(lang_hint[..lcap]); }
     translator::cpy128(req.api_key, api_key);
@@ -1069,6 +1126,31 @@ fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], lang_hint: const
         return false;
     }
     return true;
+}
+
+fn request_voice_model_download(w: Worker&, serial: i64, models_dir: const u8[:], model_idx: i32) -> bool {
+    if !w.started || models_dir.len == 0 { return false; }
+    if w.voice_dl_cancel.h != 0 {
+        sync::cancel_token_cancel(w.voice_dl_cancel);
+        sync::cancel_token_release(w.voice_dl_cancel);
+    }
+    w.voice_dl_cancel = sync::cancel_token_new();
+    var req = VoiceReq {
+        kind: REQ_VOICE_DL,
+        serial: serial,
+        model_idx: model_idx,
+        cancel_tok: sync::cancel_token_clone(w.voice_dl_cancel),
+        ..
+    };
+    cpy256(req.models_dir, models_dir);
+    if channel::try_send<VoiceReq>(w.voice_req_ch, req) > 0 { return true; }
+    sync::cancel_token_release(req.cancel_tok);
+    return false;
+}
+
+fn cancel_voice_model_download(w: Worker&) {
+    if !w.started { return; }
+    if w.voice_dl_cancel.h != 0 { sync::cancel_token_cancel(w.voice_dl_cancel); }
 }
 
 fn poll_voice(w: Worker&, out: VoiceResp&) -> bool {

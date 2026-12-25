@@ -22,11 +22,12 @@ const ICON_IDS = [
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
-    // Action menu & utility vector icons (901..926)
+    // Action menu & utility vector icons (901..937)
     901, 902, 903, 904, 905, 906, 907, 908,
     909, 910, 911, 912, 913, 914, 915, 916,
     917, 918, 919, 920, 921, 922, 923, 924,
-    925, 926,
+    925, 926, 927, 928, 929, 930, 931, 932,
+    933, 934, 935, 936, 937,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -104,11 +105,38 @@ fn path_data(id: i64) -> const u8[:] {
     // 925: Crisp read/sent checkmark; 926: Bold white checkmark for badges/dots
     if id == 925 { return "M4.5 12.8L9.5 17.8L19.5 6.8"; }
     if id == 926 { return "M5 12.6L9.8 17.4L19 7"; }
+    // 927: Locate / Crosshair target (Jump to message)
+    if id == 927 { return "M12 3V6.5M12 17.5V21M3 12H6.5M17.5 12H21M18 12A6 6 0 1 1 6 12A6 6 0 1 1 18 12Z"; }
+    // 928: Send / Paper plane
+    if id == 928 { return "M21 3L10 14M21 3L14.5 21L10 14L3 9.5Z"; }
+    // 929: Replace / Swap arrows
+    if id == 929 { return "M4 9H19M15 5L19 9L15 13M20 15H5M9 11L5 15L9 19"; }
+    // 930: History / Clock
+    if id == 930 { return "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM12 7V12L15.5 14"; }
+    // 931: Log out / Leave group
+    if id == 931 { return "M9 21H5Q3 21 3 19V5Q3 3 5 3H9M16 17L21 12L16 7M21 12H9"; }
+    // 932: Block / Ban circle-slash
+    if id == 932 { return "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM5.6 5.6L18.4 18.4"; }
+    // 933: Shield / Permission
+    if id == 933 { return "M12 2.5L20 6V11.5Q20 18 12 21.5Q4 18 4 11.5V6Z"; }
+    // 934: Smile / Reactions
+    if id == 934 { return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8.5 9.5V10.5M15.5 9.5V10.5M8 14.5Q12 18.5 16 14.5"; }
+    // 935: Microphone (Settings Voice section)
+    if id == 935 { return "M12 2.5A3.2 3.2 0 0 1 15.2 5.7V11.3A3.2 3.2 0 0 1 8.8 11.3V5.7A3.2 3.2 0 0 1 12 2.5ZM5.5 11.2A6.5 6.5 0 0 0 18.5 11.2M12 17.7V21.5M8.5 21.5H15.5"; }
+    // 936: Horizontal ellipsis (More actions ···)
+    if id == 936 { return "M6.2 12A1.2 1.2 0 1 1 3.8 12A1.2 1.2 0 1 1 6.2 12ZM13.2 12A1.2 1.2 0 1 1 10.8 12A1.2 1.2 0 1 1 13.2 12ZM20.2 12A1.2 1.2 0 1 1 17.8 12A1.2 1.2 0 1 1 20.2 12Z"; }
+    // 937: Thumbs-up quick reaction
+    if id == 937 { return "M7 11V20H4Q3 20 3 19V12Q3 11 4 11ZM7 11L11.2 3.8Q12 2.5 13.4 3.2Q14.5 3.8 14.2 5.4L13.2 9.5H19Q21 9.5 20.6 11.6L19.4 18.2Q19.1 20 17.2 20H7"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 926;
+    return id >= 901 && id <= 937;
+}
+
+// Pure-white mask asset for dynamic tinting via scene.draw(..., color, Paint.Asset { ... }).
+fn glyph(id: i64) -> kgpui::Asset {
+    return kgpui::Asset { 13000 + id, 1, 72, 72 };
 }
 
 fn is_accent_icon(id: i64) -> bool {
@@ -188,6 +216,14 @@ fn load_icons(images: desktop::Images&) -> bool {
                     if !desktop::upload_asset(images, icon(id, active, acc as! i32, is_dark), mask.rgba[..]) { return false; }
                 }
             }
+        }
+        if is_menu_icon(id) {
+            var gmask = kgpui::StrokeMask { .. };
+            if !gmask.reset(72, 72) { return false; }
+            let gsw: f32 = if id == 926 { 5.8 } else if id == 925 { 5.0 } else { 4.4 };
+            if !gmask.stroke_svg(path, gsw) { return false; }
+            gmask.tint(theme::hex(0xffffff));
+            if !desktop::upload_asset(images, glyph(id), gmask.rgba[..]) { return false; }
         }
     }
     // Bubble tail assets: both LTR and RTL orientations (incoming neutral, outgoing accent, outgoing file).

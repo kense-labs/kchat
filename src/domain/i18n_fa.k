@@ -304,6 +304,20 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Send translated" { return "ارسال ترجمه"; }
     if en == "Type a message first to translate" { return "ابتدا پیامی برای ترجمه بنویسید"; }
     if en == "Retry" { return "تلاش مجدد"; }
+    // Aster-style speech models & voice translation
+    if en == "Speech models" { return "مدل‌های گفتار"; }
+    if en == "Download a speech model first to enable voice input" { return "ابتدا یک مدل گفتار دانلود کنید تا ورودی صوتی فعال شود"; }
+    if en == "Download" { return "دانلود"; }
+    if en == "Remove" { return "حذف"; }
+    if en == "Use" { return "استفاده"; }
+    if en == "In use" { return "در حال استفاده"; }
+    if en == "Downloading…" { return "در حال دانلود…"; }
+    if en == "Download cancelled" { return "دانلود لغو شد"; }
+    if en == "Speech model ready" { return "مدل گفتار آماده است"; }
+    if en == "Speech model removed" { return "مدل گفتار حذف شد"; }
+    if en == "Auto-translate voice" { return "ترجمه خودکار گفتار"; }
+    if en == "Translate" { return "ترجمه"; }
+    if en == "99 languages (incl. ZH / EN / FA)" { return "۹۹ زبان (شامل فارسی / انگلیسی / چینی)"; }
 
     return en;
 }

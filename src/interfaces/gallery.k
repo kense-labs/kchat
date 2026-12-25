@@ -5,6 +5,8 @@ import kgpui.desktop;
 import src.domain.thumbnail;
 import src.infrastructure.ws_client;
 import src.application.chat_state;
+import src.interfaces.theme;
+import src.interfaces.media_io;
 
 struct Entry {
     id: u8[..128] = "",
@@ -12,10 +14,13 @@ struct Entry {
     asset: kgpui::Asset = kgpui::Asset { 0,0,0,0 },
     used: i64 = 0,
     retry: i64 = 0,
+    png_start: i64 = 0,
+    png_len: i64 = 0,
 }
 
 root struct Gallery {
     entries: Entry[>..] = [],
+    png_blob: u8[>..] = [],
     owner: u8[..128] = "",
     pending: Entry = Entry { .. },
     serial: i64 = 0,
@@ -49,6 +54,7 @@ fn begin(g: Gallery&, st: chat_state::KChatState&, images: desktop::Images&) {
     if !st.session.active || g.owner[..] != st.session.user_id[..] {
         for e in g.entries { if e.asset.key > 0 { let _ = desktop::unload_asset(images,e.asset.key); } }
         g.entries.clear();
+        g.png_blob.clear();
         g.owner = st.session.user_id;
         st.media_tag.clear();
         st.media_ready = false;
@@ -62,9 +68,26 @@ fn begin(g: Gallery&, st: chat_state::KChatState&, images: desktop::Images&) {
         if g.entries[slot].asset.key > 0 { let _ = desktop::unload_asset(images,g.entries[slot].asset.key); }
     } else { g.entries.push(Entry { .. }); }
     var e = g.pending;
+    e.png_start = 0;
+    e.png_len = 0;
     let w,h = thumbnail::dimensions(st.media_bytes[..]);
     let portrait = e.ref.len > 0;
     if w > 0 && (!portrait || (w == h && w <= 144)) {
+        if portrait {
+            var tmp_png: u8[>..] = [];
+            if media_io::encode_png_fast(st.media_bytes[4..], w, h, tmp_png) && tmp_png.len > 8 && tmp_png.len <= 131072 {
+                if g.png_blob.len + tmp_png.len > 1048576 {
+                    g.png_blob.clear();
+                    for k in g.entries.len {
+                        g.entries[k].png_start = 0;
+                        g.entries[k].png_len = 0;
+                    }
+                }
+                e.png_start = g.png_blob.len;
+                e.png_len = tmp_png.len;
+                g.png_blob.append(tmp_png[..]);
+            }
+        }
         mask(st.media_bytes[4..],w,h,portrait);
         let asset = kgpui::Asset { 820000+slot,g.serial,w,h };
         if desktop::upload_asset(images,asset,st.media_bytes[4..]) { e.asset = asset; }
@@ -107,6 +130,68 @@ fn draw(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scen
         chat_state::set128(g.pending.id,id);
         chat_state::set128(g.pending.ref,ref);
     }
+}
+
+fn avatar_png(g: const Gallery&, id: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if id.len == 0 { return false; }
+    for e in g.entries {
+        if e.id[..] == id && e.ref.len > 0 && e.png_len > 8 &&
+           e.png_start >= 0 && e.png_start + e.png_len <= g.png_blob.len {
+            out.append(g.png_blob[e.png_start..e.png_start + e.png_len]);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Pure-K 128x128 PNG monogram avatar matching KChat's in-app avatar palette & typography.
+// Used for native OS Communication Notifications when a contact has no uploaded portrait photo.
+fn render_monogram_png(faces: const kgpui::TrueTypeFace[:], seed: const u8[:], initial: const u8[:], out_png: u8[>..]&) -> bool {
+    out_png.clear();
+    let side: i64 = 128;
+    let bg = theme::avatar_color(if seed.len > 0 { seed } else { "K" });
+    var rgba: u8[>..] = [];
+    rgba.resize(side * side * 4, 255);
+    var p: i64 = 0;
+    while p < side * side * 4 {
+        rgba[p] = bg.r;
+        rgba[p + 1] = bg.g;
+        rgba[p + 2] = bg.b;
+        rgba[p + 3] = 255;
+        p += 4;
+    }
+    if faces.len > 0 && initial.len > 0 {
+        let font_sz: f32 = if initial.len <= 1 { 62.0 } else { 52.0 };
+        var lay = kgpui::LabelLayout { .. };
+        if kgpui::layout_label(lay, faces, initial, font_sz) && lay.glyphs.len > 0 {
+            let ox = (side - lay.width) * 0.5;
+            let oy = side * 0.5 + (lay.ascent + lay.descent) * 0.5;
+            var mask = kgpui::StrokeMask { .. };
+            if mask.reset(side, side) {
+                for g in lay.glyphs {
+                    if g.face >= 0 && g.face < faces.len {
+                        var path = kgpui::SvgPath { .. };
+                        if kgpui::glyph_path(faces[g.face], g.id, kgpui::Point { ox + g.x, oy + g.y }, font_sz, path) {
+                            let _ = mask.fill_svg(path);
+                        }
+                    }
+                }
+                var k: i64 = 0;
+                while k < side * side * 4 && k + 3 < mask.rgba.len {
+                    let a: i64 = mask.rgba[k + 3];
+                    if a > 0 {
+                        let inv = 255 - a;
+                        rgba[k] = ((bg.r * inv + 255 * a) / 255) as! u8;
+                        rgba[k + 1] = ((bg.g * inv + 255 * a) / 255) as! u8;
+                        rgba[k + 2] = ((bg.b * inv + 255 * a) / 255) as! u8;
+                    }
+                    k += 4;
+                }
+            }
+        }
+    }
+    return media_io::encode_png_fast(rgba[..], side, side, out_png);
 }
 
 fn group_portrait(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scene: kgpui::Scene&,
@@ -212,6 +297,14 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
             }
         } else if id == 101 || id == 5011 {
             portrait(g,st,ws,scene,r,if id == 101 { viewport } else { pane },st.session.user_id[..]);
+        } else if id == 1141 {
+            if st.notify_sender_id.len > 0 {
+                portrait(g, st, ws, scene, r, viewport, st.notify_sender_id[..]);
+            } else if st.notify_channel == 2 && st.notify_target.len > 0 {
+                let _ = group_portrait(g, st, ws, scene, r, viewport, st.notify_target[..]);
+            } else if st.notify_target.len > 0 {
+                portrait(g, st, ws, scene, r, viewport, st.notify_target[..]);
+            }
         } else if st.nav == chat_state::NAV_CHATS {
             if id >= 4300000009 && id < 4400000000 && (id-4300000009)%8 == 0 {
                 let i = (id-4300000009)/8;
