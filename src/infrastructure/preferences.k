@@ -28,6 +28,7 @@ struct Desktop {
     notify_sound_name: u8[..32] = "Glass",
     device_id: u8[..64] = "",
     server_url: u8[..256] = "",
+    zhipu_api_key: u8[..128] = "",
 }
 
 struct OutboxEntry {
@@ -152,6 +153,8 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let _ = json_codec::body_str(raw[..],"device_id",did);
     var surl: u8[>..] = [];
     let _ = json_codec::body_str(raw[..],"server_url",surl);
+    var zkey: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..],"zhipu_api_key",zkey);
     out = Desktop {
         dark: dark_v,
         zh: if manual { json_codec::body_bool(raw[..],"zh",out.zh) } else { out.zh },
@@ -177,6 +180,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     out.notify_sound_name.append(if sn > 0 { sname[..sn] } else { "Glass" });
     cpy64(out.device_id, did[..]);
     cpy256(out.server_url, surl[..]);
+    cpy128(out.zhipu_api_key, zkey[..]);
     return true;
 }
 
@@ -205,6 +209,7 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_str(buf, "notify_sound_name", if prefs.notify_sound_name.len > 0 { prefs.notify_sound_name[..] } else { "Glass" }, true);
     json_codec::jb_str(buf, "device_id", prefs.device_id[..], true);
     json_codec::jb_str(buf, "server_url", prefs.server_url[..], true);
+    json_codec::jb_str(buf, "zhipu_api_key", prefs.zhipu_api_key[..], true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }

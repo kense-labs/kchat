@@ -22,10 +22,10 @@ const ICON_IDS = [
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
-    // Action menu & utility vector icons (901..918)
+    // Action menu & utility vector icons (901..919)
     901, 902, 903, 904, 905, 906, 907, 908,
     909, 910, 911, 912, 913, 914, 915, 916,
-    917, 918,
+    917, 918, 919,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -90,11 +90,13 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 917 { return "M20 12A8 8 0 1 1 17.4 6.2M20 4V9H15"; }
     // 918: Download / Save (image viewer)
     if id == 918 { return "M12 4V15M7.5 10.5L12 15L16.5 10.5M5 19H19"; }
+    // 919: Translate (Lucide-style Languages glyph)
+    if id == 919 { return "M4 7.5H14M9 4.5V7.5M5.5 7.5Q7 12.8 12.5 15M11.5 7.5Q9.8 12.5 5 15M13 19.5L16.8 10.5L20.5 19.5M14.3 16.5H19.2"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 918;
+    return id >= 901 && id <= 919;
 }
 
 fn is_accent_icon(id: i64) -> bool {

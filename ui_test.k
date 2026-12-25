@@ -3,6 +3,7 @@
 import std;
 import src.domain.thumbnail;
 import src.domain.link_preview;
+import src.domain.translator;
 import os;
 import time;
 import src.infrastructure.preferences;
@@ -2856,11 +2857,15 @@ fn main() {
         chat_state::upsert_link_preview(ux, lp_og);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let card_r = bounds_of(utree, 21000000 + lidx);
-        let bar_r = bounds_of(utree, 21100000 + lidx);
         let thumb_r = bounds_of(utree, 21500000 + lidx);
         assert(card_r.w > 220.0 && card_r.h >= 68.0);
-        assert(bar_r.w == 3.0 && bar_r.h >= 50.0);
         assert(thumb_r.w == 60.0 && thumb_r.h == 60.0);
+        // No AI-slop left vertical blue accent bars on selected conversation row or link preview card
+        for n in utree.nodes {
+            assert(n.id != 21100000 + lidx);
+            assert(n.id != 1000000008);
+            assert(n.id != 24900000 + lidx);
+        }
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21000000 + lidx) == kchat_ui::ACT_OPEN_LINK_BASE + lidx);
 
         // STATUS_LOADING shows compact loading card without thumbnail slot
@@ -2883,6 +2888,61 @@ fn main() {
         ux.messages[lidx].is_recalled = true;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         for n in utree.nodes { assert(n.id != 21000000 + lidx); }
+
+        // Message translation: language auto-detection, Zhipu GLM-4-Flash & MyMemory codecs, hover quick button & WeChat-style card
+        assert(translator::detect_target_lang("how is distribution architecture for kstack nodes?", true) == translator::TARGET_ZH);
+        assert(translator::detect_target_lang("老师我们吃完了", true) == translator::TARGET_EN);
+        var zreq: u8[>..] = [];
+        translator::build_zhipu_request("Hello \"KChat\"\nLine2", translator::TARGET_ZH, "glm-4-flash", zreq);
+        assert(find(zreq[..], "\"model\":\"glm-4-flash\"") >= 0 && find(zreq[..], "\\\"KChat\\\"\\nLine2") >= 0);
+        var zout: u8[>..] = [];
+        var zerr: u8[>..] = [];
+        assert(translator::parse_zhipu_response("{\"choices\":[{\"message\":{\"content\":\" \\\"分布式架构很清晰\\\" \"}}]}", zout, zerr));
+        assert(zout[..] == "分布式架构很清晰");
+        assert(!translator::parse_zhipu_response("{\"error\":{\"message\":\"Invalid API key\"}}", zout, zerr) && zerr[..] == "Invalid API key");
+        var mm_out: u8[>..] = [];
+        assert(translator::parse_mymemory_response("{\"responseStatus\":200,\"responseData\":{\"translatedText\":\"KChat &amp; KStack\"}}", mm_out));
+        assert(mm_out[..] == "KChat & KStack");
+
+        // Hovering a text message surfaces quick translate button (21600000+i); clicking translates and shows card (21700000+i)
+        var tmsg = ux.messages[0];
+        chat_state::set128(tmsg.msg_id, "msg-tr-1");
+        chat_state::set64(tmsg.msg_type, "kchat:text");
+        tmsg.text.clear();
+        tmsg.text.append("Hello from KChat desktop");
+        tmsg.is_recalled = false;
+        tmsg.is_send = false;
+        ux.messages.push(tmsg);
+        let tidx = ux.messages.len - 1;
+        chat_state::set128(ux.hover_msg_id, "msg-tr-1");
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let qtr_r = bounds_of(utree, 21600000 + tidx);
+        assert(qtr_r.w == 26.0 && qtr_r.h == 26.0);
+        let qtr_act = click_node(drv, app, utree, keymap, contexts, router, uui, 21600000 + tidx);
+        assert(qtr_act == kchat_ui::ACT_MSG_TRANSLATE_BASE + tidx);
+        var dummy_fld = kchat_ui::FLD_NONE;
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, qtr_act));
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let tr_card_r = bounds_of(utree, 21700000 + tidx);
+        let tr_body_r = bounds_of(utree, 21750000 + tidx);
+        assert(tr_card_r.w > 120.0 && tr_card_r.h >= 44.0 && tr_body_r.w > 80.0);
+        assert(text_select::wants_ibeam(uui, utree, tr_body_r.x + 8.0, tr_body_r.y + 8.0, 1.0, false));
+        // Clicking Hide button (21790000+tidx) collapses the translation card
+        let hide_act = click_node(drv, app, utree, keymap, contexts, router, uui, 21790000 + tidx);
+        assert(hide_act == kchat_ui::ACT_MSG_TRANSLATE_BASE + tidx);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, hide_act));
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        for n in utree.nodes { assert(n.id != 21700000 + tidx); }
+
+        // Settings -> General saves Zhipu API key cleanly
+        ux.nav = chat_state::NAV_SETTINGS;
+        ux.settings_page = 2;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 5294).w > 120.0 && bounds_of(utree, 5295).w == 64.0);
+        dummy_fld = kchat_ui::FLD_ZHIPU_KEY;
+        assert(kchat_ui::handle_text_input(ux, dummy_fld, "zhipu.testkey123"));
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_SAVE_ZHIPU_KEY));
+        assert(ux.zhipu_api_key[..] == "zhipu.testkey123" && dummy_fld == kchat_ui::FLD_NONE);
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

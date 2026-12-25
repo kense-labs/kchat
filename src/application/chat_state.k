@@ -10,6 +10,7 @@ import src.domain.json_codec;
 import src.domain.protocol;
 import src.domain.message;
 import src.domain.link_preview;
+import src.domain.translator;
 import src.domain.release_info;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
@@ -500,6 +501,10 @@ root struct KChatState {
     lookup_error: bool = false,
     lookup_dirty: bool = false,
     link_previews: link_preview::Preview[>..] = [],
+    translations: translator::Translation[>..] = [],
+    zhipu_api_key: u8[..128] = "",
+    in_zhipu_key: u8[..128] = "",
+    pending_tr_idx: i64 = -1,
     search_hits: ChatMessage[>..] = [],
     search_serial: i64 = 0,
     search_tag: u8[..128] = "",
@@ -4281,4 +4286,70 @@ fn upsert_link_preview(st: KChatState&, lp: const link_preview::Preview&) {
         return;
     }
     st.link_previews.push(lp);
+}
+
+fn msg_translate_key(m: const ChatMessage&) -> const u8[:] {
+    return if m.msg_id.len > 0 { m.msg_id[..] } else { m.client_uid[..] };
+}
+
+fn find_translation(st: const KChatState&, key: const u8[:]) -> i64 {
+    if key.len == 0 { return -1; }
+    for i in st.translations.len {
+        if st.translations[i].msg_key[..] == key { return i; }
+    }
+    return -1;
+}
+
+fn upsert_translation(st: KChatState&, tr: const translator::Translation&) {
+    if tr.msg_key.len == 0 { return; }
+    for i in st.translations.len {
+        if st.translations[i].msg_key[..] == tr.msg_key[..] {
+            st.translations[i] = tr;
+            return;
+        }
+    }
+    if st.translations.len >= 64 {
+        for i in 1..st.translations.len {
+            st.translations[i - 1] = st.translations[i];
+        }
+        st.translations[st.translations.len - 1] = tr;
+        return;
+    }
+    st.translations.push(tr);
+}
+
+// Toggles existing ready translation visibility, or marks loading and queues async translate.
+fn trigger_translate_msg(st: KChatState&, msg_idx: i64) -> bool {
+    if msg_idx < 0 || msg_idx >= st.messages.len { return false; }
+    let m = st.messages[msg_idx];
+    if m.msg_type[..] != message::MSG_TEXT || m.is_recalled || trim(m.text[..]).len == 0 { return false; }
+    let key = msg_translate_key(m);
+    if key.len == 0 { return false; }
+    let existing = find_translation(st, key);
+    if existing >= 0 {
+        if st.translations[existing].status == translator::STATUS_READY {
+            st.translations[existing].hidden = !st.translations[existing].hidden;
+            return true;
+        }
+        if st.translations[existing].status == translator::STATUS_LOADING {
+            return true;
+        }
+    }
+    let target = translator::detect_target_lang(m.text[..], st.zh);
+    var stub = translator::Translation { target_lang: target, status: translator::STATUS_LOADING, hidden: false, .. };
+    translator::cpy128(stub.msg_key, key);
+    if st.demo {
+        stub.status = translator::STATUS_READY;
+        stub.provider = translator::PROVIDER_ZHIPU;
+        if target == translator::TARGET_EN {
+            translator::cpy2048(stub.translated, str("[EN] ", m.text[..]));
+        } else {
+            translator::cpy2048(stub.translated, str("[译] ", m.text[..]));
+        }
+        upsert_translation(st, stub);
+        return true;
+    }
+    upsert_translation(st, stub);
+    st.pending_tr_idx = msg_idx;
+    return true;
 }

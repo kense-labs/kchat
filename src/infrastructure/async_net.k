@@ -10,10 +10,12 @@ import os;
 import channel;
 import src.domain.release_info;
 import src.domain.link_preview;
+import src.domain.translator;
 import src.domain.thumbnail;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.link_fetcher;
+import src.infrastructure.translate_client;
 import src.infrastructure.updater;
 
 // Request kinds
@@ -35,6 +37,7 @@ const REQ_ATT_UPLOAD:    i32 = 14;
 const REQ_ATT_PORTRAIT:  i32 = 15;
 const REQ_ATT_DOWNLOAD:  i32 = 16;
 const REQ_LINK_PREVIEW:  i32 = 17;
+const REQ_TRANSLATE:     i32 = 18;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -62,6 +65,7 @@ const RESP_ATT_PORTRAIT:    i32 = 22;
 const RESP_ATT_DOWNLOAD:    i32 = 23;
 const RESP_ATT_PROGRESS:    i32 = 24;
 const RESP_LINK_PREVIEW:    i32 = 25;
+const RESP_TRANSLATE:       i32 = 26;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -175,6 +179,19 @@ struct LinkResp {
     preview: link_preview::Preview = link_preview::Preview { .. },
 }
 
+struct TranslateReq {
+    kind:        i32       = 0,
+    msg_key:     u8[..128] = "",
+    text:        u8[..2048] = "",
+    target_lang: i32       = 0,
+    api_key:     u8[..128] = "",
+}
+
+struct TranslateResp {
+    kind:        i32                     = 0,
+    translation: translator::Translation = translator::Translation { .. },
+}
+
 struct Worker {
     started:         bool                         = false,
     tid_a:           i64                          = 0,
@@ -182,6 +199,7 @@ struct Worker {
     tid_upd:         i64                          = 0,
     tid_att:         i64                          = 0,
     tid_link:        i64                          = 0,
+    tid_tr:          i64                          = 0,
     req_ch:          channel::Channel<NetReq>     = channel::Channel<NetReq> { id: 0 },
     resp_ch:         channel::Channel<NetResp>    = channel::Channel<NetResp> { id: 0 },
     upd_req_ch:      channel::Channel<UpdateReq>  = channel::Channel<UpdateReq> { id: 0 },
@@ -190,6 +208,8 @@ struct Worker {
     att_resp_ch:     channel::Channel<AttResp>    = channel::Channel<AttResp> { id: 0 },
     link_req_ch:     channel::Channel<LinkReq>    = channel::Channel<LinkReq> { id: 0 },
     link_resp_ch:    channel::Channel<LinkResp>   = channel::Channel<LinkResp> { id: 0 },
+    tr_req_ch:       channel::Channel<TranslateReq>  = channel::Channel<TranslateReq> { id: 0 },
+    tr_resp_ch:      channel::Channel<TranslateResp> = channel::Channel<TranslateResp> { id: 0 },
     att_tmp_dir:     u8[..256]                    = "",
     health_seq:      i64                          = 0,
     auth_seq:        i64                          = 0,
@@ -625,6 +645,30 @@ thread_fn link_worker(req_ch: channel::Channel<LinkReq>, resp_ch: channel::Chann
     }
 }
 
+thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: channel::Channel<TranslateResp>) {
+    loop {
+        let req, ok = channel::recv_blocking<TranslateReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if req.kind == REQ_TRANSLATE {
+            var resp = TranslateResp { kind: RESP_TRANSLATE, .. };
+            translator::cpy128(resp.translation.msg_key, req.msg_key[..]);
+            resp.translation.target_lang = req.target_lang;
+            var out_txt: u8[>..] = [];
+            var err_txt: u8[>..] = [];
+            var prov: i32 = translator::PROVIDER_NONE;
+            if translate_client::translate(req.text[..], req.target_lang, req.api_key[..], out_txt, prov, err_txt) {
+                translator::cpy2048(resp.translation.translated, out_txt[..]);
+                resp.translation.provider = prov;
+                resp.translation.status = translator::STATUS_READY;
+            } else {
+                translator::cpy128(resp.translation.err, err_txt[..]);
+                resp.translation.status = translator::STATUS_FAILED;
+            }
+            let _ = channel::try_send<TranslateResp>(resp_ch, resp);
+        }
+    }
+}
+
 fn start(w: Worker&) {
     if w.started { return; }
     w.req_ch = channel::open<NetReq>(64);
@@ -635,6 +679,8 @@ fn start(w: Worker&) {
     w.att_resp_ch = channel::open<AttResp>(32);
     w.link_req_ch = channel::open<LinkReq>(32);
     w.link_resp_ch = channel::open<LinkResp>(32);
+    w.tr_req_ch = channel::open<TranslateReq>(16);
+    w.tr_resp_ch = channel::open<TranslateResp>(16);
     var tdir: u8[>..] = [];
     if os::create_temp_dir("kchat-att-", tdir) {
         cpy256(w.att_tmp_dir, tdir[..]);
@@ -644,6 +690,7 @@ fn start(w: Worker&) {
     w.tid_upd = thread_spawn(update_worker, w.upd_req_ch, w.upd_resp_ch);
     w.tid_att = thread_spawn(att_worker, w.att_req_ch, w.att_resp_ch);
     w.tid_link = thread_spawn(link_worker, w.link_req_ch, w.link_resp_ch);
+    w.tid_tr = thread_spawn(translate_worker, w.tr_req_ch, w.tr_resp_ch);
     w.started = true;
 }
 
@@ -654,6 +701,7 @@ fn stop(w: Worker&) {
     let _ = channel::try_send<UpdateReq>(w.upd_req_ch, UpdateReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<AttReq>(w.att_req_ch, AttReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<LinkReq>(w.link_req_ch, LinkReq { kind: REQ_SHUTDOWN, .. });
+    let _ = channel::try_send<TranslateReq>(w.tr_req_ch, TranslateReq { kind: REQ_SHUTDOWN, .. });
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
     channel::close<UpdateReq>(w.upd_req_ch);
@@ -662,11 +710,14 @@ fn stop(w: Worker&) {
     channel::close<AttResp>(w.att_resp_ch);
     channel::close<LinkReq>(w.link_req_ch);
     channel::close<LinkResp>(w.link_resp_ch);
+    channel::close<TranslateReq>(w.tr_req_ch);
+    channel::close<TranslateResp>(w.tr_resp_ch);
     thread_wait(w.tid_a);
     thread_wait(w.tid_b);
     thread_wait(w.tid_upd);
     thread_wait(w.tid_att);
     thread_wait(w.tid_link);
+    thread_wait(w.tid_tr);
     channel::release<NetReq>(w.req_ch);
     channel::release<NetResp>(w.resp_ch);
     channel::release<UpdateReq>(w.upd_req_ch);
@@ -675,6 +726,8 @@ fn stop(w: Worker&) {
     channel::release<AttResp>(w.att_resp_ch);
     channel::release<LinkReq>(w.link_req_ch);
     channel::release<LinkResp>(w.link_resp_ch);
+    channel::release<TranslateReq>(w.tr_req_ch);
+    channel::release<TranslateResp>(w.tr_resp_ch);
     if w.att_tmp_dir.len > 0 {
         let _ = os::remove_dir_all(w.att_tmp_dir[..]);
         w.att_tmp_dir.clear();
@@ -920,6 +973,23 @@ fn request_link_preview(w: Worker&, url: const u8[:], allow_local: bool = false)
 fn poll_link_preview(w: Worker&, out: LinkResp&) -> bool {
     if !w.started { return false; }
     let r, st = channel::try_recv<LinkResp>(w.link_resp_ch);
+    if st <= 0 { return false; }
+    out = r;
+    return true;
+}
+
+fn request_translate(w: Worker&, msg_key: const u8[:], text: const u8[:], target_lang: i32, api_key: const u8[:]) -> bool {
+    if !w.started || msg_key.len == 0 || text.len == 0 { return false; }
+    var req = TranslateReq { kind: REQ_TRANSLATE, target_lang: target_lang, .. };
+    translator::cpy128(req.msg_key, msg_key);
+    translator::cpy2048(req.text, text);
+    translator::cpy128(req.api_key, api_key);
+    return channel::try_send<TranslateReq>(w.tr_req_ch, req) > 0;
+}
+
+fn poll_translate(w: Worker&, out: TranslateResp&) -> bool {
+    if !w.started { return false; }
+    let r, st = channel::try_recv<TranslateResp>(w.tr_resp_ch);
     if st <= 0 { return false; }
     out = r;
     return true;

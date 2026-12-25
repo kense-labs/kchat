@@ -23,6 +23,7 @@ import src.domain.thumbnail;
 import src.interfaces.composer;
 import src.application.chat_state;
 import src.domain.link_preview;
+import src.domain.translator;
 import src.domain.message;
 import src.infrastructure.preferences;
 import src.infrastructure.api_client;
@@ -337,6 +338,7 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
     p.notify_sound_name = st.notify_sound_name;
     p.device_id = st.device_id;
     p.server_url = st.in_server;
+    p.zhipu_api_key = st.zhipu_api_key;
     return p;
 }
 
@@ -350,7 +352,7 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.notify_preview != b.notify_preview || a.notify_dock_badge != b.notify_dock_badge ||
            a.notify_mention_only != b.notify_mention_only || a.intro_seen != b.intro_seen ||
            a.notify_sound_name[..] != b.notify_sound_name[..] || a.device_id[..] != b.device_id[..] ||
-           a.server_url[..] != b.server_url[..];
+           a.server_url[..] != b.server_url[..] || a.zhipu_api_key[..] != b.zhipu_api_key[..];
 }
 
 fn is_grouped_continuation(st: const chat_state::KChatState&, index: i64) -> bool {
@@ -605,6 +607,10 @@ fn main() {
             if prefs.server_url.len > 0 &&
                (dev_mode || (find(prefs.server_url[..], "127.0.0.1") < 0 && find(prefs.server_url[..], "localhost") < 0)) {
                 chat_state::set256(st.in_server, prefs.server_url[..]);
+            }
+            if prefs.zhipu_api_key.len > 0 {
+                chat_state::set128(st.zhipu_api_key, prefs.zhipu_api_key[..]);
+                chat_state::set128(st.in_zhipu_key, prefs.zhipu_api_key[..]);
             }
         }
         st.dev_mode = dev_mode;
@@ -1351,6 +1357,31 @@ fn main() {
             if want_h_split != st.hover_sidebar_split || want_v_split != st.hover_composer_split {
                 st.hover_sidebar_split = want_h_split;
                 st.hover_composer_split = want_v_split;
+                changed = true;
+            }
+            // Track hovered chat message row for quick hover translate button
+            var new_hov: u8[..128] = "";
+            if st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv &&
+               st.modal == chat_state::MODAL_NONE && !st.finding && !st.multi_select &&
+               !st.resizing_sidebar && !st.resizing_composer &&
+               st.message_menu.len == 0 && st.menu_target.len == 0 {
+                var mclip = kgpui::Rect { .. };
+                for n in tree.nodes { if n.id == 230 { mclip = n.bounds; break; } }
+                if mclip.w > 0 && kchat_ui::inside(mclip, motion_x, motion_y) {
+                    for n in tree.nodes {
+                        if n.id >= 24850014 && (n.id - 24850014) % 16 == 0 {
+                            let mi = (n.id - 24850014) / 16;
+                            if mi >= 0 && mi < st.messages.len && kchat_ui::inside(n.bounds, motion_x, motion_y) {
+                                let mk = chat_state::msg_translate_key(st.messages[mi]);
+                                chat_state::set128(new_hov, mk);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if new_hov[..] != st.hover_msg_id[..] {
+                st.hover_msg_id = new_hov;
                 changed = true;
             }
             let any_modal_cur = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv);
@@ -2438,6 +2469,26 @@ fn main() {
                 chat_state::upsert_link_preview(st, lp);
                 changed = true;
             }
+            if !demo && st.pending_tr_idx >= 0 {
+                let tidx = st.pending_tr_idx;
+                st.pending_tr_idx = -1;
+                if tidx < st.messages.len {
+                    let tm = st.messages[tidx];
+                    let tmk = chat_state::msg_translate_key(tm);
+                    let tlang = translator::detect_target_lang(tm.text[..], st.zh);
+                    if !async_net::request_translate(net_worker, tmk, tm.text[..], tlang, st.zhipu_api_key[..]) {
+                        var failed = translator::Translation { target_lang: tlang, status: translator::STATUS_FAILED, .. };
+                        translator::cpy128(failed.msg_key, tmk);
+                        chat_state::upsert_translation(st, failed);
+                        changed = true;
+                    }
+                }
+            }
+            var tr_resp = async_net::TranslateResp { .. };
+            while async_net::poll_translate(net_worker, tr_resp) {
+                chat_state::upsert_translation(st, tr_resp.translation);
+                changed = true;
+            }
         }
         if !smoke && chat_state::resume_reads(st,wsc) { changed = true; }
         if !smoke && chat_state::tick_lookup(st,wsc) { changed = true; }
@@ -2974,6 +3025,11 @@ fn main() {
                             }
                         }
                     }
+                    if !covered && n.id >= 21600000 && n.id < 21600000 + st.messages.len {
+                        let ts = 14.5 * ui_dpi;
+                        let tbox = kgpui::Rect { r.x + (r.w - ts) / 2.0, r.y + (r.h - ts) / 2.0, ts, ts };
+                        let _ = scene.image_asset(messages_clip, tbox, brand::icon(919, !st.dark), kgpui::Fit.Contain);
+                    }
                     if !covered && n.id >= 1000000009 && (n.id-1000000009)%10 == 0 && (n.id-1000000009)/10 < st.conversations.len {
                         let _ = scene.image_asset(list_clip,r,brand::icon(209,false),kgpui::Fit.Contain);
                     }
@@ -2985,7 +3041,7 @@ fn main() {
                 }
                 if n.id >= 90901 && n.id <= 92920 {
                     let mid = n.id % 1000;
-                    if mid >= 901 && mid <= 916 {
+                    if mid >= 901 && mid <= 919 {
                         let in_pop = n.id < 92000;
                         if in_pop || !covered {
                             let sz = 14.5 * ui_dpi;

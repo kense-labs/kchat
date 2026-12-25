@@ -74,6 +74,7 @@ fn is_selectable_record(rec: const kgpui::ElementRecord&, bounds: kgpui::Rect, t
     if is_code_line_id(id) { return true; }
     // Chat message bubbles (base+1), mixed pre/post bubbles, quote/merged text, and chat history snippets
     if id >= 100000 && id < 20000000 && ((id - 100000) % 16 == 1 || (id - 100000) % 16 == 2 || (id - 100000) % 16 == 4) { return true; }
+    if id >= 21750000 && id < 21780000 { return true; } // translated message text card
     if id >= 24950000 && id < 25200000 { return true; } // quote preview & merged card title/excerpt
     if id >= 25395000 && id < 25400000 { return true; } // post-code-block text bubble
     if id >= 6400000000 && id < 6500000000 && ((id - 6400000000) % 16 == 5 || (id - 6400000000) % 16 == 8) { return true; } // chat history sender & excerpt
