@@ -2,6 +2,7 @@
 
 import std;
 import src.domain.thumbnail;
+import src.domain.link_preview;
 import os;
 import time;
 import src.infrastructure.preferences;
@@ -151,7 +152,7 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     assert(incoming.x == 876 && incoming.h == 74);
     assert(face.w == 72 && face.h == 72 && face.x == 2866);
     assert(outgoing.x+outgoing.w == 2842 && outgoing.h == 74);
-    assert(composer.x == 756 && composer.y == 1887 && composer.h == 198);
+    assert(composer.x == 756 && composer.y == 1886 && composer.h == 200);
     assert(send.w == 96 && send.h == 56);
     // Emoji picker must never overlap ConvSidebar
     st.faces_open = true;
@@ -2782,6 +2783,106 @@ fn main() {
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let e2211 = bounds_of(utree, 2211);
         assert(e2211.w > 20.0 && !text_select::wants_ibeam(uui, utree, e2211.x + e2211.w * 0.5, e2211.y + e2211.h * 0.5, 1.0, false));
+
+        // 200-emoji catalog includes overseas classics with matching EN/ZH search terms
+        assert(emoji::ITEMS.len == 200 && emoji::TERMS.len == 200);
+        for ov in ["🥹", "🫠", "🫡", "🤝", "🫶", "👀", "✨", "👎", "🎯", "🐛", "🌮"] {
+            assert(emoji::index_of(ov) >= 110);
+        }
+        // Composer icon buttons & unselected emoji picker cells stay transparent at rest (zero idle corner quad)
+        ux.has_active_conv = true;
+        ux.dark = false;
+        ux.faces_open = false;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        for rec in uui.records {
+            if rec.element.id == 243 || rec.element.id == 247 || rec.element.id == 248 {
+                assert(rec.element.background.is_transparent());
+            }
+        }
+        ux.faces_open = true;
+        ux.face_tab = 1;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        var saw_emoji_cell = false;
+        for rec in uui.records {
+            if rec.element.id == 25000 {
+                saw_emoji_cell = true;
+                assert(rec.element.background.is_transparent());
+            }
+        }
+        assert(saw_emoji_cell);
+
+        // Feishu-style webpage link preview: SSRF guard, OpenGraph parser, card geometry & click routing
+        assert(link_preview::is_previewable_url("https://github.com/kense-labs/kchat"));
+        assert(link_preview::is_previewable_url("https://www.feishu.cn/docs/abc?x=1"));
+        assert(!link_preview::is_previewable_url("http://127.0.0.1:9000/v1"));
+        assert(!link_preview::is_previewable_url("http://localhost:8080/a"));
+        assert(!link_preview::is_previewable_url("http://10.0.0.1/secret"));
+        assert(!link_preview::is_previewable_url("http://192.168.1.1/admin"));
+        assert(!link_preview::is_previewable_url("http://172.16.5.1/internal"));
+        assert(!link_preview::is_previewable_url("http://169.254.169.254/latest/meta-data"));
+        assert(!link_preview::is_previewable_url("http://100.64.0.1/cgnat"));
+        assert(!link_preview::is_previewable_url("http://[::1]:8080/"));
+        assert(!link_preview::is_previewable_url("https://user:pass@example.com/"));
+        assert(!link_preview::is_previewable_url("http://intranet/doc"));
+        assert(!link_preview::is_previewable_url("http://box.local/doc"));
+        assert(link_preview::utf8_safe_prefix("A中文", 5) == 4);
+
+        var lp_og = link_preview::Preview { .. };
+        let sample_html = "<html><head><title>Ignored Fallback</title><meta property=\"og:site_name\" content=\"GitHub\"><meta property=\"og:title\" content=\"kense-labs/kchat &mdash; Pure-K IM &amp; Chat\"><meta property=\"og:description\" content=\"Native &#39;fast&#39; &quot;Feishu-style&quot; previews &amp; more\"><meta property=\"og:image\" content=\"/og/card.png\"></head><body>hello</body></html>";
+        assert(link_preview::parse_html_meta(sample_html, "https://github.com/kense-labs/kchat", lp_og));
+        assert(lp_og.status == link_preview::STATUS_READY);
+        assert(lp_og.site_name[..] == "GitHub");
+        assert(lp_og.domain[..] == "github.com");
+        assert(lp_og.title[..] == "kense-labs/kchat — Pure-K IM & Chat");
+        assert(lp_og.desc[..] == "Native 'fast' \"Feishu-style\" previews & more");
+        assert(lp_og.image_url[..] == "https://github.com/og/card.png");
+
+        var lp_fb = link_preview::Preview { .. };
+        assert(link_preview::parse_html_meta("<html><head><title>  飞书文档 · 架构设计  </title><meta name=\"description\" content=\"实时协作文档\"></head></html>", "https://www.feishu.cn/docx/123", lp_fb));
+        assert(lp_fb.status == link_preview::STATUS_READY && lp_fb.domain[..] == "feishu.cn" && lp_fb.title[..] == "飞书文档 · 架构设计" && lp_fb.desc[..] == "实时协作文档");
+
+        // Render READY Feishu card (with thumbnail slot) + verify click triggers ACT_OPEN_LINK_BASE + idx
+        ux.faces_open = false;
+        ux.compact_density = false;
+        var lmsg = ux.messages[0];
+        chat_state::set128(lmsg.msg_id, "msg-link-ready");
+        chat_state::set64(lmsg.msg_type, "kchat:text");
+        lmsg.text.clear();
+        lmsg.text.append("看看这个项目 https://github.com/kense-labs/kchat 很不错");
+        lmsg.is_recalled = false;
+        ux.messages.push(lmsg);
+        let lidx = ux.messages.len - 1;
+        link_preview::cpy256(lp_og.image_path, "cached");
+        chat_state::upsert_link_preview(ux, lp_og);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let card_r = bounds_of(utree, 21000000 + lidx);
+        let bar_r = bounds_of(utree, 21100000 + lidx);
+        let thumb_r = bounds_of(utree, 21500000 + lidx);
+        assert(card_r.w > 220.0 && card_r.h >= 68.0);
+        assert(bar_r.w == 3.0 && bar_r.h >= 50.0);
+        assert(thumb_r.w == 60.0 && thumb_r.h == 60.0);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21000000 + lidx) == kchat_ui::ACT_OPEN_LINK_BASE + lidx);
+
+        // STATUS_LOADING shows compact loading card without thumbnail slot
+        lp_og.status = link_preview::STATUS_LOADING;
+        lp_og.image_path.clear();
+        chat_state::upsert_link_preview(ux, lp_og);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let load_r = bounds_of(utree, 21000000 + lidx);
+        assert(load_r.w > 180.0 && load_r.h >= 40.0 && load_r.h < 68.0);
+        for n in utree.nodes { assert(n.id != 21500000 + lidx); }
+
+        // STATUS_FAILED falls back to compact 24dp link pill
+        lp_og.status = link_preview::STATUS_FAILED;
+        chat_state::upsert_link_preview(ux, lp_og);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let pill_r = bounds_of(utree, 21000000 + lidx);
+        assert(pill_r.h == 24.0);
+
+        // Recalled message suppresses link card completely
+        ux.messages[lidx].is_recalled = true;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        for n in utree.nodes { assert(n.id != 21000000 + lidx); }
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

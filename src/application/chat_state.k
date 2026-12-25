@@ -9,6 +9,7 @@ import time;
 import src.domain.json_codec;
 import src.domain.protocol;
 import src.domain.message;
+import src.domain.link_preview;
 import src.domain.release_info;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
@@ -498,6 +499,7 @@ root struct KChatState {
     lookup_due: i64 = 0,
     lookup_error: bool = false,
     lookup_dirty: bool = false,
+    link_previews: link_preview::Preview[>..] = [],
     search_hits: ChatMessage[>..] = [],
     search_serial: i64 = 0,
     search_tag: u8[..128] = "",
@@ -4253,4 +4255,30 @@ fn typing_label_for(st: const KChatState&, target_id: const u8[:], ch_type: i32,
         }
     }
     return false;
+}
+
+fn find_link_preview(st: const KChatState&, url: const u8[:]) -> i64 {
+    if url.len == 0 { return -1; }
+    for i in st.link_previews.len {
+        if st.link_previews[i].url[..] == url { return i; }
+    }
+    return -1;
+}
+
+fn upsert_link_preview(st: KChatState&, lp: const link_preview::Preview&) {
+    if lp.url.len == 0 { return; }
+    for i in st.link_previews.len {
+        if st.link_previews[i].url[..] == lp.url[..] {
+            st.link_previews[i] = lp;
+            return;
+        }
+    }
+    if st.link_previews.len >= 64 {
+        for i in 1..st.link_previews.len {
+            st.link_previews[i - 1] = st.link_previews[i];
+        }
+        st.link_previews[st.link_previews.len - 1] = lp;
+        return;
+    }
+    st.link_previews.push(lp);
 }

@@ -9,9 +9,11 @@ import std;
 import os;
 import channel;
 import src.domain.release_info;
+import src.domain.link_preview;
 import src.domain.thumbnail;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
+import src.infrastructure.link_fetcher;
 import src.infrastructure.updater;
 
 // Request kinds
@@ -32,6 +34,7 @@ const REQ_UPDATE_APPLY:  i32 = 13;
 const REQ_ATT_UPLOAD:    i32 = 14;
 const REQ_ATT_PORTRAIT:  i32 = 15;
 const REQ_ATT_DOWNLOAD:  i32 = 16;
+const REQ_LINK_PREVIEW:  i32 = 17;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -58,6 +61,7 @@ const RESP_ATT_UPLOAD:      i32 = 21;
 const RESP_ATT_PORTRAIT:    i32 = 22;
 const RESP_ATT_DOWNLOAD:    i32 = 23;
 const RESP_ATT_PROGRESS:    i32 = 24;
+const RESP_LINK_PREVIEW:    i32 = 25;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -160,18 +164,32 @@ struct AttResp {
     speed_bps:    i64       = 0,
 }
 
+struct LinkReq {
+    kind:        i32       = 0,
+    url:         u8[..512] = "",
+    allow_local: bool      = false,
+}
+
+struct LinkResp {
+    kind:    i32                   = 0,
+    preview: link_preview::Preview = link_preview::Preview { .. },
+}
+
 struct Worker {
     started:         bool                         = false,
     tid_a:           i64                          = 0,
     tid_b:           i64                          = 0,
     tid_upd:         i64                          = 0,
     tid_att:         i64                          = 0,
+    tid_link:        i64                          = 0,
     req_ch:          channel::Channel<NetReq>     = channel::Channel<NetReq> { id: 0 },
     resp_ch:         channel::Channel<NetResp>    = channel::Channel<NetResp> { id: 0 },
     upd_req_ch:      channel::Channel<UpdateReq>  = channel::Channel<UpdateReq> { id: 0 },
     upd_resp_ch:     channel::Channel<UpdateResp> = channel::Channel<UpdateResp> { id: 0 },
     att_req_ch:      channel::Channel<AttReq>     = channel::Channel<AttReq> { id: 0 },
     att_resp_ch:     channel::Channel<AttResp>    = channel::Channel<AttResp> { id: 0 },
+    link_req_ch:     channel::Channel<LinkReq>    = channel::Channel<LinkReq> { id: 0 },
+    link_resp_ch:    channel::Channel<LinkResp>   = channel::Channel<LinkResp> { id: 0 },
     att_tmp_dir:     u8[..256]                    = "",
     health_seq:      i64                          = 0,
     auth_seq:        i64                          = 0,
@@ -595,6 +613,18 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
     }
 }
 
+thread_fn link_worker(req_ch: channel::Channel<LinkReq>, resp_ch: channel::Channel<LinkResp>) {
+    loop {
+        let req, ok = channel::recv_blocking<LinkReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if req.kind == REQ_LINK_PREVIEW {
+            var resp = LinkResp { kind: RESP_LINK_PREVIEW, .. };
+            let _ = link_fetcher::fetch(req.url[..], resp.preview, req.allow_local);
+            let _ = channel::try_send<LinkResp>(resp_ch, resp);
+        }
+    }
+}
+
 fn start(w: Worker&) {
     if w.started { return; }
     w.req_ch = channel::open<NetReq>(64);
@@ -603,6 +633,8 @@ fn start(w: Worker&) {
     w.upd_resp_ch = channel::open<UpdateResp>(64);
     w.att_req_ch = channel::open<AttReq>(16);
     w.att_resp_ch = channel::open<AttResp>(32);
+    w.link_req_ch = channel::open<LinkReq>(32);
+    w.link_resp_ch = channel::open<LinkResp>(32);
     var tdir: u8[>..] = [];
     if os::create_temp_dir("kchat-att-", tdir) {
         cpy256(w.att_tmp_dir, tdir[..]);
@@ -611,6 +643,7 @@ fn start(w: Worker&) {
     w.tid_b = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_upd = thread_spawn(update_worker, w.upd_req_ch, w.upd_resp_ch);
     w.tid_att = thread_spawn(att_worker, w.att_req_ch, w.att_resp_ch);
+    w.tid_link = thread_spawn(link_worker, w.link_req_ch, w.link_resp_ch);
     w.started = true;
 }
 
@@ -620,22 +653,28 @@ fn stop(w: Worker&) {
     let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<UpdateReq>(w.upd_req_ch, UpdateReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<AttReq>(w.att_req_ch, AttReq { kind: REQ_SHUTDOWN, .. });
+    let _ = channel::try_send<LinkReq>(w.link_req_ch, LinkReq { kind: REQ_SHUTDOWN, .. });
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
     channel::close<UpdateReq>(w.upd_req_ch);
     channel::close<UpdateResp>(w.upd_resp_ch);
     channel::close<AttReq>(w.att_req_ch);
     channel::close<AttResp>(w.att_resp_ch);
+    channel::close<LinkReq>(w.link_req_ch);
+    channel::close<LinkResp>(w.link_resp_ch);
     thread_wait(w.tid_a);
     thread_wait(w.tid_b);
     thread_wait(w.tid_upd);
     thread_wait(w.tid_att);
+    thread_wait(w.tid_link);
     channel::release<NetReq>(w.req_ch);
     channel::release<NetResp>(w.resp_ch);
     channel::release<UpdateReq>(w.upd_req_ch);
     channel::release<UpdateResp>(w.upd_resp_ch);
     channel::release<AttReq>(w.att_req_ch);
     channel::release<AttResp>(w.att_resp_ch);
+    channel::release<LinkReq>(w.link_req_ch);
+    channel::release<LinkResp>(w.link_resp_ch);
     if w.att_tmp_dir.len > 0 {
         let _ = os::remove_dir_all(w.att_tmp_dir[..]);
         w.att_tmp_dir.clear();
@@ -866,6 +905,21 @@ fn request_att_download(w: Worker&, server_url: const u8[:], app_key: const u8[:
 fn poll_att(w: Worker&, out: AttResp&) -> bool {
     if !w.started { return false; }
     let r, st = channel::try_recv<AttResp>(w.att_resp_ch);
+    if st <= 0 { return false; }
+    out = r;
+    return true;
+}
+
+fn request_link_preview(w: Worker&, url: const u8[:], allow_local: bool = false) -> bool {
+    if !w.started || url.len == 0 || url.len > 512 { return false; }
+    var req = LinkReq { kind: REQ_LINK_PREVIEW, allow_local: allow_local, .. };
+    cpy512(req.url, url);
+    return channel::try_send<LinkReq>(w.link_req_ch, req) > 0;
+}
+
+fn poll_link_preview(w: Worker&, out: LinkResp&) -> bool {
+    if !w.started { return false; }
+    let r, st = channel::try_recv<LinkResp>(w.link_resp_ch);
     if st <= 0 { return false; }
     out = r;
     return true;

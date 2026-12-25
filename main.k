@@ -22,6 +22,7 @@ import src.interfaces.text_select;
 import src.domain.thumbnail;
 import src.interfaces.composer;
 import src.application.chat_state;
+import src.domain.link_preview;
 import src.domain.message;
 import src.infrastructure.preferences;
 import src.infrastructure.api_client;
@@ -152,6 +153,89 @@ fn att_cache_put(c: AttCache&, mid: const u8[:], data: const u8[:]) {
     var sl = AttCacheSlot { start: start, len: data.len, used: c.tick, .. };
     chat_state::set128(sl.mid, mid);
     c.slots.push(sl);
+}
+
+struct LinkThumbEntry {
+    url:   u8[..512]    = "",
+    asset: kgpui::Asset = kgpui::Asset { 0, 0, 0, 0 },
+    used:  i64          = 0,
+}
+
+root struct LinkThumbCache {
+    entries: LinkThumbEntry[>..] = [],
+    serial:  i64                 = 0,
+    tick:    i64                 = 0,
+}
+
+// Center-crops RGBA into a square and masks rounded 10% corners for Feishu-style 60dp preview thumbs.
+fn crop_square_rounded(src: const u8[:], sw: i64, sh: i64, dst: u8[>..<]&) -> i64 {
+    dst.clear();
+    if sw <= 0 || sh <= 0 || src.len < sw * sh * 4 { return 0; }
+    let side = if sw < sh { sw } else { sh };
+    let ox = (sw - side) / 2;
+    let oy = (sh - side) / 2;
+    dst.resize(side * side * 4, 0);
+    let radius = if side >= 20 { side / 10 } else { 2 };
+    let r2 = 4 * radius * radius;
+    for y in side {
+        let dy = radius * 2 - 1 - 2 * (if y < side / 2 { y } else { side - 1 - y });
+        for x in side {
+            let dx = radius * 2 - 1 - 2 * (if x < side / 2 { x } else { side - 1 - x });
+            let si = ((oy + y) * sw + (ox + x)) * 4;
+            let di = (y * side + x) * 4;
+            let a: i64 = src[si + 3];
+            if a < 255 {
+                for c in 3 { dst[di + c] = ((src[si + c] * a + 240 * (255 - a)) / 255) as! u8; }
+            } else {
+                dst[di] = src[si]; dst[di + 1] = src[si + 1]; dst[di + 2] = src[si + 2];
+            }
+            dst[di + 3] = if dx > 0 && dy > 0 && dx * dx + dy * dy > r2 { 0 } else { 255 };
+        }
+    }
+    return side;
+}
+
+fn link_thumb_find(c: LinkThumbCache&, url: const u8[:], out: kgpui::Asset&) -> bool {
+    c.tick += 1;
+    for i in c.entries.len {
+        if c.entries[i].url[..] == url && c.entries[i].asset.key > 0 {
+            c.entries[i].used = c.tick;
+            out = c.entries[i].asset;
+            return true;
+        }
+    }
+    return false;
+}
+
+fn link_thumb_put(c: LinkThumbCache&, images: desktop::Images&, url: const u8[:], rgba: const u8[:], side: i64) -> bool {
+    if url.len == 0 || side <= 0 || rgba.len < side * side * 4 { return false; }
+    c.tick += 1;
+    c.serial += 1;
+    var slot: i64 = -1;
+    for i in c.entries.len {
+        if c.entries[i].url[..] == url { slot = i; break; }
+    }
+    if slot < 0 {
+        if c.entries.len < 32 {
+            slot = c.entries.len;
+            c.entries.push(LinkThumbEntry { .. });
+        } else {
+            slot = 0;
+            for i in 1..c.entries.len {
+                if c.entries[i].used < c.entries[slot].used { slot = i; }
+            }
+        }
+    }
+    if c.entries[slot].asset.key > 0 { let _ = desktop::unload_asset(images, c.entries[slot].asset.key); }
+    let asset = kgpui::Asset { 850000 + slot, c.serial, side, side };
+    if !desktop::upload_asset(images, asset, rgba) {
+        c.entries[slot].asset = kgpui::Asset { 0, 0, 0, 0 };
+        return false;
+    }
+    link_preview::cpy512(c.entries[slot].url, url);
+    c.entries[slot].asset = asset;
+    c.entries[slot].used = c.tick;
+    return true;
 }
 
 // Access the native pasteboard solely on a user paste gesture. A private
@@ -619,6 +703,7 @@ fn main() {
 
     var media = gallery::Gallery { .. };
     var att_cache = AttCache { .. };
+    var link_thumbs = LinkThumbCache { .. };
     var shot = screenshot::Session { .. };
     var tsel = text_select::State { .. };
     var hidden_in_bg = false;
@@ -627,6 +712,7 @@ fn main() {
         window_frame::install_background_tray(logo_pixels[..], lw, lh, st.zh);
     }
     defer {
+        for lte in link_thumbs.entries { if lte.asset.key > 0 { let _ = desktop::unload_asset(images, lte.asset.key); } }
         screenshot::end(shot, images);
         screen_cap::uninstall_global_hotkey();
         screen_cap::close_all_pins();
@@ -721,8 +807,7 @@ fn main() {
             if window_frame::take_hide_request() && !hidden_in_bg && !shot.active {
                 window_frame::hide_to_background(native_window, ime_window);
                 hidden_in_bg = true;
-            }
-            if hidden_in_bg && (window_frame::take_tray_show() || window_frame::macos_app_reactivated()) {
+            } else if hidden_in_bg && (window_frame::take_tray_show() || window_frame::macos_app_reactivated()) {
                 window_frame::show_from_background(native_window, ime_window);
                 hidden_in_bg = false;
                 let rnow = ws_client::mono_ms();
@@ -757,6 +842,8 @@ fn main() {
                     window_frame::set_dock_badge(bg_badge);
                 }
             }
+            host.active = false;
+            host.dirty = false;
             sleep_ms(35);
             continue;
         }
@@ -1528,7 +1615,7 @@ fn main() {
                 if ev.scancode == gfx::scancode("W") {
                     window_frame::hide_to_background(native_window, ime_window);
                     hidden_in_bg = true;
-                    continue;
+                    break;
                 }
                 if ev.scancode == gfx::scancode("K") && st.session.active {
                     if kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_OPEN_CMD) { changed = true; }
@@ -1843,6 +1930,11 @@ fn main() {
                     }
                 }
             }
+        }
+        if !smoke && hidden_in_bg {
+            host.active = false;
+            host.dirty = false;
+            continue;
         }
         if !smoke {
             if st.sound_preview_pending {
@@ -2287,6 +2379,64 @@ fn main() {
                     }
                     changed = true;
                 }
+            }
+            // Queue webpage OpenGraph link previews for visible text messages in the active conversation.
+            if !demo && st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv {
+                var scanned: i64 = 0;
+                var mi = st.messages.len - 1;
+                while mi >= 0 && scanned < 40 {
+                    let msg = st.messages[mi];
+                    mi -= 1;
+                    if !chat_state::in_current_chat(st, msg) { continue; }
+                    scanned += 1;
+                    if msg.msg_type[..] != message::MSG_TEXT || msg.is_recalled { continue; }
+                    if find(msg.text[..], "http") < 0 { continue; }
+                    var us: i64 = 0; var ue: i64 = 0;
+                    if kchat_ui::first_url_span(msg.text[..], us, ue) {
+                        let u = msg.text[us..ue];
+                        if chat_state::find_link_preview(st, u) < 0 && link_preview::is_previewable_url(u) {
+                            if async_net::request_link_preview(net_worker, u) {
+                                var stub = link_preview::Preview { status: link_preview::STATUS_LOADING, .. };
+                                link_preview::cpy512(stub.url, u);
+                                var dom: u8[>..] = [];
+                                if link_preview::extract_domain(u, dom) {
+                                    link_preview::cpy128(stub.domain, dom[..]);
+                                    link_preview::cpy64(stub.site_name, dom[..]);
+                                }
+                                chat_state::upsert_link_preview(st, stub);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            var lpresp = async_net::LinkResp { .. };
+            while async_net::poll_link_preview(net_worker, lpresp) {
+                var lp = lpresp.preview;
+                if lp.image_path.len > 0 {
+                    var img_raw: u8[>..] = [];
+                    let ok_read = read_file(lp.image_path[..], img_raw) && img_raw.len > 0;
+                    let _ = os::delete_file(lp.image_path[..]);
+                    var thumb_ok = false;
+                    if ok_read {
+                        var dec_rgba: u8[>..<] = [];
+                        let dw, dh, dec_ok = media_io::decode_image_fast(dec_rgba, img_raw[..], 256);
+                        if dec_ok && dw > 0 && dh > 0 {
+                            var sq_rgba: u8[>..<] = [];
+                            let side = crop_square_rounded(dec_rgba[..], dw, dh, sq_rgba);
+                            if side > 0 {
+                                thumb_ok = link_thumb_put(link_thumbs, images, lp.url[..], sq_rgba[..], side);
+                            }
+                        }
+                    }
+                    if thumb_ok {
+                        link_preview::cpy256(lp.image_path, "cached");
+                    } else {
+                        lp.image_path.clear();
+                    }
+                }
+                chat_state::upsert_link_preview(st, lp);
+                changed = true;
             }
         }
         if !smoke && chat_state::resume_reads(st,wsc) { changed = true; }
@@ -2811,6 +2961,16 @@ fn main() {
                             let pill_hit = pill.w > 0 && tip.x < pill.x+pill.w && tip.x+tip.w > pill.x && tip.y < pill.y+pill.h && tip.y+tip.h > pill.y;
                             if !pill_hit && (!covered || x > popup.x+popup.w || x+tip.w < popup.x) {
                                 let _ = scene.image_asset(messages_clip,tip,brand::tail(outgoing,st.dark,file,st.accent),kgpui::Fit.Contain);
+                            }
+                        }
+                    }
+                    if !covered && n.id >= 21500000 && n.id < 21500000 + st.messages.len {
+                        let idx = n.id - 21500000;
+                        var us: i64 = 0; var ue: i64 = 0;
+                        if kchat_ui::first_url_span(st.messages[idx].text[..], us, ue) {
+                            var lpasset = kgpui::Asset { 0, 0, 0, 0 };
+                            if link_thumb_find(link_thumbs, st.messages[idx].text[us..ue], lpasset) {
+                                let _ = scene.image_asset(messages_clip, r, lpasset, kgpui::Fit.Cover);
                             }
                         }
                     }

@@ -122,6 +122,7 @@ extern fn hit_test(window: u64, callback: u64, data: u64) -> bool = "SDL_SetWind
 extern fn sdl_open_url(url: u64) -> bool = "SDL_OpenURL";
 extern fn sdl_set_hint(name: u64, val: u64) -> bool = "SDL_SetHint";
 extern fn sdl_set_event_filter(cb: u64, userdata: u64) = "SDL_SetEventFilter";
+extern ptr fn sdl_push_event_ptr(fp: u64, event: u64) -> bool;
 extern fn sdl_hide_window(w: u64) -> bool = "SDL_HideWindow";
 extern fn sdl_show_window(w: u64) -> bool = "SDL_ShowWindow";
 extern fn sdl_raise_window(w: u64) -> bool = "SDL_RaiseWindow";
@@ -134,21 +135,34 @@ extern fn sdl_insert_tray_entry(menu: u64, pos: i32, label: u64, flags: u32) -> 
 extern fn sdl_set_tray_cb(entry: u64, cb: u64, userdata: u64) = "SDL_SetTrayEntryCallback";
 
 const SDL_EVENT_WINDOW_CLOSE_REQUESTED: u32 = 0x210;
+const SDL_EVENT_USER:                   u32 = 0x8000;
 const SDL_PIXELFORMAT_RGBA32:           u32 = 0x16762004;
 const SDL_TRAYENTRY_BUTTON:             u32 = 1;
 
-var g_bg_hide_requested: bool = false;
-var g_tray_show_req:     bool = false;
-var g_tray_shot_req:     bool = false;
-var g_tray_quit_req:     bool = false;
-var g_tray_handle:       u64  = 0;
-var g_tray_icon_rgba:    u8[>..] = [];
+var g_bg_hide_requested:      bool = false;
+var g_tray_show_req:          bool = false;
+var g_tray_shot_req:          bool = false;
+var g_tray_quit_req:          bool = false;
+var g_saw_inactive_since_hide: bool = false;
+var g_sdl_push_event_fn:      u64  = 0;
+var g_tray_handle:            u64  = 0;
+var g_tray_icon_rgba:         u8[>..] = [];
+
+fn push_wake_event() {
+    if g_sdl_push_event_fn == 0 { return; }
+    var ev: u8[128] = [0; 128];
+    ffi::store_u32(ffi::slice_ptr(ev[..]), SDL_EVENT_USER);
+    let _ = sdl_push_event_ptr(g_sdl_push_event_fn, ffi::slice_ptr(ev[..]));
+}
 
 export raw "kchat_close_event_filter" fn close_event_filter(userdata: u64, event: u64) -> u8 {
     let _ = userdata;
     if event != 0 && ffi::load_u32(event) == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
         g_bg_hide_requested = true;
-        return 0; // Drop close event so SDL/k-gfx stays running in background!
+        // Rewrite close event to harmless SDL_EVENT_USER so SDL_WaitEventTimeout wakes in 0ms
+        // without triggering k-gfx's quit path; KChat hides cleanly to background instead.
+        ffi::store_u32(event, SDL_EVENT_USER);
+        return 1;
     }
     return 1;
 }
@@ -156,16 +170,19 @@ export raw "kchat_close_event_filter" fn close_event_filter(userdata: u64, event
 export raw "kchat_tray_show_cb" fn tray_show_cb(userdata: u64, entry: u64) {
     let _ = userdata; let _ = entry;
     g_tray_show_req = true;
+    push_wake_event();
 }
 
 export raw "kchat_tray_shot_cb" fn tray_shot_cb(userdata: u64, entry: u64) {
     let _ = userdata; let _ = entry;
     g_tray_shot_req = true;
+    push_wake_event();
 }
 
 export raw "kchat_tray_quit_cb" fn tray_quit_cb(userdata: u64, entry: u64) {
     let _ = userdata; let _ = entry;
     g_tray_quit_req = true;
+    push_wake_event();
 }
 
 const FULL_CONTENT: u64 = 32768;
@@ -646,6 +663,7 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     var h_name: u8[>..] = []; h_name.append("SDL_QUIT_ON_LAST_WINDOW_CLOSE"); h_name.push(0);
     var h_val: u8[>..] = []; h_val.append("0"); h_val.push(0);
     let _ = sdl_set_hint(ffi::slice_ptr(h_name[..]), ffi::slice_ptr(h_val[..]));
+    g_sdl_push_event_fn = ffi::dlsym(0, "SDL_PushEvent");
     sdl_set_event_filter(c_fn_ptr(close_event_filter), 0);
 
     if g_tray_handle != 0 { return; }
@@ -741,28 +759,45 @@ fn take_tray_quit() -> bool {
     return true;
 }
 
+// Edge-triggered reactivation gate: prevents asynchronous [NSApp hide:] from immediately
+// bouncing a just-closed window back open while NSApp.isActive is still transitioning 1 -> 0.
+fn bg_reactivate_step(saw_inactive: bool, is_active: bool) -> bool
+    ensures (saw_inactive || !result) && (!is_active || !saw_inactive || result) && (is_active || !result)
+{
+    return saw_inactive && is_active;
+}
+
 fn hide_to_background(native_window: u64, sdl_window: u64) {
+    g_saw_inactive_since_hide = false;
+    g_tray_show_req = false;
     if macos::load_appkit() && native_window != 0 {
         let pool = macos::pool_push(macos::system.push);
         defer macos::pool_pop(macos::system.pop, pool);
-        macos::notify0(macos::system.msg, native_window, macos::selector("orderOut:"));
         let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
+        // Hide the app BEFORE ordering out the window so AppKit cleanly deactivates & sets isHidden=YES.
         if app != 0 { macos::notify1(macos::system.msg, app, macos::selector("hide:"), 0); }
+        macos::notify1(macos::system.msg, native_window, macos::selector("orderOut:"), 0);
+        if sdl_window != 0 { let _ = sdl_hide_window(sdl_window); }
         return;
     }
     if sdl_window != 0 { let _ = sdl_hide_window(sdl_window); }
 }
 
 fn show_from_background(native_window: u64, sdl_window: u64) {
+    g_saw_inactive_since_hide = false;
+    g_bg_hide_requested = false;
     if macos::load_appkit() && native_window != 0 {
         let pool = macos::pool_push(macos::system.push);
         defer macos::pool_pop(macos::system.pop, pool);
+        if sdl_window != 0 { let _ = sdl_show_window(sdl_window); }
         let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
         if app != 0 {
-            macos::notify0(macos::system.msg, app, macos::selector("unhideWithoutActivation"));
+            macos::notify1(macos::system.msg, app, macos::selector("unhide:"), 0);
+            macos::notify0(macos::system.msg, app, macos::selector("activate"));
             macos::notify1(macos::system.msg, app, macos::selector("activateIgnoringOtherApps:"), 1);
         }
         macos::notify1(macos::system.msg, native_window, macos::selector("makeKeyAndOrderFront:"), 0);
+        if sdl_window != 0 { let _ = sdl_raise_window(sdl_window); }
         position_buttons(native_window);
         return;
     }
@@ -773,11 +808,18 @@ fn show_from_background(native_window: u64, sdl_window: u64) {
 }
 
 // On macOS, clicking the Dock icon or switching via Cmd+Tab reactivates NSApplication while hidden.
+// Edge-triggered: must observe isActive == 0 (or isHidden == 1) after hide_to_background before reopening.
 fn macos_app_reactivated() -> bool {
     if !macos::load_appkit() { return false; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
     let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
     if app == 0 { return false; }
-    return macos::get(app, "isActive") != 0;
+    let is_active = macos::get(app, "isActive") != 0;
+    let is_hidden = macos::get(app, "isHidden") != 0;
+    if !is_active || is_hidden {
+        g_saw_inactive_since_hide = true;
+        return false;
+    }
+    return bg_reactivate_step(g_saw_inactive_since_hide, is_active);
 }

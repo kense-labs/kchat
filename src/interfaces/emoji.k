@@ -16,7 +16,17 @@ const ITEMS = [
     "😈","🤩","🥰","😻","😹","🙈","🐶","🐱","🐼","🐰",
     "❤","💔","💕","💯","🔥","🌹","🌞","🌙","⭐","🌈",
     "🎉","🎁","🎂","🍰","🍻","☕","🍉","🍎","🍔","🍕",
-    "💡","🚀","🏆","⚡","✅","❌","❓","💬","📌","⏰"
+    "💡","🚀","🏆","⚡","✅","❌","❓","💬","📌","⏰",
+    // International & overseas classic faces, gestures, hearts, food & work reactions
+    "🥹","🫠","🫡","🫣","🤭","🫤","🫥","🫨","🤓","🤪",
+    "😛","🤑","🤠","🤡","🤬","😠","🥵","🥶","🥴","🤢",
+    "🤮","🤧","👻","👽","🤖","💩","😺","😸","🙀","🙉",
+    "👎","🤝","🫶","🫰","🤙","🤘","🤌","👀","🤷","🙇",
+    "✋","👆","👇","👉","👈","🧠","🫂","💃","🕺","🧘",
+    "🧡","💛","💚","💙","💜","🖤","🤍","✨","🎊","🎈",
+    "🌟","💫","💥","🎯","💎","👑","🍀","🌸","🌻","🌍",
+    "🦄","🦊","🐸","🥂","🍷","🧋","🍩","🌮","🍜","🥑",
+    "🍿","💻","📱","📈","🔒","🔑","🐛","📦","🚧","🎵"
 ];
 const TERMS = [
     "微笑 smile","委屈 please","爱心喜欢 love","发呆惊讶 blush","酷墨镜 cool","大哭 cry","害羞安心 calm","闭嘴 zip","睡觉 sleep","大哭累 tired",
@@ -29,10 +39,21 @@ const TERMS = [
     "恶魔 devil","崇拜星星 star","喜欢爱 love","猫爱 cat","猫笑哭 cat","捂脸 monkey","狗 dog","猫 cat","熊猫 panda","兔子 rabbit",
     "红心爱 heart","心碎 broken","心爱 love","满分 100","火 hot fire","玫瑰花 rose","太阳 sun","月亮 moon","星星 star","彩虹 rainbow",
     "庆祝礼花 party","礼物 gift","生日蛋糕 cake","蛋糕 cake","啤酒干杯 beer","咖啡 coffee","西瓜 melon","苹果 apple","汉堡 burger","披萨 pizza",
-    "灯泡 idea","火箭 rocket","奖杯 trophy","闪电 lightning","对勾 ok","错误 no","问号 question","消息 chat","置顶 pin","闹钟 clock"
+    "灯泡 idea","火箭 rocket","奖杯 trophy","闪电 lightning","对勾 ok","错误 no","问号 question","消息 chat","置顶 pin","闹钟 clock",
+    "感动泪目 holding tears","融化尴尬 melting","敬礼收到 salute o7","偷看 peek","偷笑 giggle","无奈 meh","隐身 dotted","震惊颤抖 shaking","书呆子极客 nerd","滑稽搞怪 zany",
+    "吐舌调皮 tongue","财迷 money","牛仔 cowboy","小丑 clown","爆粗生气 cursing","愤怒 mad","好热 hot","好冷 cold freezing","微醺迷糊 woozy","恶心 nauseated",
+    "呕吐 vomit","打喷嚏感冒 sneeze","幽灵鬼 ghost","外星人 alien","机器人 robot bot","便便 poop","开心猫 cat","大笑猫 grin cat","吓到猫 weary cat","不听猴 monkey",
+    "踩反对 thumbs down dislike","握手合作 handshake deal","比心 heart hands","手指比心 snap","打电话酷 shaka call","摇滚 rock on","绝了捏手 chef kiss","围观在看 eyes looking","摊手 shrug","鞠躬感谢 bow",
+    "举手停 hand stop","向上指 up","向下指 down","向右指 right","向左指 left","大脑聪明 brain","拥抱安慰 hug people","跳舞 dance woman","跳舞 dance man","冥想放松 yoga zen",
+    "橙心 orange heart","黄心 yellow heart","绿心 green heart","蓝心 blue heart","紫心 purple heart","黑心 black heart","白心 white heart","闪亮星星 sparkles magic","彩带庆祝 confetti","气球 balloon",
+    "闪耀星星 glowing star","流星 dizzy star","爆炸 boom collision","靶心命中 target bullseye","钻石 gem diamond","皇冠王者 crown king","四叶草好运 clover luck","樱花 blossom","向日葵 sunflower","地球世界 earth globe",
+    "独角兽 unicorn","狐狸 fox","青蛙 frog","香槟干杯 cheers champagne","红酒 wine","奶茶 boba tea","甜甜圈 donut","墨西哥卷饼 taco","拉面 ramen","牛油果 avocado",
+    "爆米花 popcorn","笔记本电脑 laptop code","手机 phone mobile","上涨趋势 chart stonks","锁安全 lock security","钥匙 key","虫子缺陷 bug dev","包裹发布 package ship","施工中 wip construction","音乐 music note"
 ];
 
-fn index_of(cluster: const u8[:]) -> i64 {
+fn index_of(cluster: const u8[:]) -> i64
+    ensures result >= -1 && result < ITEMS.len
+{
     if cluster.len < 3 { return -1; }
     let b0 = cluster[0];
     if b0 != 0xe2 && b0 != 0xf0 { return -1; }
@@ -91,18 +112,22 @@ fn read_icons(images: desktop::Images&, icons: kgpui::Asset[>..]&) -> i64 {
     if map == 0 { return 0; }
     let strikes = be32(b[..], sbix+4);
     if strikes < 2 || strikes > 64 { return 0; }
+    // Prefer the 64px Retina strike (macOS populates 100% of modern Unicode 14/15 emojis in 32px & 64px).
     var strike: i64 = 0;
+    var fallback_32: i64 = 0;
     var previous: i64 = 0;
     for i in (strikes-1) {
         let p = sbix + be32(b[..],sbix+8+i*4);
         let end = sbix + be32(b[..],sbix+12+i*4);
-        if end <= p || end > 67108864 { break; }
+        if end <= p || end > 100663296 { break; }
         while b.len < end {
             if os_reader::read(file, b, 524288) <= 0 { return 0; }
         }
+        let ppem = be16(b[..], p);
+        if ppem == 32 { fallback_32 = p; }
         previous = strike;
         strike = p;
-        if be16(b[..],p) >= 48 { break; }
+        if ppem >= 64 { break; }
     }
     if strike == 0 { return 0; }
     var loaded: i64 = 0;
@@ -110,7 +135,7 @@ fn read_icons(images: desktop::Images&, icons: kgpui::Asset[>..]&) -> i64 {
         let cp, _ = kgpui::utf8_decode(ITEMS[i], 0);
         let id = glyph(b[..], map, cp);
         if id == 0 { continue; }
-        for offset in [strike, previous] {
+        for offset in [strike, previous, fallback_32] {
             if offset == 0 { continue; }
             let slot = offset + 4 + id * 4;
             let start = offset + be32(b[..],slot);
