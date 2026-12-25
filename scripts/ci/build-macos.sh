@@ -12,7 +12,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.11}"
+VERSION="${VERSION:-0.2.12}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
@@ -115,11 +115,15 @@ notary_submit() {
 
 SIGNED_MODE="ad-hoc"
 if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$SIGN_ID"; then
+  ENT_ARGS=()
+  if [ -f "$ROOT/assets/entitlements.plist" ]; then
+    ENT_ARGS=(--entitlements "$ROOT/assets/entitlements.plist")
+  fi
   codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
     "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
+  codesign --force --options runtime --timestamp ${ENT_ARGS[@]+"${ENT_ARGS[@]}"} --sign "$SIGN_ID" \
     "$APP_STAGE/KChat.app/Contents/MacOS/kchat"
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
+  codesign --force --options runtime --timestamp ${ENT_ARGS[@]+"${ENT_ARGS[@]}"} --sign "$SIGN_ID" \
     "$APP_STAGE/KChat.app"
   SIGNED_MODE="Developer ID ($SIGN_ID)"
 elif [ "$REQUIRE_SIGNED" = "1" ]; then

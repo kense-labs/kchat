@@ -11,11 +11,13 @@ import channel;
 import src.domain.release_info;
 import src.domain.link_preview;
 import src.domain.translator;
+import src.domain.voice;
 import src.domain.thumbnail;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.link_fetcher;
 import src.infrastructure.translate_client;
+import src.infrastructure.voice_client;
 import src.infrastructure.updater;
 
 // Request kinds
@@ -38,6 +40,7 @@ const REQ_ATT_PORTRAIT:  i32 = 15;
 const REQ_ATT_DOWNLOAD:  i32 = 16;
 const REQ_LINK_PREVIEW:  i32 = 17;
 const REQ_TRANSLATE:     i32 = 18;
+const REQ_VOICE_ASR:     i32 = 19;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -192,6 +195,24 @@ struct TranslateResp {
     translation: translator::Translation = translator::Translation { .. },
 }
 
+const RESP_VOICE_ASR: i32 = 27;
+
+struct VoiceReq {
+    kind:      i32       = 0,
+    serial:    i64       = 0,
+    wav_path:  u8[..256] = "",
+    lang_hint: u8[..16]  = "",
+    api_key:   u8[..128] = "",
+}
+
+struct VoiceResp {
+    kind:   i32        = 0,
+    serial: i64        = 0,
+    ok:     bool       = false,
+    text:   u8[..2048] = "",
+    err:    u8[..128]  = "",
+}
+
 struct Worker {
     started:         bool                         = false,
     tid_a:           i64                          = 0,
@@ -200,6 +221,7 @@ struct Worker {
     tid_att:         i64                          = 0,
     tid_link:        i64                          = 0,
     tid_tr:          i64                          = 0,
+    tid_voice:       i64                          = 0,
     req_ch:          channel::Channel<NetReq>     = channel::Channel<NetReq> { id: 0 },
     resp_ch:         channel::Channel<NetResp>    = channel::Channel<NetResp> { id: 0 },
     upd_req_ch:      channel::Channel<UpdateReq>  = channel::Channel<UpdateReq> { id: 0 },
@@ -210,6 +232,8 @@ struct Worker {
     link_resp_ch:    channel::Channel<LinkResp>   = channel::Channel<LinkResp> { id: 0 },
     tr_req_ch:       channel::Channel<TranslateReq>  = channel::Channel<TranslateReq> { id: 0 },
     tr_resp_ch:      channel::Channel<TranslateResp> = channel::Channel<TranslateResp> { id: 0 },
+    voice_req_ch:    channel::Channel<VoiceReq>      = channel::Channel<VoiceReq> { id: 0 },
+    voice_resp_ch:   channel::Channel<VoiceResp>     = channel::Channel<VoiceResp> { id: 0 },
     att_tmp_dir:     u8[..256]                    = "",
     health_seq:      i64                          = 0,
     auth_seq:        i64                          = 0,
@@ -669,6 +693,33 @@ thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: chan
     }
 }
 
+thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Channel<VoiceResp>) {
+    loop {
+        let req, ok = channel::recv_blocking<VoiceReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if req.kind == REQ_VOICE_ASR {
+            var resp = VoiceResp { kind: RESP_VOICE_ASR, serial: req.serial, .. };
+            var wav: u8[>..] = [];
+            let read_ok = req.wav_path.len > 0 && read_file(req.wav_path[..], wav);
+            if req.wav_path.len > 0 { let _ = os::delete_file(req.wav_path[..]); }
+            if !read_ok || wav.len <= 44 {
+                resp.err.append("No speech audio captured");
+            } else {
+                var out_txt: u8[>..] = [];
+                var err_txt: u8[>..] = [];
+                if voice_client::transcribe_wav_http(wav[..], req.lang_hint[..], req.api_key[..], out_txt, err_txt) {
+                    translator::cpy2048(resp.text, out_txt[..]);
+                    resp.ok = resp.text.len > 0;
+                    if !resp.ok { resp.err.append("No speech detected"); }
+                } else {
+                    translator::cpy128(resp.err, err_txt[..]);
+                }
+            }
+            let _ = channel::try_send<VoiceResp>(resp_ch, resp);
+        }
+    }
+}
+
 fn start(w: Worker&) {
     if w.started { return; }
     w.req_ch = channel::open<NetReq>(64);
@@ -681,6 +732,8 @@ fn start(w: Worker&) {
     w.link_resp_ch = channel::open<LinkResp>(32);
     w.tr_req_ch = channel::open<TranslateReq>(16);
     w.tr_resp_ch = channel::open<TranslateResp>(16);
+    w.voice_req_ch = channel::open<VoiceReq>(4);
+    w.voice_resp_ch = channel::open<VoiceResp>(8);
     var tdir: u8[>..] = [];
     if os::create_temp_dir("kchat-att-", tdir) {
         cpy256(w.att_tmp_dir, tdir[..]);
@@ -691,6 +744,7 @@ fn start(w: Worker&) {
     w.tid_att = thread_spawn(att_worker, w.att_req_ch, w.att_resp_ch);
     w.tid_link = thread_spawn(link_worker, w.link_req_ch, w.link_resp_ch);
     w.tid_tr = thread_spawn(translate_worker, w.tr_req_ch, w.tr_resp_ch);
+    w.tid_voice = thread_spawn(voice_worker, w.voice_req_ch, w.voice_resp_ch);
     w.started = true;
 }
 
@@ -702,6 +756,7 @@ fn stop(w: Worker&) {
     let _ = channel::try_send<AttReq>(w.att_req_ch, AttReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<LinkReq>(w.link_req_ch, LinkReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<TranslateReq>(w.tr_req_ch, TranslateReq { kind: REQ_SHUTDOWN, .. });
+    let _ = channel::try_send<VoiceReq>(w.voice_req_ch, VoiceReq { kind: REQ_SHUTDOWN, .. });
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
     channel::close<UpdateReq>(w.upd_req_ch);
@@ -712,12 +767,15 @@ fn stop(w: Worker&) {
     channel::close<LinkResp>(w.link_resp_ch);
     channel::close<TranslateReq>(w.tr_req_ch);
     channel::close<TranslateResp>(w.tr_resp_ch);
+    channel::close<VoiceReq>(w.voice_req_ch);
+    channel::close<VoiceResp>(w.voice_resp_ch);
     thread_wait(w.tid_a);
     thread_wait(w.tid_b);
     thread_wait(w.tid_upd);
     thread_wait(w.tid_att);
     thread_wait(w.tid_link);
     thread_wait(w.tid_tr);
+    thread_wait(w.tid_voice);
     channel::release<NetReq>(w.req_ch);
     channel::release<NetResp>(w.resp_ch);
     channel::release<UpdateReq>(w.upd_req_ch);
@@ -728,6 +786,8 @@ fn stop(w: Worker&) {
     channel::release<LinkResp>(w.link_resp_ch);
     channel::release<TranslateReq>(w.tr_req_ch);
     channel::release<TranslateResp>(w.tr_resp_ch);
+    channel::release<VoiceReq>(w.voice_req_ch);
+    channel::release<VoiceResp>(w.voice_resp_ch);
     if w.att_tmp_dir.len > 0 {
         let _ = os::remove_dir_all(w.att_tmp_dir[..]);
         w.att_tmp_dir.clear();
@@ -990,6 +1050,30 @@ fn request_translate(w: Worker&, msg_key: const u8[:], text: const u8[:], target
 fn poll_translate(w: Worker&, out: TranslateResp&) -> bool {
     if !w.started { return false; }
     let r, st = channel::try_recv<TranslateResp>(w.tr_resp_ch);
+    if st <= 0 { return false; }
+    out = r;
+    return true;
+}
+
+fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], lang_hint: const u8[:], api_key: const u8[:]) -> bool {
+    if !w.started || wav.len <= 44 || w.att_tmp_dir.len == 0 { return false; }
+    let wpath: u8[>..] = str(w.att_tmp_dir[..], "/voice-", serial, ".wav");
+    if !write_file_atomic(wpath[..], wav) { return false; }
+    var req = VoiceReq { kind: REQ_VOICE_ASR, serial: serial, .. };
+    cpy256(req.wav_path, wpath[..]);
+    let lcap = if lang_hint.len > 16 { 16 } else { lang_hint.len };
+    if lcap > 0 { req.lang_hint.append(lang_hint[..lcap]); }
+    translator::cpy128(req.api_key, api_key);
+    if channel::try_send<VoiceReq>(w.voice_req_ch, req) <= 0 {
+        let _ = os::delete_file(wpath[..]);
+        return false;
+    }
+    return true;
+}
+
+fn poll_voice(w: Worker&, out: VoiceResp&) -> bool {
+    if !w.started { return false; }
+    let r, st = channel::try_recv<VoiceResp>(w.voice_resp_ch);
     if st <= 0 { return false; }
     out = r;
     return true;

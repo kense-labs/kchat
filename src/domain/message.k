@@ -4,6 +4,7 @@ namespace message;
 
 import std;
 import src.domain.json_codec;
+import src.domain.i18n_fa;
 
 const MSG_TEXT   = "kchat:text";
 const MSG_IMG    = "kchat:img";
@@ -21,7 +22,92 @@ const ACCENT_TEAL:    i32 = 3;
 const ACCENT_ROSE:    i32 = 4;
 const ACCENT_AMBER:   i32 = 5;
 
+// Interface languages & layout direction modes
+const LANG_EN:  i32 = 0;
+const LANG_ZH:  i32 = 1;
+const LANG_FA:  i32 = 2;
+
+const RTL_AUTO: i32 = 0;
+const RTL_LTR:  i32 = 1;
+const RTL_RTL:  i32 = 2;
+
+var active_lang: i32 = LANG_ZH;
+
+fn set_active_lang(lang: i32) {
+    active_lang = if lang >= LANG_EN && lang <= LANG_FA { lang } else { LANG_EN };
+}
+
+// Resolves effective RTL direction from user preference and active language.
+fn resolve_rtl(rtl_mode: i32, lang: i32) -> bool
+    ensures forced_rtl: rtl_mode != RTL_RTL || result
+    ensures forced_ltr: rtl_mode != RTL_LTR || !result
+    ensures auto_fa_rtl: !(rtl_mode == RTL_AUTO && lang == LANG_FA) || result
+    ensures auto_non_fa_ltr: !(rtl_mode == RTL_AUTO && lang != LANG_FA) || !result
+{
+    if rtl_mode == RTL_RTL { return true; }
+    if rtl_mode == RTL_LTR { return false; }
+    return lang == LANG_FA;
+}
+
+// Collapses newlines/tabs/runs of whitespace into a single clean line for quotes & reply bars.
+fn single_line_preview(src: const u8[:], out: u8[>..]&, max_bytes: i64)
+    requires max_bytes >= 0
+{
+    out.clear();
+    var prev_space = true;
+    for b in src {
+        if out.len >= max_bytes { break; }
+        if b == '\n' || b == '\r' || b == '\t' || b == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else if b >= 32 {
+            out.push(b);
+            prev_space = false;
+        }
+    }
+    while out.len > 0 && out[out.len - 1] == ' ' { out.pop(); }
+    if out.len > 0 {
+        var n = out.len;
+        var cont: i64 = 0;
+        while n > 0 && (out[n - 1] & 0xc0) == 0x80 && cont < 4 {
+            n -= 1;
+            cont += 1;
+        }
+        if n > 0 {
+            let lead = out[n - 1];
+            let need: i64 = if (lead & 0x80) == 0 { 1 }
+                else if (lead & 0xe0) == 0xc0 { 2 }
+                else if (lead & 0xf0) == 0xe0 { 3 }
+                else if (lead & 0xf8) == 0xf0 { 4 }
+                else { 1 };
+            if cont + 1 < need {
+                out.resize(n - 1, 0);
+            }
+        }
+    }
+}
+
+// Detects Persian / Arabic / Hebrew script in UTF-8 text for automatic per-message RTL alignment.
+fn has_rtl_script(text: const u8[:]) -> bool {
+    var i: i64 = 0;
+    while i + 1 < text.len {
+        let b0 = text[i];
+        if b0 >= 0xd7 && b0 <= 0xdb { return true; }
+        if b0 == 0xef && i + 2 < text.len {
+            let b1 = text[i + 1];
+            if b1 >= 0xad && b1 <= 0xbf { return true; }
+        }
+        i += 1;
+    }
+    return false;
+}
+
 fn tr(zh: bool, en: const u8[:], zh_str: const u8[:]) -> const u8[:] {
+    if active_lang == LANG_FA {
+        return i18n_fa::lookup(en);
+    }
     return if zh { zh_str } else { en };
 }
 

@@ -196,7 +196,7 @@ fn palette(dark: bool, accent: i32) -> Palette {
 }
 
 fn tr(zh: bool, en_text: const u8[:], zh_text: const u8[:]) -> const u8[:] {
-    return if zh { zh_text } else { en_text };
+    return message::tr(zh, en_text, zh_text);
 }
 
 fn font_scale(level: i32) -> f32 {

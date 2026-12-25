@@ -1,0 +1,288 @@
+// KChat Client Domain Layer: Pure Voice Dictation State Machine, Audio Level Meter,
+// 16 kHz Mono PCM16 WAV Encoder, and OpenAI/Zhipu ASR Multipart Codec.
+// Zero I/O; safe for headless tests and native K formal verification.
+
+namespace voice;
+
+import std;
+import json;
+import src.domain.json_codec;
+
+const PHASE_IDLE:       i32 = 0;
+const PHASE_STARTING:   i32 = 1;
+const PHASE_LISTENING:  i32 = 2;
+const PHASE_FINALIZING: i32 = 3;
+
+const ENGINE_AUTO:   i32 = 0;
+const ENGINE_SYSTEM: i32 = 1;
+const ENGINE_ZHIPU:  i32 = 2;
+
+const SAMPLE_RATE:   i32 = 16000;
+const MAX_SECONDS:   i64 = 60;
+const MAX_PCM_BYTES: i64 = 1920000; // 16000 Hz * 2 bytes * 60 s
+const TAP_MS:        i64 = 300;
+const STEP_MS:       i64 = 60;
+const WAVE_BARS:     i64 = 36;
+
+// Pure log2 approximation for positive f32 values without external math dependency.
+fn approx_log2(x: f32) -> f32 {
+    if x <= 0.0 { return -30.0; }
+    var v = x;
+    var exp: i32 = 0;
+    var iter: i32 = 0;
+    while v >= 2.0 && iter < 40 {
+        v = v * 0.5;
+        exp += 1;
+        iter += 1;
+    }
+    while v < 1.0 && iter < 40 {
+        v = v * 2.0;
+        exp -= 1;
+        iter += 1;
+    }
+    // v is now in [1.0, 2.0); quadratic mantissa approximation accurate within 0.008.
+    let f = v - 1.0;
+    let frac = f * (1.3465 - 0.3465 * f);
+    return exp + frac;
+}
+
+// KCode-calibrated RMS -> [0.0, 1.0] speech loudness normalizer (-50 dB floor .. -12 dB ceiling).
+fn normalize_rms(rms: f32) -> f32 {
+    if !(rms > 0.000001) { return 0.0; }
+    // 20 * log10(rms) = 20 * log10(2) * log2(rms) ≈ 6.0206 * log2(rms)
+    let db = 6.0206 * approx_log2(rms);
+    let norm = (db + 50.0) / 38.0;
+    if !(norm > 0.0) { return 0.0; }
+    if norm >= 1.0 { return 1.0; }
+    return norm;
+}
+
+// Computes normalized [0.0, 1.0] amplitude RMS over signed 16-bit little-endian PCM bytes.
+fn pcm16_rms(pcm: const u8[:]) -> f32 {
+    let samples = pcm.len / 2;
+    if samples <= 0 { return 0.0; }
+    var sum_sq: f64 = 0.0;
+    var i: i64 = 0;
+    while i + 1 < pcm.len {
+        let lo = pcm[i] as u32;
+        let hi = pcm[i + 1] as u32;
+        let u = lo | (hi << 8);
+        let s: i32 = if u >= 32768 { (u as i32) - 65536 } else { u as i32 };
+        let f = (s as f64) / 32768.0;
+        sum_sq += f * f;
+        i += 2;
+    }
+    let mean = sum_sq / samples;
+    if mean <= 0.0 { return 0.0; }
+    // Newton-Raphson square root (8 iterations -> full f32 precision, pure arithmetic).
+    var r = mean;
+    if r < 1.0 { r = 0.5 * (r + 1.0); }
+    for _ in 8 {
+        if r <= 0.0 { break; }
+        r = 0.5 * (r + mean / r);
+    }
+    return r as f32;
+}
+
+// Formally verified integer bar height in tenths of dp: [30, 160] for level_pct in [0, 100].
+fn bar_height_tenths(level_pct: i32) -> i32
+    ensures valid_bar_tenths: result >= 30 && result <= 160
+{
+    let a = if level_pct <= 0 { 0 } else if level_pct >= 100 { 100 } else { level_pct };
+    let h = (12800 + 1472 * a) / 1000;
+    if h < 30 { return 30; }
+    if h > 160 { return 160; }
+    return h;
+}
+
+// KCode VoiceWave bar height in dp: [3.0, 16.0] from normalized level [0.0, 1.0].
+fn bar_height(level: f32) -> f32 {
+    var a = level;
+    if !(a > 0.0) { a = 0.0; }
+    if a > 1.0 { a = 1.0; }
+    let pct = (a * 100.0 + 0.5) as! i32;
+    return (bar_height_tenths(pct) as f32) / 10.0;
+}
+
+// Classifies whether a hold duration should cancel as an accidental tap (< 300ms).
+fn is_short_tap(held_ms: i64) -> bool
+    ensures tap_rule: result == (held_ms < TAP_MS)
+{
+    return held_ms < TAP_MS;
+}
+
+fn is_active_phase(phase: i32) -> bool
+    ensures active_def: result == (phase == PHASE_STARTING || phase == PHASE_LISTENING || phase == PHASE_FINALIZING)
+{
+    return phase == PHASE_STARTING || phase == PHASE_LISTENING || phase == PHASE_FINALIZING;
+}
+
+// Resolves effective ASR backend given user preference, macOS Speech availability, and cloud key presence.
+fn resolve_engine(pref: i32, has_zhipu_or_custom: bool, has_macos_speech: bool) -> i32
+    ensures valid_engine: result == ENGINE_AUTO || result == ENGINE_SYSTEM || result == ENGINE_ZHIPU
+{
+    if pref == ENGINE_SYSTEM {
+        if has_macos_speech { return ENGINE_SYSTEM; }
+        if has_zhipu_or_custom { return ENGINE_ZHIPU; }
+        return ENGINE_AUTO;
+    }
+    if pref == ENGINE_ZHIPU {
+        if has_zhipu_or_custom { return ENGINE_ZHIPU; }
+        if has_macos_speech { return ENGINE_SYSTEM; }
+        return ENGINE_AUTO;
+    }
+    // Auto: prefer Zhipu/custom cloud ASR when API key is configured (3-OS consistent),
+    // otherwise native macOS Speech (zero-config, zero API key).
+    if has_zhipu_or_custom { return ENGINE_ZHIPU; }
+    if has_macos_speech { return ENGINE_SYSTEM; }
+    return ENGINE_AUTO;
+}
+
+// Rolling KCode-style audio level meter (60 ms steps, 0.62 exponential release decay).
+struct Meter {
+    started_ms: i64       = 0,
+    filled:     i64       = 0,
+    pending:    f32       = 0.0,
+    frozen:     bool      = false,
+    bars:       f32[>..]  = [],
+}
+
+fn meter_reset(m: Meter&) {
+    m.started_ms = 0;
+    m.filled = 0;
+    m.pending = 0.0;
+    m.frozen = false;
+    m.bars.clear();
+}
+
+fn meter_start(m: Meter&, now_ms: i64) {
+    meter_reset(m);
+    m.started_ms = now_ms;
+}
+
+fn meter_freeze(m: Meter&) {
+    if m.started_ms > 0 { m.frozen = true; }
+}
+
+fn meter_record(m: Meter&, now_ms: i64, rms: f32) -> bool {
+    if m.started_ms <= 0 || m.frozen { return false; }
+    let lv = normalize_rms(rms);
+    if lv > m.pending { m.pending = lv; }
+    let elapsed = if now_ms > m.started_ms { now_ms - m.started_ms } else { 0 };
+    let due = elapsed / STEP_MS + 1;
+    if m.filled >= due { return false; }
+    var steps: i64 = due - m.filled;
+    if steps > WAVE_BARS {
+        m.filled = due - WAVE_BARS;
+        steps = WAVE_BARS;
+    }
+    while m.filled < due {
+        let prev = if m.bars.len > 0 { m.bars[m.bars.len - 1] } else { 0.0 };
+        let decayed = prev * 0.62;
+        let next_v = if m.pending > decayed { m.pending } else { decayed };
+        m.bars.push(next_v);
+        if m.bars.len > WAVE_BARS {
+            let drop = m.bars.len - WAVE_BARS;
+            for k in 0..WAVE_BARS {
+                m.bars[k] = m.bars[k + drop];
+            }
+            m.bars.resize(WAVE_BARS, 0.0);
+        }
+        m.filled += 1;
+    }
+    m.pending = 0.0;
+    return true;
+}
+
+fn push_u16_le(out: u8[>..]&, v: u32) {
+    out.push((v & 0xff) as! u8);
+    out.push(((v >> 8) & 0xff) as! u8);
+}
+
+fn push_u32_le(out: u8[>..]&, v: u32) {
+    out.push((v & 0xff) as! u8);
+    out.push(((v >> 8) & 0xff) as! u8);
+    out.push(((v >> 16) & 0xff) as! u8);
+    out.push(((v >> 24) & 0xff) as! u8);
+}
+
+// Encodes 16-bit mono signed little-endian PCM bytes into a standard 44-byte-header RIFF/WAVE buffer.
+fn encode_wav(pcm: const u8[:], sample_rate: i32, out: u8[>..]&)
+    requires valid_rate: sample_rate > 0
+    requires bounded_pcm: pcm.len >= 0 && pcm.len <= MAX_PCM_BYTES
+{
+    out.clear();
+    let data_len = pcm.len as u32;
+    let riff_len = 36 + data_len;
+    let sr = sample_rate as u32;
+    let byte_rate = sr * 2;
+    out.append("RIFF");
+    push_u32_le(out, riff_len);
+    out.append("WAVE");
+    out.append("fmt ");
+    push_u32_le(out, 16);        // PCM fmt chunk size
+    push_u16_le(out, 1);         // AudioFormat = 1 (PCM)
+    push_u16_le(out, 1);         // NumChannels = 1 (Mono)
+    push_u32_le(out, sr);        // SampleRate
+    push_u32_le(out, byte_rate); // ByteRate = SampleRate * 1 * 16/8
+    push_u16_le(out, 2);         // BlockAlign = 2
+    push_u16_le(out, 16);        // BitsPerSample = 16
+    out.append("data");
+    push_u32_le(out, data_len);
+    if pcm.len > 0 { out.append(pcm); }
+}
+
+// Builds an OpenAI / Zhipu GLM-ASR compatible multipart/form-data request body.
+fn build_asr_multipart(wav: const u8[:], model: const u8[:], lang_hint: const u8[:],
+                       boundary: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let use_model = if model.len > 0 { model } else { "glm-asr-2512" };
+    out.append("--"); out.append(boundary); out.append("\r\n");
+    out.append("Content-Disposition: form-data; name=\"model\"\r\n\r\n");
+    out.append(use_model); out.append("\r\n");
+
+    out.append("--"); out.append(boundary); out.append("\r\n");
+    out.append("Content-Disposition: form-data; name=\"stream\"\r\n\r\n");
+    out.append("false\r\n");
+
+    if lang_hint.len > 0 {
+        out.append("--"); out.append(boundary); out.append("\r\n");
+        out.append("Content-Disposition: form-data; name=\"language\"\r\n\r\n");
+        out.append(lang_hint); out.append("\r\n");
+    }
+
+    out.append("--"); out.append(boundary); out.append("\r\n");
+    out.append("Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n");
+    out.append("Content-Type: audio/wav\r\n\r\n");
+    out.append(wav);
+    out.append("\r\n--"); out.append(boundary); out.append("--\r\n");
+}
+
+// Parses Zhipu GLM-ASR / OpenAI / Whisper.cpp JSON response: {"text":"..."} or {"error":{"message":"..."}}.
+fn parse_asr_response(body: const u8[:], out_text: u8[>..]&, err_out: u8[>..]&) -> bool {
+    out_text.clear();
+    err_out.clear();
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(body, nodes, dec);
+    if perr.len > 0 || !root { return false; }
+
+    var tmp: u8[>..] = [];
+    let err_obj = json::member(root, "error");
+    if err_obj {
+        json_codec::j_str_def(err_obj, "message", "", tmp);
+        if tmp.len > 0 {
+            err_out.append(tmp[..]);
+        } else {
+            err_out.append("ASR request failed");
+        }
+        return false;
+    }
+    json_codec::j_str_def(root, "text", "", tmp);
+    let clean = trim(tmp[..]);
+    if clean.len > 0 {
+        out_text.append(clean);
+        return true;
+    }
+    return false;
+}

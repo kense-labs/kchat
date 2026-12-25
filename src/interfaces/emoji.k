@@ -318,13 +318,16 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                                 commands[commands.len-1].paint = kgpui::Paint.Text { scene.bytes.len, sl.pl_len, t.size, t.left, t.ellipsis, t.rtl, t.weight, t.right, t.mono };
                                 scene.bytes.append(emoji_layout_cache.pl_buf[sl.pl_start..sl.pl_start + sl.pl_len]);
                                 mutated = true;
+                                let esize = size * 1.24;
+                                let eclip = kgpui::intersection(c.clip, kgpui::Rect { r.x - esize * 0.35, r.y - esize * 0.35, r.w + esize * 0.70, r.h + esize * 0.70 });
                                 for si in sl.dx_len {
                                     let dx = emoji_layout_cache.dx_buf[sl.dx_start + si];
                                     let soff = emoji_layout_cache.off_buf[sl.dx_start + si];
                                     let sidx = emoji_layout_cache.idx_buf[sl.dx_start + si];
                                     if dx < 0 || (sl.truncated && soff >= sl.visible) { continue; }
-                                    let box = kgpui::Rect { left + dx / scale, r.y + (r.h - size) / 2, size, size };
-                                    let mask = kgpui::intersection(clip, box);
+                                    let ex = left + dx / scale - (esize - size) * 0.5;
+                                    let box = kgpui::Rect { ex, r.y + (r.h - esize) * 0.5, esize, esize };
+                                    let mask = kgpui::intersection(eclip, box);
                                     if mask.w <= 0 || mask.h <= 0 { continue; }
                                     if sidx < icons.len && icons[sidx].key != 0 {
                                         commands.push(kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity });
@@ -408,6 +411,8 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                     }
                     cache_slot_ds = emoji_layout_cache.dx_buf.len;
                 }
+                let esize = size * 1.24;
+                let eclip = kgpui::intersection(c.clip, kgpui::Rect { r.x - esize * 0.35, r.y - esize * 0.35, r.w + esize * 0.70, r.h + esize * 0.70 });
                 for slot in slots {
                     let dx = layout.label_caret(slot.offset);
                     if cache_slot_ds >= 0 {
@@ -416,8 +421,9 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                         emoji_layout_cache.off_buf.push(slot.offset);
                     }
                     if dx < 0 || (layout.truncated && slot.offset >= layout.visible) { continue; }
-                    let box = kgpui::Rect { left + dx / scale, r.y + (r.h - size) / 2, size, size };
-                    let mask = kgpui::intersection(clip, box);
+                    let ex = left + dx / scale - (esize - size) * 0.5;
+                    let box = kgpui::Rect { ex, r.y + (r.h - esize) * 0.5, esize, esize };
+                    let mask = kgpui::intersection(eclip, box);
                     if mask.w <= 0 || mask.h <= 0 { continue; }
                     if slot.index < icons.len && icons[slot.index].key != 0 {
                         commands.push(kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[slot.index].key, 1 }, c.opacity });

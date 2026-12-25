@@ -29,6 +29,10 @@ struct Desktop {
     device_id: u8[..64] = "",
     server_url: u8[..256] = "",
     zhipu_api_key: u8[..128] = "",
+    lang: i32 = -1,
+    rtl_mode: i32 = message::RTL_AUTO,
+    voice_engine: i32 = 0,
+    voice_device: u8[..128] = "",
 }
 
 struct OutboxEntry {
@@ -83,6 +87,23 @@ fn locale_prefers_zh(tag: const u8[:]) -> bool {
     if t.len == 2 { return true; }
     let sep = t[2];
     return sep == '-' || sep == '_' || sep == '.';
+}
+
+fn locale_prefers_fa(tag: const u8[:]) -> bool {
+    let t = trim(tag);
+    if t.len < 2 { return false; }
+    let c0 = if t[0] >= 'A' && t[0] <= 'Z' { t[0] + 32 } else { t[0] };
+    let c1 = if t[1] >= 'A' && t[1] <= 'Z' { t[1] + 32 } else { t[1] };
+    if c0 == 'f' && c1 == 'a' {
+        if t.len == 2 { return true; }
+        let sep = t[2];
+        return sep == '-' || sep == '_' || sep == '.';
+    }
+    if t.len >= 3 && c0 == 'p' && c1 == 'e' {
+        let c2 = if t[2] >= 'A' && t[2] <= 'Z' { t[2] + 32 } else { t[2] };
+        if c2 == 's' && (t.len == 3 || t[3] == '-' || t[3] == '_' || t[3] == '.') { return true; }
+    }
+    return false;
 }
 
 fn env_locale(out: u8[>..]&) -> bool {
@@ -155,9 +176,26 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let _ = json_codec::body_str(raw[..],"server_url",surl);
     var zkey: u8[>..] = [];
     let _ = json_codec::body_str(raw[..],"zhipu_api_key",zkey);
+    var lstr: u8[>..] = [];
+    let has_lang_str = json_codec::body_str(raw[..], "lang", lstr);
+    let zh_val = if manual { json_codec::body_bool(raw[..],"zh",out.zh) } else { out.zh };
+    var resolved_lang: i32 = if zh_val { message::LANG_ZH } else { message::LANG_EN };
+    if manual && has_lang_str {
+        if lstr[..] == "fa" { resolved_lang = message::LANG_FA; }
+        else if lstr[..] == "zh" { resolved_lang = message::LANG_ZH; }
+        else if lstr[..] == "en" { resolved_lang = message::LANG_EN; }
+    } else if !manual {
+        resolved_lang = if out.lang >= 0 { out.lang } else if out.zh { message::LANG_ZH } else { message::LANG_EN };
+    }
+    let rm_raw = json_codec::body_i64(raw[..], "rtl_mode", 0);
+    let rm: i32 = if rm_raw >= 0 && rm_raw <= 2 { rm_raw as! i32 } else { message::RTL_AUTO };
+    let ve_raw = json_codec::body_i64(raw[..], "voice_engine", 0);
+    let ve: i32 = if ve_raw >= 0 && ve_raw <= 2 { ve_raw as! i32 } else { 0 };
+    var vdev: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..], "voice_device", vdev);
     out = Desktop {
         dark: dark_v,
-        zh: if manual { json_codec::body_bool(raw[..],"zh",out.zh) } else { out.zh },
+        zh: resolved_lang == message::LANG_ZH,
         reduced_motion: json_codec::body_bool(raw[..],"reduced_motion",out.reduced_motion),
         modified_return: json_codec::body_bool(raw[..],"modified_return",out.modified_return),
         accent: accent as! i32,
@@ -173,6 +211,9 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         notify_dock_badge: json_codec::body_bool(raw[..],"notify_dock_badge",true),
         notify_mention_only: json_codec::body_bool(raw[..],"notify_mention_only",false),
         intro_seen: json_codec::body_bool(raw[..],"intro_seen",false),
+        lang: resolved_lang,
+        rtl_mode: rm,
+        voice_engine: ve,
         ..
     };
     out.notify_sound_name.clear();
@@ -181,6 +222,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     cpy64(out.device_id, did[..]);
     cpy256(out.server_url, surl[..]);
     cpy128(out.zhipu_api_key, zkey[..]);
+    cpy128(out.voice_device, vdev[..]);
     return true;
 }
 
@@ -210,6 +252,12 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_str(buf, "device_id", prefs.device_id[..], true);
     json_codec::jb_str(buf, "server_url", prefs.server_url[..], true);
     json_codec::jb_str(buf, "zhipu_api_key", prefs.zhipu_api_key[..], true);
+    let eff_lang = if prefs.lang >= 0 { prefs.lang } else if prefs.zh { message::LANG_ZH } else { message::LANG_EN };
+    let lang_code = if eff_lang == message::LANG_FA { "fa" } else if eff_lang == message::LANG_ZH { "zh" } else { "en" };
+    json_codec::jb_str(buf, "lang", lang_code, true);
+    json_codec::jb_i64(buf, "rtl_mode", prefs.rtl_mode, true);
+    json_codec::jb_i64(buf, "voice_engine", prefs.voice_engine, true);
+    json_codec::jb_str(buf, "voice_device", prefs.voice_device[..], true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }

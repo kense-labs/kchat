@@ -97,6 +97,8 @@ struct MotionState {
     seg_theme:    SegGlass = SegGlass { .. },
     seg_font:     SegGlass = SegGlass { .. },
     seg_lang:     SegGlass = SegGlass { .. },
+    seg_rtl:      SegGlass = SegGlass { .. },
+    seg_voice:    SegGlass = SegGlass { .. },
     seg_auth_lang: SegGlass = SegGlass { .. },
 
     // KUI Disclosure & Overlay Surfaces

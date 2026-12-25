@@ -7,10 +7,12 @@
     <key>CFBundleIdentifier</key><string>com.kense-labs.kchat</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>KChat.icns</string>
-    <key>CFBundleShortVersionString</key><string>0.2.11</string>
-    <key>CFBundleVersion</key><string>0.2.11</string>
+    <key>CFBundleShortVersionString</key><string>0.2.12</string>
+    <key>CFBundleVersion</key><string>0.2.12</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSUserNotificationAlertStyle</key><string>banner</string>
     <key>NSScreenCaptureUsageDescription</key><string>KChat needs Screen Recording permission to capture and annotate screenshots.</string>
+    <key>NSMicrophoneUsageDescription</key><string>KChat needs Microphone access for voice-to-text dictation.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>KChat uses Speech Recognition to transcribe your voice input into text.</string>
 </dict>
 </plist>

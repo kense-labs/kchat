@@ -20,12 +20,13 @@ const AUTH_BG_H:      i64 = 200;
 const ICON_IDS = [
     160, 170, 550, 551, 552, 553, 554, 555,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
-    243, 247, 248, 249, 24040, 24041, 24042, 2701,
+    243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
-    // Action menu & utility vector icons (901..919)
+    // Action menu & utility vector icons (901..926)
     901, 902, 903, 904, 905, 906, 907, 908,
     909, 910, 911, 912, 913, 914, 915, 916,
-    917, 918, 919,
+    917, 918, 919, 920, 921, 922, 923, 924,
+    925, 926,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -58,6 +59,8 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 224 { return "M16 16L22 22M18 10C18 20.7 2 20.7 2 10C2 -0.7 18 -0.7 18 10Z"; }
     if id == 247 { return "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22"; }
     if id == 248 { return "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"; }
+    // 250: Microphone (WeChat / KCode voice dictation)
+    if id == 250 { return "M12 2.5A3.2 3.2 0 0 1 15.2 5.7V11.3A3.2 3.2 0 0 1 8.8 11.3V5.7A3.2 3.2 0 0 1 12 2.5ZM5.5 11.2A6.5 6.5 0 0 0 18.5 11.2M12 17.7V21.5M8.5 21.5H15.5"; }
     if id == 227 { return "M3 12H3.8M11.6 12H12.4M20.2 12H21"; }
     // Menu & action vector icons (901..916)
     // 901: New group (two users)
@@ -92,15 +95,24 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 918 { return "M12 4V15M7.5 10.5L12 15L16.5 10.5M5 19H19"; }
     // 919: Translate (Lucide-style Languages glyph)
     if id == 919 { return "M4 7.5H14M9 4.5V7.5M5.5 7.5Q7 12.8 12.5 15M11.5 7.5Q9.8 12.5 5 15M13 19.5L16.8 10.5L20.5 19.5M14.3 16.5H19.2"; }
+    // 920..924: Geometrically centered UI control glyphs (Close ×, Minus −, Plus +, Chevron ‹, Chevron ›)
+    if id == 920 { return "M6.5 6.5L17.5 17.5M17.5 6.5L6.5 17.5"; }
+    if id == 921 { return "M5.5 12H18.5"; }
+    if id == 922 { return "M12 5.5V18.5M5.5 12H18.5"; }
+    if id == 923 { return "M14.5 6L8.5 12L14.5 18"; }
+    if id == 924 { return "M9.5 6L15.5 12L9.5 18"; }
+    // 925: Crisp read/sent checkmark; 926: Bold white checkmark for badges/dots
+    if id == 925 { return "M4.5 12.8L9.5 17.8L19.5 6.8"; }
+    if id == 926 { return "M5 12.6L9.8 17.4L19 7"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 919;
+    return id >= 901 && id <= 926;
 }
 
 fn is_accent_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 104 || id == 105 || id == 227 || (id >= 550 && id <= 555);
+    return id == 102 || id == 103 || id == 104 || id == 105 || id == 227 || id == 925 || (id >= 550 && id <= 555);
 }
 
 fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {
@@ -135,10 +147,12 @@ fn load_icons(images: desktop::Images&) -> bool {
                     } else {
                         let sw: f32 = if id == 227 { 8.6 }
                             else if id == 2701 { 2.4 }
+                            else if id == 926 { 5.8 }
+                            else if id == 925 { 5.0 }
                             else if is_menu_icon(id) { 4.2 }
                             else if id == 208 || id == 249 { 4.2 }
                             else if id == 105 || id == 170 { 4.4 }
-                            else if id == 243 || id == 247 || id == 103 || (id >= 550 && id <= 555) { 4.5 }
+                            else if id == 243 || id == 247 || id == 250 || id == 103 || (id >= 550 && id <= 555) { 4.5 }
                             else { 4.8 };
                         if !mask.stroke_svg(path, sw) { return false; }
                     }
@@ -146,6 +160,14 @@ fn load_icons(images: desktop::Images&) -> bool {
                         if active { theme::hex(0xdc2626) } else { theme::hex(0xf87171) }
                     } else if id == 106 {
                         if active { theme::hex(0x059669) } else { theme::hex(0x34d399) }
+                    } else if id == 926 {
+                        theme::hex(0xffffff)
+                    } else if id == 250 {
+                        if active { theme::hex(0xffffff) } else { kgpui::Color { 154, 154, 164 } }
+                    } else if id == 925 {
+                        if active { theme::accent_color(acc as! i32, is_dark) } else { kgpui::Color { 154, 154, 164 } }
+                    } else if id >= 920 && id <= 924 {
+                        if active { kgpui::Color { 82, 82, 92 } } else { kgpui::Color { 226, 226, 234 } }
                     } else if is_menu_icon(id) {
                         // active == false -> dark theme neutral zinc; active == true -> light theme neutral charcoal
                         if active { kgpui::Color { 82, 82, 92 } } else { kgpui::Color { 172, 172, 182 } }
@@ -168,24 +190,26 @@ fn load_icons(images: desktop::Images&) -> bool {
             }
         }
     }
-    // Bubble tail assets: incoming, outgoing text (all 6 accents), outgoing file.
-    for side in [0, 1, 2] {
+    // Bubble tail assets: both LTR and RTL orientations (incoming neutral, outgoing accent, outgoing file).
+    for dir_r in [false, true] {
         var shape = kgpui::SvgPath { .. };
-        if !shape.svg_path(if side == 0 { "M6 0Q6 2 2 5Q0 6 2 7Q6 10 6 12H8V0Z" } else { "M2 0Q2 2 6 5Q8 6 6 7Q2 10 2 12H0V0Z" }, 4) { return false; }
-        for dark in [false, true] {
-            if side == 1 {
-                for acc in 6 {
+        if !shape.svg_path(if !dir_r { "M6 0Q6 2 2 5Q0 6 2 7Q6 10 6 12H8V0Z" } else { "M2 0Q2 2 6 5Q8 6 6 7Q2 10 2 12H0V0Z" }, 4) { return false; }
+        for side in [0, 1, 2] {
+            for dark in [false, true] {
+                if side == 1 {
+                    for acc in 6 {
+                        var mask = kgpui::StrokeMask { .. };
+                        if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
+                        mask.tint(theme::accent_color(acc as! i32, dark));
+                        if !desktop::upload_asset(images, tail(true, dark, false, acc as! i32, dir_r), mask.rgba[..]) { return false; }
+                    }
+                } else {
                     var mask = kgpui::StrokeMask { .. };
                     if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
-                    mask.tint(theme::accent_color(acc as! i32, dark));
-                    if !desktop::upload_asset(images, tail(true, dark, false, acc as! i32), mask.rgba[..]) { return false; }
+                    let neutral_tail = if dark { theme::hex(0x22232a) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xebedf2) };
+                    mask.tint(neutral_tail);
+                    if !desktop::upload_asset(images, tail(side != 0, dark, side == 2, theme::ACCENT_BLUE, dir_r), mask.rgba[..]) { return false; }
                 }
-            } else {
-                var mask = kgpui::StrokeMask { .. };
-                if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
-                let neutral_tail = if dark { theme::hex(0x22232a) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xebedf2) };
-                mask.tint(neutral_tail);
-                if !desktop::upload_asset(images, tail(side != 0, dark, side == 2), mask.rgba[..]) { return false; }
             }
         }
     }
@@ -211,12 +235,13 @@ fn watermark(dark: bool) -> kgpui::Asset {
     return kgpui::Asset { 14010 + (if dark { 1 } else { 0 }), 1, 200, 200 };
 }
 
-fn tail(outgoing: bool, dark: bool, file: bool, accent: i32 = theme::ACCENT_BLUE) -> kgpui::Asset {
+fn tail(outgoing: bool, dark: bool, file: bool, accent: i32 = theme::ACCENT_BLUE, point_right: bool = true) -> kgpui::Asset {
+    let dir_off: i64 = if point_right { 100 } else { 0 };
     if outgoing && !file {
         let a = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_BLUE };
-        return kgpui::Asset { 14020 + (a as i64) * 2 + (if dark { 1 } else { 0 }), 1, 32, 48 };
+        return kgpui::Asset { 14020 + dir_off + (a as i64) * 2 + (if dark { 1 } else { 0 }), 1, 32, 48 };
     }
-    return kgpui::Asset { 14001 + (if !outgoing { 0 } else if file { 4 } else { 2 }) + (if dark { 1 } else { 0 }), 1, 32, 48 };
+    return kgpui::Asset { 14001 + dir_off + (if !outgoing { 0 } else if file { 4 } else { 2 }) + (if dark { 1 } else { 0 }), 1, 32, 48 };
 }
 
 // Kense website FBM Silk-Caustic Heat-Flow capsule (`kense-pill--heat`) in pure K.

@@ -4,6 +4,7 @@ import std;
 import src.domain.thumbnail;
 import src.domain.link_preview;
 import src.domain.translator;
+import src.domain.voice;
 import os;
 import time;
 import src.infrastructure.preferences;
@@ -107,6 +108,15 @@ fn test_files() {
     assert(!auto_restored.zh && !auto_restored.lang_manual);
     assert(preferences::locale_prefers_zh("zh-Hans-CN") && preferences::locale_prefers_zh("zh_TW.UTF-8") && preferences::locale_prefers_zh("ZH"));
     assert(!preferences::locale_prefers_zh("en-US") && !preferences::locale_prefers_zh("ja-JP") && !preferences::locale_prefers_zh(""));
+    assert(preferences::locale_prefers_fa("fa-IR") && preferences::locale_prefers_fa("fa_IR.UTF-8") && preferences::locale_prefers_fa("FA") && preferences::locale_prefers_fa("pes-IR"));
+    assert(!preferences::locale_prefers_fa("en-US") && !preferences::locale_prefers_fa("zh-CN") && !preferences::locale_prefers_fa(""));
+    let fa_prefs = preferences::Desktop { lang_manual: true, zh: false, lang: message::LANG_FA, rtl_mode: message::RTL_RTL, voice_engine: voice::ENGINE_ZHIPU, .. };
+    var fa_save = fa_prefs;
+    fa_save.voice_device.append("MacBook Pro Microphone");
+    var fa_restored = preferences::Desktop { .. };
+    assert(preferences::save(dir[..], fa_save) && preferences::load(dir[..], fa_restored));
+    assert(fa_restored.lang_manual && !fa_restored.zh && fa_restored.lang == message::LANG_FA && fa_restored.rtl_mode == message::RTL_RTL);
+    assert(fa_restored.voice_engine == voice::ENGINE_ZHIPU && fa_restored.voice_device[..] == "MacBook Pro Microphone");
     assert(write_file_atomic(str(dir[..],"/desktop.json"),"{\"version\":1,\"accent\":-1}"));
     assert(!preferences::load(dir[..],restored) && restored.modified_return);
     data.resize(196611, 7);
@@ -710,7 +720,7 @@ fn main() {
     let auth_set_b = bounds_of(tree, 17);
     assert(logo_b.w == 84 && logo_b.h == 84 && tag_b.h == 24 && cta_b.w == 248 && cta_b.h == 46);
     assert(logo_b.y < tag_b.y && tag_b.y < cta_b.y);
-    assert(lang_b.x > 900 && lang_b.y < 40 && lang_b.w > 100);
+    assert(lang_b.x > 840 && lang_b.y < 40 && lang_b.w > 140);
     assert(auth_set_b.x > lang_b.x + lang_b.w && auth_set_b.y < 40 && auth_set_b.w == 32 && auth_set_b.h == 32);
     // Top-right Settings button opens Service API Settings popover, supports clear/edit/validate/save
     let set_act = click_node(drv, app, tree, keymap, contexts, router, elements, 17);
@@ -740,16 +750,21 @@ fn main() {
     chat_state::set256(st.in_server, "http://127.0.0.1:9000");
     st.health_check_pending = false;
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    // Top-right language switcher toggles EN <-> 中文 and marks manual override
+    // Top-right language switcher toggles EN <-> فارسی <-> 中文 and marks manual override
     let en_act = click_node(drv, app, tree, keymap, contexts, router, elements, 162);
     assert(en_act == kchat_ui::ACT_LANG_EN);
     assert(kchat_ui::handle_action(st, wsc, active_field, en_act));
-    assert(!st.zh && st.lang_manual);
+    assert(!st.zh && st.lang == message::LANG_EN && !st.rtl && st.lang_manual);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    let fa_act = click_node(drv, app, tree, keymap, contexts, router, elements, 163);
+    assert(fa_act == kchat_ui::ACT_LANG_FA);
+    assert(kchat_ui::handle_action(st, wsc, active_field, fa_act));
+    assert(!st.zh && st.lang == message::LANG_FA && st.rtl && st.lang_manual);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     let zh_act = click_node(drv, app, tree, keymap, contexts, router, elements, 161);
     assert(zh_act == kchat_ui::ACT_LANG_ZH);
     assert(kchat_ui::handle_action(st, wsc, active_field, zh_act));
-    assert(st.zh && st.lang_manual);
+    assert(st.zh && st.lang == message::LANG_ZH && !st.rtl && st.lang_manual);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
     // Invalid server URL fails validation cleanly when clicking Connect MetaMask
@@ -2943,6 +2958,281 @@ fn main() {
         assert(kchat_ui::handle_text_input(ux, dummy_fld, "zhipu.testkey123"));
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_SAVE_ZHIPU_KEY));
         assert(ux.zhipu_api_key[..] == "zhipu.testkey123" && dummy_fld == kchat_ui::FLD_NONE);
+
+        // Emoji spacing in text messages, Jumboji detection, and single ✓ read receipt
+        var edisp: u8[>..] = [];
+        var espans: kgpui::TextHighlight[>..] = [];
+        let epal = theme::palette(false, theme::ACCENT_BLUE);
+        kchat_ui::format_message_display("I think I can't live without KChat😁", false, theme::ACCENT_BLUE, epal, edisp, espans);
+        assert(edisp[..] == "I think I can't live without KChat 😁");
+        kchat_ui::format_message_display("😁Hello😁!", false, theme::ACCENT_BLUE, epal, edisp, espans);
+        assert(edisp[..] == "😁 Hello 😁!");
+        kchat_ui::format_message_display("a 😁 b", false, theme::ACCENT_BLUE, epal, edisp, espans);
+        assert(edisp[..] == "a 😁 b");
+        assert(kchat_ui::is_emoji_only_msg("😁") && kchat_ui::is_emoji_only_msg("😁👍🔥"));
+        assert(!kchat_ui::is_emoji_only_msg("😁👍🔥🎉") && !kchat_ui::is_emoji_only_msg("KChat😁") && !kchat_ui::is_emoji_only_msg(""));
+
+        // Multi-line quoted message sanitization: single-line preview, QuoteCard height=28, zero newlines
+        var qclean: u8[>..] = [];
+        message::single_line_preview("line1\nline2\r\n  line3\tline4", qclean, 120);
+        assert(qclean[..] == "line1 line2 line3 line4");
+        ux.nav = chat_state::NAV_CHATS;
+        ux.has_active_conv = true;
+        var qmsg = ux.messages[0];
+        chat_state::set128(qmsg.msg_id, "msg-quote-multiline");
+        chat_state::set64(qmsg.msg_type, "kchat:text");
+        qmsg.is_send = true;
+        qmsg.is_read = true;
+        qmsg.read_count = 1;
+        qmsg.is_recalled = false;
+        qmsg.text.clear();
+        qmsg.text.append("I think I can't live without KChat😁");
+        qmsg.quoted_id.clear();
+        qmsg.quoted_id.append("msg-demo-1");
+        qmsg.reply_preview.clear();
+        qmsg.reply_preview.append("First line\nSecond line\r\nThird line\nFourth line");
+        ux.messages.push(qmsg);
+        let qidx = ux.messages.len - 1;
+        var qp_out: u8[>..] = [];
+        chat_state::make_quote_preview(qmsg, false, qp_out);
+        assert(qp_out[..] == "I think I can't live without KChat😁");
+        var photo_m = qmsg;
+        chat_state::set64(photo_m.msg_type, message::MSG_IMG);
+        chat_state::set128(photo_m.file_name, "pic.png");
+        chat_state::make_quote_preview(photo_m, false, qp_out);
+        assert(qp_out[..] == "[Photo] pic.png");
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let qcard_b = bounds_of(utree, 100000 + qidx * 16 + 11);
+        assert(qcard_b.h == 28.0);
+        // Vector checkmark icon slot (24070000+qidx) replaces raw font '✓' glyph
+        let chk_b = bounds_of(utree, 24070000 + qidx);
+        assert(chk_b.w == 12.0 && chk_b.h == 12.0);
+        var checked_qtxt = false;
+        var saw_raw_check = false;
+        for rec in uui.records {
+            let rtxt = uui.bytes[rec.text..rec.name];
+            if rec.element.id == 24950000 + qidx {
+                checked_qtxt = true;
+                assert(find(rtxt, "\n") < 0 && find(rtxt, "First line Second line Third line") >= 0);
+            }
+            if find(rtxt, "✓") >= 0 { saw_raw_check = true; }
+        }
+        assert(checked_qtxt && !saw_raw_check);
+
+        // Persian (فارسی) localization, RTL layout & text direction, and Settings user controls
+        assert(message::resolve_rtl(message::RTL_AUTO, message::LANG_FA));
+        assert(!message::resolve_rtl(message::RTL_AUTO, message::LANG_EN));
+        assert(!message::resolve_rtl(message::RTL_AUTO, message::LANG_ZH));
+        assert(!message::resolve_rtl(message::RTL_LTR, message::LANG_FA));
+        assert(message::resolve_rtl(message::RTL_RTL, message::LANG_EN));
+        assert(message::has_rtl_script("سلام دنیا") && !message::has_rtl_script("Hello KChat"));
+        assert(translator::detect_target_lang("Hello world", false, message::LANG_FA) == translator::TARGET_FA);
+        assert(translator::detect_target_lang("سلام دنیا", false, message::LANG_FA) == translator::TARGET_EN);
+        assert(translator::detect_target_lang("سلام دنیا", true, message::LANG_ZH) == translator::TARGET_ZH);
+
+        // Switch language to Persian in Settings -> General (id 526 -> ACT_LANG_FA)
+        ux.nav = chat_state::NAV_SETTINGS;
+        ux.settings_page = 2;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let fa_set_act = click_node(drv, app, utree, keymap, contexts, router, uui, 526);
+        assert(fa_set_act == kchat_ui::ACT_LANG_FA);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, fa_set_act));
+        assert(ux.lang == message::LANG_FA && !ux.zh && ux.rtl);
+        assert(theme::tr(ux.zh, "Chats", "消息") == "گفتگوها");
+        assert(theme::tr(ux.zh, "Settings", "设置") == "تنظیمات");
+
+        // In RTL mode on 1120px viewport, NavRail (id 100) mirrors to the right edge (x == 1060) and composer aligns right
+        ux.nav = chat_state::NAV_CHATS;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(utree, 100).x >= 1055.0);
+        var checked_composer_rtl = false;
+        for rec in uui.records {
+            if rec.element.id == 241 {
+                checked_composer_rtl = true;
+                assert(rec.element.style.rtl && rec.element.alignment == kgpui::TextAlign.Right);
+            }
+        }
+        assert(checked_composer_rtl);
+
+        // User can override Layout Direction to LTR while keeping Persian UI (id 5276 -> ACT_RTL_LTR)
+        ux.nav = chat_state::NAV_SETTINGS;
+        ux.settings_page = 2;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let ltr_act = click_node(drv, app, utree, keymap, contexts, router, uui, 5276);
+        assert(ltr_act == kchat_ui::ACT_RTL_LTR);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, ltr_act));
+        assert(ux.lang == message::LANG_FA && !ux.rtl && ux.rtl_mode == message::RTL_LTR);
+        ux.nav = chat_state::NAV_CHATS;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 100).x <= 1.0);
+
+        // User can force RTL even in English UI (id 5277 -> ACT_RTL_RTL)
+        ux.nav = chat_state::NAV_SETTINGS;
+        ux.settings_page = 2;
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_LANG_EN));
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let rtl_act = click_node(drv, app, utree, keymap, contexts, router, uui, 5277);
+        assert(rtl_act == kchat_ui::ACT_RTL_RTL);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, rtl_act));
+        assert(ux.lang == message::LANG_EN && ux.rtl && ux.rtl_mode == message::RTL_RTL);
+        ux.nav = chat_state::NAV_CHATS;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 100).x >= 1055.0);
+
+        // Restore default language & RTL auto mode
+        chat_state::set_language(ux, message::LANG_ZH, false);
+        chat_state::set_rtl_mode(ux, message::RTL_AUTO);
+
+        // Voice Input (WeChat + KCode dictation): domain meter, WAV/multipart codec, caret insertion, green glow & VoiceWave UI
+        assert(voice::normalize_rms(0.0) == 0.0 && voice::normalize_rms(-1.0) == 0.0 && voice::normalize_rms(1.0) == 1.0);
+        let mid_rms = voice::normalize_rms(0.02);
+        assert(mid_rms > 0.2 && mid_rms < 0.8);
+        assert(voice::bar_height(0.0) == 3.0 && voice::bar_height(1.0) == 16.0);
+        assert(voice::is_short_tap(299) && !voice::is_short_tap(300));
+        assert(voice::resolve_engine(voice::ENGINE_AUTO, true, true) == voice::ENGINE_ZHIPU);
+        assert(voice::resolve_engine(voice::ENGINE_AUTO, false, true) == voice::ENGINE_SYSTEM);
+        assert(voice::resolve_engine(voice::ENGINE_SYSTEM, true, true) == voice::ENGINE_SYSTEM);
+        assert(voice::resolve_engine(voice::ENGINE_ZHIPU, false, true) == voice::ENGINE_SYSTEM);
+
+        // KCode Meter: 60ms stepping + 0.62 exponential release decay + freeze
+        var vm = voice::Meter { .. };
+        voice::meter_start(vm, 1000);
+        assert(voice::meter_record(vm, 1005, 0.1));
+        assert(!voice::meter_record(vm, 1030, 0.0));
+        assert(voice::meter_record(vm, 1185, 0.0));
+        assert(vm.bars.len == 4 && vm.bars[0] > 0.5 && vm.bars[1] < vm.bars[0] && vm.bars[3] < vm.bars[1]);
+        voice::meter_freeze(vm);
+        assert(!voice::meter_record(vm, 1400, 0.5));
+
+        // 16kHz PCM16 RMS, RIFF/WAVE encoder, and Zhipu/OpenAI multipart + JSON parser
+        var pcm_buf: u8[>..] = [];
+        for _ in 160 {
+            pcm_buf.push(0x00); pcm_buf.push(0x40); // +16384 (~0.5 amplitude)
+        }
+        assert(voice::pcm16_rms(pcm_buf[..]) > 0.45);
+        var wav_buf: u8[>..] = [];
+        voice::encode_wav(pcm_buf[..], voice::SAMPLE_RATE, wav_buf);
+        assert(wav_buf.len == 44 + pcm_buf.len && wav_buf[0..4] == "RIFF" && wav_buf[8..12] == "WAVE" && wav_buf[36..40] == "data");
+        var mp_buf: u8[>..] = [];
+        voice::build_asr_multipart(wav_buf[..], "glm-asr-2512", "zh", "----TestBound", mp_buf);
+        assert(find(mp_buf[..], "glm-asr-2512") >= 0 && find(mp_buf[..], "filename=\"voice.wav\"") >= 0 && find(mp_buf[..], "RIFF") >= 0);
+        var asr_txt: u8[>..] = [];
+        var asr_err: u8[>..] = [];
+        assert(voice::parse_asr_response("{\"text\":\"  哈喽，今天三点开会  \"}", asr_txt, asr_err) && asr_txt[..] == "哈喽，今天三点开会");
+        assert(!voice::parse_asr_response("{\"error\":{\"message\":\"Invalid key\"}}", asr_txt, asr_err) && asr_err[..] == "Invalid key");
+
+        // Composer microphone button (250) sits cleanly next to screenshot (248), transparent at rest
+        ux.nav = chat_state::NAV_CHATS;
+        ux.has_active_conv = true;
+        ux.voice_phase = voice::PHASE_IDLE;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        let b248 = bounds_of(utree, 248);
+        let b250 = bounds_of(utree, 250);
+        assert(b250.w == 28.0 && b250.h == 28.0 && b250.x > b248.x);
+        for rec in uui.records {
+            if rec.element.id == 250 { assert(rec.element.background.is_transparent()); }
+        }
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 250) == kchat_ui::ACT_VOICE_TOGGLE);
+
+        // Active listening state renders green active mic + KCode VoiceWaveBar (2462) with 24 bars + cancel button (2466)
+        ux.voice_serial = 7;
+        ux.voice_phase = voice::PHASE_LISTENING;
+        ux.voice_elapsed_sec = 4;
+        chat_state::set128(ux.voice_target, ux.active_target[..]);
+        ux.voice_ch_type = ux.active_ch_type;
+        ux.voice_levels.clear();
+        ux.voice_levels.append(vm.bars[..]);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(utree, 2462).w > 120.0 && bounds_of(utree, 24650).w > 0.0 && bounds_of(utree, 24673).w > 0.0);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 2466) == kchat_ui::ACT_VOICE_CANCEL);
+
+        // Transcript insertion lands at caret with smart ASCII spacing and rejects stale serials
+        ux.in_composer.clear();
+        ux.in_composer.append("Hello");
+        ux.draft_cursor = -1;
+        assert(!chat_state::apply_voice_transcript(ux, 6, "stale")); // wrong serial ignored
+        assert(chat_state::apply_voice_transcript(ux, 7, "world"));
+        assert(ux.in_composer[..] == "Hello world" && ux.voice_phase == voice::PHASE_IDLE);
+
+        // Settings -> General Voice Input section controls (engine segmented control + mic device switcher)
+        ux.nav = chat_state::NAV_SETTINGS;
+        ux.settings_page = 2;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let _ = utree.scroll_at(600.0, 400.0, 400.0);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 52964).w > 120.0 && bounds_of(utree, 52974).w > 120.0);
+        let zeng = click_node(drv, app, utree, keymap, contexts, router, uui, 52967);
+        assert(zeng == kchat_ui::ACT_VOICE_ENG_ZHIPU);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, zeng) && ux.voice_engine == voice::ENGINE_ZHIPU);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 52974) == kchat_ui::ACT_VOICE_DEV_CYCLE);
+
+        // Pre-send Composer Quick Translation (Cmd/Ctrl+Shift+T): live EN/ZH/FA preview, bilingual toggle, replace & 1-click send
+        var dk: u8[>..] = [];
+        translator::format_draft_key(42, dk);
+        assert(dk[..] == "__draft_tr__:42" && translator::parse_draft_seq(dk[..]) == 42);
+        assert(translator::parse_draft_seq("msg-demo-1") == -1 && translator::parse_draft_seq("__draft_tr__:abc") == -1);
+        var bi_out: u8[>..] = [];
+        translator::compose_bilingual("明天三点开会", "Meeting at 3 PM tomorrow", bi_out);
+        assert(bi_out[..] == "明天三点开会\nMeeting at 3 PM tomorrow");
+
+        ux.nav = chat_state::NAV_CHATS;
+        ux.has_active_conv = true;
+        ux.voice_phase = voice::PHASE_IDLE;
+        ux.in_composer.clear();
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        let b250_pos = bounds_of(utree, 250);
+        let b251_pos = bounds_of(utree, 251);
+        assert(b251_pos.w == 28.0 && b251_pos.h == 28.0 && b251_pos.x > b250_pos.x);
+        // Clicking translate on empty draft shows hint without opening bar
+        let tr_tog = click_node(drv, app, utree, keymap, contexts, router, uui, 251);
+        assert(tr_tog == kchat_ui::ACT_DRAFT_TR_TOGGLE);
+        assert(!kchat_ui::handle_action(ux, wsc, dummy_fld, tr_tog) && !ux.draft_tr_open);
+
+        // Type Chinese, trigger translate -> opens DraftTranslateBar (2385) defaulting to English
+        ux.in_composer.append("明天三点开会");
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_DRAFT_TR_TOGGLE));
+        assert(ux.draft_tr_open && ux.draft_tr_target == translator::TARGET_EN && ux.draft_tr_status == translator::STATUS_READY);
+        assert(ux.draft_tr_text[..] == "[EN] 明天三点开会");
+        // Stale sequence result is ignored
+        assert(!chat_state::apply_draft_translation_result(ux, ux.draft_tr_seq - 1, true, "stale", ""));
+        assert(ux.draft_tr_text[..] == "[EN] 明天三点开会");
+
+        // Switch preview target to Persian (23854 -> ACT_DRAFT_TR_FA) and verify RTL alignment on preview node (23856)
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(utree, 2385).h >= 54.0);
+        let fa_tr_act = click_node(drv, app, utree, keymap, contexts, router, uui, 23854);
+        assert(fa_tr_act == kchat_ui::ACT_DRAFT_TR_FA);
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, fa_tr_act));
+        assert(ux.draft_tr_target == translator::TARGET_FA && ux.draft_tr_text[..] == "[FA] 明天三点开会");
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        var checked_pv_rtl = false;
+        for rec in uui.records {
+            if rec.element.id == 23856 {
+                checked_pv_rtl = true;
+                assert(rec.element.style.rtl && rec.element.alignment == kgpui::TextAlign.Right);
+            }
+        }
+        assert(checked_pv_rtl);
+
+        // Bilingual toggle (23855) + Replace (23857) replaces draft with "orig\ntranslated" and closes preview
+        let bi_act = click_node(drv, app, utree, keymap, contexts, router, uui, 23855);
+        assert(bi_act == kchat_ui::ACT_DRAFT_TR_BI && kchat_ui::handle_action(ux, wsc, dummy_fld, bi_act) && ux.draft_tr_bilingual);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        let rep_act = click_node(drv, app, utree, keymap, contexts, router, uui, 23857);
+        assert(rep_act == kchat_ui::ACT_DRAFT_TR_REPLACE && kchat_ui::handle_action(ux, wsc, dummy_fld, rep_act));
+        assert(!ux.draft_tr_open && ux.in_composer[..] == "明天三点开会\n[FA] 明天三点开会");
+
+        // 1-click Send translated (23858 -> ACT_DRAFT_TR_SEND) sends translated message & clears composer + bar
+        ux.draft_tr_bilingual = false;
+        ux.in_composer.clear();
+        ux.in_composer.append("收到，马上处理");
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_DRAFT_TR_EN));
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        let before_send_cnt = ux.messages.len;
+        let snd_act = click_node(drv, app, utree, keymap, contexts, router, uui, 23858);
+        assert(snd_act == kchat_ui::ACT_DRAFT_TR_SEND && kchat_ui::handle_action(ux, wsc, dummy_fld, snd_act));
+        assert(!ux.draft_tr_open && ux.in_composer.len == 0 && ux.messages.len == before_send_cnt + 1);
+        assert(ux.messages[ux.messages.len - 1].text[..] == "[EN] 收到，马上处理");
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

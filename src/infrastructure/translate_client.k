@@ -85,7 +85,25 @@ fn call_mymemory(text: const u8[:], target_lang: i32, out_text: u8[>..]&, err_ou
     var enc: u8[>..] = [];
     translator::url_encode(text, enc, 480);
     if enc.len == 0 { return false; }
-    let pair = if target_lang == translator::TARGET_EN { "zh-CN%7Cen" } else { "en%7Czh-CN" };
+    let pair = if target_lang == translator::TARGET_FA {
+        if find(text, "\xe4") >= 0 || find(text, "\xe5") >= 0 || find(text, "\xe6") >= 0 || find(text, "\xe7") >= 0 || find(text, "\xe8") >= 0 || find(text, "\xe9") >= 0 {
+            "zh-CN%7Cfa"
+        } else {
+            "en%7Cfa"
+        }
+    } else if target_lang == translator::TARGET_EN {
+        if find(text, "\xd8") >= 0 || find(text, "\xd9") >= 0 || find(text, "\xda") >= 0 || find(text, "\xdb") >= 0 {
+            "fa%7Cen"
+        } else {
+            "zh-CN%7Cen"
+        }
+    } else {
+        if find(text, "\xd8") >= 0 || find(text, "\xd9") >= 0 || find(text, "\xda") >= 0 || find(text, "\xdb") >= 0 {
+            "fa%7Czh-CN"
+        } else {
+            "en%7Czh-CN"
+        }
+    };
     var url: u8[>..] = [];
     url.append("https://api.mymemory.translated.net/get?q=");
     url.append(enc[..]);

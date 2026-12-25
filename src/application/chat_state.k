@@ -11,6 +11,7 @@ import src.domain.protocol;
 import src.domain.message;
 import src.domain.link_preview;
 import src.domain.translator;
+import src.domain.voice;
 import src.domain.release_info;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
@@ -254,6 +255,9 @@ root struct KChatState {
     dark:            bool    = false,
     accent:          i32     = message::ACCENT_BLUE,
     zh:              bool    = true,
+    lang:            i32     = message::LANG_ZH,
+    rtl_mode:        i32     = message::RTL_AUTO,
+    rtl:             bool    = false,
     lang_manual:     bool    = false,
     reduced_motion:  bool    = false,
     show_server_cfg: bool    = false,
@@ -505,6 +509,31 @@ root struct KChatState {
     zhipu_api_key: u8[..128] = "",
     in_zhipu_key: u8[..128] = "",
     pending_tr_idx: i64 = -1,
+    // Pre-send composer live translation preview (Ctrl/Cmd+Shift+T)
+    draft_tr_open: bool = false,
+    draft_tr_target: i32 = translator::TARGET_EN,
+    draft_tr_bilingual: bool = false,
+    draft_tr_status: i32 = translator::STATUS_NONE,
+    draft_tr_seq: i64 = 0,
+    draft_tr_due_ms: i64 = 0,
+    draft_tr_pending: bool = false,
+    draft_tr_source: u8[..2048] = "",
+    draft_tr_text: u8[..2048] = "",
+    draft_tr_err: u8[..128] = "",
+    // Voice dictation (WeChat + KCode ergonomics)
+    voice_phase: i32 = voice::PHASE_IDLE,
+    voice_serial: i64 = 0,
+    voice_start_ms: i64 = 0,
+    voice_hold_mode: bool = false,
+    voice_send_on_done: bool = false,
+    voice_levels: f32[>..] = [],
+    voice_engine: i32 = voice::ENGINE_AUTO,
+    voice_device: u8[..128] = "",
+    voice_devices: api_client::StrItem[>..] = [],
+    voice_action_req: i32 = 0,
+    voice_target: u8[..128] = "",
+    voice_ch_type: i32 = 0,
+    voice_elapsed_sec: i32 = 0,
     search_hits: ChatMessage[>..] = [],
     search_serial: i64 = 0,
     search_tag: u8[..128] = "",
@@ -667,7 +696,9 @@ fn down_msg_to_chat(dm: const protocol::DownMsgPb&, my_uid: const u8[:], out: Ch
     var tmp: u8[>..] = [];
     if json_codec::body_str(dm.msg_content[..],"reply_msg_id",tmp) { set128(out.quoted_id,tmp[..]); }
     if json_codec::body_str(dm.msg_content[..], "reply_preview", tmp) && tmp.len > 0 {
-        set256(out.reply_preview, tmp[..]);
+        var clean_rp: u8[>..] = [];
+        message::single_line_preview(tmp[..], clean_rp, 240);
+        set256(out.reply_preview, if clean_rp.len > 0 { clean_rp[..] } else { tmp[..] });
     }
     if dm.msg_type[..] == message::MSG_IMG || dm.msg_type[..] == message::MSG_FILE {
         if json_codec::body_str(dm.msg_content[..], "name", tmp) { set128(out.file_name, tmp[..]); }
@@ -1533,6 +1564,8 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.directory_id.clear();
     st.directory_query.clear();
     st.toast_text.clear();
+    cancel_voice_state(st);
+    clear_draft_translation(st);
     st.in_user_search.clear();
     st.in_password.clear();
     st.in_confirm.clear();
@@ -2167,6 +2200,7 @@ fn refresh_notice(st: KChatState&) {
 
 fn select_conversation(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32, from_search: bool = false) {
     save_draft(st);
+    clear_draft_translation(st);
     st.mention_start = -1;
     st.inspector_open = false;
     st.finding = from_search;
@@ -2738,6 +2772,7 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     reset_cursor(st);
     st.in_composer.clear();
     clear_draft_for(st, st.active_target[..], st.active_ch_type);
+    clear_draft_translation(st);
     st.drafts_dirty = true;
     return ok;
 }
@@ -4335,7 +4370,7 @@ fn trigger_translate_msg(st: KChatState&, msg_idx: i64) -> bool {
             return true;
         }
     }
-    let target = translator::detect_target_lang(m.text[..], st.zh);
+    let target = translator::detect_target_lang(m.text[..], st.zh, st.lang);
     var stub = translator::Translation { target_lang: target, status: translator::STATUS_LOADING, hidden: false, .. };
     translator::cpy128(stub.msg_key, key);
     if st.demo {
@@ -4351,5 +4386,222 @@ fn trigger_translate_msg(st: KChatState&, msg_idx: i64) -> bool {
     }
     upsert_translation(st, stub);
     st.pending_tr_idx = msg_idx;
+    return true;
+}
+
+fn set_language(st: KChatState&, lang: i32, manual: bool = true) {
+    let clamped = if lang >= message::LANG_EN && lang <= message::LANG_FA { lang } else { message::LANG_EN };
+    st.lang = clamped;
+    st.zh = clamped == message::LANG_ZH;
+    if manual { st.lang_manual = true; }
+    st.rtl = message::resolve_rtl(st.rtl_mode, st.lang);
+    message::set_active_lang(st.lang);
+}
+
+fn set_rtl_mode(st: KChatState&, mode: i32) {
+    let clamped = if mode >= message::RTL_AUTO && mode <= message::RTL_RTL { mode } else { message::RTL_AUTO };
+    st.rtl_mode = clamped;
+    st.rtl = message::resolve_rtl(st.rtl_mode, st.lang);
+}
+
+fn make_quote_preview(m: const ChatMessage&, zh: bool, out: u8[>..]&) {
+    out.clear();
+    if m.msg_type[..] == message::MSG_IMG {
+        out.append(message::tr(zh, "[Photo]", "[图片]"));
+        if m.file_name.len > 0 { out.push(' '); out.append(m.file_name[..]); }
+        return;
+    }
+    if m.msg_type[..] == message::MSG_FILE {
+        out.append(message::tr(zh, "[File]", "[文件]"));
+        if m.file_name.len > 0 { out.push(' '); out.append(m.file_name[..]); }
+        return;
+    }
+    if m.msg_type[..] == message::MSG_MERGE {
+        out.append(message::tr(zh, "[Chat History]", "[聊天记录]"));
+        return;
+    }
+    message::single_line_preview(m.text[..], out, 200);
+    if out.len == 0 { out.append(message::tr(zh, "[Message]", "[消息]")); }
+}
+
+fn cancel_voice_state(st: KChatState&) {
+    st.voice_phase = voice::PHASE_IDLE;
+    st.voice_start_ms = 0;
+    st.voice_hold_mode = false;
+    st.voice_send_on_done = false;
+    st.voice_levels.clear();
+    st.voice_target.clear();
+    st.voice_ch_type = 0;
+    st.voice_elapsed_sec = 0;
+}
+
+// Inserts finalized speech transcript at the composer caret (preserving surrounding draft & guarding target/serial).
+fn apply_voice_transcript(st: KChatState&, serial: i64, spoken: const u8[:]) -> bool {
+    if serial != st.voice_serial || !voice::is_active_phase(st.voice_phase) { return false; }
+    let same_conv = st.has_active_conv && st.active_target[..] == st.voice_target[..] && st.active_ch_type == st.voice_ch_type;
+    let should_send = st.voice_send_on_done;
+    cancel_voice_state(st);
+    if !same_conv { return false; }
+    let clean = trim(spoken);
+    if clean.len == 0 {
+        notify_toast(st, message::tr(st.zh, "No speech recognized", "未识别到语音内容"));
+        return false;
+    }
+    let cur = cursor_at(st);
+    let left, right = draft_range(st);
+    let ins_start = if right > left { left } else { cur };
+    let ins_end = if right > left { right } else { cur };
+    var next_draft: u8[>..] = [];
+    next_draft.append(st.in_composer[..ins_start]);
+    // Insert a space between adjacent ASCII words when dictating into existing Latin text
+    if ins_start > 0 && st.in_composer[ins_start - 1] < 128 && st.in_composer[ins_start - 1] != ' ' &&
+       st.in_composer[ins_start - 1] != '\n' && clean[0] < 128 && clean[0] != ',' && clean[0] != '.' && clean[0] != '!' && clean[0] != '?' {
+        next_draft.push(' ');
+    }
+    let room = 2048 - next_draft.len - (st.in_composer.len - ins_end);
+    if room > 0 {
+        let take = text_prefix(clean, room);
+        next_draft.append(clean[..take]);
+    }
+    let new_cursor = next_draft.len;
+    next_draft.append(st.in_composer[ins_end..]);
+    st.in_composer.clear();
+    st.in_composer.append(next_draft[..]);
+    st.draft_cursor = if new_cursor < st.in_composer.len { new_cursor } else { -1 };
+    st.draft_anchor = -1;
+    st.drafts_dirty = true;
+    st.voice_send_on_done = should_send;
+    return true;
+}
+
+fn set_voice_engine(st: KChatState&, engine: i32) {
+    st.voice_engine = if engine >= voice::ENGINE_AUTO && engine <= voice::ENGINE_ZHIPU { engine } else { voice::ENGINE_AUTO };
+}
+
+fn set_voice_device(st: KChatState&, dev: const u8[:]) {
+    set128(st.voice_device, dev);
+}
+
+// ---- Pre-send Composer Quick Translation ----
+fn clear_draft_translation(st: KChatState&) {
+    st.draft_tr_open = false;
+    st.draft_tr_status = translator::STATUS_NONE;
+    st.draft_tr_due_ms = 0;
+    st.draft_tr_pending = false;
+    st.draft_tr_source.clear();
+    st.draft_tr_text.clear();
+    st.draft_tr_err.clear();
+}
+
+fn open_draft_translation(st: KChatState&, target_override: i32 = 0) -> bool {
+    let raw = trim(st.in_composer[..]);
+    if raw.len == 0 {
+        clear_draft_translation(st);
+        notify_toast(st, message::tr(st.zh, "Type a message first to translate", "请先输入要翻译的内容"));
+        return false;
+    }
+    let tgt = if target_override == translator::TARGET_EN || target_override == translator::TARGET_ZH || target_override == translator::TARGET_FA {
+        target_override
+    } else if st.draft_tr_open && (st.draft_tr_target == translator::TARGET_EN || st.draft_tr_target == translator::TARGET_ZH || st.draft_tr_target == translator::TARGET_FA) {
+        st.draft_tr_target
+    } else {
+        translator::detect_target_lang(raw, st.zh, st.lang)
+    };
+    st.draft_tr_open = true;
+    st.draft_tr_target = tgt;
+    st.draft_tr_due_ms = 0;
+    st.draft_tr_err.clear();
+    translator::cpy2048(st.draft_tr_source, raw);
+    st.draft_tr_seq += 1;
+    if st.demo {
+        st.draft_tr_status = translator::STATUS_READY;
+        st.draft_tr_pending = false;
+        let pfx = if tgt == translator::TARGET_EN { "[EN] " }
+            else if tgt == translator::TARGET_FA { "[FA] " }
+            else { "[译] " };
+        translator::cpy2048(st.draft_tr_text, str(pfx, raw));
+        return true;
+    }
+    st.draft_tr_status = translator::STATUS_LOADING;
+    st.draft_tr_pending = true;
+    return true;
+}
+
+fn apply_draft_translation_result(st: KChatState&, seq: i64, ok: bool, text: const u8[:], err: const u8[:]) -> bool {
+    if !st.draft_tr_open || seq != st.draft_tr_seq { return false; }
+    st.draft_tr_pending = false;
+    if ok && trim(text).len > 0 {
+        translator::cpy2048(st.draft_tr_text, trim(text));
+        st.draft_tr_err.clear();
+        st.draft_tr_status = translator::STATUS_READY;
+    } else {
+        st.draft_tr_status = translator::STATUS_FAILED;
+        translator::cpy128(st.draft_tr_err, if err.len > 0 { err } else { "Translation failed" });
+    }
+    return true;
+}
+
+fn schedule_draft_retranslate(st: KChatState&, now_ms: i64) -> bool {
+    if !st.draft_tr_open { return false; }
+    let raw = trim(st.in_composer[..]);
+    if raw.len == 0 {
+        clear_draft_translation(st);
+        return true;
+    }
+    if raw == st.draft_tr_source[..] { return false; }
+    st.draft_tr_due_ms = now_ms + 450;
+    return false;
+}
+
+fn tick_draft_translation(st: KChatState&, now_ms: i64) -> bool {
+    if !st.draft_tr_open || st.draft_tr_due_ms <= 0 || now_ms < st.draft_tr_due_ms { return false; }
+    st.draft_tr_due_ms = 0;
+    let raw = trim(st.in_composer[..]);
+    if raw.len == 0 {
+        clear_draft_translation(st);
+        return true;
+    }
+    if raw == st.draft_tr_source[..] { return false; }
+    return open_draft_translation(st, st.draft_tr_target);
+}
+
+fn build_draft_send_text(st: const KChatState&, out: u8[>..]&) -> bool {
+    out.clear();
+    if st.draft_tr_status != translator::STATUS_READY || trim(st.draft_tr_text[..]).len == 0 { return false; }
+    if st.draft_tr_bilingual {
+        translator::compose_bilingual(st.in_composer[..], st.draft_tr_text[..], out);
+    } else {
+        out.append(trim(st.draft_tr_text[..]));
+    }
+    return out.len > 0;
+}
+
+fn replace_draft_with_translation(st: KChatState&) -> bool {
+    var next: u8[>..] = [];
+    if !build_draft_send_text(st, next) { return false; }
+    st.in_composer.clear();
+    let cap = text_prefix(next[..], 2048);
+    if cap > 0 { st.in_composer.append(next[..cap]); }
+    reset_cursor(st);
+    st.drafts_dirty = true;
+    clear_draft_translation(st);
+    return true;
+}
+
+fn send_draft_translation(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
+    var out_txt: u8[>..] = [];
+    if !build_draft_send_text(st, out_txt) { return false; }
+    var backup: u8[>..] = [];
+    backup.append(st.in_composer[..]);
+    st.in_composer.clear();
+    let cap = text_prefix(out_txt[..], 2048);
+    if cap > 0 { st.in_composer.append(out_txt[..cap]); }
+    let ok = send_composer(st, wsc);
+    if !ok {
+        st.in_composer.clear();
+        st.in_composer.append(backup[..]);
+        return false;
+    }
+    clear_draft_translation(st);
     return true;
 }

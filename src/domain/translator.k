@@ -17,6 +17,7 @@ const PROVIDER_FREE:  i32 = 2;
 
 const TARGET_ZH: i32 = 1;
 const TARGET_EN: i32 = 2;
+const TARGET_FA: i32 = 3;
 
 struct Translation {
     msg_key:     u8[..128]  = "",
@@ -53,24 +54,36 @@ fn cpy2048(dst: u8[..2048]&, src: const u8[:]) {
     if n > 0 { dst.append(src[0..n]); }
 }
 
-// Auto-selects translation target: CJK-dominant text -> English; Latin/other text -> Simplified Chinese.
-fn detect_target_lang(text: const u8[:], ui_zh: bool) -> i32
-    ensures valid_target: result == TARGET_ZH || result == TARGET_EN
+// Auto-selects translation target based on source script and UI language (ZH / EN / FA).
+fn detect_target_lang(text: const u8[:], ui_zh: bool, ui_lang: i32 = -1) -> i32
+    ensures valid_target: result == TARGET_ZH || result == TARGET_EN || result == TARGET_FA
 {
     var cjk: i64 = 0;
     var latin: i64 = 0;
+    var persian: i64 = 0;
     var i: i64 = 0;
     while i < text.len {
         let b = text[i];
         if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
             latin += 1;
             i += 1;
+        } else if b >= 0xd8 && b <= 0xdb && i + 1 < text.len {
+            persian += 1;
+            i += 2;
         } else if b >= 0xe4 && b <= 0xe9 && i + 2 < text.len {
             cjk += 1;
             i += 3;
         } else {
             i += 1;
         }
+    }
+    if ui_lang == 2 { // UI in Persian: translate Persian -> English, everything else -> Persian
+        if persian > 0 && persian * 2 >= latin + cjk { return TARGET_EN; }
+        return TARGET_FA;
+    }
+    if persian > 0 && persian * 2 >= latin + cjk {
+        if ui_zh { return TARGET_ZH; }
+        return TARGET_EN;
     }
     if cjk > 0 && cjk * 2 >= latin { return TARGET_EN; }
     if latin > 0 { return TARGET_ZH; }
@@ -95,6 +108,8 @@ fn build_zhipu_request(text: const u8[:], target_lang: i32, model: const u8[:], 
     let use_model = if model.len > 0 { model } else { "glm-4-flash" };
     let sys_prompt = if target_lang == TARGET_EN {
         "You are a precise IM message translator. Translate the user's message naturally into English. Output ONLY the translated text without quotes, markdown fences, or explanations."
+    } else if target_lang == TARGET_FA {
+        "You are a precise IM message translator. Translate the user's message naturally into fluent Persian (Farsi). Output ONLY the Persian translation without quotes, markdown fences, or explanations."
     } else {
         "你是专业的即时通讯消息翻译助手。请将用户的消息自然流畅地翻译为简体中文，只输出译文本身，不要加引号或任何额外解释。"
     };
@@ -231,4 +246,56 @@ fn parse_mymemory_response(body: const u8[:], out_text: u8[>..]&) -> bool {
     decode_basic_entities(s, unesc);
     clean_translated(unesc[..], out_text);
     return out_text.len > 0;
+}
+
+const DRAFT_KEY_PREFIX: const u8[:] = "__draft_tr__:";
+
+// Formats a monotonic draft translation key for routing responses back to the composer preview bar.
+fn format_draft_key(seq: i64, out: u8[>..]&)
+    requires non_neg_seq: seq >= 0
+{
+    out.clear();
+    out.append(DRAFT_KEY_PREFIX);
+    out.append(str(seq));
+}
+
+// Parses a draft translation key and returns its sequence number (>= 0), or -1 if it is a normal message key.
+fn parse_draft_seq(key: const u8[:]) -> i64
+    ensures valid_seq: result >= -1
+{
+    if !starts_with(key, DRAFT_KEY_PREFIX) { return -1; }
+    let tail = key[DRAFT_KEY_PREFIX.len..];
+    if tail.len == 0 || tail.len > 15 { return -1; }
+    var acc: i64 = 0;
+    for b in tail {
+        if b < '0' || b > '9' { return -1; }
+        acc = acc * 10 + (b - '0');
+    }
+    if acc < 0 { return -1; }
+    return acc;
+}
+
+// Composes a bilingual outgoing message ("original\ntranslated") bounded to 2048 UTF-8 bytes.
+fn compose_bilingual(orig: const u8[:], translated: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let o = trim(orig);
+    let t = trim(translated);
+    if o.len == 0 {
+        let cap = utf8_safe_cap(t, 2048);
+        if cap > 0 { out.append(t[0..cap]); }
+        return;
+    }
+    if t.len == 0 {
+        let cap = utf8_safe_cap(o, 2048);
+        if cap > 0 { out.append(o[0..cap]); }
+        return;
+    }
+    let o_cap = utf8_safe_cap(o, 1020);
+    if o_cap > 0 { out.append(o[0..o_cap]); }
+    out.push('\n');
+    let rem = 2048 - out.len;
+    if rem > 0 {
+        let t_cap = utf8_safe_cap(t, rem);
+        if t_cap > 0 { out.append(t[0..t_cap]); }
+    }
 }
