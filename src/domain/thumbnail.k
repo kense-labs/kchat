@@ -26,14 +26,23 @@ fn build(pixels: const u8[:], width: i64, height: i64, portrait: bool, out: u8[>
     let w = (sw*span+longest/2)/longest;
     let h = (sh*span+longest/2)/longest;
     if w < 1 || h < 1 { return; }
-    out.push((w/256) as! u8); out.push((w%256) as! u8);
-    out.push((h/256) as! u8); out.push((h%256) as! u8);
+    out.resize(4 + w * h * 4, 0);
+    out[0] = (w / 256) as! u8;
+    out[1] = (w % 256) as! u8;
+    out[2] = (h / 256) as! u8;
+    out[3] = (h % 256) as! u8;
     for y in h {
-        let sy = (height-sh)/2+(2*y+1)*sh/(2*h);
+        let sy = (height - sh) / 2 + (2 * y + 1) * sh / (2 * h);
+        let row_src = sy * width;
+        let row_dst = 4 + y * w * 4;
         for x in w {
-            let sx = (width-sw)/2+(2*x+1)*sw/(2*w);
-            let offset = (sy*width+sx)*4;
-            out.append(pixels[offset..offset+4]);
+            let sx = (width - sw) / 2 + (2 * x + 1) * sw / (2 * w);
+            let offset = (row_src + sx) * 4;
+            let dst = row_dst + x * 4;
+            out[dst]     = pixels[offset];
+            out[dst + 1] = pixels[offset + 1];
+            out[dst + 2] = pixels[offset + 2];
+            out[dst + 3] = pixels[offset + 3];
         }
     }
 }

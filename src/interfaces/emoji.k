@@ -33,7 +33,9 @@ const TERMS = [
 ];
 
 fn index_of(cluster: const u8[:]) -> i64 {
-    if cluster.len < 3 || (cluster[0] >= 0xe3 && cluster[0] < 0xf0) { return -1; }
+    if cluster.len < 3 { return -1; }
+    let b0 = cluster[0];
+    if b0 != 0xe2 && b0 != 0xf0 { return -1; }
     for i in ITEMS.len { if cluster == ITEMS[i] { return i; } }
     if cluster.len >= 6 && cluster[cluster.len-3] == 0xef && cluster[cluster.len-2] == 0xb8 && cluster[cluster.len-1] == 0x8f {
         let base = cluster[..cluster.len-3];
@@ -150,29 +152,244 @@ fn reserve_spaces(text: const u8[:], out: u8[>..]&, slots: Slot[>..]&) {
     if start > 0 { out.append(text[start..]); }
 }
 
+fn has_emoji_lead(s: const u8[:]) -> bool {
+    for b in s {
+        if b == 0xe2 || b == 0xf0 { return true; }
+    }
+    return false;
+}
+
+// Bounded cache for mixed text+emoji shaping so hover/scroll/typing frames avoid re-shaping.
+struct EmojiLayoutSlot {
+    key:       u64  = 0,
+    size_q:    i64  = 0,
+    weight:    i64  = 0,
+    scale:     i64  = 0,
+    max_w_q:   i64  = 0,
+    rtl:       bool = false,
+    mono:      bool = false,
+    raw_start: i64  = 0,
+    raw_len:   i64  = 0,
+    pl_start:  i64  = 0,
+    pl_len:    i64  = 0,
+    dx_start:  i64  = 0,
+    dx_len:    i64  = 0,
+    layout_w:  f32  = 0.0,
+    truncated: bool = false,
+    visible:   i64  = 0,
+}
+
+root struct EmojiLayoutCache {
+    rev:      i64 = -1,
+    slots:    EmojiLayoutSlot[>..<],
+    map:      dictionary<u64, i64>,
+    raw_buf:  u8[>..<],
+    pl_buf:   u8[>..<],
+    dx_buf:   f32[>..<],
+    idx_buf:  i64[>..<],
+    off_buf:  i64[>..<],
+}
+
+var emoji_layout_cache = EmojiLayoutCache { .. };
+
+fn emoji_layout_key(raw: const u8[:], size_q: i64, weight: i64, scale: i64, max_w_q: i64, rtl: bool, mono: bool) -> u64 {
+    var h: u64 = 14695981039346656037;
+    h = (h ^ (size_q as u64)) * 1099511628211;
+    h = (h ^ (weight as u64)) * 1099511628211;
+    h = (h ^ (scale as u64)) * 1099511628211;
+    let mw_u: u64 = if max_w_q >= 0 { (max_w_q + 1) as u64 } else { 0 };
+    h = (h ^ mw_u) * 1099511628211;
+    let fl: u64 = (if rtl { 1 } else { 0 }) | (if mono { 2 } else { 0 });
+    h = (h ^ fl) * 1099511628211;
+    for b in raw { h = (h ^ b) * 1099511628211; }
+    return h;
+}
+
+fn reset_emoji_cache(rev: i64) {
+    emoji_layout_cache.rev = rev;
+    emoji_layout_cache.slots.clear();
+    emoji_layout_cache.map.clear();
+    emoji_layout_cache.raw_buf.clear();
+    emoji_layout_cache.pl_buf.clear();
+    emoji_layout_cache.dx_buf.clear();
+    emoji_layout_cache.idx_buf.clear();
+    emoji_layout_cache.off_buf.clear();
+}
+
 fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const desktop::Fonts&) -> i64 {
+    // Fast zero-allocation exit when no Text command contains a potential emoji lead byte.
+    var any_candidate = false;
+    for c in scene.commands {
+        match c.paint {
+            Text t => {
+                if has_emoji_lead(scene.bytes[t.start..t.start+t.length]) {
+                    any_candidate = true;
+                    break;
+                }
+            },
+            _ => {},
+        }
+    }
+    if !any_candidate { return 0; }
+    if emoji_layout_cache.rev != fonts.revision {
+        reset_emoji_cache(fonts.revision);
+    }
+
     var commands: kgpui::Command[>..] = [];
     var plain: u8[>..] = [];
     var slots: Slot[>..] = [];
     var drawn: i64 = 0;
+    var mutated = false;
     for c in scene.commands {
         commands.push(c);
         match c.paint {
             Text t => {
-                reserve_spaces(scene.bytes[t.start..t.start+t.length], plain, slots);
-                if slots.len == 0 { continue; }
+                let raw = scene.bytes[t.start..t.start+t.length];
+                if !has_emoji_lead(raw) { continue; }
                 let size = if t.size > 0 { t.size } else { fonts.default_size };
-                let scale = fonts.scale;
                 let r = c.rect;
+                let clip = kgpui::intersection(c.clip, r);
+                let scale = fonts.scale;
+                let size_q = ((size * scale) * 64.0 + 0.5) as! i64;
+                let max_w_q: i64 = if t.ellipsis { ((r.w * scale) * 8.0 + 0.5) as! i64 } else { -1 };
+                let use_mono = t.mono && fonts.mono_faces.len > 0;
+                // Check mixed-text emoji layout cache first (avoids both reserve_spaces & layout_weighted on hit!)
+                var cache_hit = false;
+                if raw.len <= 256 {
+                    let ek = emoji_layout_key(raw, size_q, t.weight, scale, max_w_q, t.rtl, use_mono);
+                    let found = emoji_layout_cache.map.get(ek);
+                    if found {
+                        let ei: i64 = found;
+                        if ei >= 0 && ei < emoji_layout_cache.slots.len {
+                            let sl = emoji_layout_cache.slots[ei];
+                            if sl.key == ek && sl.size_q == size_q && sl.weight == t.weight &&
+                               sl.scale == scale && sl.max_w_q == max_w_q && sl.rtl == t.rtl && sl.mono == use_mono &&
+                               sl.raw_len == raw.len &&
+                               emoji_layout_cache.raw_buf[sl.raw_start..sl.raw_start + sl.raw_len] == raw {
+                                cache_hit = true;
+                                if sl.dx_len == 0 { continue; }
+                                if sl.dx_len == 1 && sl.pl_len == 3 {
+                                    let sidx = emoji_layout_cache.idx_buf[sl.dx_start];
+                                    let left = r.x + kgpui::label_offset(r.w - size, t.left, t.right);
+                                    let box = kgpui::Rect { left, r.y + (r.h - size) * 0.5, size, size };
+                                    let mask = kgpui::intersection(clip, box);
+                                    if mask.w > 0 && mask.h > 0 {
+                                        if sidx < icons.len && icons[sidx].key != 0 {
+                                            commands[commands.len - 1] = kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity };
+                                            drawn += 1;
+                                            mutated = true;
+                                        } else {
+                                            commands[commands.len - 1] = kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity };
+                                            scene.bytes.append(":)");
+                                            mutated = true;
+                                        }
+                                    } else {
+                                        commands.resize(commands.len - 1, kgpui::Command { .. });
+                                        mutated = true;
+                                    }
+                                    continue;
+                                }
+                                let left = r.x + kgpui::label_offset(r.w - sl.layout_w / scale, t.left, t.right);
+                                commands[commands.len-1].paint = kgpui::Paint.Text { scene.bytes.len, sl.pl_len, t.size, t.left, t.ellipsis, t.rtl, t.weight, t.right, t.mono };
+                                scene.bytes.append(emoji_layout_cache.pl_buf[sl.pl_start..sl.pl_start + sl.pl_len]);
+                                mutated = true;
+                                for si in sl.dx_len {
+                                    let dx = emoji_layout_cache.dx_buf[sl.dx_start + si];
+                                    let soff = emoji_layout_cache.off_buf[sl.dx_start + si];
+                                    let sidx = emoji_layout_cache.idx_buf[sl.dx_start + si];
+                                    if dx < 0 || (sl.truncated && soff >= sl.visible) { continue; }
+                                    let box = kgpui::Rect { left + dx / scale, r.y + (r.h - size) / 2, size, size };
+                                    let mask = kgpui::intersection(clip, box);
+                                    if mask.w <= 0 || mask.h <= 0 { continue; }
+                                    if sidx < icons.len && icons[sidx].key != 0 {
+                                        commands.push(kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity });
+                                        drawn += 1;
+                                    } else {
+                                        commands.push(kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity });
+                                        scene.bytes.append(":)");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if cache_hit { continue; }
+                reserve_spaces(raw, plain, slots);
+                if slots.len == 0 {
+                    if raw.len <= 256 {
+                        if emoji_layout_cache.slots.len >= 512 || emoji_layout_cache.raw_buf.len + raw.len > 65536 {
+                            reset_emoji_cache(fonts.revision);
+                        }
+                        let ek = emoji_layout_key(raw, size_q, t.weight, scale, max_w_q, t.rtl, use_mono);
+                        let rs = emoji_layout_cache.raw_buf.len;
+                        emoji_layout_cache.raw_buf.append(raw);
+                        let ei = emoji_layout_cache.slots.len;
+                        emoji_layout_cache.slots.push(EmojiLayoutSlot { ek, size_q, t.weight, scale, max_w_q, t.rtl, use_mono, rs, raw.len, 0, 0, 0, 0, 0.0, false, 0 });
+                        let _ = emoji_layout_cache.map.insert(ek, ei);
+                    }
+                    continue;
+                }
+                // Zero-shaping fast path for single-emoji cells (emoji picker grid, reaction buttons)
+                if slots.len == 1 && plain.len == 3 {
+                    let sidx = slots[0].index;
+                    if raw.len <= 256 {
+                        if emoji_layout_cache.slots.len >= 512 || emoji_layout_cache.raw_buf.len + raw.len > 65536 {
+                            reset_emoji_cache(fonts.revision);
+                        }
+                        let ek = emoji_layout_key(raw, size_q, t.weight, scale, max_w_q, t.rtl, use_mono);
+                        let rs = emoji_layout_cache.raw_buf.len;
+                        emoji_layout_cache.raw_buf.append(raw);
+                        let ds = emoji_layout_cache.dx_buf.len;
+                        emoji_layout_cache.dx_buf.push(0.0);
+                        emoji_layout_cache.idx_buf.push(sidx);
+                        emoji_layout_cache.off_buf.push(0);
+                        let ei = emoji_layout_cache.slots.len;
+                        emoji_layout_cache.slots.push(EmojiLayoutSlot { ek, size_q, t.weight, scale, max_w_q, t.rtl, use_mono, rs, raw.len, 0, 3, ds, 1, size * scale, false, 3 });
+                        let _ = emoji_layout_cache.map.insert(ek, ei);
+                    }
+                    let left = r.x + kgpui::label_offset(r.w - size, t.left, t.right);
+                    let box = kgpui::Rect { left, r.y + (r.h - size) * 0.5, size, size };
+                    let mask = kgpui::intersection(clip, box);
+                    // Replace the text command in-place instead of drawing an invisible space + asset
+                    if mask.w > 0 && mask.h > 0 {
+                        if sidx < icons.len && icons[sidx].key != 0 {
+                            commands[commands.len - 1] = kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity };
+                            drawn += 1;
+                            mutated = true;
+                        } else {
+                            commands[commands.len - 1] = kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity };
+                            scene.bytes.append(":)");
+                            mutated = true;
+                        }
+                    } else {
+                        commands.resize(commands.len - 1, kgpui::Command { .. });
+                        mutated = true;
+                    }
+                    continue;
+                }
+                let active_faces = if use_mono { fonts.mono_faces } else { fonts.faces };
                 var layout = kgpui::LabelLayout { .. };
-                if !layout.layout_weighted(fonts.faces, plain[..], size * scale, t.weight,
+                if !layout.layout_weighted(active_faces, plain[..], size * scale, t.weight,
                     if t.ellipsis { r.w * scale } else { -1.0 }, if t.rtl { kgpui::Direction.Rtl } else { kgpui::Direction.Ltr }) { continue; }
                 let left = r.x + kgpui::label_offset(r.w - layout.width / scale, t.left, t.right);
-                commands[commands.len-1].paint = kgpui::Paint.Text { scene.bytes.len, plain.len, t.size, t.left, t.ellipsis, t.rtl, t.weight, t.right };
+                commands[commands.len-1].paint = kgpui::Paint.Text { scene.bytes.len, plain.len, t.size, t.left, t.ellipsis, t.rtl, t.weight, t.right, t.mono };
                 scene.bytes.append(plain[..]);
-                let clip = kgpui::intersection(c.clip, r);
+                mutated = true;
+                var cache_slot_ds: i64 = -1;
+                if raw.len <= 256 {
+                    if emoji_layout_cache.slots.len >= 512 || emoji_layout_cache.raw_buf.len + raw.len > 65536 ||
+                       emoji_layout_cache.pl_buf.len + plain.len > 65536 || emoji_layout_cache.dx_buf.len + slots.len > 4096 {
+                        reset_emoji_cache(fonts.revision);
+                    }
+                    cache_slot_ds = emoji_layout_cache.dx_buf.len;
+                }
                 for slot in slots {
                     let dx = layout.label_caret(slot.offset);
+                    if cache_slot_ds >= 0 {
+                        emoji_layout_cache.dx_buf.push(dx);
+                        emoji_layout_cache.idx_buf.push(slot.index);
+                        emoji_layout_cache.off_buf.push(slot.offset);
+                    }
                     if dx < 0 || (layout.truncated && slot.offset >= layout.visible) { continue; }
                     let box = kgpui::Rect { left + dx / scale, r.y + (r.h - size) / 2, size, size };
                     let mask = kgpui::intersection(clip, box);
@@ -185,11 +402,27 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                         scene.bytes.append(":)");
                     }
                 }
+                if cache_slot_ds >= 0 {
+                    let ek = emoji_layout_key(raw, size_q, t.weight, scale, max_w_q, t.rtl, use_mono);
+                    let rs = emoji_layout_cache.raw_buf.len;
+                    emoji_layout_cache.raw_buf.append(raw);
+                    let ps = emoji_layout_cache.pl_buf.len;
+                    emoji_layout_cache.pl_buf.append(plain[..]);
+                    let ei = emoji_layout_cache.slots.len;
+                    emoji_layout_cache.slots.push(EmojiLayoutSlot {
+                        ek, size_q, t.weight, scale, max_w_q, t.rtl, use_mono,
+                        rs, raw.len, ps, plain.len, cache_slot_ds, slots.len,
+                        layout.width, layout.truncated, layout.visible
+                    });
+                    let _ = emoji_layout_cache.map.insert(ek, ei);
+                }
             },
             _ => {},
         }
     }
-    scene.commands.clear();
-    scene.commands.append(commands[..]);
+    if mutated {
+        scene.commands.clear();
+        scene.commands.append(commands[..]);
+    }
     return drawn;
 }

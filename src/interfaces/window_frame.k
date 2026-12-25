@@ -120,6 +120,53 @@ fn cjk_path(out: u8[>..]&) -> bool {
 
 extern fn hit_test(window: u64, callback: u64, data: u64) -> bool = "SDL_SetWindowHitTest";
 extern fn sdl_open_url(url: u64) -> bool = "SDL_OpenURL";
+extern fn sdl_set_hint(name: u64, val: u64) -> bool = "SDL_SetHint";
+extern fn sdl_set_event_filter(cb: u64, userdata: u64) = "SDL_SetEventFilter";
+extern fn sdl_hide_window(w: u64) -> bool = "SDL_HideWindow";
+extern fn sdl_show_window(w: u64) -> bool = "SDL_ShowWindow";
+extern fn sdl_raise_window(w: u64) -> bool = "SDL_RaiseWindow";
+extern fn sdl_create_surface_from(w: i32, h: i32, fmt: u32, pixels: u64, pitch: i32) -> u64 = "SDL_CreateSurfaceFrom";
+extern fn sdl_destroy_surface(surf: u64) = "SDL_DestroySurface";
+extern fn sdl_create_tray(icon: u64, tooltip: u64) -> u64 = "SDL_CreateTray";
+extern fn sdl_destroy_tray(tray: u64) = "SDL_DestroyTray";
+extern fn sdl_create_tray_menu(tray: u64) -> u64 = "SDL_CreateTrayMenu";
+extern fn sdl_insert_tray_entry(menu: u64, pos: i32, label: u64, flags: u32) -> u64 = "SDL_InsertTrayEntryAt";
+extern fn sdl_set_tray_cb(entry: u64, cb: u64, userdata: u64) = "SDL_SetTrayEntryCallback";
+
+const SDL_EVENT_WINDOW_CLOSE_REQUESTED: u32 = 0x210;
+const SDL_PIXELFORMAT_RGBA32:           u32 = 0x16762004;
+const SDL_TRAYENTRY_BUTTON:             u32 = 1;
+
+var g_bg_hide_requested: bool = false;
+var g_tray_show_req:     bool = false;
+var g_tray_shot_req:     bool = false;
+var g_tray_quit_req:     bool = false;
+var g_tray_handle:       u64  = 0;
+var g_tray_icon_rgba:    u8[>..] = [];
+
+export raw "kchat_close_event_filter" fn close_event_filter(userdata: u64, event: u64) -> u8 {
+    let _ = userdata;
+    if event != 0 && ffi::load_u32(event) == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+        g_bg_hide_requested = true;
+        return 0; // Drop close event so SDL/k-gfx stays running in background!
+    }
+    return 1;
+}
+
+export raw "kchat_tray_show_cb" fn tray_show_cb(userdata: u64, entry: u64) {
+    let _ = userdata; let _ = entry;
+    g_tray_show_req = true;
+}
+
+export raw "kchat_tray_shot_cb" fn tray_shot_cb(userdata: u64, entry: u64) {
+    let _ = userdata; let _ = entry;
+    g_tray_shot_req = true;
+}
+
+export raw "kchat_tray_quit_cb" fn tray_quit_cb(userdata: u64, entry: u64) {
+    let _ = userdata; let _ = entry;
+    g_tray_quit_req = true;
+}
 
 const FULL_CONTENT: u64 = 32768;
 const FULL_SCREEN: u64 = 16384;
@@ -148,13 +195,18 @@ fn layout(tree: const kgpui::Tree&, dpi: f32, modal: bool) {
     drag_start = 0;
     drag_end = 0;
     if modal || dpi <= 0 { return; }
+    var head = kgpui::Rect { .. };
+    var title = kgpui::Rect { .. };
+    var find_btn = kgpui::Rect { .. };
     for n in tree.nodes {
-        if n.id == 222 {
-            drag_start = n.bounds.x/dpi+176;
-            drag_end = (n.bounds.x+n.bounds.w)/dpi-192;
-            return;
-        }
+        if n.id == 222 { head = n.bounds; }
+        else if n.id == 223 { title = n.bounds; }
+        else if n.id == 224 { find_btn = n.bounds; }
     }
+    if head.w <= 0 { return; }
+    drag_start = if title.w > 0 { (title.x + title.w) / dpi + 12.0 } else { head.x / dpi + 176.0 };
+    drag_end = if find_btn.w > 0 { find_btn.x / dpi - 12.0 } else { (head.x + head.w) / dpi - 192.0 };
+    if drag_end < drag_start { drag_end = drag_start; }
 }
 
 fn position_buttons(window: u64) {
@@ -507,4 +559,125 @@ fn install(handle: u64) -> u64 {
     macos::notify1(macos::system.msg,window,macos::selector("setTitlebarAppearsTransparent:"),1);
     position_buttons(window);
     return window;
+}
+
+// Intercepts window close button so KChat hides to background instead of quitting,
+// and installs a native 3-OS system tray icon (macOS Menu Bar / Windows Tray / Linux StatusNotifier).
+fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
+    var h_name: u8[>..] = []; h_name.append("SDL_QUIT_ON_LAST_WINDOW_CLOSE"); h_name.push(0);
+    var h_val: u8[>..] = []; h_val.append("0"); h_val.push(0);
+    let _ = sdl_set_hint(ffi::slice_ptr(h_name[..]), ffi::slice_ptr(h_val[..]));
+    sdl_set_event_filter(c_fn_ptr(close_event_filter), 0);
+
+    if g_tray_handle != 0 { return; }
+    // Downscale logo to crisp 32x32 RGBA surface for menu bar / system tray icon.
+    var surf: u64 = 0;
+    if lw > 0 && lh > 0 && logo_rgba.len == lw * lh * 4 {
+        let side: i64 = 32;
+        g_tray_icon_rgba.resize(side * side * 4, 0);
+        for y in side {
+            let sy = (2 * y + 1) * lh / (2 * side);
+            for x in side {
+                let sx = (2 * x + 1) * lw / (2 * side);
+                let si = (sy * lw + sx) * 4;
+                let di = (y * side + x) * 4;
+                g_tray_icon_rgba[di]     = logo_rgba[si];
+                g_tray_icon_rgba[di + 1] = logo_rgba[si + 1];
+                g_tray_icon_rgba[di + 2] = logo_rgba[si + 2];
+                g_tray_icon_rgba[di + 3] = logo_rgba[si + 3];
+            }
+        }
+        surf = sdl_create_surface_from(32, 32, SDL_PIXELFORMAT_RGBA32, ffi::slice_ptr(g_tray_icon_rgba[..]), 32 * 4);
+    }
+    var tip: u8[>..] = []; tip.append("KChat"); tip.push(0);
+    g_tray_handle = sdl_create_tray(surf, ffi::slice_ptr(tip[..]));
+    if surf != 0 { sdl_destroy_surface(surf); }
+    if g_tray_handle == 0 { return; }
+    let menu = sdl_create_tray_menu(g_tray_handle);
+    if menu == 0 { return; }
+
+    var lbl_show: u8[>..] = []; lbl_show.append(if zh { "显示 KChat" } else { "Show KChat" }); lbl_show.push(0);
+    var lbl_shot: u8[>..] = []; lbl_shot.append(if zh { "截图 (⌃⇧⌘A)" } else { "Screenshot (⌃⇧⌘A)" }); lbl_shot.push(0);
+    var lbl_quit: u8[>..] = []; lbl_quit.append(if zh { "退出 KChat" } else { "Quit KChat" }); lbl_quit.push(0);
+
+    let e_show = sdl_insert_tray_entry(menu, -1, ffi::slice_ptr(lbl_show[..]), SDL_TRAYENTRY_BUTTON);
+    if e_show != 0 { sdl_set_tray_cb(e_show, c_fn_ptr(tray_show_cb), 0); }
+    let e_shot = sdl_insert_tray_entry(menu, -1, ffi::slice_ptr(lbl_shot[..]), SDL_TRAYENTRY_BUTTON);
+    if e_shot != 0 { sdl_set_tray_cb(e_shot, c_fn_ptr(tray_shot_cb), 0); }
+    let _ = sdl_insert_tray_entry(menu, -1, 0, 0); // Separator
+    let e_quit = sdl_insert_tray_entry(menu, -1, ffi::slice_ptr(lbl_quit[..]), SDL_TRAYENTRY_BUTTON);
+    if e_quit != 0 { sdl_set_tray_cb(e_quit, c_fn_ptr(tray_quit_cb), 0); }
+}
+
+fn destroy_background_tray() {
+    if g_tray_handle != 0 {
+        sdl_destroy_tray(g_tray_handle);
+        g_tray_handle = 0;
+    }
+    g_tray_icon_rgba.clear();
+}
+
+fn take_hide_request() -> bool {
+    if !g_bg_hide_requested { return false; }
+    g_bg_hide_requested = false;
+    return true;
+}
+
+fn take_tray_show() -> bool {
+    if !g_tray_show_req { return false; }
+    g_tray_show_req = false;
+    return true;
+}
+
+fn take_tray_shot() -> bool {
+    if !g_tray_shot_req { return false; }
+    g_tray_shot_req = false;
+    return true;
+}
+
+fn take_tray_quit() -> bool {
+    if !g_tray_quit_req { return false; }
+    g_tray_quit_req = false;
+    return true;
+}
+
+fn hide_to_background(native_window: u64, sdl_window: u64) {
+    if macos::load_appkit() && native_window != 0 {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        macos::notify0(macos::system.msg, native_window, macos::selector("orderOut:"));
+        let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
+        if app != 0 { macos::notify1(macos::system.msg, app, macos::selector("hide:"), 0); }
+        return;
+    }
+    if sdl_window != 0 { let _ = sdl_hide_window(sdl_window); }
+}
+
+fn show_from_background(native_window: u64, sdl_window: u64) {
+    if macos::load_appkit() && native_window != 0 {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
+        if app != 0 {
+            macos::notify0(macos::system.msg, app, macos::selector("unhideWithoutActivation"));
+            macos::notify1(macos::system.msg, app, macos::selector("activateIgnoringOtherApps:"), 1);
+        }
+        macos::notify1(macos::system.msg, native_window, macos::selector("makeKeyAndOrderFront:"), 0);
+        position_buttons(native_window);
+        return;
+    }
+    if sdl_window != 0 {
+        let _ = sdl_show_window(sdl_window);
+        let _ = sdl_raise_window(sdl_window);
+    }
+}
+
+// On macOS, clicking the Dock icon or switching via Cmd+Tab reactivates NSApplication while hidden.
+fn macos_app_reactivated() -> bool {
+    if !macos::load_appkit() { return false; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
+    if app == 0 { return false; }
+    return macos::get(app, "isActive") != 0;
 }

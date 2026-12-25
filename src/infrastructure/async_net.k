@@ -9,7 +9,9 @@ import std;
 import os;
 import channel;
 import src.domain.release_info;
+import src.domain.thumbnail;
 import src.infrastructure.api_client;
+import src.infrastructure.attachments;
 import src.infrastructure.updater;
 
 // Request kinds
@@ -27,6 +29,9 @@ const REQ_SETTINGS_PULL: i32 = 10;
 const REQ_SEARCH_USERS:  i32 = 11;
 const REQ_UPDATE_CHECK:  i32 = 12;
 const REQ_UPDATE_APPLY:  i32 = 13;
+const REQ_ATT_UPLOAD:    i32 = 14;
+const REQ_ATT_PORTRAIT:  i32 = 15;
+const REQ_ATT_DOWNLOAD:  i32 = 16;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -49,6 +54,9 @@ const RESP_SEARCH_DONE:   i32 = 17;
 const RESP_UPDATE_CHECK:    i32 = 18;
 const RESP_UPDATE_APPLY:    i32 = 19;
 const RESP_UPDATE_PROGRESS: i32 = 20;
+const RESP_ATT_UPLOAD:      i32 = 21;
+const RESP_ATT_PORTRAIT:    i32 = 22;
+const RESP_ATT_DOWNLOAD:    i32 = 23;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -109,15 +117,57 @@ struct UpdateResp {
     update_apply:     updater::UpdateApplyResult = updater::UpdateApplyResult { .. },
 }
 
+struct AttReq {
+    kind:         i32      = 0,
+    seq:          i64      = 0,
+    server_url:   u8[..256] = "",
+    app_key:      u8[..128] = "",
+    auth_token:   u8[..512] = "",
+    target:       u8[..128] = "",
+    channel:      i32      = 0,
+    name:         u8[..128] = "",
+    mid:          u8[..128] = "",
+    size:         i64      = 0,
+    image:        bool     = false,
+    group_avatar: bool     = false,
+    nickname:     u8[..128] = "",
+    data_path:    u8[..256] = "",
+    thumb_path:   u8[..256] = "",
+    out_path:     u8[..256] = "",
+}
+
+struct AttResp {
+    kind:         i32      = 0,
+    seq:          i64      = 0,
+    ok:           bool     = false,
+    target:       u8[..128] = "",
+    channel:      i32      = 0,
+    name:         u8[..128] = "",
+    mid:          u8[..128] = "",
+    size:         i64      = 0,
+    image:        bool     = false,
+    group_avatar: bool     = false,
+    file_ref:     u8[..128] = "",
+    thumb_ref:    u8[..128] = "",
+    thumb_w:      i64      = 0,
+    thumb_h:      i64      = 0,
+    out_path:     u8[..256] = "",
+    err:          u8[..256] = "",
+}
+
 struct Worker {
     started:         bool                         = false,
     tid_a:           i64                          = 0,
     tid_b:           i64                          = 0,
     tid_upd:         i64                          = 0,
+    tid_att:         i64                          = 0,
     req_ch:          channel::Channel<NetReq>     = channel::Channel<NetReq> { id: 0 },
     resp_ch:         channel::Channel<NetResp>    = channel::Channel<NetResp> { id: 0 },
     upd_req_ch:      channel::Channel<UpdateReq>  = channel::Channel<UpdateReq> { id: 0 },
     upd_resp_ch:     channel::Channel<UpdateResp> = channel::Channel<UpdateResp> { id: 0 },
+    att_req_ch:      channel::Channel<AttReq>     = channel::Channel<AttReq> { id: 0 },
+    att_resp_ch:     channel::Channel<AttResp>    = channel::Channel<AttResp> { id: 0 },
+    att_tmp_dir:     u8[..256]                    = "",
     health_seq:      i64                          = 0,
     auth_seq:        i64                          = 0,
     group_seq:       i64                          = 0,
@@ -127,6 +177,8 @@ struct Worker {
     sessions_seq:    i64                          = 0,
     search_seq:      i64                          = 0,
     update_seq:      i64                          = 0,
+    att_up_seq:      i64                          = 0,
+    att_dl_seq:      i64                          = 0,
     health_inflight: bool                         = false,
     poll_inflight:   bool                         = false,
     auth_inflight:   bool                         = false,
@@ -426,15 +478,108 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
     }
 }
 
+thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel<AttResp>) {
+    loop {
+        let req, ok = channel::recv_blocking<AttReq>(req_ch);
+        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+
+        if req.kind == REQ_ATT_UPLOAD {
+            var resp = AttResp {
+                kind: RESP_ATT_UPLOAD, seq: req.seq, target: req.target, channel: req.channel,
+                name: req.name, image: req.image, ..
+            };
+            var data: u8[>..] = [];
+            let read_ok = req.data_path.len > 0 && read_file(req.data_path[..], data) && data.len > 0;
+            if req.data_path.len > 0 { let _ = os::delete_file(req.data_path[..]); }
+            var thumb: u8[>..] = [];
+            let has_thumb = req.thumb_path.len > 0 && read_file(req.thumb_path[..], thumb) && thumb.len > 0;
+            if req.thumb_path.len > 0 { let _ = os::delete_file(req.thumb_path[..]); }
+            if read_ok {
+                var file_ref: u8[>..] = [];
+                if attachments::upload(c, data[..], file_ref) {
+                    resp.size = data.len;
+                    cpy128(resp.file_ref, file_ref[..]);
+                    if req.image && has_thumb {
+                        let tw, th = thumbnail::dimensions(thumb[..]);
+                        if tw > 0 {
+                            var th_ref: u8[>..] = [];
+                            if attachments::upload(c, thumb[..], th_ref) {
+                                cpy128(resp.thumb_ref, th_ref[..]);
+                                resp.thumb_w = tw;
+                                resp.thumb_h = th;
+                            }
+                        }
+                    }
+                    resp.ok = true;
+                }
+            }
+            let _ = channel::try_send<AttResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_ATT_PORTRAIT {
+            var resp = AttResp {
+                kind: RESP_ATT_PORTRAIT, seq: req.seq, target: req.target, channel: req.channel,
+                group_avatar: req.group_avatar, ..
+            };
+            var thumb: u8[>..] = [];
+            let read_ok = req.thumb_path.len > 0 && read_file(req.thumb_path[..], thumb) && thumb.len > 0;
+            if req.thumb_path.len > 0 { let _ = os::delete_file(req.thumb_path[..]); }
+            if read_ok {
+                let w, h = thumbnail::dimensions(thumb[..]);
+                if w > 0 && w == h && w <= 144 {
+                    var key: u8[>..] = [];
+                    var err: u8[>..] = [];
+                    if attachments::upload(c, thumb[..], key) && key.len > 11 {
+                        let ref = str("portrait:", key[11..]);
+                        if req.group_avatar {
+                            if api_client::update_group(c, req.target[..], "", ref, err) {
+                                cpy128(resp.file_ref, ref);
+                                resp.ok = true;
+                            }
+                        } else {
+                            if api_client::update_profile(c, req.nickname[..], ref, err) {
+                                cpy128(resp.file_ref, ref);
+                                resp.ok = true;
+                            }
+                        }
+                        cpy256(resp.err, err[..]);
+                    }
+                }
+            }
+            let _ = channel::try_send<AttResp>(resp_ch, resp);
+
+        } else if req.kind == REQ_ATT_DOWNLOAD {
+            var resp = AttResp {
+                kind: RESP_ATT_DOWNLOAD, seq: req.seq, name: req.name, mid: req.mid,
+                size: req.size, image: req.image, out_path: req.out_path, ..
+            };
+            var data: u8[>..] = [];
+            if req.out_path.len > 0 && attachments::download(c, req.mid[..], req.size, data) {
+                if write_file(req.out_path[..], data[..]) {
+                    resp.ok = true;
+                }
+            }
+            let _ = channel::try_send<AttResp>(resp_ch, resp);
+        }
+    }
+}
+
 fn start(w: Worker&) {
     if w.started { return; }
     w.req_ch = channel::open<NetReq>(64);
     w.resp_ch = channel::open<NetResp>(256);
     w.upd_req_ch = channel::open<UpdateReq>(8);
     w.upd_resp_ch = channel::open<UpdateResp>(64);
+    w.att_req_ch = channel::open<AttReq>(16);
+    w.att_resp_ch = channel::open<AttResp>(32);
+    var tdir: u8[>..] = [];
+    if os::create_temp_dir("kchat-att-", tdir) {
+        cpy256(w.att_tmp_dir, tdir[..]);
+    }
     w.tid_a = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_b = thread_spawn(net_worker, w.req_ch, w.resp_ch);
     w.tid_upd = thread_spawn(update_worker, w.upd_req_ch, w.upd_resp_ch);
+    w.tid_att = thread_spawn(att_worker, w.att_req_ch, w.att_resp_ch);
     w.started = true;
 }
 
@@ -443,17 +588,27 @@ fn stop(w: Worker&) {
     let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
     let _ = channel::try_send<UpdateReq>(w.upd_req_ch, UpdateReq { kind: REQ_SHUTDOWN, .. });
+    let _ = channel::try_send<AttReq>(w.att_req_ch, AttReq { kind: REQ_SHUTDOWN, .. });
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
     channel::close<UpdateReq>(w.upd_req_ch);
     channel::close<UpdateResp>(w.upd_resp_ch);
+    channel::close<AttReq>(w.att_req_ch);
+    channel::close<AttResp>(w.att_resp_ch);
     thread_wait(w.tid_a);
     thread_wait(w.tid_b);
     thread_wait(w.tid_upd);
+    thread_wait(w.tid_att);
     channel::release<NetReq>(w.req_ch);
     channel::release<NetResp>(w.resp_ch);
     channel::release<UpdateReq>(w.upd_req_ch);
     channel::release<UpdateResp>(w.upd_resp_ch);
+    channel::release<AttReq>(w.att_req_ch);
+    channel::release<AttResp>(w.att_resp_ch);
+    if w.att_tmp_dir.len > 0 {
+        let _ = os::remove_dir_all(w.att_tmp_dir[..]);
+        w.att_tmp_dir.clear();
+    }
     w.started = false;
     w.health_inflight = false;
     w.poll_inflight = false;
@@ -616,6 +771,71 @@ fn poll_update(w: Worker&, out: UpdateResp&) -> bool {
     let r, st = channel::try_recv<UpdateResp>(w.upd_resp_ch);
     if st <= 0 { return false; }
     if r.kind != RESP_UPDATE_PROGRESS && r.seq == w.update_seq { w.update_inflight = false; }
+    out = r;
+    return true;
+}
+
+fn request_att_upload(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                      target: const u8[:], channel: i32, name: const u8[:], image: bool,
+                      bytes: const u8[:], thumb: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 || w.att_tmp_dir.len == 0 || bytes.len == 0 { return false; }
+    w.att_up_seq += 1;
+    let dpath = str(w.att_tmp_dir[..], "/up-", w.att_up_seq, ".bin");
+    if !write_file(dpath, bytes) { return false; }
+    var req = AttReq { kind: REQ_ATT_UPLOAD, seq: w.att_up_seq, channel: channel, image: image, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.target, target);
+    cpy128(req.name, name);
+    cpy256(req.data_path, dpath);
+    if image && thumb.len > 0 {
+        let tpath = str(w.att_tmp_dir[..], "/th-", w.att_up_seq, ".bin");
+        if write_file(tpath, thumb) { cpy256(req.thumb_path, tpath); }
+    }
+    if channel::try_send<AttReq>(w.att_req_ch, req) > 0 { return true; }
+    let _ = os::delete_file(dpath);
+    if req.thumb_path.len > 0 { let _ = os::delete_file(req.thumb_path[..]); }
+    return false;
+}
+
+fn request_att_portrait(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                        target: const u8[:], nickname: const u8[:], group_avatar: bool, thumb: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 || w.att_tmp_dir.len == 0 || thumb.len == 0 { return false; }
+    w.att_up_seq += 1;
+    let tpath = str(w.att_tmp_dir[..], "/pt-", w.att_up_seq, ".bin");
+    if !write_file(tpath, thumb) { return false; }
+    var req = AttReq { kind: REQ_ATT_PORTRAIT, seq: w.att_up_seq, group_avatar: group_avatar, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.target, target);
+    cpy128(req.nickname, nickname);
+    cpy256(req.thumb_path, tpath);
+    if channel::try_send<AttReq>(w.att_req_ch, req) > 0 { return true; }
+    let _ = os::delete_file(tpath);
+    return false;
+}
+
+fn request_att_download(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                        mid: const u8[:], name: const u8[:], size: i64, image: bool) -> bool {
+    if !w.started || auth_token.len == 0 || w.att_tmp_dir.len == 0 || mid.len == 0 || size <= 0 { return false; }
+    w.att_dl_seq += 1;
+    let opath = str(w.att_tmp_dir[..], "/dl-", w.att_dl_seq, ".bin");
+    var req = AttReq { kind: REQ_ATT_DOWNLOAD, seq: w.att_dl_seq, size: size, image: image, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.mid, mid);
+    cpy128(req.name, name);
+    cpy256(req.out_path, opath);
+    return channel::try_send<AttReq>(w.att_req_ch, req) > 0;
+}
+
+fn poll_att(w: Worker&, out: AttResp&) -> bool {
+    if !w.started { return false; }
+    let r, st = channel::try_recv<AttResp>(w.att_resp_ch);
+    if st <= 0 { return false; }
     out = r;
     return true;
 }

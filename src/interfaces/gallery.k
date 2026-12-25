@@ -141,14 +141,23 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
     var options = viewport;
     for n in tree.nodes {
         if n.id == 212 || n.id == 315+st.contacts_tab { list = n.bounds; }
-        if n.id == 230 || n.id == 27905 { chat = n.bounds; }
+        if !modal_only && n.id == 230 { chat = n.bounds; }
+        if modal_only && n.id == 27905 { chat = n.bounds; }
         if n.id == 260 || n.id == 321 || n.id == 500 { pane = n.bounds; }
         if n.id == 27010+st.modal { options = n.bounds; }
     }
-    if st.nav == chat_state::NAV_CHATS && pane.x > chat.x && pane.x < chat.x+chat.w { chat.w = pane.x-chat.x; }
+    if !modal_only && st.nav == chat_state::NAV_CHATS && pane.x > chat.x && pane.x < chat.x+chat.w { chat.w = pane.x-chat.x; }
     for n in tree.nodes {
         let r = n.bounds;
         let id = n.id;
+        if !modal_only && id == 29602 && st.profile_pop_open && st.profile_pop_uid.len > 0 {
+            if st.profile_pop_avatar.len > 0 {
+                draw(g, st, ws, scene, r, popup, st.profile_pop_uid[..], st.profile_pop_avatar[..], true);
+            } else {
+                portrait(g, st, ws, scene, r, popup, st.profile_pop_uid[..]);
+            }
+            continue;
+        }
         if !modal_only && id >= 72001 && id < 74000 && (id-72001)%4 == 0 && (id-72001)/4 < st.group_members.len {
             portrait(g,st,ws,scene,r,popup,st.group_members[(id-72001)/4].user_id[..]);
             continue;
@@ -173,6 +182,24 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
             continue;
         }
         if modal_only {
+            if st.modal == chat_state::MODAL_NONE && st.finding && st.nav == chat_state::NAV_CHATS {
+                if id >= 6300000000 && id-6300000000 < st.messages.len+st.search_hits.len {
+                    if r.y >= chat.y+chat.h || r.y+r.h <= chat.y { continue; }
+                    let i = id-6300000000;
+                    let m = if i < st.messages.len { st.messages[i] } else { st.search_hits[i-st.messages.len] };
+                    if !m.is_recalled && m.photo_w > 0 && m.photo_h > 0 {
+                        draw(g,st,ws,scene,r,chat,m.msg_id[..],"",false,true);
+                    }
+                } else if id >= 6400000006 && (id-6400000006)%16 == 0 {
+                    let i = (id-6400000006)/16;
+                    if i < st.messages.len {
+                        portrait(g,st,ws,scene,r,chat,if st.messages[i].is_send { st.session.user_id[..] } else { st.messages[i].sender_id[..] });
+                    } else if i-st.messages.len < st.search_hits.len {
+                        portrait(g,st,ws,scene,r,chat,st.search_hits[i-st.messages.len].sender_id[..]);
+                    }
+                }
+                continue;
+            }
             if id < 30000001 || (id-30000001)%4 != 0 { continue; }
             let i = (id-30000001)/4;
             if st.modal == chat_state::MODAL_MEMBERS && i < st.group_members.len {
@@ -186,14 +213,7 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
         } else if id == 101 || id == 5011 {
             portrait(g,st,ws,scene,r,if id == 101 { viewport } else { pane },st.session.user_id[..]);
         } else if st.nav == chat_state::NAV_CHATS {
-            if st.finding && id >= 6300000000 && id-6300000000 < st.messages.len+st.search_hits.len {
-                if r.y >= chat.y+chat.h || r.y+r.h <= chat.y { continue; }
-                let i = id-6300000000;
-                let m = if i < st.messages.len { st.messages[i] } else { st.search_hits[i-st.messages.len] };
-                if !m.is_recalled && m.photo_w > 0 && m.photo_h > 0 {
-                    draw(g,st,ws,scene,r,chat,m.msg_id[..],"",false,true);
-                }
-            } else if id >= 4300000009 && id < 4400000000 && (id-4300000009)%8 == 0 {
+            if id >= 4300000009 && id < 4400000000 && (id-4300000009)%8 == 0 {
                 let i = (id-4300000009)/8;
                 if i < st.lookup_hits.len && st.lookup_hits[i].channel_type == 1 { portrait(g,st,ws,scene,r,list,st.lookup_hits[i].conv_target[..]); }
             } else if id >= 4100000009 && id < 4200000000 && (id-4100000009)%8 == 0 {
@@ -208,9 +228,6 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
             } else if id >= 100006 && (id-100006)%16 == 0 && (id-100006)/16 < st.messages.len {
                 let i = (id-100006)/16;
                 portrait(g,st,ws,scene,r,chat,if st.messages[i].is_send { st.session.user_id[..] } else { st.messages[i].sender_id[..] });
-            } else if st.finding && id >= 100006 && (id-100006)%16 == 0 && (id-100006)/16-st.messages.len < st.search_hits.len {
-                let i = (id-100006)/16-st.messages.len;
-                if i >= 0 { portrait(g,st,ws,scene,r,chat,st.search_hits[i].sender_id[..]); }
             } else if id == 2602 {
                 if st.active_ch_type == 1 { portrait(g,st,ws,scene,r,pane,st.active_target[..]); }
                 else if st.active_ch_type == 2 { let _ = group_portrait(g,st,ws,scene,r,pane,st.active_target[..]); }

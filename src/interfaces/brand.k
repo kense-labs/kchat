@@ -20,7 +20,7 @@ const AUTH_BG_H:      i64 = 200;
 const ICON_IDS = [
     160, 170, 550, 551, 552, 553, 554, 555,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
-    243, 247, 249, 24040, 24041, 24042, 2701,
+    243, 247, 248, 249, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
     // Action menu & utility vector icons (901..916)
     901, 902, 903, 904, 905, 906, 907, 908,
@@ -57,6 +57,7 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 210 { return "M12 6V18M6 12H18"; }
     if id == 224 { return "M16 16L22 22M18 10C18 20.7 2 20.7 2 10C2 -0.7 18 -0.7 18 10Z"; }
     if id == 247 { return "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22"; }
+    if id == 248 { return "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"; }
     if id == 227 { return "M3 12H3.8M11.6 12H12.4M20.2 12H21"; }
     // Menu & action vector icons (901..916)
     // 901: New group (two users)
@@ -418,10 +419,11 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
     // 0..2: left upper rose-magenta, 3..4: left lower amber-gold, 5..6: left faint top/bottom edge veils
     // 7..9: right sapphire silk, 10..11: right ice-cyan filaments, 12..13: right faint top/bottom edge veils
     var ry: f32[14] = [0.0; 14];
-    var r_veil: f32[14] = [0.0; 14];
-    var r_sharp: f32[14] = [0.0; 14];
     var r_env: f32[14] = [0.0; 14];
-    var r_side: f32[14] = [0.0; 14];
+    // Constant veil width & razor-sharp filament falloff hoisted out of per-column loop
+    let r_veil: f32[14] = [210.0, 260.0, 180.0, 240.0, 290.0, 340.0, 340.0, 210.0, 250.0, 185.0, 270.0, 310.0, 360.0, 360.0];
+    let r_sharp: f32[14] = [14500.0, 18500.0, 12000.0, 17500.0, 21000.0, 20000.0, 20000.0, 15500.0, 18500.0, 13000.0, 22000.0, 25000.0, 22000.0, 22000.0];
+    let r_side: f32[14] = [1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0];
 
     for ix in tw {
         let u = (ix + 0.5) * inv_w;
@@ -435,71 +437,61 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
         let r_main = hf_smooth(0.53, 1.0, u);
         let r_sub  = hf_smooth(0.58, 1.0, u);
         let r_edge = hf_smooth(0.44, 0.96, u) * 0.34;
+        let has_left = l_edge > 0.0001 || l_main > 0.0001;
+        let has_right = r_edge > 0.0001 || r_main > 0.0001;
 
-        // Left warm organza folds (organic crisscrossing S-curves)
-        ry[0] = 0.45 + 0.145 * (sin((ul * 5.2 - t * 0.44 + 0.30) as f64) as f32)
-                     + 0.048 * (sin((ul * 9.8 + t * 0.27) as f64) as f32) + py_shift;
-        ry[1] = 0.49 + 0.130 * (sin((ul * 4.7 - t * 0.39 + 1.15) as f64) as f32)
-                     - 0.040 * (cos((ul * 8.4 - t * 0.24) as f64) as f32) + py_shift * 1.15;
-        ry[2] = 0.40 + 0.155 * (sin((ul * 4.1 - t * 0.34 + 2.35) as f64) as f32)
-                     + 0.036 * (sin((ul * 9.1 + t * 0.31) as f64) as f32) + py_shift * 0.85;
-        ry[3] = 0.56 + 0.125 * (sin((ul * 5.6 - t * 0.46 + 2.05) as f64) as f32)
-                     - 0.044 * (sin((ul * 8.7 - t * 0.29) as f64) as f32) + py_shift * 1.25;
-        ry[4] = 0.60 + 0.110 * (sin((ul * 4.9 - t * 0.37 + 3.20) as f64) as f32)
-                     + 0.038 * (cos((ul * 10.2 + t * 0.22) as f64) as f32) + py_shift * 0.95;
-        ry[5] = 0.065 + 0.052 * (sin((ul * 5.2 - t * 0.28 + 0.65) as f64) as f32) + 0.08 * u * u;
-        ry[6] = 0.935 - 0.050 * (sin((ul * 5.0 - t * 0.30 + 2.10) as f64) as f32) - 0.07 * u * u;
-
-        // Right cool optical organza folds (counter-phase S-curves)
-        ry[7]  = 0.49 + 0.140 * (sin((ur * 5.0 - t * 0.48 + 0.85) as f64) as f32)
-                      + 0.046 * (cos((ur * 9.4 - t * 0.28) as f64) as f32) - py_shift;
-        ry[8]  = 0.54 + 0.128 * (sin((ur * 4.5 - t * 0.41 + 1.95) as f64) as f32)
-                      - 0.042 * (sin((ur * 8.1 + t * 0.25) as f64) as f32) - py_shift * 1.15;
-        ry[9]  = 0.59 + 0.135 * (sin((ur * 4.0 - t * 0.35 + 3.40) as f64) as f32)
-                      + 0.035 * (sin((ur * 9.0 - t * 0.22) as f64) as f32) - py_shift * 0.85;
-        ry[10] = 0.45 + 0.118 * (sin((ur * 5.8 - t * 0.45 + 2.65) as f64) as f32)
-                      + 0.040 * (sin((ur * 10.4 + t * 0.30) as f64) as f32) - py_shift * 1.25;
-        ry[11] = 0.51 + 0.105 * (sin((ur * 6.2 - t * 0.50 + 0.15) as f64) as f32)
-                      - 0.036 * (cos((ur * 11.0 - t * 0.26) as f64) as f32) - py_shift * 0.95;
-        ry[12] = 0.062 + 0.048 * (sin((ur * 4.9 - t * 0.27 + 1.75) as f64) as f32) + 0.075 * (1.0 - u) * (1.0 - u);
-        ry[13] = 0.938 - 0.052 * (sin((ur * 5.3 - t * 0.31 + 0.50) as f64) as f32) - 0.075 * (1.0 - u) * (1.0 - u);
-
-        // Travelling luminous shimmer gliding smoothly inward along each silk strand
-        for k in 7 {
-            let kf = k;
-            let sh_l = 0.68 + 0.32 * (sin((u * 6.5 - t * 0.78 + kf * 1.23) as f64) as f32);
-            let sh_r = 0.68 + 0.32 * (sin(((1.0 - u) * 6.7 - t * 0.84 + kf * 1.31) as f64) as f32);
-            let base_l = if k < 2 { l_main * 0.96 } else if k < 5 { l_sub * 0.88 } else { l_edge };
-            let base_r = if k < 2 { r_main * 0.98 } else if k < 5 { r_sub * 0.90 } else { r_edge };
-            r_env[k]     = base_l * sh_l;
-            r_env[k + 7] = base_r * sh_r;
+        if has_left {
+            // Left warm organza folds (organic crisscrossing S-curves)
+            ry[0] = 0.45 + 0.145 * (sin((ul * 5.2 - t * 0.44 + 0.30) as f64) as f32)
+                         + 0.048 * (sin((ul * 9.8 + t * 0.27) as f64) as f32) + py_shift;
+            ry[1] = 0.49 + 0.130 * (sin((ul * 4.7 - t * 0.39 + 1.15) as f64) as f32)
+                         - 0.040 * (cos((ul * 8.4 - t * 0.24) as f64) as f32) + py_shift * 1.15;
+            ry[2] = 0.40 + 0.155 * (sin((ul * 4.1 - t * 0.34 + 2.35) as f64) as f32)
+                         + 0.036 * (sin((ul * 9.1 + t * 0.31) as f64) as f32) + py_shift * 0.85;
+            ry[3] = 0.56 + 0.125 * (sin((ul * 5.6 - t * 0.46 + 2.05) as f64) as f32)
+                         - 0.044 * (sin((ul * 8.7 - t * 0.29) as f64) as f32) + py_shift * 1.25;
+            ry[4] = 0.60 + 0.110 * (sin((ul * 4.9 - t * 0.37 + 3.20) as f64) as f32)
+                         + 0.038 * (cos((ul * 10.2 + t * 0.22) as f64) as f32) + py_shift * 0.95;
+            ry[5] = 0.065 + 0.052 * (sin((ul * 5.2 - t * 0.28 + 0.65) as f64) as f32) + 0.08 * u * u;
+            ry[6] = 0.935 - 0.050 * (sin((ul * 5.0 - t * 0.30 + 2.10) as f64) as f32) - 0.07 * u * u;
+            for k in 7 {
+                let sh_l = 0.68 + 0.32 * (sin((u * 6.5 - t * 0.78 + k * 1.23) as f64) as f32);
+                let base_l = if k < 2 { l_main * 0.96 } else if k < 5 { l_sub * 0.88 } else { l_edge };
+                r_env[k] = base_l * sh_l;
+            }
         }
-        // Veil width & razor-sharp filament falloff (asymmetric pleat direction via r_side)
-        r_veil[0]  = 210.0; r_sharp[0]  = 14500.0; r_side[0]  =  1.0;
-        r_veil[1]  = 260.0; r_sharp[1]  = 18500.0; r_side[1]  = -1.0;
-        r_veil[2]  = 180.0; r_sharp[2]  = 12000.0; r_side[2]  =  1.0;
-        r_veil[3]  = 240.0; r_sharp[3]  = 17500.0; r_side[3]  = -1.0;
-        r_veil[4]  = 290.0; r_sharp[4]  = 21000.0; r_side[4]  =  1.0;
-        r_veil[5]  = 340.0; r_sharp[5]  = 20000.0; r_side[5]  =  1.0;
-        r_veil[6]  = 340.0; r_sharp[6]  = 20000.0; r_side[6]  = -1.0;
-
-        r_veil[7]  = 210.0; r_sharp[7]  = 15500.0; r_side[7]  =  1.0;
-        r_veil[8]  = 250.0; r_sharp[8]  = 18500.0; r_side[8]  = -1.0;
-        r_veil[9]  = 185.0; r_sharp[9]  = 13000.0; r_side[9]  =  1.0;
-        r_veil[10] = 270.0; r_sharp[10] = 22000.0; r_side[10] = -1.0;
-        r_veil[11] = 310.0; r_sharp[11] = 25000.0; r_side[11] =  1.0;
-        r_veil[12] = 360.0; r_sharp[12] = 22000.0; r_side[12] =  1.0;
-        r_veil[13] = 360.0; r_sharp[13] = 22000.0; r_side[13] = -1.0;
+        if has_right {
+            // Right cool optical organza folds (counter-phase S-curves)
+            ry[7]  = 0.49 + 0.140 * (sin((ur * 5.0 - t * 0.48 + 0.85) as f64) as f32)
+                          + 0.046 * (cos((ur * 9.4 - t * 0.28) as f64) as f32) - py_shift;
+            ry[8]  = 0.54 + 0.128 * (sin((ur * 4.5 - t * 0.41 + 1.95) as f64) as f32)
+                          - 0.042 * (sin((ur * 8.1 + t * 0.25) as f64) as f32) - py_shift * 1.15;
+            ry[9]  = 0.59 + 0.135 * (sin((ur * 4.0 - t * 0.35 + 3.40) as f64) as f32)
+                          + 0.035 * (sin((ur * 9.0 - t * 0.22) as f64) as f32) - py_shift * 0.85;
+            ry[10] = 0.45 + 0.118 * (sin((ur * 5.8 - t * 0.45 + 2.65) as f64) as f32)
+                          + 0.040 * (sin((ur * 10.4 + t * 0.30) as f64) as f32) - py_shift * 1.25;
+            ry[11] = 0.51 + 0.105 * (sin((ur * 6.2 - t * 0.50 + 0.15) as f64) as f32)
+                          - 0.036 * (cos((ur * 11.0 - t * 0.26) as f64) as f32) - py_shift * 0.95;
+            ry[12] = 0.062 + 0.048 * (sin((ur * 4.9 - t * 0.27 + 1.75) as f64) as f32) + 0.075 * (1.0 - u) * (1.0 - u);
+            ry[13] = 0.938 - 0.052 * (sin((ur * 5.3 - t * 0.31 + 0.50) as f64) as f32) - 0.075 * (1.0 - u) * (1.0 - u);
+            for k in 7 {
+                let sh_r = 0.68 + 0.32 * (sin(((1.0 - u) * 6.7 - t * 0.84 + k * 1.31) as f64) as f32);
+                let base_r = if k < 2 { r_main * 0.98 } else if k < 5 { r_sub * 0.90 } else { r_edge };
+                r_env[k + 7] = base_r * sh_r;
+            }
+        }
 
         // Whisper-subtle dark ambient glow far at the outer edges (no muddy brown wash!)
         let neb_l = l_sub * (0.022 + 0.008 * (sin((t * 0.40 + u * 2.0) as f64) as f32));
         let neb_r = r_sub * (0.028 + 0.009 * (cos((t * 0.37 + (1.0 - u) * 2.1) as f64) as f32));
         let dx_c = (u - 0.5) * 1.55;
+        let dx_c2 = dx_c * dx_c;
+        let lang_u = hf_smooth(0.72, 0.90, u);
 
         for iy in th {
             let v = (iy + 0.5) * inv_h;
             let dy_c = (v - 0.5) * 1.45;
-            let c_d2 = dx_c * dx_c + dy_c * dy_c;
+            let c_d2 = dx_c2 + dy_c * dy_c;
             // Deep velvety obsidian center behind Logo + tagline + MetaMask pill
             let center_calm = 1.0 - 0.78 / (1.0 + c_d2 * 4.2);
             let v_neb = 1.0 / (1.0 + (v - 0.5) * (v - 0.5) * 6.0);
@@ -509,68 +501,55 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
             var g: f32 = 0.038 + neb_l * v_neb * 0.28 + neb_r * v_neb * 0.45;
             var b: f32 = 0.052 + neb_l * v_neb * 0.58 + neb_r * v_neb * 1.65;
 
-            // Left warm organza: separated rose-magenta upper folds & luminous amber-gold lower folds
-            var rose_v: f32 = 0.0; var rose_e: f32 = 0.0;
-            var gold_v: f32 = 0.0; var gold_e: f32 = 0.0;
-            for k in 7 {
-                let d = v - ry[k];
-                let d2 = d * d;
-                let e = r_env[k];
-                // Asymmetric silk pleat: translucent veil trails on one side, crisp dark trough on the other
-                let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
-                let veil = e / (1.0 + d2 * w_mul);
-                let edge = e / (1.0 + d2 * r_sharp[k]);
-                if k < 3 || k == 5 {
-                    rose_v += veil;
-                    rose_e += edge;
-                } else {
-                    gold_v += veil;
-                    gold_e += edge;
-                }
-            }
-
-            // Right cool organza: royal sapphire body + crisp ice-cyan specular filaments
-            var saph_v: f32 = 0.0; var saph_e: f32 = 0.0;
-            var cyan_v: f32 = 0.0; var cyan_e: f32 = 0.0;
-            for k in 7..14 {
-                let d = v - ry[k];
-                let d2 = d * d;
-                let e = r_env[k];
-                let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
-                let veil = e / (1.0 + d2 * w_mul);
-                let edge = e / (1.0 + d2 * r_sharp[k]);
-                if k < 10 || k == 12 {
-                    saph_v += veil;
-                    saph_e += edge;
-                } else {
-                    cyan_v += veil;
-                    cyan_e += edge;
-                }
-            }
-
-            // Smoothly soften top-right behind language switcher pill (no hard rectangular seam)
-            let lang_quiet = 1.0 - 0.55 * hf_smooth(0.72, 0.90, u) * hf_smooth(0.20, 0.04, v);
+            let lang_quiet = if lang_u > 0.0001 { 1.0 - 0.55 * lang_u * hf_smooth(0.20, 0.04, v) } else { 1.0 };
             let wm = center_calm * lang_quiet;
 
-            // Rose-magenta / plum-pink upper-left silk + crisp pink-white specular edge
-            r += (rose_v * 0.24 + rose_e * 0.62) * wm;
-            g += (rose_v * 0.075 + rose_e * 0.28) * wm;
-            b += (rose_v * 0.145 + rose_e * 0.42) * wm;
-
-            // Luminous peach-amber / gold lower-left silk + warm cream edge
-            r += (gold_v * 0.28 + gold_e * 0.72) * wm;
-            g += (gold_v * 0.145 + gold_e * 0.44) * wm;
-            b += (gold_v * 0.065 + gold_e * 0.22) * wm;
-
-            // Deep electric sapphire right silk + luminous sky-blue specular edge
-            r += (saph_v * 0.040 + saph_e * 0.24) * wm;
-            g += (saph_v * 0.105 + saph_e * 0.44) * wm;
-            b += (saph_v * 0.285 + saph_e * 0.78) * wm;
-
-            // Ice-cyan optical filaments
-            r += (cyan_v * 0.065 + cyan_e * 0.42) * wm;
-            g += (cyan_v * 0.155 + cyan_e * 0.64) * wm;
-            b += (cyan_v * 0.290 + cyan_e * 0.88) * wm;
+            if has_left {
+                var rose_v: f32 = 0.0; var rose_e: f32 = 0.0;
+                var gold_v: f32 = 0.0; var gold_e: f32 = 0.0;
+                for k in 7 {
+                    let e = r_env[k];
+                    if e <= 0.0001 { continue; }
+                    let d = v - ry[k];
+                    let d2 = d * d;
+                    let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
+                    let veil = e / (1.0 + d2 * w_mul);
+                    let edge = e / (1.0 + d2 * r_sharp[k]);
+                    if k < 3 || k == 5 {
+                        rose_v += veil;
+                        rose_e += edge;
+                    } else {
+                        gold_v += veil;
+                        gold_e += edge;
+                    }
+                }
+                r += (rose_v * 0.24 + rose_e * 0.62 + gold_v * 0.28 + gold_e * 0.72) * wm;
+                g += (rose_v * 0.075 + rose_e * 0.28 + gold_v * 0.145 + gold_e * 0.44) * wm;
+                b += (rose_v * 0.145 + rose_e * 0.42 + gold_v * 0.065 + gold_e * 0.22) * wm;
+            }
+            if has_right {
+                var saph_v: f32 = 0.0; var saph_e: f32 = 0.0;
+                var cyan_v: f32 = 0.0; var cyan_e: f32 = 0.0;
+                for k in 7..14 {
+                    let e = r_env[k];
+                    if e <= 0.0001 { continue; }
+                    let d = v - ry[k];
+                    let d2 = d * d;
+                    let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
+                    let veil = e / (1.0 + d2 * w_mul);
+                    let edge = e / (1.0 + d2 * r_sharp[k]);
+                    if k < 10 || k == 12 {
+                        saph_v += veil;
+                        saph_e += edge;
+                    } else {
+                        cyan_v += veil;
+                        cyan_e += edge;
+                    }
+                }
+                r += (saph_v * 0.040 + saph_e * 0.24 + cyan_v * 0.065 + cyan_e * 0.42) * wm;
+                g += (saph_v * 0.105 + saph_e * 0.44 + cyan_v * 0.155 + cyan_e * 0.64) * wm;
+                b += (saph_v * 0.285 + saph_e * 0.78 + cyan_v * 0.290 + cyan_e * 0.88) * wm;
+            }
 
             // Filmic roll-off + micro dither
             r = r / (1.0 + r * 0.58);
@@ -644,8 +623,8 @@ fn upload_auth_bg(images: desktop::Images&, rev: i64&, t_sec: f32, ptr_x: f32, p
 fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
     let tw = AUTH_BG_W;
     let th = AUTH_BG_H;
-    out.clear();
-    out.resize(tw * th * 4, 0);
+    let need = tw * th * 4;
+    if out.len != need { out.resize(need, 0); }
 
     let inv_w = 1.0 / (tw as f32);
     let inv_h = 1.0 / (th as f32);
@@ -671,6 +650,21 @@ fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..
         let w_arc0 = 0.66 - 0.14 * (sin((u_pan * 3.14159) as f64) as f32) + 0.025 * (sin((u_pan * 7.2 + t * 0.55) as f64) as f32) + pan_y;
         let w_arc1 = 0.58 - 0.10 * (cos((u_pan * 2.8 - 0.6) as f64) as f32) + 0.020 * (sin((u_pan * 6.0 - t * 0.48) as f64) as f32) + pan_y * 0.7;
         let w_arc2 = 0.74 - 0.08 * (sin((u_pan * 4.2 + 0.9) as f64) as f32) + 0.018 * (cos((u_pan * 5.4 + t * 0.62) as f64) as f32) - pan_y * 0.6;
+        let left_warm = hf_smooth(0.75, 0.12, u);
+        let right_cool = hf_smooth(0.25, 0.88, u);
+        let dx_c = (u - 0.5) * 1.4;
+        let dx_c2 = dx_c * dx_c;
+        let hor_r = 0.14 + 0.24 * left_warm;
+        let hor_g = 0.09 + 0.11 * left_warm + 0.06 * right_cool;
+        let hor_b = 0.20 + 0.22 * right_cool;
+        let r0_k = 0.32 + 0.68 * blue_h;
+        let r1_k = 0.25 + 0.75 * sunrise;
+        let r2_k = 0.20 + 0.80 * sunrise;
+        let r0_r = 0.08 + 0.14 * left_warm;
+        let r1_r = 0.22 * left_warm;
+        let r1_g = 0.11 * left_warm + 0.14 * right_cool;
+        let r1_b = 0.18 + 0.28 * right_cool;
+        let r2_g = 0.14 * right_cool;
 
         for iy in th {
             let v = (iy + 0.5) * inv_h;
@@ -696,29 +690,25 @@ fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..
             // Sunrise / KChat dawn horizon + royal indigo/rose-amber silk ribbons
             let hor_d = v - 0.72;
             let horizon = sunrise / (1.0 + hor_d * hor_d * 18.0);
-            let left_warm = hf_smooth(0.75, 0.12, u);
-            let right_cool = hf_smooth(0.25, 0.88, u);
-
-            r += horizon * (0.14 + 0.24 * left_warm);
-            g += horizon * (0.09 + 0.11 * left_warm + 0.06 * right_cool);
-            b += horizon * (0.20 + 0.22 * right_cool);
+            r += horizon * hor_r;
+            g += horizon * hor_g;
+            b += horizon * hor_b;
 
             // Flowing optical silk filaments across the dawn sky
             let d0 = v - w_arc0;
             let d1 = v - w_arc1;
             let d2 = v - w_arc2;
-            let rib0 = (0.32 + 0.68 * blue_h) / (1.0 + d0 * d0 * 140.0);
-            let rib1 = (0.25 + 0.75 * sunrise) / (1.0 + d1 * d1 * 220.0);
-            let rib2 = (0.20 + 0.80 * sunrise) / (1.0 + d2 * d2 * 180.0);
+            let rib0 = r0_k / (1.0 + d0 * d0 * 140.0);
+            let rib1 = r1_k / (1.0 + d1 * d1 * 220.0);
+            let rib2 = r2_k / (1.0 + d2 * d2 * 180.0);
 
-            r += rib0 * (0.08 + 0.14 * left_warm) + rib1 * 0.22 * left_warm + rib2 * 0.06;
-            g += rib0 * 0.16 + rib1 * (0.11 * left_warm + 0.14 * right_cool) + rib2 * 0.14 * right_cool;
-            b += rib0 * 0.42 + rib1 * (0.18 + 0.28 * right_cool) + rib2 * 0.36 * right_cool;
+            r += rib0 * r0_r + rib1 * r1_r + rib2 * 0.06;
+            g += rib0 * 0.16 + rib1 * r1_g + rib2 * r2_g;
+            b += rib0 * 0.42 + rib1 * r1_b + rib2 * 0.36;
 
             // Subtle dark vignette in center-middle so headline stays razor-legible
-            let dx_c = (u - 0.5) * 1.4;
             let dy_c = (v - 0.45) * 1.7;
-            let calm = 1.0 - 0.34 / (1.0 + (dx_c * dx_c + dy_c * dy_c) * 4.5);
+            let calm = 1.0 - 0.34 / (1.0 + (dx_c2 + dy_c * dy_c) * 4.5);
             r *= calm;
             g *= calm;
             b *= calm;

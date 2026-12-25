@@ -459,6 +459,22 @@ root struct KChatState {
     media_bytes: u8[>..] = [],
     attachment_bytes: u8[>..] = [],
     attachment_revision: i64 = 0,
+    attachment_loading: bool = false,
+    attachment_sending: bool = false,
+    async_att_dl_pending: bool = false,
+    async_att_dl_mid: u8[..128] = "",
+    async_att_dl_size: i64 = 0,
+    async_att_dl_name: u8[..128] = "",
+    async_att_dl_image: bool = false,
+    async_att_send_pending: bool = false,
+    async_att_portrait_pending: bool = false,
+    screenshot_hide_window: bool = false,
+    profile_pop_open: bool = false,
+    profile_pop_uid: u8[..128] = "",
+    profile_pop_name: u8[..128] = "",
+    profile_pop_avatar: u8[..512] = "",
+    profile_pop_x: f32 = -1.0,
+    profile_pop_y: f32 = -1.0,
     picker_query: u8[..128] = "",
     picker_cursor: i64 = 0,
     picked: api_client::StrItem[>..] = [],
@@ -1042,19 +1058,35 @@ fn decide_request(st: KChatState&, index: i64, accept: bool) -> bool {
     if index < 0 || index >= st.requests.len || st.requests[index].outgoing { return false; }
     let u = st.requests[index];
     if st.demo {
-        if accept { st.friends.push(u); }
+        if accept && friend_index(st, u.user_id[..]) < 0 {
+            var nf = u;
+            nf.outgoing = false;
+            st.friends.push(nf);
+        }
         for i in index+1..st.requests.len { st.requests[i-1] = st.requests[i]; }
         st.requests.resize(st.requests.len-1,api_client::UserItem { .. });
     } else {
         let c = make_api(st);
         var err: u8[>..] = [];
         let ok = api_client::confirm_friend(c,u.user_id[..],accept,err);
+        // Remove the decided request immediately so rail/inbox/dock badges clear without waiting on async refresh.
+        if ok || find(err[..], "unavailable") >= 0 || find(err[..], "14002") >= 0 {
+            for i in index+1..st.requests.len { st.requests[i-1] = st.requests[i]; }
+            st.requests.resize(st.requests.len-1, api_client::UserItem { .. });
+            if ok && accept && friend_index(st, u.user_id[..]) < 0 {
+                var nf = u;
+                nf.outgoing = false;
+                st.friends.push(nf);
+            }
+        }
+        if st.notify_channel == 3 { dismiss_notification_banner(st); }
         if !refresh_contacts(st) { return true; }
         if !ok {
             notify_toast(st,message::tr(st.zh,"Request no longer available","申请已失效，列表已更新"));
             return true;
         }
     }
+    if st.notify_channel == 3 { dismiss_notification_banner(st); }
     if accept {
         st.contacts_tab = TAB_FRIENDS;
         st.directory_query.clear();
@@ -3834,6 +3866,15 @@ fn clear_attachment(st: KChatState&) {
     st.attachment_thumb.clear();
     st.attachment_mid.clear();
     st.attachment_image = false;
+    st.attachment_loading = false;
+    st.attachment_sending = false;
+    st.async_att_dl_pending = false;
+    st.async_att_dl_mid.clear();
+    st.async_att_dl_size = 0;
+    st.async_att_dl_name.clear();
+    st.async_att_dl_image = false;
+    st.async_att_send_pending = false;
+    st.async_att_portrait_pending = false;
     st.attachment_revision += 1;
 }
 
@@ -3896,6 +3937,25 @@ fn publish_attachment(st: KChatState&, wsc: ws_client::WsClient&, target: const 
     if image && w > 0 { let _ = attachments::upload(c,thumb,key); }
     message::build_file_payload(name, ref[..], bytes.len, image, kind, content, key[..], w, h);
     return publish_message(st, wsc, target, channel, kind[..], content[..]);
+}
+
+fn begin_retrieve_attachment(st: KChatState&, index: i64) -> bool {
+    if index < 0 || index >= st.messages.len { return false; }
+    let m = st.messages[index];
+    if m.is_recalled || !starts_with(m.file_url[..], "attachment:") || !attachments::valid_name(m.file_name[..]) || m.file_size <= 0 {
+        return false;
+    }
+    clear_attachment(st);
+    st.attachment_mid = m.msg_id;
+    st.attachment_name = m.file_name;
+    st.attachment_image = m.msg_type[..] == message::MSG_IMG;
+    st.attachment_loading = true;
+    st.async_att_dl_pending = true;
+    st.async_att_dl_mid = m.msg_id;
+    st.async_att_dl_size = m.file_size;
+    st.async_att_dl_name = m.file_name;
+    st.async_att_dl_image = st.attachment_image;
+    return true;
 }
 
 fn retrieve_attachment(st: KChatState&, index: i64) -> bool {

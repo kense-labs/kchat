@@ -275,50 +275,22 @@ fn tick_frame(hover: i64, capture: i64, now_ms: i64, reduced: bool, focused: boo
     engine.reduced = reduced;
     engine.now_ms = now_ms;
 
-    // 1. Targeted hover & press springs (KUI 140ms hover / 90ms press)
+    // 1. Paint-only hover & press tracking (zero UI tree rebuild on mouse movement!)
     let h_id = if is_interactive_hover(hover) { hover } else { 0 };
     if h_id != engine.hover {
-        if engine.hover > 0 {
-            let cur = kgpui::sample(engine.hover_slide, 1.0, OMEGA_FAST, now_ms, reduced);
-            engine.prev_hover = engine.hover;
-            engine.prev_slide = kgpui::Slide { from: cur.value, velocity: cur.speed, at: now_ms };
-        }
+        engine.prev_hover = 0;
         engine.hover = h_id;
-        engine.hover_slide = kgpui::Slide { from: 0.0, velocity: 0.0, at: now_ms };
-        res.tree_dirty = true;
+        engine.hover_val = if h_id > 0 { 1.0 } else { 0.0 };
+        engine.prev_val = 0.0;
+        engine.hover_active = false;
+        res.paint_dirty = true;
     }
     if capture != engine.capture {
-        let cur_p = kgpui::sample(engine.press_slide, if engine.capture > 0 { 1.0 } else { 0.0 }, OMEGA_INSTANT, now_ms, reduced);
         engine.capture = capture;
-        engine.press_slide = kgpui::Slide { from: cur_p.value, velocity: cur_p.speed, at: now_ms };
-        res.tree_dirty = true;
+        engine.press_val = if capture > 0 && capture == hover { 1.0 } else { 0.0 };
+        engine.press_active = false;
+        res.paint_dirty = true;
     }
-
-    if engine.hover > 0 {
-        let s = kgpui::sample(engine.hover_slide, 1.0, OMEGA_FAST, now_ms, reduced);
-        engine.hover_val = clamp01(s.value);
-        engine.hover_active = s.active;
-        if s.active { res.tree_dirty = true; res.animating = true; }
-    } else {
-        engine.hover_val = 0.0;
-        engine.hover_active = false;
-    }
-    if engine.prev_hover > 0 {
-        let ps = kgpui::sample(engine.prev_slide, 0.0, OMEGA_FAST, now_ms, reduced);
-        engine.prev_val = clamp01(ps.value);
-        if ps.active {
-            res.tree_dirty = true;
-            res.animating = true;
-        } else {
-            engine.prev_hover = 0;
-            engine.prev_val = 0.0;
-        }
-    }
-    let p_target: f32 = if engine.capture > 0 && engine.capture == hover { 1.0 } else { 0.0 };
-    let prs = kgpui::sample(engine.press_slide, p_target, OMEGA_INSTANT, now_ms, reduced);
-    engine.press_val = clamp01(prs.value);
-    engine.press_active = prs.active;
-    if prs.active { res.tree_dirty = true; res.animating = true; }
 
     // 2. If previous render reported active springs (switches/tabs/drawers/modals/toasts/messages),
     //    rebuild next frame until begin_render() sees all springs settled!

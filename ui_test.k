@@ -7,12 +7,17 @@ import time;
 import src.infrastructure.preferences;
 import src.infrastructure.attachments;
 import kgpui;
+import kgpui.desktop;
 import src.interfaces.theme;
+import src.interfaces.brand;
+import src.interfaces.emoji;
 import src.interfaces.composer;
 import src.application.chat_state;
 import src.infrastructure.ws_client;
 import src.interfaces.motion;
 import src.interfaces.syntax;
+import src.interfaces.media_io;
+import src.interfaces.text_select;
 import src.interfaces.window_frame;
 import src.interfaces.ui;
 
@@ -173,7 +178,7 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     assert(bounds_of(tree,26040).h == 94 && bounds_of(tree,26042).w == 56 && bounds_of(tree,26042).h == 56);
     assert(peer.x == 2518 && peer.y == 124 && add.x == 2614 && add.y == peer.y);
     assert(bounds_of(tree,2607).y == 272 && bounds_of(tree,2608).y == 374 && bounds_of(tree,2612).y == 544);
-    assert(mute.x == 2874 && mute.y == 410 && mute.w == 56 && mute.h == 32);
+    assert(mute.x == 2884 && mute.y == 410 && mute.w == 56 && mute.h == 32);
     assert(bounds_of(tree,222).w == head.w - 502 && bounds_of(tree,240).w == composer.w - 502);
     assert(bounds_of(tree,100017).x + bounds_of(tree,100017).w <= drawer.x);
     assert(!kchat_ui::context_at(st,tree,outgoing.x+outgoing.w-12,outgoing.y+12,2.0));
@@ -268,10 +273,20 @@ fn check_history_navigation() {
     assert(kchat_ui::history_match(st,st.messages[15]));
     assert(!kchat_ui::history_match(st,st.messages[2]));
     assert(kchat_ui::render_kchat(ui,tree,drv.state,drv.viewport,st,field));
-    assert(ui.highlights.len == 1 && ui.highlights[0].end-ui.highlights[0].start == 7);
-    for n in tree.nodes { assert(n.id != 239 && n.id != 260); }
+    var has_proj_hl = false;
+    for hl in ui.highlights {
+        if hl.end - hl.start == 7 { has_proj_hl = true; }
+    }
+    assert(has_proj_hl);
+    // Chat History renders as a centered elevated modal over the active chat (230/239 remain mounted, inspector 260 stays closed)
+    let hscrim = bounds_of(tree, 27990);
+    let hcard = bounds_of(tree, 27991);
+    assert(hscrim.w == drv.viewport.w && hscrim.h == drv.viewport.h);
+    assert(hcard.w > 400 && hcard.w < hscrim.w && hcard.x > 0 && hcard.y > 0);
+    assert(bounds_of(tree, 230).w > 0);
+    for n in tree.nodes { assert(n.id != 260); }
     assert(click_node(drv,app,tree,keys,contexts,router,ui,27913) == kchat_ui::ACT_FIND_TAB+3);
-    let act = click_node(drv,app,tree,keys,contexts,router,ui,100000+16*15);
+    let act = click_node(drv,app,tree,keys,contexts,router,ui,6400000000+16*15);
     assert(act == kchat_ui::ACT_LOCATE+15);
     assert(kchat_ui::handle_action(st,ws,field,act));
     assert(!st.finding && st.located[..] == "item-12" && st.in_composer[..] == "草稿");
@@ -295,7 +310,7 @@ fn check_history_navigation() {
     kchat_ui::position_history(st,tree);
     assert(results.offset(tree).y < 0);
     let hpanel = bounds_of(tree,27905);
-    let hrow = bounds_of(tree,100000+16*14);
+    let hrow = bounds_of(tree,6400000000+16*14);
     assert(hrow.y >= hpanel.y && hrow.y+hrow.h <= hpanel.y+hpanel.h+1);
     for i in 14 { assert(kchat_ui::move_history(st,-1)); }
     kchat_ui::position_history(st,tree);
@@ -818,8 +833,15 @@ fn main() {
     assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_CHATS));
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
     let peer = click_node(drv,app,tree,keymap,contexts,router,elements,100006);
-    assert(peer == kchat_ui::ACT_PEER_PROFILE && kchat_ui::handle_action(st,wsc,active_field,peer));
-    assert(st.nav == chat_state::NAV_CONTACTS && st.directory_id[..] == "bob");
+    assert(peer == kchat_ui::ACT_SENDER_PROFILE && kchat_ui::handle_action(st,wsc,active_field,peer));
+    // Clicking a message avatar opens an anchored Profile Popover Card WITHOUT navigating away from Chats!
+    assert(st.nav == chat_state::NAV_CHATS && st.profile_pop_open && st.profile_pop_uid[..] == "bob");
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(bounds_of(tree, 29601).w > 250 && bounds_of(tree, 29602).w > 40);
+    // Clicking "Details" inside the popover navigates to Contacts; clicking backdrop closes cleanly
+    assert(click_node(drv,app,tree,keymap,contexts,router,elements,29611) == kchat_ui::ACT_PROFILE_POP_FULL);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_PROFILE_POP_FULL));
+    assert(!st.profile_pop_open && st.nav == chat_state::NAV_CONTACTS && st.directory_id[..] == "bob");
     assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_NAV_CHATS));
 
     // Render Chats + Inspector + Message Reply / Reaction / Favorite / Latest-N window
@@ -2257,6 +2279,418 @@ fn main() {
     window_frame::utf8_to_utf16("C:/Users/中文/🚀.png", u16_buf, true);
     assert(window_frame::utf16_to_utf8(ffi::slice_ptr(u16_buf[..]), u16_buf.len / 2, u8_back));
     assert(u8_back[..] == "C:\\Users\\中文\\🚀.png");
+
+    // Regression: friend request accept/decline clears pending reminder & banner immediately even with async_net_enabled
+    {
+        var rst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(rst);
+        rst.async_net_enabled = true;
+        rst.requests.clear();
+        var req1 = api_client::UserItem { .. };
+        chat_state::set128(req1.user_id, "new-alice");
+        chat_state::set128(req1.nickname, "New Alice");
+        req1.outgoing = false;
+        var req2 = api_client::UserItem { .. };
+        chat_state::set128(req2.user_id, "new-bob");
+        chat_state::set128(req2.nickname, "New Bob");
+        req2.outgoing = false;
+        rst.requests.push(req1);
+        rst.requests.push(req2);
+        chat_state::queue_notification(rst, "New Friend Request", "", "New Alice", "", 3, false);
+        assert(chat_state::incoming_count(rst) == 2 && rst.notify_banner_until > 0);
+        assert(chat_state::decide_request(rst, 0, true));
+        assert(chat_state::incoming_count(rst) == 1 && rst.requests.len == 1);
+        assert(chat_state::friend_index(rst, "new-alice") >= 0);
+        assert(rst.notify_banner_until == 0);
+        assert(chat_state::decide_request(rst, 0, false));
+        assert(chat_state::incoming_count(rst) == 0 && rst.requests.len == 0);
+    }
+
+    // Regression: selective monospace (FiraCode only on code/wallet/timestamps, proportional UI font for prose)
+    {
+        var mst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(mst);
+        var code_msg = mst.messages[0];
+        chat_state::set128(code_msg.msg_id, "code-mono-1");
+        chat_state::set128(code_msg.conv_target, mst.active_target[..]);
+        code_msg.channel_type = mst.active_ch_type;
+        chat_state::set128(code_msg.sender_id, mst.active_target[..]);
+        chat_state::set128(code_msg.sender_name, "Alice");
+        code_msg.msg_time = 1710001000000;
+        code_msg.text.clear();
+        code_msg.text.append("```k\nfn hello() {}\n```");
+        mst.messages.push(code_msg);
+
+        var inline_msg = mst.messages[0];
+        chat_state::set128(inline_msg.msg_id, "inline-mono-1");
+        chat_state::set128(inline_msg.conv_target, mst.active_target[..]);
+        inline_msg.channel_type = mst.active_ch_type;
+        chat_state::set128(inline_msg.sender_id, mst.active_target[..]);
+        chat_state::set128(inline_msg.sender_name, "Alice");
+        inline_msg.msg_time = 1710001005000;
+        inline_msg.text.clear();
+        inline_msg.text.append("Normal prose `my_var` end");
+        mst.messages.push(inline_msg);
+
+        var mui = kgpui::Elements { .. };
+        var mtree = kgpui::Tree { .. };
+        var mstate = kgpui::State { .. };
+        var mscene = kgpui::Scene { .. };
+        let mvp = kgpui::Rect { 0, 0, 1120, 740 };
+        assert(kchat_ui::render_kchat(mui, mtree, mstate, mvp, mst, kchat_ui::FLD_COMPOSER));
+        assert(mui.paint_elements(mtree, mstate, mscene));
+        var saw_prop_prose = false;
+        var saw_mono_code = false;
+        var saw_mono_inline = false;
+        for cmd in mscene.commands {
+            match cmd.paint {
+                Text t => {
+                    let s = mscene.bytes[t.start..t.start+t.length];
+                    if (s == "fn" || find(s, "hello") >= 0) && t.mono { saw_mono_code = true; }
+                    if find(s, "my_var") >= 0 && t.mono { saw_mono_inline = true; }
+                    if find(s, "Normal prose") >= 0 && !t.mono { saw_prop_prose = true; }
+                },
+                _ => {},
+            }
+        }
+        assert(saw_mono_code);
+        assert(saw_mono_inline);
+        assert(saw_prop_prose);
+        // Composer toolbar exposes WeChat-style Scissors screenshot button (248 -> ACT_SCREENSHOT)
+        assert(bounds_of(mtree, 248).w > 0 && bounds_of(mtree, 248).h > 0);
+    }
+
+    // Regression: fast ImageIO + pure-K PNG encode/decode round-trip and downscale
+    {
+        var raw_rgba: u8[>..] = [];
+        let sw: i64 = 64;
+        let sh: i64 = 48;
+        raw_rgba.resize(sw * sh * 4, 255);
+        for y in sh {
+            for x in sw {
+                let off = (y * sw + x) * 4;
+                raw_rgba[off] = ((x * 4) & 255) as! u8;
+                raw_rgba[off + 1] = ((y * 5) & 255) as! u8;
+                raw_rgba[off + 2] = 180;
+                raw_rgba[off + 3] = 255;
+            }
+        }
+        var png_fast: u8[>..] = [];
+        var png_pure: u8[>..] = [];
+        assert(media_io::encode_png_fast(raw_rgba[..], sw, sh, png_fast) && starts_with(png_fast[..], "\x89PNG"));
+        assert(media_io::encode_png_pure(raw_rgba[..], sw, sh, png_pure) && starts_with(png_pure[..], "\x89PNG"));
+        var dec_rgba: u8[>..<] = [];
+        let dw, dh, dok = media_io::decode_image_fast(dec_rgba, png_fast[..], 1600);
+        assert(dok && dw == sw && dh == sh && dec_rgba.len == sw * sh * 4);
+        assert(dec_rgba[(10 * sw + 12) * 4] == 48 && dec_rgba[(10 * sw + 12) * 4 + 1] == 50 && dec_rgba[(10 * sw + 12) * 4 + 2] == 180);
+        var dec_pure: u8[>..<] = [];
+        let pw, ph, pok = media_io::decode_image_fast(dec_pure, png_pure[..], 32);
+        assert(pok && pw == 32 && ph == 24);
+    }
+
+    // Regression: non-blocking async attachment preview open & send state transitions
+    {
+        var ast = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(ast);
+        ast.demo = false;
+        ast.async_net_enabled = true;
+        var img_msg = ast.messages[0];
+        chat_state::set128(img_msg.msg_id, "async-img-1");
+        chat_state::set128(img_msg.conv_target, ast.active_target[..]);
+        img_msg.channel_type = ast.active_ch_type;
+        chat_state::set64(img_msg.msg_type, "kchat:img");
+        chat_state::set128(img_msg.file_name, "shot.png");
+        chat_state::set512(img_msg.file_url, "attachment:0123456789abcdef0123456789abcdef");
+        img_msg.file_size = 4096;
+        ast.messages.push(img_msg);
+        var af: i32 = kchat_ui::FLD_COMPOSER;
+        var aws = ws_client::WsClient { .. };
+        assert(kchat_ui::handle_action(ast, aws, af, kchat_ui::ACT_VIEW_FILE + ast.messages.len - 1));
+        assert(ast.modal == chat_state::MODAL_ATTACHMENT && ast.attachment_loading && ast.async_att_dl_pending);
+        assert(ast.async_att_dl_mid[..] == "async-img-1" && ast.async_att_dl_size == 4096);
+    }
+
+    // Regression: universal text selection across messages, multi-line code blocks, composer, and single-line inputs
+    {
+        var tst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(tst);
+        tst.in_composer.clear();
+        tst.in_composer.append("Hello KChat 世界");
+        tst.in_search.clear();
+        tst.in_search.append("search-token");
+        var code_m = tst.messages[0];
+        chat_state::set128(code_m.msg_id, "sel-code-1");
+        chat_state::set128(code_m.conv_target, tst.active_target[..]);
+        code_m.channel_type = tst.active_ch_type;
+        code_m.msg_time = 1710002000000;
+        code_m.text.clear();
+        code_m.text.append("```k\n  let x = 42;\n  return x;\n```");
+        tst.messages.push(code_m);
+
+        var tui = kgpui::Elements { .. };
+        var ttree = kgpui::Tree { .. };
+        var tstate = kgpui::State { .. };
+        var tscene = kgpui::Scene { .. };
+        let tvp = kgpui::Rect { 0, 0, 1120, 740 };
+        assert(kchat_ui::render_kchat(tui, ttree, tstate, tvp, tst, kchat_ui::FLD_COMPOSER));
+
+        var tsel = text_select::State { .. };
+        // 1) Select all inside single-line search field (Cmd+A)
+        assert(text_select::select_all_field(tsel, tui, kchat_ui::FLD_SEARCH));
+        assert(tsel.active && tsel.selected_text[..] == "search-token");
+
+        // 2) Drag-select across a chat message bubble & verify highlight rectangles + copied substring
+        var msg_idx: i64 = -1;
+        for i in tui.records.len {
+            let id = tui.records[i].element.id;
+            let vis = kgpui::intersection(ttree.nodes[i].bounds, ttree.nodes[i].mask);
+            if id >= 100000 && id < 20000000 && (id - 100000) % 16 == 1 && vis.w > 20.0 && vis.h > 10.0 &&
+               tui.records[i].name > tui.records[i].text {
+                msg_idx = i; break;
+            }
+        }
+        assert(msg_idx >= 0);
+        let mb = ttree.nodes[msg_idx].bounds;
+        var afld: i32 = kchat_ui::FLD_COMPOSER;
+        let _ = text_select::on_mouse_down(tsel, tst, tui, ttree, mb.x + 8.0, mb.y + mb.h * 0.5, 1.0, 1000, false, false, afld);
+        assert(text_select::on_mouse_move(tsel, tst, tui, ttree, mb.x + mb.w - 6.0, mb.y + mb.h * 0.5, 1.0, false));
+        assert(text_select::on_mouse_up(tsel));
+        assert(tsel.active && tsel.selected_text.len > 0);
+        text_select::paint_highlights(tsel, tst, tscene, tui, ttree, false);
+        assert(tscene.commands.len > 0);
+
+        // 3) Multi-line CodeBlock drag-select normalizes NBSP indentation back to ASCII spaces
+        let c0_id = 25610000 + (tst.messages.len - 1) * 32;
+        let c1_id = c0_id + 1;
+        let c0_i = text_select::find_record_by_id(tui, c0_id);
+        let c1_i = text_select::find_record_by_id(tui, c1_id);
+        assert(c0_i >= 0 && c1_i >= 0);
+        tsel.active = true;
+        tsel.anchor_node = c0_id; tsel.anchor_off = 0;
+        tsel.focus_node = c1_id; tsel.focus_off = tui.bytes[tui.records[c1_i].text..tui.records[c1_i].name].len;
+        text_select::rebuild_selected_text(tsel, tui);
+        assert(tsel.selected_text[..] == "  let x = 42;\n  return x;");
+
+        // 4) Composer select_all paints visual highlight rects
+        tscene.commands.clear();
+        text_select::clear(tsel);
+        composer::select_all(tst);
+        text_select::paint_highlights(tsel, tst, tscene, tui, ttree, false);
+        assert(tscene.commands.len > 0);
+    }
+
+    // 17. Per-page real-font (TrueType + CJK + emoji::paint + brand bg) performance benchmark
+    {
+        var b_faces: kgpui::TrueTypeFace[>..] = [];
+        var b_mono: kgpui::TrueTypeFace[>..] = [];
+        let bf_reg, bf_ok = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
+        assert(bf_ok);
+        b_mono.push(bf_reg);
+        var b_sys_cjk: u8[>..] = [];
+        if os::read_file("/System/Library/Fonts/PingFang.ttc", b_sys_cjk) {
+            let pf0, pf_ok = kgpui::truetype(b_sys_cjk[..], 2);
+            if pf_ok { b_faces.push(pf0); }
+        }
+        b_faces.push(bf_reg);
+
+        var bst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(bst);
+        bst.zh = true;
+        bst.active_ch_type = 2;
+        chat_state::set128(bst.active_target, "grp_core");
+        chat_state::set128(bst.active_title, "Kense Core");
+        for ci in 40 {
+            var c = chat_state::ConversationItem { channel_type: 1, sort_time: 1730000000000 - ci * 1000, unread_count: if ci % 4 == 0 { 3 } else { 0 }, .. };
+            var cid: u8[>..] = []; format(cid, "p_", ci); chat_state::set128(c.target_id, cid[..]);
+            var ttl: u8[>..] = []; format(ttl, "联系人 ", ci); chat_state::set128(c.title, ttl[..]);
+            chat_state::set256(c.preview, "这是一条用于性能基准测试的中英文消息 preview");
+            bst.conversations.push(c);
+        }
+        bst.messages.clear();
+        for mi in 100 {
+            var m = chat_state::ChatMessage {
+                channel_type: 2,
+                msg_time: 1730000000000 + mi * 45000,
+                msg_seq: mi + 1,
+                is_send: (mi % 2 == 0),
+                is_edited: (mi % 9 == 0),
+                ..
+            };
+            var mid: u8[>..] = []; format(mid, "bm-", mi); chat_state::set128(m.msg_id, mid[..]);
+            chat_state::set128(m.conv_target, bst.active_target[..]);
+            chat_state::set128(m.sender_id, if mi % 2 == 0 { "alice" } else { "bob" });
+            chat_state::set128(m.sender_name, if mi % 2 == 0 { "Alice" } else { "Bob" });
+            chat_state::set64(m.msg_type, message::MSG_TEXT);
+            if mi % 10 == 0 {
+                m.text.append("```k\nfn fast_hash(s: const u8[:]) -> u64 {\n  var h: u64 = 14695981039346656037;\n  for b in s { h = (h ^ b) * 1099511628211; }\n  return h;\n}\n```");
+            } else if mi % 3 == 0 {
+                m.text.append("@Alice @Bob **发布确认** `make e2e` https://kense.dev 性能验证 🙂👍");
+            } else {
+                m.text.append("日常中英文聊天消息段落测试，包含标点、数字 2026 与换行排版验证。");
+            }
+            bst.messages.push(m);
+        }
+        for fi in 40 {
+            var fr = api_client::UserItem { .. };
+            var fid: u8[>..] = []; format(fid, "u_", fi); chat_state::set128(fr.user_id, fid[..]);
+            var fnm: u8[>..] = []; format(fnm, "好友 ", fi); chat_state::set128(fr.nickname, fnm[..]);
+            bst.friends.push(fr);
+        }
+
+        var bui = kgpui::Elements { .. };
+        var btree = kgpui::Tree { .. };
+        var bstate = kgpui::State { .. };
+        var bscene = kgpui::Scene { .. };
+        let bvp = kgpui::Rect { 0, 0, 2240, 1480 };
+        let bfonts = desktop::Fonts { faces: b_faces[..], revision: 1, scale: 1, default_size: 28.0, mono_faces: b_mono[..] };
+        var bicons: kgpui::Asset[>..] = [];
+        for ii in emoji::ITEMS.len { bicons.push(kgpui::Asset { 31000 + ii, 1, 48, 48 }); }
+        let N_ITERS: i64 = 20;
+
+        // Warmup
+        assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_COMPOSER, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+
+        // P1: Chats + Typing rebuild (simulating typing in composer with 100 rich msgs)
+        let t_chat0 = time::monotonic_ns();
+        for k in N_ITERS {
+            bst.in_composer.clear();
+            bst.in_composer.append("正在输入性能测试 ");
+            if k % 2 == 0 { bst.in_composer.append("abc"); } else { bst.in_composer.append("abcd"); }
+            assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_COMPOSER, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+            assert(bui.paint_elements(btree, bstate, bscene, 0.5));
+            let _ = emoji::paint(bscene, bicons[..], bfonts);
+        }
+        let chat_us = (time::monotonic_ns() - t_chat0) / (N_ITERS * 1000);
+
+        // P2: Emoji Picker open (110+ emojis + emoji::paint)
+        bst.faces_open = true;
+        assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_COMPOSER, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+        let t_em0 = time::monotonic_ns();
+        for _ in N_ITERS {
+            assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_COMPOSER, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+            assert(bui.paint_elements(btree, bstate, bscene, 0.5));
+            let _ = emoji::paint(bscene, bicons[..], bfonts);
+        }
+        let emoji_us = (time::monotonic_ns() - t_em0) / (N_ITERS * 1000);
+        bst.faces_open = false;
+
+        // P3: Chat History Modal (100 msgs + search filter)
+        bst.finding = true;
+        assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_FIND, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+        let t_hist0 = time::monotonic_ns();
+        for _ in N_ITERS {
+            assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_FIND, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+            assert(bui.paint_elements(btree, bstate, bscene, 0.5));
+            let _ = emoji::paint(bscene, bicons[..], bfonts);
+        }
+        let hist_us = (time::monotonic_ns() - t_hist0) / (N_ITERS * 1000);
+        bst.finding = false;
+
+        // P4: Contacts Page (40+ friends + profile card)
+        bst.nav = chat_state::NAV_CONTACTS;
+        bst.contacts_tab = chat_state::TAB_FRIENDS;
+        chat_state::set128(bst.directory_id, bst.friends[0].user_id[..]);
+        assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_NONE, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+        let t_ct0 = time::monotonic_ns();
+        for _ in N_ITERS {
+            assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_NONE, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+            assert(bui.paint_elements(btree, bstate, bscene, 0.5));
+            let _ = emoji::paint(bscene, bicons[..], bfonts);
+        }
+        let contacts_us = (time::monotonic_ns() - t_ct0) / (N_ITERS * 1000);
+
+        // P5: Settings Page (cycling all 6 categories)
+        bst.nav = chat_state::NAV_SETTINGS;
+        let t_set0 = time::monotonic_ns();
+        for k in N_ITERS {
+            bst.settings_page = k % 6;
+            assert(kchat_ui::render_kchat(bui, btree, bstate, bvp, bst, kchat_ui::FLD_NONE, 2.0, b_faces[..], 28.0, 1, b_mono[..]));
+            assert(bui.paint_elements(btree, bstate, bscene, 0.5));
+            let _ = emoji::paint(bscene, bicons[..], bfonts);
+        }
+        let settings_us = (time::monotonic_ns() - t_set0) / (N_ITERS * 1000);
+
+        // P6: Auth + Intro procedural CPU backgrounds
+        var bg_buf: u8[>..] = [];
+        let t_bg0 = time::monotonic_ns();
+        for k in 10 {
+            brand::render_auth_bg(1.8 + k * 0.03, 0.5, 0.5, bg_buf);
+        }
+        let auth_bg_us = (time::monotonic_ns() - t_bg0) / 10000;
+        let t_ibg0 = time::monotonic_ns();
+        for k in 10 {
+            brand::render_intro_bg(1.2 + k * 0.03, 0.0, 0.5, 0.5, bg_buf);
+        }
+        let intro_bg_us = (time::monotonic_ns() - t_ibg0) / 10000;
+
+        var bmsg: u8[>..] = [];
+        format(bmsg, "ui_bench (real-font Retina 2x): chats+typing=", chat_us, "us, emoji_picker=", emoji_us,
+               "us, history_modal=", hist_us, "us, contacts=", contacts_us, "us, settings=", settings_us,
+               "us, auth_bg=", auth_bg_us, "us, intro_bg=", intro_bg_us, "us\n");
+        print(bmsg[..]);
+    }
+
+    // 18. Layout & UX best-practice regressions (placeholder on focus, compact density dot, lightbox sizing, centered logout dialog, I-Beam scope)
+    {
+        var ux = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(ux);
+        ux.window_focused = true;
+        ux.in_composer.clear();
+        ux.compact_density = true;
+        chat_state::set_user_online(ux, "bob", true);
+
+        var uui = kgpui::Elements { .. };
+        var utree = kgpui::Tree { .. };
+        var ustate = kgpui::State { .. };
+        let uvp = kgpui::Rect { 0, 0, 1120, 740 };
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        // Chat header title button (223) hugs title text compactly (with real fonts) instead of stretching full-width across drag area
+        var h_faces: kgpui::TrueTypeFace[>..] = [];
+        let hf_reg, hf_ok = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
+        assert(hf_ok);
+        h_faces.push(hf_reg);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0, h_faces[..], 14.0, 1, h_faces[..]));
+        let h222 = bounds_of(utree, 222);
+        let t223 = bounds_of(utree, 223);
+        assert(t223.w >= 32.0 && t223.w < 120.0 && t223.w < h222.w * 0.25);
+        // Focused empty composer keeps faint placeholder visible
+        assert(bounds_of(utree, 2410).w > 100.0);
+        // Compact density online dot stays strictly within row bounds (56dp row, 36dp avatar centered at 10..46, dot at 37..46)
+        let r0 = bounds_of(utree, 1000000000);
+        let d0 = bounds_of(utree, 1500000000);
+        assert(r0.h > 50.0 && r0.h < 60.0 && d0.y >= r0.y && d0.y + d0.h <= r0.y + r0.h - 4.0);
+        // Typing hides placeholder
+        ux.in_composer.append("a");
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        var has_2410 = false;
+        for n in utree.nodes { if n.id == 2410 { has_2410 = true; } }
+        assert(!has_2410);
+
+        // Lightbox expands spaciously for image preview on large desktop viewport
+        ux.modal = chat_state::MODAL_ATTACHMENT;
+        chat_state::set128(ux.attachment_name, "shot.png");
+        chat_state::set128(ux.attachment_mid, "img-lb-1");
+        ux.attachment_image = true;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 28001).w >= 800.0 && bounds_of(utree, 28001).h >= 600.0);
+
+        // Settings Sign-out confirmation dialog is vertically centered (not floating over Wallet row at y=144)
+        ux.modal = chat_state::MODAL_NONE;
+        ux.nav = chat_state::NAV_SETTINGS;
+        ux.settings_page = 1;
+        ux.confirm_logout = true;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let lpop = bounds_of(utree, 508692);
+        assert(lpop.y > 220.0 && lpop.y < 380.0);
+
+        // Empty-stage decorative title (2211) does NOT trigger I-Beam cursor
+        ux.confirm_logout = false;
+        ux.nav = chat_state::NAV_CHATS;
+        ux.has_active_conv = false;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        let e2211 = bounds_of(utree, 2211);
+        assert(e2211.w > 20.0 && !text_select::wants_ibeam(uui, utree, e2211.x + e2211.w * 0.5, e2211.y + e2211.h * 0.5, 1.0, false));
+    }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");
 }

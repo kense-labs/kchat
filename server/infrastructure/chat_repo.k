@@ -1456,9 +1456,19 @@ fn decide_contact(db: const kboot_orm::Db&, app: const u8[:], actor: const u8[:]
     if !del_ok { return false; }
     if accept {
         if is_user_blocked(db, app, actor, peer) || is_user_blocked(db, app, peer, actor) { return false; }
+        // Clean up any reverse pending request between the same pair so no ghost reminder remains.
+        let sr, er = kboot_orm::db_prepare(db,
+            "DELETE FROM friend_applications WHERE app_key=? AND sponsor_id=? AND recipient_id=? AND status=0");
+        if er.is_ok() {
+            let _ = kboot_orm::sqlite_bind_text(sr, 1, app);
+            let _ = kboot_orm::sqlite_bind_text(sr, 2, actor);
+            let _ = kboot_orm::sqlite_bind_text(sr, 3, peer);
+            let _ = kboot_orm::sqlite_step(sr);
+            kboot_orm::sqlite_finalize(sr);
+        }
         let now = kboot_ddd::now_ms();
         let si, ei = kboot_orm::db_prepare(db,
-            "INSERT INTO friends(app_key,user_id,friend_id,created_time,updated_time) VALUES(?,?,?,?,?),(?,?,?,?,?) RETURNING user_id");
+            "INSERT INTO friends(app_key,user_id,friend_id,created_time,updated_time) VALUES(?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(app_key,user_id,friend_id) DO UPDATE SET updated_time=excluded.updated_time RETURNING user_id");
         if !ei.is_ok() { return false; }
         let _ = kboot_orm::sqlite_bind_text(si, 1, app);
         let _ = kboot_orm::sqlite_bind_text(si, 2, actor);
