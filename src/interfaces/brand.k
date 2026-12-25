@@ -22,9 +22,10 @@ const ICON_IDS = [
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
-    // Action menu & utility vector icons (901..916)
+    // Action menu & utility vector icons (901..918)
     901, 902, 903, 904, 905, 906, 907, 908,
     909, 910, 911, 912, 913, 914, 915, 916,
+    917, 918,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -86,11 +87,15 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 914 { return "M5 9H14.5Q20 9 20 14Q20 19 14.5 19H9M8.5 5.5L5 9L8.5 12.5"; }
     // 915: Alert sound (speaker + waves)
     if id == 915 { return "M4 9.5H8L13 5.5V18.5L8 14.5H4ZM16.5 9.2Q18.8 12 16.5 14.8M19 6.8Q22.5 12 19 17.2"; }
+    // 917: Rotate 90° clockwise (image viewer)
+    if id == 917 { return "M20 12A8 8 0 1 1 17.4 6.2M20 4V9H15"; }
+    // 918: Download / Save (image viewer)
+    if id == 918 { return "M12 4V15M7.5 10.5L12 15L16.5 10.5M5 19H19"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 916;
+    return id >= 901 && id <= 918;
 }
 
 fn is_accent_icon(id: i64) -> bool {

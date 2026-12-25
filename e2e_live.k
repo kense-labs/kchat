@@ -1663,9 +1663,16 @@ fn main() {
         }
     }
 
-    // 63. Custom group_portrait upload + /groups/update + member qry_portrait + non-member 13001.
+    // 63. Custom group_portrait streaming upload + /groups/update + member qry_portrait + non-member 13001.
     var gp_key: u8[>..] = [];
-    assert(attachments::upload(a_api, expected_photo[..], gp_key) && gp_key.len > 11);
+    var gp_prog_hits: i32 = 0;
+    var gp_last_sent: i64 = -1;
+    assert(attachments::upload_stream(a_api, expected_photo[..], gp_key) { sent, tot, bps =>
+        let _ = bps;
+        assert(tot == expected_photo.len && sent >= gp_last_sent && sent <= tot);
+        gp_last_sent = sent;
+        gp_prog_hits += 1;
+    } && gp_key.len > 11 && gp_prog_hits >= 2 && gp_last_sent == expected_photo.len);
     let gp_ref = str("portrait:", gp_key[11..]);
     assert(api_client::update_group(a_api, p2_gid[..], "Phase2 Renamed", gp_ref[..], err));
     assert(ws_client::query(ws_d, "gp-qry-ok", "qry_portrait", p2_gid[..], gp_ref[..]));

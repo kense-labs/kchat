@@ -2,6 +2,8 @@ namespace attachments;
 
 import std;
 import os;
+import net;
+import time;
 import src.infrastructure.api_client;
 import src.domain.json_codec;
 
@@ -91,6 +93,168 @@ fn upload(c: const api_client::ApiClient&, bytes: const u8[:], ref: u8[>..]&) ->
     var key: u8[>..] = [];
     if !api_client::do_http(c, "POST", "/kchat/v1/attachments", "application/octet-stream", bytes, "", response, err) ||
        !json_codec::data_str(response[..], "key", key) || key.len != 32 { return false; }
+    ref.clear();
+    ref.append("attachment:");
+    ref.append(key[..]);
+    return true;
+}
+
+fn parse_http_host_port(base_url: const u8[:], host_out: u8[>..]&, port_out: i32&) -> bool {
+    host_out.clear();
+    port_out = 80;
+    if !starts_with(base_url, "http://") { return false; }
+    var s = base_url[7..];
+    let sl = find(s, "/");
+    if sl >= 0 { s = s[..sl]; }
+    let col = rfind(s, ":");
+    if col > 0 {
+        host_out.append(s[..col]);
+        let pv, ok = parse_int(s[col + 1..]);
+        if !ok || pv <= 0 || pv > 65535 { return false; }
+        port_out = pv as! i32;
+    } else if s.len > 0 {
+        host_out.append(s);
+    } else {
+        return false;
+    }
+    return host_out.len > 0;
+}
+
+fn dechunk_http_body(body: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let trimmed = trim(body);
+    if trimmed.len > 0 && trimmed[0] == '{' {
+        out.append(trimmed);
+        return;
+    }
+    var pos: i64 = 0;
+    while pos < body.len {
+        let nl = find(body[pos..], "\r\n");
+        if nl < 0 { break; }
+        let line = trim(body[pos..(pos + nl)]);
+        var sz: i64 = 0;
+        var has_hex = false;
+        for b in line {
+            if b == ';' { break; }
+            var d: i64 = -1;
+            if b >= '0' && b <= '9' { d = b - '0'; }
+            else if b >= 'a' && b <= 'f' { d = 10 + (b - 'a'); }
+            else if b >= 'A' && b <= 'F' { d = 10 + (b - 'A'); }
+            else { break; }
+            if sz > 65536 { break; }
+            sz = sz * 16 + d;
+            has_hex = true;
+        }
+        if !has_hex || sz == 0 { break; }
+        let data_start = pos + nl + 2;
+        if data_start + sz > body.len { break; }
+        out.append(body[data_start..(data_start + sz)]);
+        pos = data_start + sz + 2;
+    }
+    if out.len == 0 { out.append(trimmed); }
+}
+
+fn upload_progress_pct(sent: i64, total: i64, min_pct: i32, max_pct: i32) -> i32
+    requires total > 0 && total <= 16777216 && sent >= 0 && sent <= total && min_pct >= 0 && min_pct <= max_pct && max_pct <= 100
+    ensures result >= min_pct && result <= max_pct
+{
+    let raw = ((sent * max_pct) / total) as! i32;
+    if raw < min_pct { return min_pct; }
+    if raw > max_pct { return max_pct; }
+    return raw;
+}
+
+fn find_crlf2(buf: const u8[:]) -> i64
+    ensures result == -1 || (result >= 0 && result + 4 <= buf.len)
+{
+    if buf.len < 4 { return -1; }
+    for i in (buf.len - 3) {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Streams POST /kchat/v1/attachments in 32 KB TCP chunks so desktop UI renders true byte-level
+// upload progress & transfer speed; automatically falls back to standard http::request for HTTPS.
+fn upload_stream<OnProgress>(c: const api_client::ApiClient&, bytes: const u8[:], ref: u8[>..]&) -> bool {
+    if bytes.len == 0 || bytes.len > LIMIT { return false; }
+    var host: u8[>..] = [];
+    var port: i32 = 80;
+    if !parse_http_host_port(c.base_url[..], host, port) {
+        let t0 = time::monotonic_ns();
+        OnProgress(0, bytes.len, 0);
+        let ok = upload(c, bytes, ref);
+        if ok {
+            let ms = (time::monotonic_ns() - t0) / 1000000;
+            let bps = if ms > 0 { (bytes.len * 1000) / ms } else { bytes.len * 100 };
+            OnProgress(bytes.len, bytes.len, bps);
+        }
+        return ok;
+    }
+
+    let sock = net::connect_tcp(host[..], port, 6000);
+    if sock <= 0 { return false; }
+    defer net::close(sock);
+    let _ = net::set_timeout(sock, 45000, 45000);
+
+    var hdr: u8[>..] = [];
+    hdr.append("POST /kchat/v1/attachments HTTP/1.1\r\nHost: ");
+    hdr.append(host[..]);
+    if port != 80 {
+        hdr.push(':');
+        format(hdr, port);
+    }
+    hdr.append("\r\nContent-Type: application/octet-stream\r\nContent-Length: ");
+    format(hdr, bytes.len);
+    hdr.append("\r\n");
+    if c.app_key.len > 0 {
+        hdr.append("x-kchat-app: ");
+        hdr.append(c.app_key[..]);
+        hdr.append("\r\n");
+    }
+    if c.auth_token.len > 0 {
+        hdr.append("Authorization: ");
+        hdr.append(c.auth_token[..]);
+        hdr.append("\r\n");
+    }
+    hdr.append("Connection: close\r\n\r\n");
+    if !net::write_all(sock, hdr[..]) { return false; }
+
+    let t0_ns = time::monotonic_ns();
+    var last_emit_ns = t0_ns;
+    OnProgress(0, bytes.len, 0);
+
+    var sent: i64 = 0;
+    let chunk_sz: i64 = 32768;
+    while sent < bytes.len {
+        let end = if sent + chunk_sz < bytes.len { sent + chunk_sz } else { bytes.len };
+        if !net::write_all(sock, bytes[sent..end]) { return false; }
+        sent = end;
+        let now_ns = time::monotonic_ns();
+        if now_ns - last_emit_ns >= 60000000 || sent == bytes.len {
+            let ms = (now_ns - t0_ns) / 1000000;
+            let bps = if ms > 0 { (sent * 1000) / ms } else { 0 };
+            OnProgress(sent, bytes.len, bps);
+            last_emit_ns = now_ns;
+        }
+    }
+
+    var raw: u8[>..] = [];
+    while raw.len < 65536 {
+        let n = net::read(sock, raw, 4096);
+        if n <= 0 { break; }
+    }
+    let sep = find_crlf2(raw[..]);
+    if sep < 12 { return false; }
+    let status_line = raw[..sep];
+    let sp = find(status_line, " ");
+    if sp < 0 || sp + 4 > status_line.len || status_line[sp + 1] != '2' { return false; }
+    var body: u8[>..] = [];
+    dechunk_http_body(raw[(sep + 4)..], body);
+    var key: u8[>..] = [];
+    if !json_codec::data_str(body[..], "key", key) || key.len != 32 { return false; }
     ref.clear();
     ref.append("attachment:");
     ref.append(key[..]);

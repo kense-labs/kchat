@@ -57,6 +57,7 @@ const RESP_UPDATE_PROGRESS: i32 = 20;
 const RESP_ATT_UPLOAD:      i32 = 21;
 const RESP_ATT_PORTRAIT:    i32 = 22;
 const RESP_ATT_DOWNLOAD:    i32 = 23;
+const RESP_ATT_PROGRESS:    i32 = 24;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -153,6 +154,10 @@ struct AttResp {
     thumb_h:      i64      = 0,
     out_path:     u8[..256] = "",
     err:          u8[..256] = "",
+    progress_pct: i32       = 0,
+    sent_bytes:   i64       = 0,
+    total_bytes:  i64       = 0,
+    speed_bps:    i64       = 0,
 }
 
 struct Worker {
@@ -496,15 +501,41 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
             let has_thumb = req.thumb_path.len > 0 && read_file(req.thumb_path[..], thumb) && thumb.len > 0;
             if req.thumb_path.len > 0 { let _ = os::delete_file(req.thumb_path[..]); }
             if read_ok {
+                let total_all = data.len + (if req.image && has_thumb { thumb.len } else { 0 });
                 var file_ref: u8[>..] = [];
-                if attachments::upload(c, data[..], file_ref) {
+                let up_ok = attachments::upload_stream(c, data[..], file_ref) { sent, tot, bps =>
+                    let _ = tot;
+                    let clamped_sent = if sent < 0 { 0 } else if sent > total_all { total_all } else { sent };
+                    let pct: i32 = if total_all > 0 && total_all <= 16777216 {
+                        attachments::upload_progress_pct(clamped_sent, total_all, 2, 95)
+                    } else { 50 };
+                    let _ = channel::try_send<AttResp>(resp_ch, AttResp {
+                        kind: RESP_ATT_PROGRESS, seq: req.seq, ok: true,
+                        target: req.target, channel: req.channel, name: req.name, image: req.image,
+                        progress_pct: pct, sent_bytes: clamped_sent, total_bytes: total_all, speed_bps: bps, ..
+                    });
+                };
+                if up_ok {
                     resp.size = data.len;
                     cpy128(resp.file_ref, file_ref[..]);
                     if req.image && has_thumb {
                         let tw, th = thumbnail::dimensions(thumb[..]);
                         if tw > 0 {
                             var th_ref: u8[>..] = [];
-                            if attachments::upload(c, thumb[..], th_ref) {
+                            let th_ok = attachments::upload_stream(c, thumb[..], th_ref) { sent, tot, bps =>
+                                let _ = tot;
+                                let comb = data.len + sent;
+                                let clamped_comb = if comb < 0 { 0 } else if comb > total_all { total_all } else { comb };
+                                let pct: i32 = if total_all > 0 && total_all <= 16777216 {
+                                    attachments::upload_progress_pct(clamped_comb, total_all, 95, 99)
+                                } else { 98 };
+                                let _ = channel::try_send<AttResp>(resp_ch, AttResp {
+                                    kind: RESP_ATT_PROGRESS, seq: req.seq, ok: true,
+                                    target: req.target, channel: req.channel, name: req.name, image: req.image,
+                                    progress_pct: pct, sent_bytes: clamped_comb, total_bytes: total_all, speed_bps: bps, ..
+                                });
+                            };
+                            if th_ok {
                                 cpy128(resp.thumb_ref, th_ref[..]);
                                 resp.thumb_w = tw;
                                 resp.thumb_h = th;

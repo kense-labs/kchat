@@ -2047,18 +2047,110 @@ fn main() {
         ust.update_release.asset_name = "KChat-v0.2.2-darwin-arm64.tar.gz";
         var uui = kgpui::Elements { .. };
         var utree = kgpui::Tree { .. };
-        var ustate = kgpui::State { .. };
-        assert(kchat_ui::render_kchat(uui, utree, ustate, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
+        var udrv = kgpui::TestDriver { .. };
+        var uapp = kgpui::App<i64> { .. };
+        var ukm = kgpui::Keymap { .. };
+        var uctx = kgpui::KeyContexts { .. };
+        var urtr = kgpui::KeyRouter { .. };
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
         assert(bounds_of(utree, 525204).w > 0 && bounds_of(utree, 104).h > 0);
+        // Real click on ActivityBar update icon (104) must open & toggle UpdatePopover (no collision with ACT_ROW_OPEN)
+        let upd_click_act = click_node(udrv, uapp, utree, ukm, uctx, urtr, uui, 104);
+        assert(upd_click_act == kchat_ui::ACT_TOGGLE_UPDATE_POPOVER && upd_click_act != kchat_ui::ACT_ROW_OPEN);
+        assert(kchat_ui::handle_action(ust, uwsc, af, upd_click_act));
+        assert(ust.update_popover_open);
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
+        assert(bounds_of(utree, 29501).w > 0 && bounds_of(utree, 29518).w > 0);
+        assert(kchat_ui::handle_action(ust, uwsc, af, upd_click_act));
+        assert(!ust.update_popover_open);
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_INSTALL_UPDATE));
         assert(ust.update_state == chat_state::UPD_DOWNLOADING && ust.update_apply_pending && ust.update_popover_open);
         ust.update_state = chat_state::UPD_READY_RESTART;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
         assert(bounds_of(utree, 106).w > 0 && bounds_of(utree, 29518).w > 0);
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_RESTART_UPDATED));
         assert(ust.update_restart_pending);
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_DISMISS_UPDATE));
         assert(!ust.update_popover_open);
+
+        // Regression: sending a message must clear persisted draft on disk so restart never resurrects sent text
+        var ddir_tmp: u8[>..] = [];
+        assert(os::create_temp_dir("kchat-draft-send-", ddir_tmp));
+        defer { let _ = os::remove_dir_all(ddir_tmp[..]); };
+        var dst_send = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(dst_send);
+        dst_send.in_composer.append("already-sent-message");
+        dst_send.drafts_dirty = true;
+        var sd1 = preferences::SavedDrafts { .. };
+        chat_state::export_drafts(dst_send, sd1);
+        assert(preferences::save_drafts(ddir_tmp[..], sd1));
+        dst_send.drafts_dirty = false;
+        assert(chat_state::send_composer(dst_send, uwsc));
+        assert(dst_send.in_composer.len == 0 && dst_send.drafts_dirty);
+        var sd2 = preferences::SavedDrafts { .. };
+        chat_state::export_drafts(dst_send, sd2);
+        assert(preferences::save_drafts(ddir_tmp[..], sd2));
+        var sd_reloaded = preferences::SavedDrafts { .. };
+        assert(preferences::load_drafts(ddir_tmp[..], sd_reloaded));
+        var dst_reopen = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(dst_reopen);
+        chat_state::import_drafts(dst_reopen, sd_reloaded);
+        let cur_t = dst_reopen.active_target;
+        let cur_ch = dst_reopen.active_ch_type;
+        chat_state::select_conversation(dst_reopen, uwsc, cur_t[..], cur_ch);
+        assert(dst_reopen.in_composer.len == 0);
+
+        // macOS Menu Bar template icon: colorless K glyph (RGB=0, transparent corners, non-empty centered alpha)
+        var tray_k: u8[>..] = [];
+        window_frame::render_macos_tray_k_template(tray_k, 44);
+        assert(tray_k.len == 44 * 44 * 4);
+        assert(tray_k[3] == 0 && tray_k[(44 * 44 - 1) * 4 + 3] == 0);
+        var opaque_px: i64 = 0;
+        for pi in (44 * 44) {
+            assert(tray_k[pi * 4] == 0 && tray_k[pi * 4 + 1] == 0 && tray_k[pi * 4 + 2] == 0);
+            if tray_k[pi * 4 + 3] > 200 { opaque_px += 1; }
+        }
+        assert(opaque_px > 250 && opaque_px < 900);
+
+        // WeChat-aligned dark photo lightbox: full-viewport stage, zoom/reset/rotate, copy & save toolbar
+        var lbst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(lbst);
+        lbst.modal = chat_state::MODAL_ATTACHMENT;
+        lbst.attachment_mid = "msg_photo_1";
+        lbst.attachment_name = "sample.png";
+        lbst.attachment_image = true;
+        lbst.attachment_bytes.resize(2048, 1);
+        chat_state::reset_photo_view(lbst);
+        assert(lbst.photo_zoom == 100 && lbst.photo_rot == 0);
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, lbst, af, 2.0));
+        assert(bounds_of(utree, 28001).w == 1280.0 && bounds_of(utree, 28001).h == 820.0);
+        assert(bounds_of(utree, 28007).h > 0 && bounds_of(utree, 28036).w > 0 && bounds_of(utree, 28037).w > 0 && bounds_of(utree, 28010).w > 0);
+        assert(kchat_ui::handle_action(lbst, uwsc, af, kchat_ui::ACT_PHOTO_ZOOM_IN));
+        assert(lbst.photo_zoom == 125);
+        assert(kchat_ui::handle_action(lbst, uwsc, af, kchat_ui::ACT_PHOTO_ROTATE));
+        assert(lbst.photo_rot == 1);
+        assert(kchat_ui::handle_action(lbst, uwsc, af, kchat_ui::ACT_PHOTO_ZOOM_RESET));
+        assert(lbst.photo_zoom == 100 && lbst.photo_pan_x == 0.0 && lbst.photo_pan_y == 0.0);
+        assert(kchat_ui::handle_action(lbst, uwsc, af, kchat_ui::ACT_PHOTO_ZOOM_RESET));
+        assert(lbst.photo_zoom == 200);
+        assert(chat_state::clamp_photo_zoom(10) == 25 && chat_state::clamp_photo_zoom(999) == 400);
+
+        // Screen Recording permission guidance modal + non-blocking inline upload progress bar
+        var upst = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(upst);
+        upst.attachment_sending = true;
+        upst.att_upload_name = "screenshot.png";
+        upst.att_upload_target = upst.active_target;
+        upst.att_upload_channel = upst.active_ch_type;
+        upst.att_upload_pct = 55;
+        upst.att_upload_sent = 1100000;
+        upst.att_upload_total = 2000000;
+        upst.att_upload_bps = 850000;
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, upst, af, 2.0));
+        assert(bounds_of(utree, 24950).h > 0 && bounds_of(utree, 24955).w > 0);
+        upst.modal = chat_state::MODAL_SCREEN_PERM;
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, upst, af, 2.0));
+        assert(bounds_of(utree, 29701).w > 0 && bounds_of(utree, 29710).w > 0);
     }
 
     // 15. Rich message text (@mentions + bold/strike/code/URL + edited) & 60-frame render budget benchmark

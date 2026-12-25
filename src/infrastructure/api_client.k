@@ -150,8 +150,8 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         req.url.append(path);
     }
     req.allow_private = true;
-    req.connect_timeout_ms = 4000;
-    req.timeout_ms = 10000;
+    req.connect_timeout_ms = 5000;
+    req.timeout_ms = if starts_with(path, "/kchat/v1/attachments") { 45000 } else { 10000 };
     req.max_response_bytes = 8388608;
     if content_type.len > 0 {
         req.headers.append("Content-Type: ");

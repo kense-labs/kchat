@@ -61,6 +61,7 @@ const MODAL_MEMBERS:      i32 = 7;
 const MODAL_FAVORITES:    i32 = 9;
 const MODAL_MERGED:       i32 = 10;
 const MODAL_REACT_DETAIL: i32 = 11;
+const MODAL_SCREEN_PERM:  i32 = 12;
 
 // Keep truncated previews valid for the native text renderer.
 fn text_prefix(src: const u8[:], capacity: i64) -> i64 {
@@ -343,7 +344,10 @@ root struct KChatState {
     notify_channel:        i32      = 0,
     notify_banner_until:   i64      = 0,
     ws_rtt_ms:             i32      = 0,
-    photo_zoom:            i32      = 1,
+    photo_zoom:            i32      = 100, // 25..400 (%)
+    photo_rot:             i32      = 0,   // 0..3 (x90 deg CW)
+    photo_pan_x:           f32      = 0.0,
+    photo_pan_y:           f32      = 0.0,
     online_sub_dirty:      bool     = false,
     drafts_dirty:          bool     = false,
     outbox_dirty:          bool     = false,
@@ -461,6 +465,13 @@ root struct KChatState {
     attachment_revision: i64 = 0,
     attachment_loading: bool = false,
     attachment_sending: bool = false,
+    att_upload_name: u8[..128] = "",
+    att_upload_target: u8[..128] = "",
+    att_upload_channel: i32 = 0,
+    att_upload_pct: i32 = 0,
+    att_upload_sent: i64 = 0,
+    att_upload_total: i64 = 0,
+    att_upload_bps: i64 = 0,
     async_att_dl_pending: bool = false,
     async_att_dl_mid: u8[..128] = "",
     async_att_dl_size: i64 = 0,
@@ -1520,6 +1531,7 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.in_confirm.clear();
     reset_cursor(st);
     st.in_composer.clear();
+    st.drafts_dirty = true;
     st.search_target.clear();
     st.search_reveal = false;
     st.in_search.clear();
@@ -1598,8 +1610,39 @@ fn clear_scroll(st: KChatState&, target: const u8[:], ch: i32) {
     }
 }
 
+fn reset_photo_view(st: KChatState&) {
+    st.photo_zoom = 100;
+    st.photo_rot = 0;
+    st.photo_pan_x = 0.0;
+    st.photo_pan_y = 0.0;
+}
+
+fn clamp_photo_zoom(pct: i32) -> i32
+    ensures in_bounds: result >= 25 && result <= 400
+{
+    if pct < 25 { return 25; }
+    if pct > 400 { return 400; }
+    return pct;
+}
+
+fn clear_draft_for(st: KChatState&, target: const u8[:], ch: i32) {
+    if target.len == 0 { return; }
+    var keep: i64 = 0;
+    for i in st.drafts.len {
+        if st.drafts[i].target[..] == target && st.drafts[i].channel == ch { continue; }
+        if keep != i { st.drafts[keep] = st.drafts[i]; }
+        keep += 1;
+    }
+    if keep != st.drafts.len {
+        st.drafts.resize(keep, Draft { .. });
+        st.drafts_dirty = true;
+    }
+}
+
 fn save_draft(st: KChatState&) {
-    if !st.has_active_conv || (st.in_composer.len == 0 && !st.has_reply && !st.has_editing) { return; }
+    if !st.has_active_conv { return; }
+    clear_draft_for(st, st.active_target[..], st.active_ch_type);
+    if st.in_composer.len == 0 && !st.has_reply && !st.has_editing { return; }
     st.drafts.push(Draft {
         target: st.active_target, channel: st.active_ch_type, text: st.in_composer,
         reply_id: st.reply_msg_id, preview: st.reply_preview, replying: st.has_reply, edit_id: st.editing_msg_id,
@@ -2397,7 +2440,10 @@ fn cleanup_group_local_state(st: KChatState&, gid: const u8[:]) {
         if keep != i { st.drafts[keep] = st.drafts[i]; }
         keep += 1;
     }
-    st.drafts.resize(keep, Draft { .. });
+    if keep != st.drafts.len {
+        st.drafts.resize(keep, Draft { .. });
+        st.drafts_dirty = true;
+    }
     keep = 0;
     for i in st.mentions.len {
         if st.mentions[i].group_id[..] == gid { continue; }
@@ -2670,6 +2716,8 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
         trim_mentions(st, 0);
         reset_cursor(st);
         st.in_composer.clear();
+        clear_draft_for(st, st.active_target[..], st.active_ch_type);
+        st.drafts_dirty = true;
         notify_toast(st, message::tr(st.zh, "Message edited", "消息已编辑"));
         return true;
     }
@@ -2682,6 +2730,8 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     trim_mentions(st, 0);
     reset_cursor(st);
     st.in_composer.clear();
+    clear_draft_for(st, st.active_target[..], st.active_ch_type);
+    st.drafts_dirty = true;
     return ok;
 }
 
@@ -3023,11 +3073,13 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
                 st.in_composer.clear();
                 st.has_editing = false;
                 st.editing_msg_id.clear();
+                st.drafts_dirty = true;
             }
             for i in st.drafts.len {
                 if st.drafts[i].edit_id[..] == st.pending_edit[..] && st.drafts[i].text[..] == st.edit_snapshot[..] {
                     st.drafts[i].text.clear();
                     st.drafts[i].edit_id.clear();
+                    st.drafts_dirty = true;
                 }
             }
             notify_toast(st, message::tr(st.zh, "Message edited", "消息已编辑"));

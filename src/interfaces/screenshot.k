@@ -10,6 +10,7 @@ import kgpui;
 import kgpui.desktop;
 import gfx;
 import src.interfaces.theme;
+import src.interfaces.brand;
 import src.interfaces.media_io;
 import src.interfaces.screen_cap;
 import src.infrastructure.attachments;
@@ -636,6 +637,11 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
         if s.has_sel && s.sel_w >= 4.0 && s.sel_h >= 4.0 {
             return commit_action(s, OUT_COPY, faces);
         }
+        // WeChat macOS 4.x: ⌘C before selection also copies cursor pixel HEX color
+        let cr, cg, cb = sample_rgb(cap, mx as! i64, my as! i64);
+        format_hex_rgb(cr, cg, cb, s.out_hex);
+        let _ = gfx::set_clipboard(s.out_hex[..]);
+        return OUT_COLOR;
     }
     // WeChat 'C' key: copy RGB HEX color under cursor while inspecting/selecting
     if !cmd_down && !s.editing_text && gfx::key_pressed("C") {
@@ -1103,20 +1109,23 @@ fn paint_overlay(s: Session&, images: desktop::Images&, scene: kgpui::Scene&, vp
         scene.draw(vp, tb, kgpui::Color { 28, 30, 35 }, kgpui::Paint.Fill { 8.0 * dpi }, 0.95);
         scene.draw(vp, tb, theme::hex(0xffffff), kgpui::Paint.Stroke { 8.0 * dpi, 1.0 * dpi }, 0.16);
 
-        // Dividers between [Tools | Undo | Actions]
+        // Dividers between [Tools(0..5) | Undo(6) | Actions(7..9) | Cancel/Done(10..11)]
         let div1_x = tb.x + 8.0 * dpi + 6.0 * 34.0 * dpi + 4.0 * dpi;
         let div2_x = div1_x + 34.0 * dpi + 9.0 * dpi;
         scene.draw(vp, kgpui::Rect { div1_x, tb.y + 9.0 * dpi, 1.0 * dpi, tb.h - 18.0 * dpi }, theme::hex(0xffffff), kgpui::Paint.Fill { 0.0 }, 0.14);
         scene.draw(vp, kgpui::Rect { div2_x, tb.y + 9.0 * dpi, 1.0 * dpi, tb.h - 18.0 * dpi }, theme::hex(0xffffff), kgpui::Paint.Fill { 0.0 }, 0.14);
 
-        let labels: const u8[:][12] = ["□", "○", "↗", "✎", "▦", "T", "↩", "钉", "存", "复", "×", "✓"];
-        let en_labels: const u8[:][12] = ["□", "○", "↗", "✎", "▦", "T", "↩", "Pin", "Sav", "Cpy", "×", "✓"];
+        let zh_tips: const u8[:][12] = ["矩形", "椭圆", "箭头", "画笔", "马赛克", "文字", "撤销 (⌘Z)", "钉在桌面", "保存 (⌘S)", "复制 (⌘C)", "取消 (Esc)", "完成 (Enter)"];
+        let en_tips: const u8[:][12] = ["Rectangle", "Ellipse", "Arrow", "Brush", "Mosaic", "Text", "Undo (⌘Z)", "Pin", "Save (⌘S)", "Copy (⌘C)", "Cancel (Esc)", "Done (Enter)"];
+        var hov_idx: i32 = -1;
+        var hov_r = kgpui::Rect { .. };
         for bi in 12 {
             let br = toolbar_btn_rect(tb, bi as! i32, dpi);
             let is_active = bi < 6 && s.tool == ((bi + 1) as! i32);
             let is_done = bi == 11;
             let is_cancel = bi == 10;
             let is_hov = pt_in(br, s.mouse_x, s.mouse_y);
+            if is_hov { hov_idx = bi as! i32; hov_r = br; }
             if is_done {
                 scene.draw(vp, br, if is_hov { theme::hex(0x06ad56) } else { accent }, kgpui::Paint.Fill { 6.0 * dpi });
             } else if is_active {
@@ -1129,9 +1138,69 @@ fn paint_overlay(s: Session&, images: desktop::Images&, scene: kgpui::Scene&, vp
                 else if is_cancel { theme::hex(0xff6961) }
                 else if bi == 6 && s.shapes.len == 0 { theme::hex(0x636b78) }
                 else { theme::hex(0xe8edf5) };
-            let lbl = if s.zh { labels[bi] } else { en_labels[bi] };
-            let fsz = if bi >= 7 && bi <= 9 { (if s.zh { 12.5 } else { 10.5 }) * dpi } else { 15.0 * dpi };
-            scene.label(vp, br, ink, lbl, fsz, false, false, false, if is_done || is_active { 600 } else { 500 });
+            let cx = br.x + br.w * 0.5;
+            let cy = br.y + br.h * 0.5;
+            let isz = 16.0 * dpi;
+            let ibox = kgpui::Rect { cx - isz * 0.5, cy - isz * 0.5, isz, isz };
+            if bi == 0 {
+                // Crisp vector Rectangle
+                let rw_i = 15.0 * dpi; let rh_i = 11.0 * dpi;
+                scene.draw(vp, kgpui::Rect { cx - rw_i * 0.5, cy - rh_i * 0.5, rw_i, rh_i }, ink, kgpui::Paint.Stroke { 2.0 * dpi, 1.6 * dpi });
+            } else if bi == 1 {
+                // Crisp vector Ellipse / Circle
+                let rd = 13.0 * dpi;
+                scene.draw(vp, kgpui::Rect { cx - rd * 0.5, cy - rd * 0.5, rd, rd }, ink, kgpui::Paint.Stroke { rd * 0.5, 1.6 * dpi });
+            } else if bi == 2 {
+                // Crisp vector Arrow (bottom-left to top-right)
+                scene.label(vp, br, ink, "↗", 16.5 * dpi, false, false, false, 600);
+            } else if bi == 3 {
+                // Crisp vector Brush / Pen
+                let _ = scene.image_asset(vp, ibox, brand::icon(913, false), kgpui::Fit.Contain);
+            } else if bi == 4 {
+                // Crisp 3x3 Mosaic checkerboard icon
+                let cs = 4.2 * dpi;
+                let gx0 = cx - cs * 1.5;
+                let gy0 = cy - cs * 1.5;
+                for my_i in 3 {
+                    for mx_i in 3 {
+                        let op: f32 = if (mx_i + my_i) % 2 == 0 { 0.92 } else { 0.28 };
+                        scene.draw(vp, kgpui::Rect { gx0 + mx_i * cs, gy0 + my_i * cs, cs - 0.5 * dpi, cs - 0.5 * dpi }, ink, kgpui::Paint.Fill { 0.5 * dpi }, op);
+                    }
+                }
+            } else if bi == 5 {
+                // Crisp bold Text 'A'
+                scene.label(vp, br, ink, "A", 14.5 * dpi, false, false, false, 700);
+            } else if bi == 6 {
+                // Crisp vector Undo
+                let _ = scene.image_asset(vp, ibox, brand::icon(914, false), kgpui::Fit.Contain);
+            } else if bi == 7 {
+                // Crisp vector Pin to Desktop
+                let _ = scene.image_asset(vp, ibox, brand::icon(905, false), kgpui::Fit.Contain);
+            } else if bi == 8 {
+                // Crisp vector Save / Download
+                let _ = scene.image_asset(vp, ibox, brand::icon(918, false), kgpui::Fit.Contain);
+            } else if bi == 9 {
+                // Crisp vector Copy
+                let _ = scene.image_asset(vp, ibox, brand::icon(909, false), kgpui::Fit.Contain);
+            } else if bi == 10 {
+                scene.label(vp, br, ink, "×", 17.0 * dpi, false, false, false, 500);
+            } else {
+                scene.label(vp, br, ink, "✓", 15.5 * dpi, false, false, false, 700);
+            }
+        }
+        // WeChat-style floating tooltip for hovered toolbar button
+        if hov_idx >= 0 && hov_idx < 12 {
+            let tip_s = if s.zh { zh_tips[hov_idx] } else { en_tips[hov_idx] };
+            let ttw = (tip_s.len * 7.2 + 18.0) * dpi;
+            let tth = 22.0 * dpi;
+            var ttx = hov_r.x + (hov_r.w - ttw) * 0.5;
+            if ttx < 8.0 * dpi { ttx = 8.0 * dpi; }
+            if ttx + ttw > vp.w - 8.0 * dpi { ttx = vp.w - ttw - 8.0 * dpi; }
+            let tty = if tb.y >= tth + 10.0 * dpi { tb.y - tth - 6.0 * dpi } else { tb.y + tb.h + 6.0 * dpi };
+            let ttbox = kgpui::Rect { ttx, tty, ttw, tth };
+            scene.draw(vp, ttbox, kgpui::Color { 18, 20, 24 }, kgpui::Paint.Fill { 5.0 * dpi }, 0.92);
+            scene.draw(vp, ttbox, theme::hex(0xffffff), kgpui::Paint.Stroke { 5.0 * dpi, 1.0 * dpi }, 0.14);
+            scene.label(vp, ttbox, theme::hex(0xf0f2f7), tip_s, 11.0 * dpi, false, false, false, 500);
         }
 
         // Color & stroke width sub-toolbar when a drawing tool is active

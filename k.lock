@@ -1,5 +1,5 @@
 KLOCK	1
-project	kchat	.	0.2.8	c96a81b021e42093ffc9f979e299f5fe271fddb31dcb7ba2325b264b16a60cff
+project	kchat	.	0.2.9	e9f1351f2e5222f4e7f2064da2a347dd1521551066ffdfac3e0542a8d055fc3b
 git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	ee6e4968000d696fbea39d031fec2909bf086922	c2a1a5a95abae5444d467e27ff2ddb9e41a2b723c2c1bc6990c2d992766fd6e9	ee6e4968000d696fbea39d031fec2909bf086922
 git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	940a322697700b7f325fabc192c4f8bf05e467c9	8211ab0095824198badf8110d81df86b14a0a8912f5cbb285675098f9f6374f1	main
 git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f38e54dbe7	06c7b08653ed56d9891fd06547e14d293410491e5d23db5e11f1e73537739484	main
@@ -25,4 +25,4 @@ edge	7	6	run	main
 edge	8	4	run	main
 edge	9	4	run	main
 edge	9	7	run	main
-checksum	762b1ff800ba37d6ea19447176b6867f2358ce5dba0c8e78730b9912967ef603
+checksum	dc8917d1006fde24e75295bb1765e214ba2831107b489f70a03778c11b30920c

@@ -250,6 +250,21 @@ fn open_url(url_str: const u8[:]) -> bool {
     return sdl_open_url(ffi::slice_ptr(z[..]));
 }
 
+// Opens macOS System Settings -> Privacy & Security -> Screen & System Audio Recording
+// (exact URL scheme used by macOS WeChat 4.x and Apple HIG best practices).
+fn open_screen_capture_settings() -> bool {
+    if !macos::load_appkit() { return false; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    let ns_str = macos::string("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+    if ns_str == 0 { return false; }
+    let ns_url = macos::call(macos::cls("NSURL"), "URLWithString:", ns_str);
+    if ns_url == 0 { return false; }
+    let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
+    if ws == 0 { return false; }
+    return macos::call(ws, "openURL:", ns_url) != 0;
+}
+
 fn system_locale(out: u8[>..]&) -> bool {
     out.clear();
     if macos::load_appkit() {
@@ -561,6 +576,70 @@ fn install(handle: u64) -> u64 {
     return window;
 }
 
+fn tray_pip(x: f32, y: f32, px: const f32[:], py: const f32[:]) -> bool
+    requires same_len: px.len == py.len && px.len >= 3
+{
+    var inside = false;
+    let n = px.len;
+    var j = n - 1;
+    for i in n {
+        let yi = py[i];
+        let yj = py[j];
+        if (yi > y) != (yj > y) {
+            let x_int = (px[j] - px[i]) * (y - yi) / (yj - yi) + px[i];
+            if x < x_int { inside = !inside; }
+        }
+        j = i;
+    }
+    return inside;
+}
+
+fn tray_alpha_from_cov(cov: i64) -> i64
+    requires valid_cov: cov >= 0 && cov <= 16
+    ensures in_byte_range: result >= 0 && result <= 255
+{
+    let a = (cov * 255 + 8) / 16;
+    return if a > 255 { 255 } else { a };
+}
+
+// Rasterize KChat's official "K" mark (assets/kchat-flat.svg) as a colorless monochrome
+// macOS menu bar template icon (RGB=0, anti-aliased alpha, transparent background, 16.5pt optical height in 22pt).
+fn render_macos_tray_k_template(out: u8[>..]&, side: i64)
+    requires valid_side: side >= 16 && side <= 128
+{
+    let p1x: f32[13] = [33.8, 33.8, 47.0, 52.2, 38.0, 57.4, 85.8, 57.3, 34.0, 34.0, 17.6, 14.2, 14.2];
+    let p1y: f32[13] = [14.6, 46.7, 35.8, 41.3, 54.0, 54.0, 86.4, 86.4, 61.2, 72.5, 86.8, 86.8, 34.0];
+    let p2x: f32[6]  = [42.2, 48.4, 62.2, 56.7, 38.1, 41.4];
+    let p2y: f32[6]  = [12.8, 12.8, 31.1, 36.3, 16.9, 13.4];
+    let p3x: f32[5]  = [55.3, 65.1, 72.9, 66.5, 55.3];
+    let p3y: f32[5]  = [12.8, 12.8, 22.8, 27.9, 13.5];
+    let p4x: f32[3]  = [71.8, 84.1, 76.5];
+    let p4y: f32[3]  = [12.8, 12.8, 18.9];
+
+    out.clear();
+    out.resize(side * side * 4, 0);
+    let half: f32 = side * 0.5;
+    let scale: f32 = 74.0 / (side * 16.5 / 22.0);
+    for y in side {
+        for x in side {
+            var cov: i64 = 0;
+            for sy in 4 {
+                let v: f32 = 49.8 + ((y + (sy + 0.5) * 0.25) - half) * scale;
+                for sx in 4 {
+                    let u: f32 = 50.0 + ((x + (sx + 0.5) * 0.25) - half) * scale;
+                    if tray_pip(u, v, p1x[..], p1y[..]) || tray_pip(u, v, p2x[..], p2y[..]) ||
+                       tray_pip(u, v, p3x[..], p3y[..]) || tray_pip(u, v, p4x[..], p4y[..]) {
+                        cov += 1;
+                    }
+                }
+            }
+            if cov > 0 {
+                out[(y * side + x) * 4 + 3] = tray_alpha_from_cov(cov) as! u8;
+            }
+        }
+    }
+}
+
 // Intercepts window close button so KChat hides to background instead of quitting,
 // and installs a native 3-OS system tray icon (macOS Menu Bar / Windows Tray / Linux StatusNotifier).
 fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
@@ -570,9 +649,15 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     sdl_set_event_filter(c_fn_ptr(close_event_filter), 0);
 
     if g_tray_handle != 0 { return; }
-    // Downscale logo to crisp 32x32 RGBA surface for menu bar / system tray icon.
+    let is_macos = macos::load_appkit();
     var surf: u64 = 0;
-    if lw > 0 && lh > 0 && logo_rgba.len == lw * lh * 4 {
+    if is_macos {
+        // Apple HIG: monochrome black+alpha "K" template icon at 44x44 (@2x of 22pt menu bar).
+        let side: i64 = 44;
+        render_macos_tray_k_template(g_tray_icon_rgba, side);
+        surf = sdl_create_surface_from(44, 44, SDL_PIXELFORMAT_RGBA32, ffi::slice_ptr(g_tray_icon_rgba[..]), 44 * 4);
+    } else if lw > 0 && lh > 0 && logo_rgba.len == lw * lh * 4 {
+        // Windows / Linux system trays expect full-color app icons.
         let side: i64 = 32;
         g_tray_icon_rgba.resize(side * side * 4, 0);
         for y in side {
@@ -593,6 +678,21 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     g_tray_handle = sdl_create_tray(surf, ffi::slice_ptr(tip[..]));
     if surf != 0 { sdl_destroy_surface(surf); }
     if g_tray_handle == 0 { return; }
+    if is_macos {
+        // Mark NSStatusItem's NSImage as template so macOS auto-adapts to Light/Dark menu bars.
+        // shortcut: reads SDL_Tray.statusItem at offset 8 guarded by isKindOfClass:NSStatusItem; switch to public API if SDL3 adds SDL_SetTrayIconTemplate.
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let status_item = ffi::load_u64(g_tray_handle + 8);
+        let cls_si = macos::cls("NSStatusItem");
+        if status_item != 0 && cls_si != 0 && macos::call(status_item, "isKindOfClass:", cls_si) != 0 {
+            let btn = macos::get(status_item, "button");
+            let img = if btn != 0 { macos::get(btn, "image") } else { 0 };
+            if img != 0 {
+                macos::notify1(macos::system.msg, img, macos::selector("setTemplate:"), 1);
+            }
+        }
+    }
     let menu = sdl_create_tray_menu(g_tray_handle);
     if menu == 0 { return; }
 

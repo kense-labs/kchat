@@ -18,7 +18,23 @@ struct WinRect {
     h: f32 = 0.0,
 }
 
+const CAP_OK:            i32 = 0;
+const CAP_NO_PERMISSION: i32 = 1;
+const CAP_FAILED:        i32 = 2;
+
+fn classify_capture_outcome(has_perm: bool, captured: bool) -> i32
+    ensures result >= CAP_OK && result <= CAP_FAILED &&
+            (has_perm || result == CAP_NO_PERMISSION) &&
+            (!has_perm || !captured || result == CAP_OK) &&
+            (!has_perm || captured || result == CAP_FAILED)
+{
+    if !has_perm { return CAP_NO_PERMISSION; }
+    if captured { return CAP_OK; }
+    return CAP_FAILED;
+}
+
 root struct CaptureResult {
+    status:       i32         = 0,
     rgba:         u8[>..<]    = [],
     pixel_w:      i64         = 0,
     pixel_h:      i64         = 0,
@@ -28,7 +44,7 @@ root struct CaptureResult {
     screen_h:     f64         = 0.0,
     scale:        f32         = 1.0,
     windows:      WinRect[>..] = [],
-    direct_png:   u8[>..]     = [], // Set when falling back to macOS `screencapture -i`
+    direct_png:   u8[>..]     = [],
 }
 
 struct SavedWindow {
@@ -264,6 +280,7 @@ fn pin_image_to_screen(png_bytes: const u8[:], sx: f64, sy: f64, sw: f64, sh: f6
 
 // Captures the primary display into RGBA8 plus visible layer-0 window rects for smart hover snap.
 fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: CaptureResult&) -> bool {
+    out.status = CAP_FAILED;
     out.rgba.clear();
     out.windows.clear();
     out.direct_png.clear();
@@ -297,35 +314,18 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
         let p_cstr = ffi::dlsym(cf, "CFStringCreateWithCString");
         let p_cfrel = ffi::dlsym(cf, "CFRelease");
 
-        if p_did == 0 || p_bnds == 0 || p_dimg == 0 || p_iw == 0 || p_ih == 0 ||
+        if p_did == 0 || p_bnds == 0 || p_iw == 0 || p_ih == 0 ||
            p_cs == 0 || p_cs_rel == 0 || p_bctx == 0 || p_draw == 0 || p_ctx_rel == 0 || p_img_rel == 0 {
             return false;
         }
 
-        // If macOS Screen Recording permission hasn't been granted yet, request it AND gracefully fall back
-        // to Apple's privileged `/usr/sbin/screencapture -i -x` so the user gets immediate working capture.
+        // Apple & WeChat best practice: if macOS Screen Recording TCC permission is not granted,
+        // call CGRequestScreenCaptureAccess() and return IMMEDIATELY without blocking the RunLoop
+        // so macOS displays the native system authorization prompt & registers KChat in Privacy Settings,
+        // while KChat shows a clean guidance dialog with a one-click "Open System Settings" button.
         if p_pre != 0 && cg_preflight(p_pre) == 0 {
             if p_req != 0 { let _ = cg_preflight(p_req); }
-            var tmp_dir: u8[>..] = [];
-            if !os::create_temp_dir("kchat-sc-", tmp_dir) { return false; }
-            defer { let _ = os::remove_dir_all(tmp_dir[..]); };
-            let tmp_png = str(tmp_dir[..], "/shot.png");
-            if hide_window && native_window != 0 && macos::load_appkit() {
-                macos::notify0(macos::system.msg, native_window, macos::selector("orderOut:"));
-                sleep_ms(140);
-            }
-            var argv: u8[>..] = [];
-            push_arg(argv, "/usr/sbin/screencapture");
-            push_arg(argv, "-i");
-            push_arg(argv, "-x");
-            push_arg(argv, tmp_png);
-            let _ = run_argv(argv[..], 120000);
-            if hide_window && native_window != 0 && macos::load_appkit() {
-                macos::notify1(macos::system.msg, native_window, macos::selector("makeKeyAndOrderFront:"), 0);
-            }
-            if read_file(tmp_png, out.direct_png) && out.direct_png.len > 0 {
-                return true;
-            }
+            out.status = classify_capture_outcome(false, false);
             return false;
         }
 
@@ -336,36 +336,74 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
 
         let did = cg_main_display(p_did);
         let bnds = cg_display_bounds(p_bnds, did);
-        let cimg = cg_display_img(p_dimg, did);
-        if cimg == 0 {
+        var pw: i64 = 0;
+        var ph: i64 = 0;
+        var captured_ok = false;
+
+        let cimg = if p_dimg != 0 { cg_display_img(p_dimg, did) } else { 0 };
+        if cimg != 0 {
+            defer cg_rel(p_img_rel, cimg);
+            pw = cg_img_dim(p_iw, cimg) as! i64;
+            ph = cg_img_dim(p_ih, cimg) as! i64;
+            if pw > 0 && ph > 0 && pw <= 16384 && ph <= 16384 {
+                let cs = cg_cs_rgb(p_cs);
+                if cs != 0 {
+                    defer cg_rel(p_cs_rel, cs);
+                    out.rgba.resize(pw * ph * 4, 0);
+                    let ctx = cg_bmp_ctx(p_bctx, ffi::slice_ptr(out.rgba[..]), pw as u64, ph as u64, 8, (pw * 4) as u64, cs, 5);
+                    if ctx != 0 {
+                        defer cg_rel(p_ctx_rel, ctx);
+                        cg_ctx_draw(p_draw, ctx, media_io::CGRect { 0.0, 0.0, pw, ph }, cimg);
+                        var ai: i64 = 3;
+                        while ai < out.rgba.len {
+                            out.rgba[ai] = 255;
+                            ai += 4;
+                        }
+                        captured_ok = true;
+                    } else {
+                        out.rgba.clear();
+                    }
+                }
+            }
+        }
+
+        // macOS 15+ / 26+ / 27+ compatibility: if CGDisplayCreateImage is obsoleted/returns NULL,
+        // capture the full primary display silently (non-interactive `-x -m`) via Apple's ScreenCaptureKit
+        // backend and feed the Retina pixels straight into our own WeChat-aligned interactive overlay!
+        if !captured_ok {
+            var tmp_dir: u8[>..] = [];
+            if os::create_temp_dir("kchat-sc-", tmp_dir) {
+                defer { let _ = os::remove_dir_all(tmp_dir[..]); };
+                let tmp_png = str(tmp_dir[..], "/full.png");
+                var argv: u8[>..] = [];
+                push_arg(argv, "/usr/sbin/screencapture");
+                push_arg(argv, "-x");
+                push_arg(argv, "-m");
+                push_arg(argv, "-t");
+                push_arg(argv, "png");
+                push_arg(argv, tmp_png);
+                let rc = run_argv(argv[..], 15000);
+                var png_buf: u8[>..] = [];
+                if rc == 0 && read_file(tmp_png, png_buf) && png_buf.len > 0 {
+                    let dw, dh, dok = media_io::decode_image_fast(out.rgba, png_buf[..], 8192);
+                    if dok && dw > 0 && dh > 0 {
+                        pw = dw;
+                        ph = dh;
+                        captured_ok = true;
+                    }
+                }
+            }
+        }
+
+        if !captured_ok {
+            out.status = classify_capture_outcome(true, false);
             if hide_window && native_window != 0 && macos::load_appkit() {
                 macos::notify1(macos::system.msg, native_window, macos::selector("makeKeyAndOrderFront:"), 0);
             }
             return false;
         }
-        defer cg_rel(p_img_rel, cimg);
 
-        let pw = cg_img_dim(p_iw, cimg) as! i64;
-        let ph = cg_img_dim(p_ih, cimg) as! i64;
-        if pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384 { return false; }
-
-        let cs = cg_cs_rgb(p_cs);
-        if cs == 0 { return false; }
-        defer cg_rel(p_cs_rel, cs);
-
-        out.rgba.resize(pw * ph * 4, 0);
-        // kCGImageAlphaNoneSkipLast (5) — desktop capture is opaque; avoids alpha premultiply work!
-        let ctx = cg_bmp_ctx(p_bctx, ffi::slice_ptr(out.rgba[..]), pw as u64, ph as u64, 8, (pw * 4) as u64, cs, 5);
-        if ctx == 0 { out.rgba.clear(); return false; }
-        defer cg_rel(p_ctx_rel, ctx);
-        cg_ctx_draw(p_draw, ctx, media_io::CGRect { 0.0, 0.0, pw, ph }, cimg);
-        // Force alpha=255 so subsequent compositing / PNG encoding has clean opaque pixels.
-        var ai: i64 = 3;
-        while ai < out.rgba.len {
-            out.rgba[ai] = 255;
-            ai += 4;
-        }
-
+        out.status = classify_capture_outcome(true, true);
         out.pixel_w = pw;
         out.pixel_h = ph;
         out.screen_x = bnds.x;
@@ -488,6 +526,7 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
             out.rgba[i + 3] = 255;
             i += 4;
         }
+        out.status = CAP_OK;
         out.pixel_w = sw;
         out.pixel_h = sh;
         out.screen_x = 0.0;

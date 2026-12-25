@@ -117,7 +117,11 @@ const ACT_CHECK_UPDATE:          i64 = 296;
 const ACT_INSTALL_UPDATE:        i64 = 297;
 const ACT_RESTART_UPDATED:       i64 = 298;
 const ACT_DISMISS_UPDATE:        i64 = 299;
-const ACT_TOGGLE_UPDATE_POPOVER: i64 = 383;
+const ACT_TOGGLE_UPDATE_POPOVER: i64 = 476;
+const ACT_PHOTO_ZOOM_RESET:      i64 = 477;
+const ACT_PHOTO_ROTATE:          i64 = 478;
+const ACT_PHOTO_COPY:            i64 = 479;
+const ACT_OPEN_SCREEN_PERM:      i64 = 480;
 const ACT_LOGOUT_CANCEL:       i64 = 386;
 const ACT_LOGOUT_KEEP:         i64 = 387;
 const ACT_INTRO_ENTER:         i64 = 388;
@@ -620,11 +624,19 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
             let was_cur = st.has_active_conv && st.active_target[..] == c.target_id[..] && st.active_ch_type == c.channel_type;
             for j in i+1..st.conversations.len { st.conversations[j-1] = st.conversations[j]; }
             st.conversations.resize(st.conversations.len - 1, chat_state::ConversationItem { .. });
+            chat_state::clear_draft_for(st, c.target_id[..], c.channel_type);
             if was_cur {
                 st.has_active_conv = false;
                 st.inspector_open = false;
+                st.has_editing = false;
+                st.editing_msg_id.clear();
+                st.has_reply = false;
+                chat_state::trim_mentions(st, 0);
+                chat_state::reset_cursor(st);
+                st.in_composer.clear();
                 active_field = FLD_NONE;
             }
+            st.drafts_dirty = true;
             chat_state::notify_toast(st, theme::tr(st.zh, "Conversation removed", "已删除会话"));
         } else if action == ACT_ROW_PIN { chat_state::toggle_conv_top(st,wsc,c.target_id[..],c.channel_type); }
         else if action == ACT_ROW_MUTE { chat_state::toggle_conv_mute(st,wsc,c.target_id[..],c.channel_type); }
@@ -1259,7 +1271,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         }
         if cur >= 0 && imgs.len > 1 {
             let next_pos = if action == ACT_PHOTO_NEXT { (cur + 1) % imgs.len } else { (cur + imgs.len - 1) % imgs.len };
-            st.photo_zoom = 1;
+            chat_state::reset_photo_view(st);
             if st.async_net_enabled { let _ = chat_state::begin_retrieve_attachment(st, imgs[next_pos]); }
             else { let _ = chat_state::retrieve_attachment(st, imgs[next_pos]); }
         }
@@ -1383,11 +1395,31 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action == ACT_PHOTO_ZOOM_IN {
-        if st.photo_zoom < 3 { st.photo_zoom += 1; }
+        st.photo_zoom = chat_state::clamp_photo_zoom(st.photo_zoom + 25);
         return true;
     }
     if action == ACT_PHOTO_ZOOM_OUT {
-        if st.photo_zoom > 1 { st.photo_zoom -= 1; }
+        st.photo_zoom = chat_state::clamp_photo_zoom(st.photo_zoom - 25);
+        if st.photo_zoom <= 100 {
+            st.photo_pan_x = 0.0;
+            st.photo_pan_y = 0.0;
+        }
+        return true;
+    }
+    if action == ACT_PHOTO_ZOOM_RESET {
+        if st.photo_zoom != 100 || st.photo_pan_x != 0.0 || st.photo_pan_y != 0.0 {
+            st.photo_zoom = 100;
+            st.photo_pan_x = 0.0;
+            st.photo_pan_y = 0.0;
+        } else {
+            st.photo_zoom = 200;
+        }
+        return true;
+    }
+    if action == ACT_PHOTO_ROTATE {
+        st.photo_rot = (st.photo_rot + 1) % 4;
+        st.photo_pan_x = 0.0;
+        st.photo_pan_y = 0.0;
         return true;
     }
     if action == ACT_BLOCK_PEER && st.nav == chat_state::NAV_CONTACTS && st.directory_id.len > 0 {
@@ -1555,6 +1587,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
             chat_state::trim_mentions(st, 0);
             chat_state::reset_cursor(st);
             st.in_composer.clear();
+            st.drafts_dirty = true;
         }
         st.has_reply = false;
         st.reply_msg_id.clear();
@@ -1819,7 +1852,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         active_field = FLD_NONE;
         chat_state::trim_mentions(st, 0);
         chat_state::reset_cursor(st);
+        chat_state::clear_draft_for(st, st.active_target[..], st.active_ch_type);
         st.in_composer.clear();
+        st.drafts_dirty = true;
         st.has_reply = false;
         st.history_busy = false;
         st.view_epoch += 1;
@@ -1843,7 +1878,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action >= ACT_VIEW_FILE && action < ACT_VIEW_FILE + st.messages.len && st.modal == chat_state::MODAL_NONE {
-        st.photo_zoom = 1;
+        chat_state::reset_photo_view(st);
         let ok_att = if st.async_net_enabled {
             chat_state::begin_retrieve_attachment(st, action - ACT_VIEW_FILE)
         } else {
@@ -1900,6 +1935,13 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
                 if st.async_net_enabled {
                     st.attachment_sending = true;
                     st.async_att_send_pending = true;
+                    chat_state::set128(st.att_upload_name, name[..]);
+                    chat_state::set128(st.att_upload_target, st.active_target[..]);
+                    st.att_upload_channel = st.active_ch_type;
+                    st.att_upload_pct = 2;
+                    st.att_upload_sent = 0;
+                    st.att_upload_total = st.attachment_bytes.len;
+                    st.att_upload_bps = 0;
                     st.err_modal.clear();
                 } else {
                     let target = st.active_target;
@@ -6599,6 +6641,49 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                             };
                                         }
 
+                                        if st.attachment_sending && !st.choosing_avatar && st.att_upload_total > 0 &&
+                                           st.att_upload_target[..] == st.active_target[..] && st.att_upload_channel == st.active_ch_type {
+                                            let up_pct = if st.att_upload_pct < 2 { 2 } else if st.att_upload_pct > 100 { 100 } else { st.att_upload_pct };
+                                            var up_meta: u8[>..] = [];
+                                            format(up_meta, up_pct, "%");
+                                            if st.att_upload_total > 0 {
+                                                var s_sent: u8[>..] = [];
+                                                var s_tot: u8[>..] = [];
+                                                format_bytes_short(st.att_upload_sent, s_sent);
+                                                format_bytes_short(st.att_upload_total, s_tot);
+                                                up_meta.append(" · ");
+                                                up_meta.append(s_sent[..]);
+                                                up_meta.append(" / ");
+                                                up_meta.append(s_tot[..]);
+                                            }
+                                            if st.att_upload_bps > 0 {
+                                                var s_spd: u8[>..] = [];
+                                                format_bytes_short(st.att_upload_bps, s_spd);
+                                                up_meta.append(" · ");
+                                                up_meta.append(s_spd[..]);
+                                                up_meta.append("/s");
+                                            }
+                                            let up_track_w: f32 = if available > 48.0 { available - 32.0 } else { 180.0 };
+                                            let up_fill_w: f32 = up_track_w * (up_pct / 100.0);
+                                            let _ = cs.container(csp, kgpui::div(24950).column(dp(5, dpi)).justify_center()
+                                                .padding(dp(16, dpi), dp(7, dpi)).h(dp(40, dpi)).w_full().flex_none()
+                                                .bg(kgpui::rgba(p.tray)), "UploadProgressBar") { upb, upbp =>
+                                                let _ = upb.container(upbp, kgpui::div(24951).row(dp(8, dpi)).items_center().h(dp(16, dpi)).w_full(), "UploadProgHead") { uh, uhp =>
+                                                    let _ = uh.child(uhp, kgpui::div(24952).flex_1().h(dp(16, dpi)).text_left().truncate()
+                                                        .foreground(p.ink, dp(11.5, dpi)).font_weight(500),
+                                                        str(theme::tr(zh, "Sending ", "正在发送 "), st.att_upload_name[..]));
+                                                    let _ = uh.child(uhp, kgpui::div(24953).h(dp(16, dpi)).flex_none().text_right()
+                                                        .foreground(p.muted, dp(11, dpi)).font_mono(), up_meta[..]);
+                                                };
+                                                let _ = upb.container(upbp, kgpui::div(24954).relative().w(dp(up_track_w, dpi)).h(dp(4, dpi)).rounded_full().overflow_hidden()
+                                                    .bg(kgpui::rgba(p.line_strong)), "UploadProgTrack") { ut, utp =>
+                                                    let _ = ut.child(utp, kgpui::div(24955).absolute().left(0).top(0)
+                                                        .w(dp(up_fill_w, dpi)).h(dp(4, dpi)).rounded_full()
+                                                        .bg(kgpui::rgba(p.primary)), "");
+                                                };
+                                            };
+                                        }
+
                                         let focused = active_field == FLD_COMPOSER && st.window_focused && st.modal == chat_state::MODAL_NONE;
                                         let muted_locked = st.active_ch_type == 2 && st.group_silent && st.group_role == 0;
                                         let ready = !muted_locked && trim(st.in_composer[..]).len > 0 && (!st.has_editing || st.pending_edit.len == 0);
@@ -7047,6 +7132,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                     merged_panel(shell, root, st, p, dpi, width, viewport.h / dpi, 0.0);
                 } else if st.modal == chat_state::MODAL_REACT_DETAIL {
                     react_detail_panel(shell, root, st, p, dpi, width, viewport.h / dpi, 0.0);
+                } else if st.modal == chat_state::MODAL_SCREEN_PERM {
+                    screen_perm_panel(shell, root, st, p, dpi, width, viewport.h / dpi);
                 } else if picker_open(st.modal) {
                     chat_picker(shell,root,st,active_field,p,dpi,width,viewport.h/dpi, 0.0);
                 } else if st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv {
@@ -8118,19 +8205,128 @@ fn profile_popover_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state
     };
 }
 
+fn photo_gallery_pos(st: const chat_state::KChatState&) -> i64, i64 {
+    var pos: i64 = 0;
+    var total: i64 = 0;
+    for i in st.messages.len {
+        let m = st.messages[i];
+        if chat_state::in_current_chat(st, m) && !m.is_recalled && m.msg_type[..] == message::MSG_IMG && starts_with(m.file_url[..], "attachment:") {
+            total += 1;
+            if m.msg_id[..] == st.attachment_mid[..] { pos = total; }
+        }
+    }
+    return pos, total;
+}
+
 fn attachment_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&, field: i32,
                     p: const theme::Palette&, dpi: f32, width: f32, height: f32) {
     let zh = st.zh;
     let preview = st.attachment_name.len > 0;
     let received = st.attachment_mid.len > 0;
-    let is_lightbox = preview && st.attachment_image && !st.choosing_avatar;
-    let w = if is_lightbox {
-        if width > 916 { 820.0 } else if width > 540 { width - 96 } else { width - 48 }
-    } else if width > 540 { 500.0 } else { width-48 };
-    let h = if is_lightbox {
-        if height > 776 { 680.0 } else if height > 540 { height - 96 } else { height - 64 }
-    } else if height > 540 { 476.0 } else { height-64 };
     let ma = motion::sample_modal_open(st.modal);
+
+    // WeChat-aligned immersive dark image viewer for viewing chat photos (zero AI / bloat)
+    if received && preview && st.attachment_image && !st.choosing_avatar {
+        let gpos, gtotal = photo_gallery_pos(st);
+        let glass_bg = kgpui::rgba(theme::hex(0x1e1e24), 0.90);
+        let glass_hv = kgpui::rgba(theme::hex(0xffffff), 0.14);
+        let glass_pr = kgpui::rgba(theme::hex(0xffffff), 0.22);
+        let glass_bd = kgpui::rgba(theme::hex(0xffffff), 0.14);
+        let ink_w    = theme::hex(0xf4f4f7);
+        let ink_sub  = theme::hex(0xa1a1aa);
+
+        let _ = ui.child(parent, kgpui::div(28000).absolute().inset(0.0)
+            .bg(kgpui::rgba(theme::hex(0x101014), 0.93 * ma)).on_click(ACT_MODAL_CLOSE), "", "LightboxScrim");
+        let _ = ui.container(parent, kgpui::div(28001).absolute().inset(0.0).opacity(ma), "PhotoLightbox") { lb, lbp =>
+            // Image stage (edge-to-edge between minimal top bar and floating bottom pill)
+            let stage_hint = if st.attachment_loading { theme::tr(zh, "Loading image…", "正在加载原图…") } else { "" };
+            let _ = lb.child(lbp, kgpui::div(28006).absolute().left(0.0).right(0.0)
+                .top(dp(48, dpi)).bottom(dp(74, dpi))
+                .foreground(ink_sub, dp(14, dpi)), stage_hint);
+
+            // Minimal floating top bar: image index pill + filename/size on left, circular close on right
+            let _ = lb.container(lbp, kgpui::div(28002).absolute().left(0.0).right(0.0).top(0.0)
+                .h(dp(48, dpi)).px(dp(18, dpi)).row(dp(10, dpi)).items_center(), "LightboxTop") { top, tp =>
+                if gtotal > 1 && gpos > 0 {
+                    let _ = top.child(tp, kgpui::div(28038).h(dp(22, dpi)).px(dp(8, dpi)).flex_none().rounded_full()
+                        .bg(kgpui::rgba(theme::hex(0xffffff), 0.10)).foreground(ink_w, dp(11.5, dpi)).font_mono(),
+                        str(gpos, " / ", gtotal));
+                }
+                let sz_txt: u8[>..] = if st.attachment_loading && st.async_att_dl_size > 0 { file_size_label(st.async_att_dl_size) }
+                    else { file_size_label(st.attachment_bytes.len) };
+                let meta_lbl: u8[>..] = if sz_txt.len > 0 { str(st.attachment_name[..], "  ·  ", sz_txt[..]) }
+                    else { str(st.attachment_name[..]) };
+                let _ = top.child(tp, kgpui::div(28004).flex_1().h(dp(20, dpi)).truncate().text_left()
+                    .foreground(ink_sub, dp(12, dpi)), meta_lbl[..]);
+                let _ = top.child(tp, kgpui::div(28005).w(dp(32, dpi)).h(dp(32, dpi)).flex_none().rounded_full()
+                    .bg(kgpui::rgba(theme::hex(0xffffff), 0.08)).hover(glass_hv).pressed(glass_pr)
+                    .outline(glass_bd, dp(1, dpi)).foreground(ink_w, dp(17, dpi))
+                    .on_click(ACT_MODAL_CLOSE), "×", theme::tr(zh, "Close (Esc)", "关闭 (Esc)"));
+            };
+
+            // Edge-floating prev / next circular arrows when conversation has multiple photos
+            if gtotal > 1 {
+                let mid_y = if height > 120.0 { (height - 40.0) * 0.5 } else { 40.0 };
+                let _ = lb.child(lbp, kgpui::div(28034).absolute().left(dp(20, dpi)).top(dp(mid_y, dpi))
+                    .w(dp(40, dpi)).h(dp(40, dpi)).rounded_full()
+                    .bg(glass_bg).hover(kgpui::rgba(theme::hex(0x32323c), 0.94)).pressed(glass_pr)
+                    .outline(glass_bd, dp(1, dpi)).foreground(ink_w, dp(22, dpi))
+                    .on_click(ACT_PHOTO_PREV), "‹", theme::tr(zh, "Previous (←)", "上一张 (←)"));
+                let _ = lb.child(lbp, kgpui::div(28035).absolute().right(dp(20, dpi)).top(dp(mid_y, dpi))
+                    .w(dp(40, dpi)).h(dp(40, dpi)).rounded_full()
+                    .bg(glass_bg).hover(kgpui::rgba(theme::hex(0x32323c), 0.94)).pressed(glass_pr)
+                    .outline(glass_bd, dp(1, dpi)).foreground(ink_w, dp(22, dpi))
+                    .on_click(ACT_PHOTO_NEXT), "›", theme::tr(zh, "Next (→)", "下一张 (→)"));
+            }
+
+            // Centered floating dark frosted pill toolbar (Zoom · Reset · Rotate · Copy · Save)
+            let _ = lb.container(lbp, kgpui::div(280070).absolute().left(0.0).right(0.0).bottom(dp(22, dpi))
+                .h(dp(42, dpi)).row(0).items_center().justify_center(), "LightboxBarWrap") { bw, bwp =>
+                let _ = bw.container(bwp, elevate_popover(kgpui::div(28007).row(dp(2, dpi)).items_center()
+                    .h(dp(42, dpi)).px(dp(10, dpi)).rounded_full().bg(glass_bg)
+                    .outline(glass_bd, dp(1, dpi)).occlude().on_click(ACT_FACE_PANEL), true, dpi), "LightboxPill") { bar, bp =>
+                    let _ = bar.child(bp, kgpui::div(28031).w(dp(32, dpi)).h(dp(32, dpi)).flex_none().rounded_full()
+                        .hover(glass_hv).pressed(glass_pr).foreground(ink_w, dp(17, dpi))
+                        .on_click(ACT_PHOTO_ZOOM_OUT), "−", theme::tr(zh, "Zoom out (-)", "缩小 (-)"));
+                    let _ = bar.child(bp, kgpui::div(28032).w(dp(50, dpi)).h(dp(28, dpi)).flex_none().rounded(dp(6, dpi))
+                        .hover(glass_hv).pressed(glass_pr).foreground(ink_w, dp(12, dpi)).font_mono()
+                        .on_click(ACT_PHOTO_ZOOM_RESET), str(st.photo_zoom, "%"), theme::tr(zh, "Reset / 1:1 (0)", "重置/切换比例 (0)"));
+                    let _ = bar.child(bp, kgpui::div(28033).w(dp(32, dpi)).h(dp(32, dpi)).flex_none().rounded_full()
+                        .hover(glass_hv).pressed(glass_pr).foreground(ink_w, dp(17, dpi))
+                        .on_click(ACT_PHOTO_ZOOM_IN), "+", theme::tr(zh, "Zoom in (+)", "放大 (+)"));
+                    let _ = bar.child(bp, kgpui::div(28039).w(dp(1, dpi)).h(dp(16, dpi)).mx(dp(4, dpi)).flex_none()
+                        .bg(kgpui::rgba(theme::hex(0xffffff), 0.14)), "");
+                    let _ = bar.child(bp, kgpui::div(28036).w(dp(34, dpi)).h(dp(34, dpi)).flex_none().rounded_full()
+                        .hover(glass_hv).pressed(glass_pr).on_click(ACT_PHOTO_ROTATE), "", theme::tr(zh, "Rotate 90° (R)", "顺时针旋转 90° (R)"));
+                    let _ = bar.child(bp, kgpui::div(28040).w(dp(1, dpi)).h(dp(16, dpi)).mx(dp(4, dpi)).flex_none()
+                        .bg(kgpui::rgba(theme::hex(0xffffff), 0.14)), "");
+                    let _ = bar.child(bp, kgpui::div(28037).w(dp(34, dpi)).h(dp(34, dpi)).flex_none().rounded_full()
+                        .hover(glass_hv).pressed(glass_pr).on_click(ACT_PHOTO_COPY), "", theme::tr(zh, "Copy image (⌘C)", "复制图片 (⌘C)"));
+                    if st.attachment_loading {
+                        let _ = bar.child(bp, kgpui::div(28010).w(dp(34, dpi)).h(dp(34, dpi)).flex_none().rounded_full()
+                            .opacity(0.40), "", theme::tr(zh, "Loading…", "加载中…"));
+                    } else {
+                        let _ = bar.child(bp, kgpui::div(28010).w(dp(34, dpi)).h(dp(34, dpi)).flex_none().rounded_full()
+                            .hover(glass_hv).pressed(glass_pr).on_click(ACT_FILE_CONFIRM), "", theme::tr(zh, "Save to Downloads (⌘S)", "保存到下载 (⌘S)"));
+                    }
+                };
+            };
+
+            if st.err_modal.len > 0 {
+                let _ = lb.child(lbp, kgpui::div(28019).absolute().left(dp(24, dpi)).right(dp(24, dpi)).bottom(dp(74, dpi))
+                    .h(dp(22, dpi)).truncate().foreground(p.danger, dp(12, dpi)), st.err_modal[..]);
+            }
+        };
+        return;
+    }
+
+    let is_send_img = preview && st.attachment_image && !st.choosing_avatar;
+    let w = if is_send_img {
+        if width > 720 { 620.0 } else if width > 540 { width - 96 } else { width - 48 }
+    } else if width > 540 { 500.0 } else { width-48 };
+    let h = if is_send_img {
+        if height > 620 { 540.0 } else if height > 540 { height - 80 } else { height - 64 }
+    } else if height > 540 { 476.0 } else { height-64 };
     let mx = (width - w) / 2.0;
     let my = (height - h) / 2.0 + 10.0 * (1.0 - ma);
     let _ = ui.child(parent,kgpui::div(28000).absolute().inset(0.0).bg(kgpui::rgba(theme::hex(0x000000), modal_scrim_alpha(p.dark, ma))).on_click(ACT_MODAL_CLOSE),"","Dismiss");
@@ -8147,14 +8343,6 @@ fn attachment_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KCh
                 else { str(theme::tr(zh,"Choose attachment","选择图片或文件")) };
             let _ = row.child(r,kgpui::div(28004).flex_1().h(dp(24,dpi)).truncate().text_left().foreground(p.strong,dp(15,dpi)).font_weight(600),
                 head_title[..]);
-            if received && st.attachment_image {
-                let _ = row.child(r, btn_quiet(28034, ACT_PHOTO_PREV, false, 26, p, dpi).h(dp(24, dpi)).foreground(p.ink, dp(14, dpi)), "‹");
-                let _ = row.child(r, btn_quiet(28035, ACT_PHOTO_NEXT, false, 26, p, dpi).h(dp(24, dpi)).foreground(p.ink, dp(14, dpi)), "›");
-                let _ = row.child(r, btn_quiet(28031, ACT_PHOTO_ZOOM_OUT, false, 26, p, dpi).h(dp(24, dpi)).foreground(p.ink, dp(14, dpi)), "−");
-                let _ = row.child(r, kgpui::div(28032).w(dp(42, dpi)).h(dp(24, dpi)).foreground(p.muted, dp(11.5, dpi)).font_mono(),
-                    if st.photo_zoom >= 3 { "200%" } else if st.photo_zoom == 2 { "150%" } else { "100%" });
-                let _ = row.child(r, btn_quiet(28033, ACT_PHOTO_ZOOM_IN, false, 26, p, dpi).h(dp(24, dpi)).foreground(p.ink, dp(14, dpi)), "+");
-            }
             let _ = row.child(r,kgpui::div(28005).w(dp(28,dpi)).h(dp(28,dpi)).rounded(dp(8,dpi)).hover(kgpui::rgba(p.hover))
                 .foreground(p.muted,dp(16,dpi)).on_click(ACT_MODAL_CLOSE),"×");
         };
@@ -8213,6 +8401,45 @@ fn attachment_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KCh
         if st.err_modal.len > 0 {
             let _ = panel.child(pp,kgpui::div(28019).w_full().h(dp(20,dpi)).truncate().foreground(p.danger,dp(12,dpi)),st.err_modal[..]);
         }
+    };
+}
+
+fn screen_perm_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&,
+                     p: const theme::Palette&, dpi: f32, width: f32, height: f32) {
+    let zh = st.zh;
+    let w: f32 = if width > 480 { 420.0 } else { width - 48.0 };
+    let h: f32 = 228.0;
+    let ma = motion::sample_modal_open(st.modal);
+    let mx = (width - w) * 0.5;
+    let my = (height - h) * 0.5 + 10.0 * (1.0 - ma);
+    let _ = ui.child(parent, kgpui::div(29700).absolute().inset(0.0)
+        .bg(kgpui::rgba(theme::hex(0x000000), modal_scrim_alpha(p.dark, ma))).on_click(ACT_MODAL_CLOSE), "", "DismissPerm");
+    let _ = ui.container(parent, elevate_modal(kgpui::div(29701).absolute().left(dp(mx, dpi)).top(dp(my, dpi))
+        .w(dp(w, dpi)).h(dp(h, dpi)).column(dp(12, dpi)).padding(dp(22, dpi), dp(20, dpi)).rounded(dp(12, dpi))
+        .bg(kgpui::rgba(if p.dark { theme::hex(0x16161a) } else { p.card }))
+        .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).opacity(ma).occlude().on_click(ACT_FACE_PANEL), p.dark, dpi), "ScreenPermModal") { panel, pp =>
+        let _ = panel.container(pp, kgpui::div(29702).row(dp(8, dpi)).items_center().w_full().h(dp(26, dpi)), "PermHead") { row, r =>
+            let _ = row.child(r, kgpui::div(29703).flex_1().h(dp(24, dpi)).text_left().truncate()
+                .foreground(p.strong, dp(15.5, dpi)).font_weight(600),
+                theme::tr(zh, "Screen Recording Permission", "需要开启「录屏与系统录音」权限"));
+            let _ = row.child(r, kgpui::div(29704).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi)).hover(kgpui::rgba(p.hover))
+                .foreground(p.muted, dp(16, dpi)).on_click(ACT_MODAL_CLOSE), "×");
+        };
+        let _ = panel.child(pp, kgpui::div(29705).w_full().min_h(dp(42, dpi)).text_left().whitespace_normal()
+            .foreground(p.ink, dp(13, dpi)),
+            theme::tr(zh,
+                "KChat needs macOS Screen Recording permission to capture windows, show the magnifier, and annotate screenshots.",
+                "KChat 需要系统「录屏与系统录音」权限，才能提供窗口吸附、放大镜取色与完整截图标注功能。"));
+        let _ = panel.child(pp, kgpui::div(29706).w_full().min_h(dp(34, dpi)).text_left().whitespace_normal()
+            .foreground(p.muted, dp(12, dpi)),
+            theme::tr(zh,
+                "Enable KChat in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen KChat.",
+                "请在系统弹窗或「系统设置 → 隐私与安全性 → 录屏与系统录音」中勾选 KChat，开启后重启 KChat 生效。"));
+        let _ = panel.child(pp, kgpui::div(29707).flex_1().w_full(), "");
+        let _ = panel.container(pp, kgpui::div(29708).row(dp(8, dpi)).items_center().justify_end().w_full().h(dp(36, dpi)), "PermFoot") { foot, fp =>
+            let _ = foot.child(fp, btn_w(29709, ACT_MODAL_CLOSE, false, 76, p, dpi), theme::tr(zh, "Later", "稍后"));
+            let _ = foot.child(fp, btn_w(29710, ACT_OPEN_SCREEN_PERM, true, 128, p, dpi), theme::tr(zh, "Open Settings", "打开系统设置"));
+        };
     };
 }
 
