@@ -133,3 +133,46 @@ fn group_faces_json_subquery(db: const kboot_orm::Db&) -> const u8[:] {
     }
     return "(SELECT json_group_array(json_object('id',member_id,'name',nickname,'photo',photo)) FROM (SELECT gm.member_id,u.nickname,CASE WHEN u.user_portrait LIKE 'portrait:%' THEN u.user_portrait ELSE '' END AS photo FROM group_members gm JOIN users u ON u.app_key=gm.app_key AND u.user_id=gm.member_id WHERE gm.app_key=g.app_key AND gm.group_id=g.group_id ORDER BY gm.role DESC,gm.created_time,gm.member_id LIMIT 9))";
 }
+
+// Revision changes commit or roll back with the directory data. This also covers
+// mutations from other services and changes made while Redis is unavailable.
+fn install_directory_revisions(db: const kboot_orm::Db&) -> bool {
+    if !kboot_orm::db_begin(db).is_ok() { return false; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } };
+    if !kboot_orm::db_exec(db, "CREATE TABLE IF NOT EXISTS directory_revisions (app_key TEXT PRIMARY KEY,revision TEXT NOT NULL)").is_ok() { return false; }
+    let pg = is_pg(db);
+    let random_id = if pg { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" };
+    if pg {
+        let function_sql = "CREATE OR REPLACE FUNCTION kchat_directory_changed() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ BEGIN IF TG_OP = 'TRUNCATE' THEN UPDATE directory_revisions SET revision=gen_random_uuid()::text; RETURN NULL; END IF; IF TG_OP = 'DELETE' OR TG_OP = 'UPDATE' THEN UPDATE directory_revisions SET revision=gen_random_uuid()::text WHERE app_key=OLD.app_key; END IF; IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND NEW.app_key IS DISTINCT FROM OLD.app_key) THEN INSERT INTO directory_revisions(app_key,revision) VALUES(NEW.app_key,gen_random_uuid()::text) ON CONFLICT(app_key) DO UPDATE SET revision=excluded.revision; END IF; RETURN NULL; END; $$";
+        if !kboot_orm::db_exec(db,function_sql).is_ok() { return false; }
+    }
+    for table in ["users","friends","friend_applications","groups","group_members","applications"] {
+        // Changes such as presence, group announcements and mutes do not affect these projections.
+        let update = if table == "users" { "UPDATE OF app_key,user_id,nickname,user_portrait,login_account" }
+            else if table == "groups" { "UPDATE OF app_key,group_id,group_name,group_portrait" }
+            else if table == "group_members" { "UPDATE OF app_key,group_id,member_id,role,created_time" }
+            else if table == "friends" { "UPDATE OF app_key,user_id,friend_id,display_name" }
+            else if table == "friend_applications" { "UPDATE OF app_key,sponsor_id,recipient_id,status,apply_time,greeting" }
+            else { "UPDATE" };
+        let name = str("kchat_directory_",table);
+        if pg {
+            let row_sql = str("CREATE OR REPLACE TRIGGER ",name," AFTER INSERT OR DELETE OR ",update," ON ",table," FOR EACH ROW EXECUTE FUNCTION kchat_directory_changed()");
+            let truncate_sql = str("CREATE OR REPLACE TRIGGER ",name,"_truncate AFTER TRUNCATE ON ",table," FOR EACH STATEMENT EXECUTE FUNCTION kchat_directory_changed()");
+            if !kboot_orm::db_exec(db,row_sql[..]).is_ok() || !kboot_orm::db_exec(db,truncate_sql[..]).is_ok() { return false; }
+        } else {
+            let refresh = "INSERT INTO directory_revisions(app_key,revision) VALUES(NEW.app_key,lower(hex(randomblob(16)))) ON CONFLICT(app_key) DO UPDATE SET revision=excluded.revision;";
+            let remove = "UPDATE directory_revisions SET revision=lower(hex(randomblob(16))) WHERE app_key=OLD.app_key;";
+            let insert_sql = str("CREATE TRIGGER IF NOT EXISTS ",name,"_insert AFTER INSERT ON ",table," BEGIN ",refresh," END");
+            let delete_sql = str("CREATE TRIGGER IF NOT EXISTS ",name,"_delete AFTER DELETE ON ",table," BEGIN ",remove," END");
+            let update_sql = str("CREATE TRIGGER IF NOT EXISTS ",name,"_update AFTER ",update," ON ",table," BEGIN UPDATE directory_revisions SET revision=lower(hex(randomblob(16))) WHERE app_key=OLD.app_key AND OLD.app_key<>NEW.app_key; ",refresh," END");
+            if !kboot_orm::db_exec(db,str("DROP TRIGGER IF EXISTS ",name,"_update")).is_ok() ||
+                !kboot_orm::db_exec(db,insert_sql[..]).is_ok() || !kboot_orm::db_exec(db,delete_sql[..]).is_ok() ||
+                !kboot_orm::db_exec(db,update_sql[..]).is_ok() { return false; }
+        }
+    }
+    let init = str("INSERT INTO directory_revisions(app_key,revision) SELECT app_key,",random_id," FROM apps WHERE 1=1 ON CONFLICT(app_key) DO NOTHING");
+    if !kboot_orm::db_exec(db,init[..]).is_ok() { return false; }
+    committed = kboot_orm::db_commit(db).is_ok();
+    return committed;
+}

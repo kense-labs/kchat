@@ -553,24 +553,47 @@ fn paint_range_rects(scene: kgpui::Scene&, ui: const kgpui::Elements&, rec: cons
     }
 }
 
+// Keep the paint call small. The debug compiler expands state fields into individual arguments.
+struct HighlightContext {
+    dark: bool,
+    accent: i32,
+    start: i64 = 0,
+    end: i64 = 0,
+}
+
+fn highlight_draft(active: bool, start: i64, end: i64, size: i64) -> bool
+    ensures valid_selection: !result || (active && start >= 0 && start < end && end <= size)
+    ensures selected_text_visible: !active || start < 0 || start >= end || end > size || result
+{
+    return active && start >= 0 && start < end && end <= size;
+}
+
+fn highlight_context(st: const chat_state::KChatState&) -> HighlightContext {
+    var ctx = HighlightContext { dark: st.dark, accent: st.accent, .. };
+    let active = st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv;
+    let a, b = chat_state::draft_range(st);
+    if highlight_draft(active, a, b, st.in_composer.len) {
+        ctx.start = a;
+        ctx.end = b;
+    }
+    return ctx;
+}
+
 // Paints visual selection highlights for both Composer (241) and universal selected text.
-fn paint_highlights(s: const State&, st: const chat_state::KChatState&, scene: kgpui::Scene&,
+fn paint_highlights(s: const State&, st: HighlightContext, scene: kgpui::Scene&,
                     ui: const kgpui::Elements&, tree: const kgpui::Tree&, modal_only: bool) {
     // 1) Composer visual selection highlight (in non-modal pass)
-    if !modal_only && st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv {
-        let a, b = chat_state::draft_range(st);
-        if a < b && st.in_composer.len > 0 {
-            var clip244 = kgpui::Rect { .. };
-            var idx241: i64 = -1;
-            for i in ui.records.len {
-                if ui.records[i].element.id == 244 { clip244 = tree.nodes[i].bounds; }
-                if ui.records[i].element.id == 241 { idx241 = i; }
-            }
-            if idx241 >= 0 && clip244.w > 0.0 && clip244.h > 0.0 {
-                let rec = ui.records[idx241];
-                let txt = ui.bytes[rec.text..rec.name];
-                paint_range_rects(scene, ui, rec, tree.nodes[idx241].bounds, clip244, txt, a, b, st.dark, st.accent);
-            }
+    if !modal_only && st.start < st.end {
+        var clip244 = kgpui::Rect { .. };
+        var idx241: i64 = -1;
+        for i in ui.records.len {
+            if ui.records[i].element.id == 244 { clip244 = tree.nodes[i].bounds; }
+            if ui.records[i].element.id == 241 { idx241 = i; }
+        }
+        if idx241 >= 0 && clip244.w > 0.0 && clip244.h > 0.0 {
+            let rec = ui.records[idx241];
+            let txt = ui.bytes[rec.text..rec.name];
+            paint_range_rects(scene, ui, rec, tree.nodes[idx241].bounds, clip244, txt, st.start, st.end, st.dark, st.accent);
         }
     }
 

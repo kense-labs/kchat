@@ -7,9 +7,10 @@ import std;
 import json;
 import src.domain.json_codec;
 
-const APP_VERSION     = "0.2.16";
+const APP_VERSION     = "0.2.17";
 const DEFAULT_REPO    = "kense-labs/kchat";
 const DEFAULT_API_URL = "https://api.github.com/repos/kense-labs/kchat/releases/latest";
+const MAX_NOTE_BYTES: i64 = 8192;
 
 struct SemVer {
     major: i64     = 0,
@@ -33,7 +34,7 @@ struct ReleaseCheck {
     checksum_api_url:     u8[..256] = "",
     checksum_browser_url: u8[..256] = "",
     html_url:             u8[..256] = "",
-    notes:                u8[..512] = "",
+    notes:                u8[..8192] = "",
 }
 
 fn cpy32(dst: u8[..32]&, src: const u8[:]) {
@@ -60,9 +61,23 @@ fn cpy256(dst: u8[..256]&, src: const u8[:]) {
     if n > 0 { dst.append(src[0..n]); }
 }
 
-fn cpy512(dst: u8[..512]&, src: const u8[:]) {
+fn note_limit(size: i64) -> i64
+    requires nonnegative: size >= 0
+    ensures bounded: result >= 0 && result <= MAX_NOTE_BYTES && result <= size
+    ensures retain_content: result == size || result == MAX_NOTE_BYTES
+{
+    return if size > MAX_NOTE_BYTES { MAX_NOTE_BYTES } else { size };
+}
+
+fn copy_notes(dst: u8[..8192]&, src: const u8[:]) {
     dst.clear();
-    let n = if src.len > 512 { 512 } else { src.len };
+    var n = note_limit(src.len);
+    // A fixed-capacity value crosses the update worker boundary. Keep a complete UTF-8 prefix.
+    if n < src.len {
+        while n > 0 && (src[n] & 0xc0) == 0x80 { n -= 1; }
+        let line = rfind(src[..n], "\n");
+        if line > n / 2 { n = line; }
+    }
     if n > 0 { dst.append(src[0..n]); }
 }
 
@@ -224,7 +239,7 @@ fn parse_github_release(body: const u8[:], current_ver: const u8[:], target: con
     var hurl: u8[>..] = [];
     if json_codec::j_str(root, "html_url", hurl) { cpy256(out.html_url, hurl[..]); }
     var notes: u8[>..] = [];
-    if json_codec::j_str(root, "body", notes) { cpy512(out.notes, trim(notes[..])); }
+    if json_codec::j_str(root, "body", notes) { copy_notes(out.notes, trim(notes[..])); }
 
     let assets = json::member(root, "assets");
     if assets {

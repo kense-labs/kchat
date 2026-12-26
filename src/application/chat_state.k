@@ -4,6 +4,7 @@ namespace chat_state;
 
 import std;
 import src.domain.thumbnail;
+import src.domain.media_queue;
 import json;
 import time;
 import src.domain.json_codec;
@@ -222,6 +223,27 @@ struct ReactionEntry {
 struct OnlineEntry {
     user_id: u8[..128] = "",
     online:  bool      = false,
+}
+
+// Only the original owner, target and channel can send a queued item. Bytes and
+// thumbnails are held in one in-memory buffer, separate from the attachment viewer.
+struct DraftAttachment {
+    id: i64 = 0,
+    owner: u8[..128] = "",
+    target: u8[..128] = "",
+    channel: i32 = 0,
+    name: u8[..128] = "",
+    image: bool = false,
+    start: i64 = 0,
+    size: i64 = 0,
+    thumb_size: i64 = 0,
+    sending: bool = false,
+    failed: bool = false,
+    client_uid: u8[..128] = "",
+    // Only the last item of a submitted batch carries the text snapshot.
+    caption: u8[..4096] = "",
+    draft: u8[..2048] = "",
+    reply_id: u8[..128] = "",
 }
 
 root struct KChatState {
@@ -465,14 +487,23 @@ root struct KChatState {
     file_entries: attachments::Entry[>..] = [],
     file_folder: u8[>..] = [],
     file_page: i64 = 0,
+    draft_attachments: DraftAttachment[>..] = [],
+    draft_attachment_data: u8[>..] = [],
+    draft_attachment_seq: i64 = 0,
+    draft_upload_id: i64 = 0,
+    draft_upload_seq: i64 = 0,
+    draft_upload_started: i64 = 0,
+    draft_publish_uid: u8[..128] = "",
+    draft_publish_kind: u8[..64] = "",
+    draft_publish_body: u8[..4096] = "",
     attachment_name: u8[..128] = "",
     attachment_mid: u8[..128] = "",
     attachment_pasted: bool = false,
     attachment_image: bool = false,
     choosing_avatar: bool = false,
     attachment_thumb: u8[>..] = [],
-    media_tag: u8[..128] = "",
-    media_ready: bool = false,
+    media_requests: media_queue::Request[>..] = [],
+    media_only: bool = false,
     media_bytes: u8[>..] = [],
     attachment_bytes: u8[>..] = [],
     attachment_revision: i64 = 0,
@@ -493,6 +524,7 @@ root struct KChatState {
     async_att_send_pending: bool = false,
     async_att_portrait_pending: bool = false,
     screenshot_hide_window: bool = false,
+    screenshot_menu_open: bool = false,
     profile_pop_open: bool = false,
     profile_pop_uid: u8[..128] = "",
     profile_pop_name: u8[..128] = "",
@@ -860,15 +892,59 @@ fn validate_confirm_field(st: KChatState&) -> bool {
     return true;
 }
 
+// Only root URLs were presets. A path or different port is a custom gateway.
+fn matches_gateway_root(url: const u8[:], root_url: const u8[:]) -> bool {
+    let srv = trim(url);
+    if !starts_with(srv, root_url) { return false; }
+    for ch in srv[root_url.len..] {
+        if ch != '/' { return false; }
+    }
+    return true;
+}
+
+fn is_previous_gateway(url: const u8[:]) -> bool {
+    return matches_gateway_root(url, PREVIOUS_SERVER_URL);
+}
+
 // Preferences used to persist the factory preset even when the user never edited it.
-// Only the login form follows a preset change. Session credentials stay bound to their original server.
 fn apply_saved_gateway(st: KChatState&, saved: const u8[:]) {
     let url = trim(saved);
-    if url.len == 0 || url == PREVIOUS_SERVER_URL || find(url, "127.0.0.1") >= 0 || find(url, "localhost") >= 0 {
+    if url.len == 0 || is_previous_gateway(url) || matches_gateway_root(url, DEV_SERVER_URL) ||
+       matches_gateway_root(url, "http://localhost:9000") {
         set256(st.in_server, DEFAULT_SERVER_URL);
     } else {
         set256(st.in_server, url);
     }
+}
+
+fn should_archive_gateway_outbox(retired_session: bool, retired_preference: bool, has_session: bool) -> bool
+    ensures isolate_retired: !retired_session || result
+    ensures isolate_orphan: !retired_preference || has_session || result
+    ensures preserve_other_session: retired_session || !has_session || !result
+    ensures preserve_unrelated: retired_session || retired_preference || !result
+{
+    return retired_session || (retired_preference && !has_session);
+}
+
+// Run before loading the outbox or doing any network I/O. Archive first so a failed
+// migration can be retried on startup without attaching old messages to a new login.
+fn migrate_gateway(dir: const u8[:], prefs: preferences::Desktop&, saved: preferences::SavedSession&, has_session: bool) -> bool {
+    let retired_session = is_previous_gateway(saved.server_url[..]);
+    let retired_preference = is_previous_gateway(prefs.server_url[..]);
+    if retired_session { saved = preferences::SavedSession { .. }; }
+    if should_archive_gateway_outbox(retired_session, retired_preference, has_session) {
+        if !preferences::archive_previous_outbox(dir, ws_client::now_ms()) { return false; }
+    }
+    if retired_preference || (retired_session && trim(prefs.server_url[..]).len == 0) {
+        set256(prefs.server_url, DEFAULT_SERVER_URL);
+        if !preferences::save(dir, prefs) { return false; }
+    }
+    return !retired_session || preferences::clear_session(dir);
+}
+
+fn gateway_health_url(st: const KChatState&) -> const u8[:] {
+    if st.session.active { return st.session.server_url[..]; }
+    return trim(st.in_server[..]);
 }
 
 fn validate_server_field(st: KChatState&) -> bool {
@@ -915,7 +991,7 @@ fn apply_health_result(st: KChatState&, ok: bool) {
 
 fn check_server_health(st: KChatState&) -> bool {
     var err: u8[>..] = [];
-    let ok = api_client::health_check(trim(st.in_server[..]), err);
+    let ok = api_client::health_check(gateway_health_url(st), err);
     apply_health_result(st, ok);
     return ok;
 }
@@ -950,6 +1026,13 @@ fn sync_contact_title(st: KChatState&, uid: const u8[:], name: const u8[:]) {
 }
 
 fn apply_contacts_lists(st: KChatState&, items: const api_client::UserItem[:], pending: const api_client::UserItem[:]) {
+    // Metadata and pending-request changes don't require new presence subscriptions.
+    var changed_ids = st.friends.len != items.len;
+    if !changed_ids {
+        for i in items.len {
+            if st.friends[i].user_id[..] != items[i].user_id[..] { changed_ids = true; break; }
+        }
+    }
     for old in st.friends {
         if old.display_name.len > 0 { sync_contact_title(st,old.user_id[..],old.nickname[..]); }
     }
@@ -965,7 +1048,7 @@ fn apply_contacts_lists(st: KChatState&, items: const api_client::UserItem[:], p
         st.edit_note = false;
         st.contact_note.clear();
     }
-    if st.friends.len > 0 {
+    if changed_ids && st.friends.len > 0 {
         st.online_sub_dirty = true;
     }
 }
@@ -1200,16 +1283,47 @@ fn refresh_http_data(st: KChatState&) {
     sync_user_settings_pull(st);
 }
 
+// The hub accepts repeated field 1. At most 32 IDs (each <=128 bytes)
+// per request bounds frame size and server work for long contact lists.
+fn presence_batch_count(remaining: i64) -> i64
+    ensures idle: remaining > 0 || result == 0
+    ensures bounded: result >= 0 && result <= 32
+    ensures progress: remaining <= 0 || (result > 0 && result <= remaining)
+    ensures complete: remaining < 0 || remaining > 32 || result == remaining
+{
+    if remaining <= 0 { return 0; }
+    return if remaining > 32 { 32 } else { remaining };
+}
+
+fn presence_batch(items: const api_client::UserItem[:], start: i64, q: u8[>..]&) -> i64 {
+    q.clear();
+    if start < 0 || start >= items.len { return 0; }
+    let count = presence_batch_count(items.len - start);
+    for i in count { protocol::put_bytes(q, 1, items[start+i].user_id[..]); }
+    return count;
+}
+
+fn subscribe_presence(st: KChatState&, wsc: ws_client::WsClient&) {
+    var q: u8[>..] = [];
+    var start: i64 = 0;
+    while start < st.friends.len {
+        let count = presence_batch(st.friends[..], start, q);
+        if count == 0 || !ws_client::query(wsc, "sub_st", "sub_user_status", "", q[..]) {
+            st.online_sub_dirty = true;
+            return;
+        }
+        start += count;
+    }
+    st.online_sub_dirty = false;
+}
+
 fn refresh_ws_bootstrap(st: KChatState&, wsc: ws_client::WsClient&) {
     var q: u8[>..] = [];
     protocol::enc_qry_convers(100, q);
     let _ = ws_client::query(wsc, "qry_convers", "qry_convers", "", q[..]);
     protocol::enc_qry_favorites(50, q);
     let _ = ws_client::query(wsc, "qry_favs", "qry_favorite_msgs", "", q[..]);
-    for f in st.friends {
-        protocol::enc_user_id_one(f.user_id[..], q);
-        let _ = ws_client::query(wsc, "sub_st", "sub_user_status", "", q[..]);
-    }
+    subscribe_presence(st, wsc);
 }
 
 fn cancel_wallet_login(st: KChatState&) {
@@ -1285,6 +1399,11 @@ fn export_session(st: const KChatState&, out: preferences::SavedSession&) {
 
 fn restore_session(st: KChatState&, wsc: ws_client::WsClient&, saved: const preferences::SavedSession&, auth_rejected: bool&) -> bool {
     auth_rejected = false;
+    // Reject retired credentials locally before navigator lookup, profile refresh or WS.
+    if is_previous_gateway(saved.server_url[..]) {
+        auth_rejected = true;
+        return false;
+    }
     if saved.server_url.len == 0 || saved.app_key.len == 0 || saved.user_id.len == 0 ||
        saved.authorization.len == 0 || saved.kchat_token.len == 0 {
         return false;
@@ -1317,7 +1436,7 @@ fn restore_session(st: KChatState&, wsc: ws_client::WsClient&, saved: const pref
     set512(st.session.authorization, saved.authorization[..]);
     set512(st.session.kchat_token, saved.kchat_token[..]);
 
-    set256(st.in_server, st.session.server_url[..]);
+    if st.in_server[..] == DEFAULT_SERVER_URL { set256(st.in_server, st.session.server_url[..]); }
     set64(st.in_org, st.session.org_id[..]);
     // Refresh latest profile nickname & avatar from server so cross-device updates apply immediately
     var fresh_me = api_client::UserItem { .. };
@@ -1476,6 +1595,8 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.pending_copy_text.clear();
     st.auth_error.clear();
     st.server_status.clear();
+    st.gateway_online = 0;
+    st.health_check_pending = st.async_net_enabled;
     st.err_server.clear();
     st.err_org.clear();
     st.err_account.clear();
@@ -1555,6 +1676,9 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.read_detail_mem = 0;
     set128(st.ws_status_text, message::tr(st.zh, "Disconnected", "未连接"));
     st.drafts.clear();
+    st.draft_attachments.clear();
+    st.draft_attachment_data.clear();
+    reset_draft_upload(st);
     st.conversations.clear();
     st.messages.clear();
     st.reactions.clear();
@@ -1583,9 +1707,9 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.fwd_target.clear();
     st.picked.clear();
     clear_attachment(st);
-    st.media_tag.clear();
+    st.media_requests.clear();
     st.media_bytes.clear();
-    st.media_ready = false;
+    st.media_only = false;
     st.choosing_avatar = false;
     st.file_entries.clear();
     st.file_folder.clear();
@@ -1630,24 +1754,20 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
 
 // ---- Conversations & Messages ----
 
+fn conversation_before(pin_a: bool, time_a: i64, pin_b: bool, time_b: i64) -> bool
+    ensures pinned_first: pin_a == pin_b || result == pin_a
+    ensures newest_first: pin_a != pin_b || result == (time_a > time_b)
+    ensures equal_keeps_order: pin_a != pin_b || time_a != time_b || !result
+{
+    return if pin_a != pin_b { pin_a } else { time_a > time_b };
+}
+
 fn sort_conversations(st: KChatState&) {
-    // Insertion sort: pinned first, then newest sort_time descending.
-    let n = st.conversations.len;
-    var i: i64 = 1;
-    while i < n {
-        let cur = st.conversations[i];
-        var j = i - 1;
-        while j >= 0 {
-            let prev = st.conversations[j];
-            let swap_needed = (cur.is_top && !prev.is_top) ||
-                              (cur.is_top == prev.is_top && cur.sort_time > prev.sort_time);
-            if !swap_needed { break; }
-            st.conversations[j + 1] = prev;
-            j -= 1;
-        }
-        st.conversations[j + 1] = cur;
-        i += 1;
-    }
+    // Stable natural merge sort recognizes an already ordered run and keeps
+    // equal-time conversations in their previous order.
+    stable_sort(st.conversations[..]) { a, b =>
+        conversation_before(a.is_top, a.sort_time, b.is_top, b.sort_time)
+    };
 }
 
 const HISTORY_PAGE: i32 = 50;
@@ -2355,6 +2475,12 @@ fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const 
             return false;
         }
     }
+    record_outgoing(st, m, target_id, ch_type, msg_type, raw_content);
+    return true;
+}
+
+fn record_outgoing(st: KChatState&, m: ChatMessage&, target_id: const u8[:], ch_type: i32,
+                   msg_type: const u8[:], raw_content: const u8[:]) {
     set128(m.sender_id, st.session.user_id[..]);
     set128(m.sender_name, if st.session.nickname.len > 0 { st.session.nickname[..] } else { st.session.user_id[..] });
     set64(m.msg_type, msg_type);
@@ -2369,21 +2495,23 @@ fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const 
         if json_codec::body_str(raw_content, "url", tmp) { set512(m.file_url, tmp[..]); }
         photo_dimensions(m,raw_content);
         m.file_size = json_codec::body_i64(raw_content, "size", 0);
-    } else if st.has_reply && st.modal != MODAL_FORWARD { m.quoted_id = st.reply_msg_id; set256(m.reply_preview, st.reply_preview[..]); }
+    } else {
+        var quote: u8[>..] = [];
+        if json_codec::body_str(raw_content, "reply_msg_id", quote) { set128(m.quoted_id, quote[..]); }
+        if json_codec::body_str(raw_content, "reply_preview", quote) { set256(m.reply_preview, quote[..]); }
+    }
     st.messages.push(m);
 
     // Update conversation preview
     for i in st.conversations.len {
         if st.conversations[i].target_id[..] == target_id && st.conversations[i].channel_type == ch_type {
-            st.conversations[i].latest_id = m.client_uid;
+            st.conversations[i].latest_id = if m.msg_id.len > 0 { m.msg_id } else { m.client_uid };
             set256(st.conversations[i].preview, preview[..]);
             st.conversations[i].sort_time = m.msg_time;
             break;
         }
     }
     sort_conversations(st);
-
-    return true;
 }
 
 fn cursor_at(st: const KChatState&) -> i64 {
@@ -2460,15 +2588,18 @@ fn insert_mention(st: KChatState&, index: i64, start: i64) -> bool {
     return true;
 }
 
-fn trim_mentions(st: KChatState&, length: i64) {
-    if st.active_ch_type != 2 { return; }
+fn trim_group_mentions(st: KChatState&, group_id: const u8[:], length: i64) {
     var keep: i64 = 0;
     for i in st.mentions.len {
-        if st.mentions[i].group_id[..] == st.active_target[..] && st.mentions[i].end > length { continue; }
+        if st.mentions[i].group_id[..] == group_id && st.mentions[i].end > length { continue; }
         if i != keep { st.mentions[keep] = st.mentions[i]; }
         keep += 1;
     }
     st.mentions.resize(keep, Mention { .. });
+}
+
+fn trim_mentions(st: KChatState&, length: i64) {
+    if st.active_ch_type == 2 { trim_group_mentions(st, st.active_target[..], length); }
 }
 
 fn mentions_kind(raw: const u8[:], uid: const u8[:]) -> i32 {
@@ -2736,8 +2867,14 @@ fn has_mention_token(txt: const u8[:], tok: const u8[:]) -> bool {
 
 fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !st.session.active || !st.has_active_conv { return false; }
+    if st.active_ch_type == 2 && st.group_silent && st.group_role == 0 {
+        notify_toast(st, message::tr(st.zh, "Group is muted · Only owner and admins can send messages", "全员禁言中 · 仅群主和管理员可发言"));
+        return false;
+    }
     let txt = trim(st.in_composer[..]);
-    if txt.len == 0 { return false; }
+    let with_files = !st.has_editing && draft_attachment_count(st) > 0;
+    if txt.len == 0 && !with_files { return false; }
+    if with_files && draft_attachment_busy(st) { return false; }
 
     var payload: u8[>..] = [];
     let mention_all = st.active_ch_type == 2 && (has_mention_token(txt, "@所有人") || has_mention_token(txt, "@all"));
@@ -2769,6 +2906,10 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if payload.len > 4096 {
         notify_toast(st, message::tr(st.zh, "Message too long", "消息过长，请分段发送"));
         return false;
+    }
+    if with_files {
+        if txt.len == 0 { payload.clear(); }
+        return start_draft_attachments(st, wsc, payload[..]);
     }
     if st.has_editing && st.editing_msg_id.len > 0 {
         var q: u8[>..] = [];
@@ -3140,11 +3281,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
     if starts_with(tag,"lookup:") { accept_lookup(st,tag,code,data); return; }
     if starts_with(tag,"search:") { accept_search(st,tag,code,data); return; }
     if starts_with(tag,"media:") {
-        if st.media_tag[..] == tag {
-            st.media_bytes.clear();
-            if code == 0 && data.len <= thumbnail::MAX_BYTES { st.media_bytes.append(data); }
-            st.media_ready = true;
-        }
+        let _ = media_queue::receive(st.media_requests, st.media_bytes, tag, code, data);
         return;
     }
     if tag == "modify_msg" && st.pending_edit.len > 0 {
@@ -3368,6 +3505,17 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
             load_conversation_details(st, wsc, st.active_target[..], st.active_ch_type);
         }
     } else if ev.kind == ws_client::EV_DISCONNECTED {
+        st.media_requests.clear();
+        st.media_bytes.clear();
+        if st.draft_upload_id != 0 { fail_draft_upload(st); }
+        for i in st.draft_attachments.len {
+            if st.draft_attachments[i].sending {
+                st.draft_attachments[i].sending = false;
+                st.draft_attachments[i].failed = true;
+                st.draft_attachments[i].caption.clear();
+                st.draft_attachments[i].draft.clear();
+            }
+        }
         if st.lookup_term.len > 0 { reset_lookup(st); }
         st.ws_connected = false;
         st.reconnect_attempts = 0;
@@ -3393,6 +3541,10 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         set_user_online(st, ev.user_id[..], ev.online);
     } else if ev.kind == ws_client::EV_PUBLISH_ACK {
         if ev.client_uid.len == 0 { return; }
+        if st.draft_publish_uid[..] == ev.client_uid[..] {
+            accept_draft_ack(st, wsc, ev);
+            return;
+        }
         var okeep: i64 = 0;
         for oi in st.outbox.len {
             if st.outbox[oi].client_uid[..] == ev.client_uid[..] {
@@ -3826,6 +3978,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
 }
 
 fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool {
+    st.media_only = false;
     if !st.session.active || st.demo { return false; }
     if st.ws_connected && !wsc.connected {
         let lost = ws_client::WsEvent { kind: ws_client::EV_DISCONNECTED, reason: "offline", .. };
@@ -3833,19 +3986,16 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
         return true;
     }
     if st.online_sub_dirty && wsc.connected {
-        st.online_sub_dirty = false;
-        var q: u8[>..] = [];
-        for f in st.friends {
-            protocol::enc_user_id_one(f.user_id[..], q);
-            let _ = ws_client::query(wsc, "sub_st", "sub_user_status", "", q[..]);
-        }
+        subscribe_presence(st, wsc);
     }
     if wsc.last_rtt_ms > 0 { st.ws_rtt_ms = wsc.last_rtt_ms; }
     var evs: ws_client::WsEvent[>..] = [];
     let _ = ws_client::poll(wsc, timeout_ms, evs);
     if evs.len == 0 { return false; }
     var contacts_changed = false;
+    st.media_only = true;
     for ev in evs {
+        if ev.kind != ws_client::EV_QUERY_ACK || !starts_with(ev.tag[..], "media:") { st.media_only = false; }
         if ev.kind == ws_client::EV_CONTACTS { contacts_changed = true; }
         else { handle_ws_event(st, wsc, ev); }
     }
@@ -3999,6 +4149,315 @@ fn seed_demo_state(st: KChatState&) {
     message::build_text_payload("下午的发布说明我看过了。", false, "", "", false, fpl);
     set4096(fv.msg.msg_content, fpl[..]);
     st.favorites.push(fv);
+}
+
+const DRAFT_ATTACHMENT_BYTES: i64 = 67108864;
+
+fn draft_attachment_fits(used: i64, size: i64, thumb: i64, total: i64, local: i64) -> bool
+    ensures valid_file: !result || (size > 0 && size <= 8388608 && thumb >= 0)
+    ensures bounded_memory: !result || (used >= 0 && used + size + thumb <= DRAFT_ATTACHMENT_BYTES)
+    ensures bounded_items: !result || (total >= 0 && total < 32 && local >= 0 && local < 9)
+{
+    if total < 0 || total >= 32 || local < 0 || local >= 9 { return false; }
+    if size <= 0 || size > 8388608 || thumb < 0 || thumb > DRAFT_ATTACHMENT_BYTES { return false; }
+    return used >= 0 && used <= DRAFT_ATTACHMENT_BYTES - size - thumb;
+}
+
+fn current_draft_attachment(st: const KChatState&, item: const DraftAttachment&) -> bool {
+    return st.session.active && st.has_active_conv && item.owner[..] == st.session.user_id[..] &&
+        item.channel == st.active_ch_type && item.target[..] == st.active_target[..];
+}
+
+fn draft_attachment_count(st: const KChatState&) -> i64 {
+    var count: i64 = 0;
+    for item in st.draft_attachments {
+        if current_draft_attachment(st, item) { count += 1; }
+    }
+    return count;
+}
+
+fn draft_attachment_index(st: const KChatState&, ordinal: i64) -> i64 {
+    var n: i64 = 0;
+    for i in st.draft_attachments.len {
+        if !current_draft_attachment(st, st.draft_attachments[i]) { continue; }
+        if ordinal == n { return i; }
+        n += 1;
+    }
+    return -1;
+}
+
+fn draft_attachment_busy(st: const KChatState&) -> bool {
+    for item in st.draft_attachments {
+        if item.sending && current_draft_attachment(st, item) { return true; }
+    }
+    return false;
+}
+
+fn draft_attachment_thumbnail(st: const KChatState&, i: i64) -> const u8[:] {
+    if i < 0 || i >= st.draft_attachments.len { return ""; }
+    let item = st.draft_attachments[i];
+    let start = item.start + item.size;
+    return st.draft_attachment_data[start..start + item.thumb_size];
+}
+
+fn draft_attachment_bytes(st: const KChatState&, i: i64) -> const u8[:] {
+    if i < 0 || i >= st.draft_attachments.len { return ""; }
+    let item = st.draft_attachments[i];
+    return st.draft_attachment_data[item.start..item.start + item.size];
+}
+
+// Removals can leave holes between live ranges. Each slot starts after the
+// previous one, so one forward pass can reclaim them without a second buffer.
+fn draft_bytes_used(st: const KChatState&) -> i64 {
+    var used: i64 = 0;
+    for item in st.draft_attachments { used += item.size + item.thumb_size; }
+    return used;
+}
+
+fn compact_draft_bytes(st: KChatState&) {
+    var cursor: i64 = 0;
+    for i in st.draft_attachments.len {
+        let start = st.draft_attachments[i].start;
+        let count = st.draft_attachments[i].size + st.draft_attachments[i].thumb_size;
+        if cursor < start {
+            copy_from(st.draft_attachment_data[cursor..cursor+count], st.draft_attachment_data[start..start+count]);
+            st.draft_attachments[i].start = cursor;
+        }
+        cursor += count;
+    }
+    st.draft_attachment_data.resize(cursor, 0);
+}
+
+fn queue_attachment(st: KChatState&) -> bool {
+    if !st.session.active || !st.has_active_conv || st.active_target.len == 0 ||
+       st.choosing_avatar || st.choosing_group_avatar || st.attachment_mid.len != 0 ||
+       !attachments::valid_name(st.attachment_name[..]) || st.attachment_loading {
+        set128(st.err_modal, message::tr(st.zh, "Select a chat and a valid file", "请选择会话和有效文件"));
+    } else if st.has_editing {
+        set128(st.err_modal, message::tr(st.zh, "Finish editing the message first", "请先完成消息编辑"));
+    } else if !draft_attachment_fits(draft_bytes_used(st), st.attachment_bytes.len, st.attachment_thumb.len,
+                                    st.draft_attachments.len, draft_attachment_count(st)) {
+        set128(st.err_modal, message::tr(st.zh, "Up to 9 items per chat, 8 MiB each and 64 MiB total", "每个会话最多 9 个附件，单个限 8 MiB，共限 64 MiB"));
+    } else {
+        if st.draft_attachment_data.len > DRAFT_ATTACHMENT_BYTES - st.attachment_bytes.len - st.attachment_thumb.len {
+            compact_draft_bytes(st);
+        }
+        st.draft_attachment_seq += 1;
+        var item = DraftAttachment {
+            id: st.draft_attachment_seq, owner: st.session.user_id, target: st.active_target, channel: st.active_ch_type,
+            name: st.attachment_name, image: st.attachment_image, start: st.draft_attachment_data.len,
+            size: st.attachment_bytes.len, thumb_size: st.attachment_thumb.len, ..
+        };
+        set128(item.client_uid, str("kc-att-", time::wall_ns(), "-", item.id));
+        st.draft_attachment_data.append(st.attachment_bytes[..]);
+        st.draft_attachment_data.append(st.attachment_thumb[..]);
+        st.draft_attachments.push(item);
+        clear_attachment(st);
+        st.err_modal.clear();
+        return true;
+    }
+    notify_toast(st, st.err_modal[..]);
+    return false;
+}
+
+// Move metadata only. ACKs and deleting a draft must not copy other files on
+// the UI thread. Reclaim the tail now, and internal gaps only on demand.
+fn discard_draft_attachment(st: KChatState&, i: i64) {
+    if i < 0 || i >= st.draft_attachments.len { return; }
+    for j in (i + 1)..st.draft_attachments.len {
+        st.draft_attachments[j - 1] = st.draft_attachments[j];
+    }
+    st.draft_attachments.resize(st.draft_attachments.len - 1, DraftAttachment { .. });
+    if st.draft_attachments.len == 0 {
+        st.draft_attachment_data.clear();
+    } else {
+        let last = st.draft_attachments[st.draft_attachments.len - 1];
+        st.draft_attachment_data.resize(last.start + last.size + last.thumb_size, 0);
+    }
+}
+
+fn remove_draft_attachment(st: KChatState&, i: i64) -> bool {
+    if i < 0 || i >= st.draft_attachments.len || st.draft_attachments[i].sending ||
+       !current_draft_attachment(st, st.draft_attachments[i]) { return false; }
+    discard_draft_attachment(st, i);
+    return true;
+}
+
+fn reset_draft_upload(st: KChatState&) {
+    st.draft_upload_id = 0;
+    st.draft_upload_seq = 0;
+    st.draft_upload_started = 0;
+    st.draft_publish_uid.clear();
+    st.draft_publish_kind.clear();
+    st.draft_publish_body.clear();
+    st.att_upload_name.clear();
+    st.att_upload_target.clear();
+    st.att_upload_channel = 0;
+    st.att_upload_total = 0;
+    st.att_upload_pct = 0;
+    st.att_upload_sent = 0;
+    st.att_upload_bps = 0;
+}
+
+fn draft_upload_index(st: const KChatState&) -> i64 {
+    if st.draft_upload_id == 0 || !st.session.active { return -1; }
+    for i in st.draft_attachments.len {
+        let item = st.draft_attachments[i];
+        if item.id == st.draft_upload_id && item.sending && item.owner[..] == st.session.user_id[..] &&
+           item.target[..] == st.att_upload_target[..] && item.channel == st.att_upload_channel { return i; }
+    }
+    return -1;
+}
+
+fn fail_draft_upload(st: KChatState&) {
+    for i in st.draft_attachments.len {
+        if st.draft_attachments[i].sending && st.draft_attachments[i].target[..] == st.att_upload_target[..] &&
+           st.draft_attachments[i].channel == st.att_upload_channel {
+            st.draft_attachments[i].failed = true;
+            st.draft_attachments[i].sending = false;
+            st.draft_attachments[i].caption.clear();
+            st.draft_attachments[i].draft.clear();
+        }
+    }
+    reset_draft_upload(st);
+    notify_toast(st, message::tr(st.zh, "Unsent attachments kept. Check the chat before retrying.", "未确认的附件已保留，请检查会话后重试"));
+}
+
+fn begin_draft_upload(st: KChatState&) -> i64 {
+    if st.draft_upload_id != 0 || !st.session.active { return -1; }
+    for i in st.draft_attachments.len {
+        let item = st.draft_attachments[i];
+        if !item.sending || item.owner[..] != st.session.user_id[..] { continue; }
+        st.draft_upload_id = item.id;
+        st.draft_upload_started = ws_client::mono_ms();
+        st.att_upload_target = item.target;
+        st.att_upload_channel = item.channel;
+        st.att_upload_name = item.name;
+        st.att_upload_total = item.size + item.thumb_size;
+        return i;
+    }
+    return -1;
+}
+
+fn expire_draft_upload(st: KChatState&, now: i64) -> bool {
+    if st.draft_upload_id == 0 { return false; }
+    let timeout: i64 = if st.draft_publish_uid.len > 0 { 30000 } else { 120000 };
+    if now - st.draft_upload_started < timeout { return false; }
+    fail_draft_upload(st);
+    return true;
+}
+
+// Keep the bytes until the server accepts the publish. An explicit retry reuses
+// the same client UID, including when the write succeeded but its ACK was lost.
+fn publish_draft_upload(st: KChatState&, wsc: ws_client::WsClient&, file_ref: const u8[:],
+                        thumb_ref: const u8[:], width: i64, height: i64) -> bool {
+    let idx = draft_upload_index(st);
+    if idx < 0 || st.draft_publish_uid.len > 0 { return false; }
+    let item = st.draft_attachments[idx];
+    var kind: u8[>..] = [];
+    var body: u8[>..] = [];
+    message::build_file_payload(item.name[..], file_ref, item.size, item.image, kind, body, thumb_ref, width, height);
+    let topic = if item.channel == 2 { "g_msg" } else { "p_msg" };
+    if !wsc.connected || !starts_with(file_ref, "attachment:") ||
+       !ws_client::publish(wsc, topic, item.target[..], kind[..], body[..], 3, item.client_uid[..]) {
+        fail_draft_upload(st);
+        return false;
+    }
+    st.draft_publish_uid = item.client_uid;
+    set64(st.draft_publish_kind, kind[..]);
+    set4096(st.draft_publish_body, body[..]);
+    st.draft_upload_started = ws_client::mono_ms();
+    st.att_upload_pct = 100;
+    return true;
+}
+
+// Headless callers use the same ACK-driven queue without a desktop worker.
+fn upload_next_draft_sync(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
+    let i = begin_draft_upload(st);
+    if i < 0 { return true; }
+    let client = make_api(st);
+    var file_ref: u8[>..] = [];
+    if !wsc.connected || !attachments::upload(client, draft_attachment_bytes(st, i), file_ref) {
+        fail_draft_upload(st);
+        return false;
+    }
+    var thumb_ref: u8[>..] = [];
+    let thumb = draft_attachment_thumbnail(st, i);
+    let w, h = thumbnail::dimensions(thumb);
+    if w > 0 { let _ = attachments::upload(client, thumb, thumb_ref); }
+    return publish_draft_upload(st, wsc, file_ref[..], thumb_ref[..], w, h);
+}
+
+fn start_draft_attachments(st: KChatState&, wsc: ws_client::WsClient&, payload: const u8[:]) -> bool {
+    if st.demo || !wsc.connected {
+        notify_toast(st, message::tr(st.zh, "Connect to send attachments", "请联网后发送附件"));
+        return false;
+    }
+    var last: i64 = -1;
+    for i in st.draft_attachments.len {
+        if !current_draft_attachment(st, st.draft_attachments[i]) { continue; }
+        st.draft_attachments[i].sending = true;
+        st.draft_attachments[i].failed = false;
+        last = i;
+    }
+    if last < 0 { return false; }
+    set4096(st.draft_attachments[last].caption, payload);
+    st.draft_attachments[last].draft = st.in_composer;
+    st.draft_attachments[last].reply_id = st.reply_msg_id;
+    return st.async_net_enabled || upload_next_draft_sync(st, wsc);
+}
+
+fn finish_draft_caption(st: KChatState&, wsc: ws_client::WsClient&, item: const DraftAttachment&) {
+    if item.caption.len == 0 { return; }
+    // Never substitute another chat's composer, nor erase edits made during the upload.
+    let active = current_draft_attachment(st, item);
+    var unchanged = false;
+    if active {
+        unchanged = !st.has_editing && st.in_composer[..] == item.draft[..] && st.reply_msg_id[..] == item.reply_id[..];
+    } else {
+        for d in st.drafts {
+            if d.target[..] == item.target[..] && d.channel == item.channel && d.edit_id.len == 0 &&
+               d.text[..] == item.draft[..] && d.reply_id[..] == item.reply_id[..] { unchanged = true; break; }
+        }
+    }
+    if !unchanged || !wsc.connected {
+        notify_toast(st, message::tr(st.zh, "Attachments sent. Review the draft before sending text.", "附件已发送，请核对草稿后发送文字"));
+        return;
+    }
+    if !publish_message(st, wsc, item.target[..], item.channel, message::MSG_TEXT, item.caption[..]) { return; }
+    if item.channel == 2 { trim_group_mentions(st, item.target[..], 0); }
+    if active {
+        st.has_reply = false;
+        st.reply_msg_id.clear();
+        st.reply_preview.clear();
+        reset_cursor(st);
+        st.in_composer.clear();
+        clear_draft_translation(st);
+    }
+    clear_draft_for(st, item.target[..], item.channel);
+    st.drafts_dirty = true;
+}
+
+fn accept_draft_ack(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_client::WsEvent&) {
+    let i = draft_upload_index(st);
+    if i < 0 || st.draft_publish_uid.len == 0 || ev.client_uid[..] != st.draft_publish_uid[..] { return; }
+    if ev.code != 0 || ev.msg_id.len == 0 { fail_draft_upload(st); return; }
+    let item = st.draft_attachments[i];
+    var found = false;
+    for m in st.messages {
+        if m.msg_id[..] == ev.msg_id[..] { found = true; break; }
+    }
+    if !found {
+        var msg = ChatMessage { conv_target: item.target, channel_type: item.channel, msg_id: ev.msg_id,
+            client_uid: item.client_uid, msg_time: ev.timestamp, msg_seq: ev.msg_seq, is_send: true, .. };
+        record_outgoing(st, msg, item.target[..], item.channel, st.draft_publish_kind[..], st.draft_publish_body[..]);
+    }
+    if current_draft_attachment(st, item) && !st.finding { st.jump_pending = true; }
+    mark_lookup_stale(st);
+    discard_draft_attachment(st, i);
+    reset_draft_upload(st);
+    finish_draft_caption(st, wsc, item);
+    if !st.async_net_enabled { let _ = upload_next_draft_sync(st, wsc); }
 }
 
 fn clear_attachment(st: KChatState&) {

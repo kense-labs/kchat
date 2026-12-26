@@ -11,6 +11,9 @@ import server.domain.eth_wallet;
 import src.domain.protocol;
 import src.domain.message;
 import src.domain.thumbnail;
+import src.domain.voice;
+import src.domain.translator;
+import src.domain.link_preview;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
@@ -79,7 +82,236 @@ fn extract_js_msg(html: const u8[:], out: u8[>..]&) -> bool {
     return out.len > 0;
 }
 
+// Exercise retired presets without contacting the retired host or using real credentials.
+fn check_login_gateway_migration() {
+    var dir: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-gateway-", dir));
+    defer { let _ = os::remove_dir_all(dir[..]); };
+    var st = chat_state::KChatState { .. };
+    var wsc = ws_client::WsClient { .. };
+    let old_root = str(chat_state::PREVIOUS_SERVER_URL, "/");
+    let custom = str(chat_state::PREVIOUS_SERVER_URL, "/custom");
+    var prefs = preferences::Desktop { device_id: "gateway-test", .. };
+    chat_state::set256(prefs.server_url, old_root);
+    var saved = preferences::SavedSession { user_id: "test", app_key: "test", authorization: "fixture", kchat_token: "fixture", .. };
+    chat_state::set512(saved.server_url, chat_state::PREVIOUS_SERVER_URL);
+    var pending = preferences::SavedOutbox { .. };
+    pending.items.push(preferences::OutboxEntry { client_uid: "old-message", target_id: "test", .. });
+    assert(preferences::save(dir[..], prefs) && preferences::save_session(dir[..], saved));
+    assert(preferences::save_outbox(dir[..], pending));
+    assert(preferences::load(dir[..], prefs) && preferences::load_session(dir[..], saved));
+    var rejected = false;
+    assert(!chat_state::restore_session(st, wsc, saved, rejected) && rejected && !st.session.active);
+    assert(chat_state::migrate_gateway(dir[..], prefs, saved, true));
+    assert(saved.authorization.len == 0 && saved.kchat_token.len == 0);
+    assert(!preferences::load_session(dir[..], saved));
+    assert(preferences::load(dir[..], prefs) && prefs.device_id[..] == "gateway-test");
+    assert(prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(!preferences::load_outbox(dir[..], pending));
+    assert(file_exists(str(dir[..], "/outbox-retired.json")));
+    assert(chat_state::migrate_gateway(dir[..], prefs, saved, false));
+
+    // A valid custom session owns its queue even if a stale preset remains in preferences.
+    saved = preferences::SavedSession { user_id: "test", app_key: "test", authorization: "fixture", kchat_token: "fixture", .. };
+    chat_state::set512(saved.server_url, custom);
+    chat_state::set256(prefs.server_url, old_root);
+    pending.items.push(preferences::OutboxEntry { client_uid: "custom-message", target_id: "test", .. });
+    assert(preferences::save_session(dir[..], saved) && preferences::save_outbox(dir[..], pending));
+    assert(chat_state::migrate_gateway(dir[..], prefs, saved, true));
+    assert(preferences::load_session(dir[..], saved) && saved.server_url[..] == custom);
+    assert(preferences::load_outbox(dir[..], pending) && pending.items.len == 1);
+    assert(pending.items[0].client_uid[..] == "custom-message");
+
+    // Conversely, a retired session cannot overwrite an explicit custom login URL.
+    chat_state::set256(prefs.server_url, custom);
+    chat_state::set512(saved.server_url, old_root);
+    assert(preferences::save(dir[..], prefs) && preferences::save_session(dir[..], saved));
+    assert(chat_state::migrate_gateway(dir[..], prefs, saved, true));
+    assert(!preferences::load_session(dir[..], saved) && !preferences::load_outbox(dir[..], pending));
+    assert(preferences::load(dir[..], prefs) && prefs.server_url[..] == custom);
+    chat_state::apply_saved_gateway(st, prefs.server_url[..]);
+    assert(chat_state::gateway_health_url(st) == custom);
+    chat_state::apply_saved_gateway(st, "http://localhost:9100/custom");
+    assert(chat_state::gateway_health_url(st) == "http://localhost:9100/custom");
+
+    // A signed-out installation can still have queued messages from the retired preset.
+    let orphan_dir = str(dir[..], "/signed-out");
+    chat_state::set256(prefs.server_url, chat_state::PREVIOUS_SERVER_URL);
+    pending.items.push(preferences::OutboxEntry { client_uid: "orphan", target_id: "test", .. });
+    assert(preferences::save(orphan_dir, prefs) && preferences::save_outbox(orphan_dir, pending));
+    assert(chat_state::migrate_gateway(orphan_dir, prefs, saved, false));
+    assert(preferences::load(orphan_dir, prefs) && prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(!preferences::load_outbox(orphan_dir, pending));
+}
+
+// Drive the desktop worker boundary without a socket. The live send path below
+// covers real uploads and delivery. Here we can force failure and late events.
+fn check_attachment_queue_transitions() {
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    st.session.active = true;
+    st.session.user_id = "sender";
+    st.has_active_conv = true;
+    st.active_target = "chat";
+    st.active_ch_type = 1;
+    st.async_net_enabled = true;
+    st.in_composer = "caption A";
+    st.attachment_name = "sample.bin";
+    st.attachment_bytes.append("first");
+    assert(chat_state::queue_attachment(st));
+    st.attachment_name = "sample.bin";
+    st.attachment_bytes.append("second");
+    assert(chat_state::queue_attachment(st));
+    assert(chat_state::draft_attachment_count(st) == 2 && st.draft_attachment_data.len == 11);
+    assert(!chat_state::send_composer(st, ws) && !chat_state::draft_attachment_busy(st));
+    assert(st.in_composer[..] == "caption A" && st.outbox.len == 0);
+    ws.connected = true;
+    assert(chat_state::send_composer(st, ws));
+    assert(!chat_state::send_composer(st, ws) && !chat_state::remove_draft_attachment(st, 0));
+    assert(chat_state::begin_draft_upload(st) == 0 && chat_state::begin_draft_upload(st) == -1);
+    let first = st.draft_attachments[0].client_uid;
+    let second = st.draft_attachments[1].client_uid;
+    assert(first[..] != second[..]);
+    st.draft_publish_uid = first;
+    st.draft_publish_kind = "kchat:file";
+    st.draft_publish_body = "{\"name\":\"sample.bin\",\"size\":5}";
+    // Same target ID but a different channel must have an independent draft.
+    chat_state::save_draft(st);
+    st.active_ch_type = 2;
+    chat_state::restore_draft(st);
+    st.in_composer = "caption B";
+    assert(chat_state::draft_attachment_count(st) == 0 && !chat_state::draft_attachment_busy(st));
+    assert(!chat_state::remove_draft_attachment(st, 1));
+    st.attachment_name = "separate.bin";
+    st.attachment_bytes.append("third");
+    assert(chat_state::queue_attachment(st));
+    var ack = ws_client::WsEvent { kind: ws_client::EV_PUBLISH_ACK, client_uid: second, msg_id: "ack-one", .. };
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(st.draft_attachments.len == 3 && st.draft_publish_uid[..] == first[..]);
+    ack.client_uid = first;
+    st.session.user_id = "other";
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(chat_state::draft_attachment_count(st) == 0 && st.draft_attachments.len == 3);
+    st.session.user_id = "sender";
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(st.draft_attachments.len == 2 && st.draft_upload_id == 0);
+    assert(st.messages.len == 1 && st.messages[0].channel_type == 1 && st.messages[0].msg_id[..] == "ack-one");
+    assert(chat_state::draft_attachment_bytes(st, 0) == "second" && chat_state::draft_attachment_bytes(st, 1) == "third");
+    assert(chat_state::draft_attachment_index(st, 0) == 1 && st.in_composer[..] == "caption B");
+    assert(chat_state::begin_draft_upload(st) == 0 && st.att_upload_channel == 1);
+    st.draft_publish_uid = second;
+    ack.client_uid = second;
+    ack.code = 12005;
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(st.draft_attachments[0].failed && !st.draft_attachments[1].failed);
+    assert(chat_state::begin_draft_upload(st) == -1 && st.in_composer[..] == "caption B");
+    assert(chat_state::remove_draft_attachment(st, 1));
+    chat_state::save_draft(st);
+    st.active_ch_type = 1;
+    chat_state::restore_draft(st);
+    assert(st.in_composer[..] == "caption A" && chat_state::draft_attachment_count(st) == 1);
+    assert(chat_state::send_composer(st, ws) && chat_state::begin_draft_upload(st) == 0);
+    assert(st.draft_attachments[0].client_uid[..] == second[..]);
+    assert(chat_state::expire_draft_upload(st, st.draft_upload_started + 120001));
+    assert(st.draft_attachments[0].failed && chat_state::begin_draft_upload(st) < 0);
+    assert(chat_state::send_composer(st, ws) && chat_state::begin_draft_upload(st) == 0);
+    st.draft_publish_uid = second;
+    assert(!chat_state::expire_draft_upload(st, st.draft_upload_started + 29999));
+    assert(chat_state::expire_draft_upload(st, st.draft_upload_started + 30000));
+    ack.code = 0;
+    ack.msg_id = "late-ack";
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(st.messages.len == 1 && st.draft_attachments[0].failed && st.in_composer[..] == "caption A");
+    assert(chat_state::send_composer(st, ws) && chat_state::begin_draft_upload(st) == 0);
+    st.draft_publish_uid = second;
+    let lost = ws_client::WsEvent { kind: ws_client::EV_DISCONNECTED, reason: "offline", .. };
+    chat_state::handle_ws_event(st, ws, lost);
+    assert(st.draft_attachments[0].failed && st.draft_publish_uid.len == 0 && st.draft_upload_id == 0);
+    assert(chat_state::begin_draft_upload(st) < 0 && st.outbox.len == 0);
+    ws.connected = true;
+    assert(chat_state::send_composer(st, ws) && chat_state::begin_draft_upload(st) == 0);
+    st.draft_upload_seq = 19;
+    chat_state::logout(st, ws);
+    assert(st.draft_attachments.len == 0 && st.draft_attachment_data.len == 0 && st.draft_upload_seq == 0);
+    assert(st.draft_upload_id == 0 && st.draft_publish_uid.len == 0 && st.outbox.len == 0);
+    assert(!chat_state::publish_draft_upload(st, ws, "attachment:stale", "", 0, 0));
+    assert(chat_state::draft_attachment_fits(0, 8388608, 0, 31, 8));
+    assert(!chat_state::draft_attachment_fits(0, 1, 0, 9, 9));
+    assert(!chat_state::draft_attachment_fits(0, 1, 0, 32, 0));
+    assert(!chat_state::draft_attachment_fits(67108863, 1, 1, 8, 1));
+}
+
+fn check_attachment_group_captions() {
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    var field: i32 = kchat_ui::FLD_COMPOSER;
+    st.session.active = true;
+    st.session.user_id = "sender";
+    st.nav = chat_state::NAV_CHATS;
+    st.has_active_conv = true;
+    st.active_target = "source";
+    st.active_ch_type = 2;
+    st.async_net_enabled = true;
+    st.in_composer = "@first hello";
+    st.mentions.push(chat_state::Mention { group_id: "source", user_id: "id-one", end: 6, .. });
+    st.group_silent = true;
+    st.group_role = 0;
+    ws.connected = true;
+    assert(!chat_state::send_composer(st, ws) && st.outbox.len == 0 && st.messages.len == 0);
+    st.attachment_name = "group.bin";
+    st.attachment_bytes.append("group contents");
+    assert(chat_state::queue_attachment(st));
+    // Enter and the send button use the same action. A mute must also block uploads.
+    assert(kchat_ui::handle_action(st, ws, field, kchat_ui::ACT_SEND_MSG));
+    assert(!chat_state::draft_attachment_busy(st) && chat_state::begin_draft_upload(st) == -1);
+    assert(st.in_composer[..] == "@first hello" && st.mentions.len == 1);
+    st.group_role = 1;
+    assert(kchat_ui::handle_action(st, ws, field, kchat_ui::ACT_SEND_MSG));
+    assert(chat_state::begin_draft_upload(st) == 0 && st.att_upload_channel == 2);
+    assert(find(st.draft_attachments[0].caption[..], "id-one") >= 0);
+    st.draft_publish_uid = st.draft_attachments[0].client_uid;
+    st.draft_publish_kind = "kchat:file";
+    st.draft_publish_body = "{\"name\":\"group.bin\",\"size\":14}";
+    chat_state::save_draft(st);
+    st.active_target = "foreground";
+    chat_state::restore_draft(st);
+    st.in_composer = "@second hello";
+    st.mentions.push(chat_state::Mention { group_id: "foreground", user_id: "id-two", end: 7, .. });
+    // Only the final text publish uses the local demo transport. The live
+    // multi-file test below separately checks receipt by a second account.
+    st.demo = true;
+    var ack = ws_client::WsEvent { kind: ws_client::EV_PUBLISH_ACK, client_uid: st.draft_publish_uid, msg_id: "group-ack", .. };
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(st.draft_attachments.len == 0 && st.drafts.len == 0 && st.messages.len == 2);
+    assert(st.messages[1].conv_target[..] == "source" && st.messages[1].channel_type == 2);
+    assert(st.messages[1].text[..] == "@first hello" && st.in_composer[..] == "@second hello");
+    assert(st.mentions.len == 1 && st.mentions[0].user_id[..] == "id-two");
+    st.demo = false;
+    st.group_silent = false;
+    st.group_role = 0;
+    st.attachment_name = "file.bin";
+    st.attachment_bytes.append("one");
+    assert(chat_state::queue_attachment(st));
+    assert(chat_state::send_composer(st, ws) && chat_state::begin_draft_upload(st) == 0);
+    st.draft_publish_uid = st.draft_attachments[0].client_uid;
+    st.draft_publish_kind = "kchat:file";
+    st.draft_publish_body = "{\"name\":\"file.bin\",\"size\":3}";
+    ack.client_uid = st.draft_publish_uid;
+    ack.msg_id = "edited-ack";
+    st.attachment_name = "later.bin";
+    st.attachment_bytes.append("later");
+    assert(chat_state::queue_attachment(st));
+    assert(kchat_ui::handle_text_input(st, field, "!"));
+    chat_state::handle_ws_event(st, ws, ack);
+    assert(st.messages.len == 3 && st.outbox.len == 0 && st.in_composer[..] == "@second hello!");
+    assert(st.mentions.len == 1 && st.draft_attachments.len == 1 && !chat_state::draft_attachment_busy(st));
+    assert(chat_state::begin_draft_upload(st) == -1 && chat_state::draft_attachment_bytes(st, 0) == "later");
+}
+
 fn main() {
+    check_login_gateway_migration();
+    check_attachment_queue_transitions();
+    check_attachment_group_captions();
     var server: u8[>..] = [];
     if !env("KCHAT_SERVER_URL", server) || server.len == 0 {
         server.clear();
@@ -759,15 +991,24 @@ fn main() {
         }
     }
     let png = embed_file("assets/kchat-flat-128.png");
-    assert(ui_st.attachment_image && ui_st.attachment_bytes[..] == png);
+    let photo_idx = chat_state::draft_attachment_index(ui_st, 0);
+    assert(photo_idx >= 0 && ui_st.draft_attachments[photo_idx].image);
+    assert(chat_state::draft_attachment_bytes(ui_st, photo_idx) == png);
     var rgba: u8[>..<] = [];
     let pw,ph,decoded = kgpui::decode_png(rgba,png);
-    assert(decoded);
-    thumbnail::build(rgba[..],pw,ph,false,ui_st.attachment_thumb);
-    let expected_photo = str(ui_st.attachment_thumb[..]);
+    assert(decoded && pw == 128 && ph == 128);
+    // The image picker uses the platform decoder. Its RGBA rounding may differ
+    // from the portable PNG decoder used by the portrait fixture below.
+    let expected_photo = str(chat_state::draft_attachment_thumbnail(ui_st, photo_idx));
+    let thumb_w, thumb_h = thumbnail::dimensions(expected_photo);
+    assert(thumb_w == pw && thumb_h == ph);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, ui_st, active_field));
-    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_FILE_CONFIRM));
     assert(ui_st.modal == chat_state::MODAL_NONE && ui_st.in_composer[..] == "保留草稿");
+    // The user can still remove the text and send just the image.
+    ui_st.in_composer.clear();
+    chat_state::reset_cursor(ui_st);
+    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_SEND_MSG));
+    assert(chat_state::draft_attachment_busy(ui_st));
     assert(wait_event_kind(ws_b,ws_client::EV_INCOMING_MSG,"",ev));
     assert(ev.down_msg.msg_type[..] == message::MSG_IMG && ev.down_msg.channel_type == 2);
     let image_id = ev.down_msg.msg_id;
@@ -983,7 +1224,11 @@ fn main() {
     for i in ui_st.file_entries.len {
         if ui_st.file_entries[i].name[..] == "kchat-flat-128.png" { assert(chat_state::stage_attachment(ui_st,i)); break; }
     }
+    assert(ui_st.attachment_image && ui_st.attachment_bytes[..] == png);
     thumbnail::build(rgba[..],pw,ph,true,ui_st.attachment_thumb);
+    let expected_portrait = str(ui_st.attachment_thumb[..]);
+    let portrait_w, portrait_h = thumbnail::dimensions(expected_portrait);
+    assert(portrait_w == pw && portrait_h == ph && expected_portrait[4..] == rgba[..]);
     assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_FILE_CONFIRM));
     assert(!ui_st.choosing_avatar && starts_with(ui_st.session.avatar[..],"portrait:"));
     var updated: api_client::UserItem[>..] = [];
@@ -993,7 +1238,7 @@ fn main() {
     assert(matched);
     assert(ws_client::query(ws_b,"portrait","qry_portrait",ui_st.session.user_id[..],ui_st.session.avatar[..]));
     assert(wait_event_kind(ws_b,ws_client::EV_QUERY_ACK,"portrait",ev) && ev.code == 0);
-    assert(ws_client::reply_data(ws_b,ev) == expected_photo);
+    assert(ws_client::reply_data(ws_b,ev) == expected_portrait);
     assert(!api_client::update_profile(b_api,"",ui_st.session.avatar[..],err));
 
     for press in 2 {
@@ -1098,25 +1343,49 @@ fn main() {
         assert(hist.len > 0 && hist[0].msg_id[..] == unseen[..] && hist[0].read_count == round);
     }
 
-    // 30. Pasting is local until confirmation. Closing the preview leaves
-    // the draft, network queue and original image untouched.
+    // 30. Staging, removing and editing stay local. One send publishes the
+    // image, file and text in order, gated by each preceding attachment ACK.
     var pasted = kgpui::ClipboardItem { .. };
     assert(pasted.add_entry(kgpui::ClipboardKind.Png,png));
     assert(active_field == kchat_ui::FLD_COMPOSER);
     assert(kchat_ui::handle_text_input(ui_st,active_field,"图片草稿"));
     let before_paste = ui_ws.next_idx;
     assert(kchat_ui::paste_image(ui_st,active_field,pasted));
-    assert(ui_st.modal == chat_state::MODAL_ATTACHMENT && ui_st.attachment_pasted);
-    assert(!kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_FILE_CONFIRM));
-    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_MODAL_CLOSE));
-    assert(ui_st.attachment_bytes.len == 0 && ui_ws.next_idx == before_paste);
+    assert(ui_st.modal == chat_state::MODAL_NONE && chat_state::draft_attachment_count(ui_st) == 1);
+    let pasted_idx = chat_state::draft_attachment_index(ui_st, 0);
+    assert(pasted_idx >= 0 && chat_state::draft_attachment_bytes(ui_st, pasted_idx) == png);
+    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_REMOVE_DRAFT_FILE + pasted_idx));
+    assert(chat_state::draft_attachment_count(ui_st) == 0 && ui_ws.next_idx == before_paste);
     assert(kchat_ui::paste_image(ui_st,active_field,pasted));
-    thumbnail::build(rgba[..],pw,ph,false,ui_st.attachment_thumb);
-    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_FILE_CONFIRM));
-    assert(ui_st.modal == chat_state::MODAL_NONE && ui_st.in_composer[..] == "图片草稿");
+    assert(kchat_ui::handle_text_input(ui_st,active_field,"及文件"));
+    chat_state::set128(ui_st.attachment_name, "sample.bin");
+    ui_st.attachment_bytes.append(binary);
+    assert(kchat_ui::queue_composer_attachment(ui_st, active_field));
+    assert(chat_state::draft_attachment_count(ui_st) == 2 && ui_ws.next_idx == before_paste);
+    assert(ui_st.in_composer[..] == "图片草稿及文件" && active_field == kchat_ui::FLD_COMPOSER);
+    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_SEND_MSG));
+    assert(chat_state::draft_attachment_busy(ui_st) && ui_ws.next_idx == before_paste + 1);
+    assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_SEND_MSG));
+    assert(ui_ws.next_idx == before_paste + 1);
     assert(wait_event_kind(ws_b,ws_client::EV_INCOMING_MSG,"",ev));
     assert(ev.down_msg.msg_type[..] == message::MSG_IMG && ev.down_msg.channel_type == 1);
     assert(attachments::download(b_api,ev.down_msg.msg_id[..],png.len,received) && received[..] == png);
+    for _ in 100 {
+        let _ = chat_state::pump_ws(ui_st,ui_ws,25);
+        if chat_state::draft_attachment_count(ui_st) == 1 { break; }
+    }
+    assert(chat_state::draft_attachment_count(ui_st) == 1 && chat_state::draft_attachment_busy(ui_st));
+    assert(wait_event_kind(ws_b,ws_client::EV_INCOMING_MSG,"",ev));
+    assert(ev.down_msg.msg_type[..] == message::MSG_FILE && ev.down_msg.channel_type == 1);
+    assert(attachments::download(b_api,ev.down_msg.msg_id[..],binary.len,received) && received[..] == binary);
+    for _ in 100 {
+        let _ = chat_state::pump_ws(ui_st,ui_ws,25);
+        if chat_state::draft_attachment_count(ui_st) == 0 { break; }
+    }
+    assert(chat_state::draft_attachment_count(ui_st) == 0 && ui_st.in_composer.len == 0);
+    assert(wait_event_kind(ws_b,ws_client::EV_INCOMING_MSG,"",ev));
+    assert(ev.down_msg.msg_type[..] == message::MSG_TEXT && ev.down_msg.channel_type == 1);
+    assert(find(ev.down_msg.msg_content[..], "图片草稿及文件") >= 0);
 
     // 31. Security & member metadata checks: wrong password rejected, member accounts returned,
     // and cross-user WS operations on unseen private messages denied.
@@ -1252,11 +1521,16 @@ fn main() {
     var exported = preferences::SavedSession { .. };
     chat_state::export_session(ui_st, exported);
     var restored_st = chat_state::KChatState { .. };
+    chat_state::set256(restored_st.in_server, "https://next-login.invalid");
     var restored_ws = ws_client::WsClient { .. };
     defer ws_client::disconnect(restored_ws);
     var rej = false;
     assert(chat_state::restore_session(restored_st, restored_ws, exported, rej));
     assert(restored_st.session.active && !rej && restored_st.session.wallet_address[..] == c_addr[..]);
+    assert(restored_st.in_server[..] == "https://next-login.invalid");
+    assert(restored_st.session.server_url[..] == exported.server_url[..]);
+    assert(chat_state::gateway_health_url(restored_st) == exported.server_url[..]);
+    assert(chat_state::check_server_health(restored_st));
     var bad_saved = exported;
     preferences::cpy512(bad_saved.kchat_token, "corrupted-invalid-token");
     var bad_st = chat_state::KChatState { .. };
@@ -1427,9 +1701,12 @@ fn main() {
 
     // 48. Local desktop.json + drafts.json persistence roundtrip via KChatState export/import.
     let e2e_pdir = str("/tmp/kchat_e2e_prefs_", ts);
-    assert(preferences::save(e2e_pdir[..], preferences::Desktop { dark: true, zh: true, reduced_motion: false, modified_return: true, accent: 1, lang_manual: true, notify_sound: false, notify_dnd: true }));
+    assert(preferences::save(e2e_pdir[..], preferences::Desktop { dark: true, zh: true, reduced_motion: false, modified_return: true, accent: 1, lang_manual: true, notify_sound: false, notify_dnd: true, voice_model: "whisper-small-q5" }));
     var p_loaded = preferences::Desktop { .. };
     assert(preferences::load(e2e_pdir[..], p_loaded) && !p_loaded.notify_sound && p_loaded.notify_dnd && p_loaded.accent == 1);
+    chat_state::set_voice_model(cal_st, voice::model_index_by_id(p_loaded.voice_model[..]));
+    assert(cal_st.voice_model_idx == voice::MODEL_SMALL && voice::model_id(cal_st.voice_model_idx) == p_loaded.voice_model[..]);
+    assert(voice::model_index_by_id("retired-model") == voice::MODEL_TINY);
     var d_exp = preferences::SavedDrafts { .. };
     chat_state::set128(cal_st.active_target, a_auth.user_id[..]);
     cal_st.in_composer = "unsent e2e draft";
@@ -1439,6 +1716,28 @@ fn main() {
     assert(preferences::save_drafts(e2e_pdir[..], d_exp));
     var d_loaded = preferences::SavedDrafts { .. };
     assert(preferences::load_drafts(e2e_pdir[..], d_loaded) && d_loaded.drafts.len >= 1);
+
+    // Only the matching draft key can supply a translation for this unsent composer text.
+    assert(chat_state::open_draft_translation(cal_st, translator::TARGET_ZH));
+    var draft_key: u8[>..] = [];
+    assert(cal_st.draft_tr_seq > 0);
+    translator::format_draft_key(cal_st.draft_tr_seq, draft_key);
+    let draft_seq = translator::parse_draft_seq(draft_key[..]);
+    assert(draft_seq == cal_st.draft_tr_seq && translator::parse_draft_seq("__draft_tr__:bad") == -1);
+    assert(!chat_state::apply_draft_translation_result(cal_st, draft_seq - 1, true, "过期", ""));
+    assert(chat_state::apply_draft_translation_result(cal_st, draft_seq, true, "未发送的草稿", ""));
+    assert(cal_st.draft_tr_text[..] == "未发送的草稿" && cal_st.in_composer[..] == "unsent e2e draft");
+    chat_state::clear_draft_translation(cal_st);
+
+    // A title ending in a multibyte character must remain valid at the 192-byte preview cap.
+    var raw_title: u8[>..] = [];
+    for _ in 190 { raw_title.push('a'); }
+    raw_title.append("中");
+    var preview = link_preview::Preview { .. };
+    link_preview::cpy192(preview.title, raw_title[..]);
+    let title_end = link_preview::utf8_safe_prefix(raw_title[..], 192);
+    assert(title_end == 190 && preview.title[..] == raw_title[..title_end]);
+    assert(link_preview::utf8_safe_prefix(raw_title[..], 193) == 193);
 
     // 49. Friend greeting apply & sender cancel.
     assert(api_client::apply_friend(owner_api, b_auth.user_id[..], err, "Hi Bob from KChat E2E"));
@@ -1667,17 +1966,17 @@ fn main() {
     var gp_key: u8[>..] = [];
     var gp_prog_hits: i32 = 0;
     var gp_last_sent: i64 = -1;
-    assert(attachments::upload_stream(a_api, expected_photo[..], gp_key) { sent, tot, bps =>
+    assert(attachments::upload_stream(a_api, expected_portrait[..], gp_key) { sent, tot, bps =>
         let _ = bps;
-        assert(tot == expected_photo.len && sent >= gp_last_sent && sent <= tot);
+        assert(tot == expected_portrait.len && sent >= gp_last_sent && sent <= tot);
         gp_last_sent = sent;
         gp_prog_hits += 1;
-    } && gp_key.len > 11 && gp_prog_hits >= 2 && gp_last_sent == expected_photo.len);
+    } && gp_key.len > 11 && gp_prog_hits >= 2 && gp_last_sent == expected_portrait.len);
     let gp_ref = str("portrait:", gp_key[11..]);
     assert(api_client::update_group(a_api, p2_gid[..], "Phase2 Renamed", gp_ref[..], err));
     assert(ws_client::query(ws_d, "gp-qry-ok", "qry_portrait", p2_gid[..], gp_ref[..]));
     assert(wait_event_kind(ws_d, ws_client::EV_QUERY_ACK, "gp-qry-ok", ev) && ev.code == 0);
-    assert(ws_client::reply_data(ws_d, ev) == expected_photo);
+    assert(ws_client::reply_data(ws_d, ev) == expected_portrait);
     assert(ws_client::query(ws_e, "gp-qry-deny", "qry_portrait", p2_gid[..], gp_ref[..]));
     assert(wait_event_kind(ws_e, ws_client::EV_QUERY_ACK, "gp-qry-deny", ev) && ev.code == 13001);
 
@@ -1955,6 +2254,12 @@ fn main() {
         assert(kchat_ui::handle_action(fr_st, fr_ws, fr_fld, kchat_ui::ACT_OPEN_NOTIFY));
         assert(fr_st.nav == chat_state::NAV_CONTACTS && fr_st.contacts_tab == chat_state::TAB_REQUESTS && fr_st.notify_banner_until == 0);
     }
+
+    // Logout must revoke the live restored token at its issuer, even when the next login URL differs.
+    assert(api_client::get_user_settings(owner_api, got_settings, err));
+    chat_state::logout(restored_st, restored_ws);
+    assert(!restored_st.session.active && restored_st.in_server[..] == "https://next-login.invalid");
+    assert(!api_client::get_user_settings(owner_api, got_settings, err));
 
     print("e2e_live_test: ALL 75 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Notifications + Persistence + live UI E2E)\n");
 }

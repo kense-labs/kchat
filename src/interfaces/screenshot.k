@@ -153,7 +153,7 @@ fn sample_rgb(cap: const screen_cap::CaptureResult&, px: i64, py: i64) -> u8, u8
 }
 
 // Starts a full-screen WeChat-style screenshot session.
-// Returns true if interactive overlay started, OR if direct_png was captured via TCC fallback (check cap.direct_png.len > 0).
+// Return true for an interactive overlay or for a completed direct capture.
 fn begin(s: Session&, images: desktop::Images&, hide_window: bool, native_window: u64, sdl_window: u64, zh: bool) -> bool {
     if s.active { return true; }
     s.zh = zh;
@@ -173,12 +173,25 @@ fn begin(s: Session&, images: desktop::Images&, hide_window: bool, native_window
     s.editing_text = false;
     s.edit_shape_idx = -1;
     s.mouse_down = false;
+    s.last_click_ms = 0;
+    s.last_click_x = -1000.0;
+    s.last_click_y = -1000.0;
     s.loupe_cx = -1;
     s.loupe_cy = -1;
 
     if !screen_cap::capture_display(hide_window, native_window, sdl_window, cap) {
         return false;
     }
+    // A successful overlay takes ownership of visibility until end(). Undo the temporary
+    // hide here if validation, texture upload, or an early exit prevents that handoff.
+    defer {
+        if !s.active {
+            screen_cap::restore_capture_window(cap, native_window, sdl_window);
+            if cap.direct_png.len == 0 { cap.status = screen_cap::CAP_FAILED; }
+            cap.rgba.clear();
+            cap.windows.clear();
+        }
+    };
     if cap.direct_png.len > 0 {
         s.out_png.append(cap.direct_png[..]);
         return true;
@@ -203,6 +216,7 @@ fn begin(s: Session&, images: desktop::Images&, hide_window: bool, native_window
         update_hover_window(s, init_mx, init_my);
     }
     screen_cap::set_overlay_cursor(true);
+    cap.hid_window = false;
     s.active = true;
     return true;
 }
@@ -549,11 +563,11 @@ fn commit_action(s: Session&, kind: i32, faces: const kgpui::TrueTypeFace[:]) ->
     }
     if kind == OUT_PIN {
         let sc = if cap.scale > 0.0 { cap.scale as f64 } else { 1.0 };
-        let lx = s.sel_x / sc + cap.screen_x;
-        let ly = s.sel_y / sc + cap.screen_y;
+        let lx = s.sel_x / sc + cap.cocoa_x;
+        let ly = s.sel_y / sc;
         let lw = s.sel_w / sc;
         let lh = s.sel_h / sc;
-        if !screen_cap::pin_image_to_screen(s.out_png[..], lx, ly, lw, lh, cap.screen_h) { return OUT_NONE; }
+        if !screen_cap::pin_image_to_screen(s.out_png[..], lx, ly, lw, lh, cap.cocoa_y + cap.screen_h) { return OUT_NONE; }
         return OUT_PIN;
     }
     // The caller stages the preview or copies when there is no chat.
@@ -592,27 +606,20 @@ fn apply_resize(s: Session&, mx: f32, my: f32, vp: kgpui::Rect) {
 // Processes one frame of mouse/keyboard input while the screenshot overlay is active.
 // Returns OUT_NONE while staying active, or OUT_CANCEL / OUT_SEND / OUT_COPY / OUT_SAVE / OUT_PIN / OUT_COLOR.
 fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32, faces: const kgpui::TrueTypeFace[:]) -> i32 {
-    var pressed = false;
-    var released = false;
-    var right_pressed = false;
+    // A complete click or drag can arrive in one frame. Apply each edge at its own coordinates.
     for ev in evs {
-        if ev.kind == gfx::EVENT_MOUSE_MOTION {
-            s.mouse_x = ev.x;
-            s.mouse_y = ev.y;
-        } else if ev.kind == gfx::EVENT_MOUSE_BUTTON {
-            s.mouse_x = ev.x;
-            s.mouse_y = ev.y;
-            if ev.button == gfx::MOUSE_LEFT {
-                if ev.down { pressed = true; s.mouse_down = true; }
-                else { released = true; s.mouse_down = false; }
-            } else if ev.button == gfx::MOUSE_RIGHT && ev.down {
-                right_pressed = true;
-            }
-        }
+        if ev.kind != gfx::EVENT_MOUSE_MOTION && ev.kind != gfx::EVENT_MOUSE_BUTTON { continue; }
+        let action = handle_pointer(s, ev, vp, dpi, faces);
+        if action != OUT_NONE { return action; }
     }
     let mx = s.mouse_x;
     let my = s.mouse_y;
-    let down = s.mouse_down;
+    var over_bar = false;
+    if s.has_sel && s.sel_w >= 4.0 && s.sel_h >= 4.0 && s.drag_mode != DRAG_CREATE {
+        let tb_c = toolbar_rect(s, vp, dpi);
+        over_bar = pt_in(tb_c, mx, my) || (s.tool != TOOL_NONE && pt_in(subbar_rect(s, tb_c, vp, dpi), mx, my));
+    }
+    screen_cap::set_overlay_cursor(!over_bar);
 
     let cmd_down = gfx::key_down("Left GUI") || gfx::key_down("Right GUI") ||
                    gfx::key_down("Left Ctrl") || gfx::key_down("Right Ctrl");
@@ -700,9 +707,31 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
         if gfx::key_pressed("Down") { s.sel_y = clamp_f(s.sel_y + step, 0.0, vp.h - s.sel_h); }
     }
 
-    // Right-click cancels selection (or cancels overlay if no selection) — exact WeChat behavior!
-    if right_pressed {
+    return OUT_NONE;
+}
+
+fn accepts_drag_point(mode: i32, down: bool, released: bool) -> bool
+    ensures only_active_drag: !result || (mode != DRAG_NONE && (down || released))
+    ensures include_release: mode == DRAG_NONE || (!down && !released) || result
+{
+    return mode != DRAG_NONE && (down || released);
+}
+
+fn handle_pointer(s: Session&, ev: const gfx::Event&, vp: kgpui::Rect, dpi: f32, faces: const kgpui::TrueTypeFace[:]) -> i32 {
+    let mx = clamp_f(ev.x, 0.0, vp.w);
+    let my = clamp_f(ev.y, 0.0, vp.h);
+    s.mouse_x = mx;
+    s.mouse_y = my;
+    let button = ev.kind == gfx::EVENT_MOUSE_BUTTON;
+    let left = button && ev.button == gfx::MOUSE_LEFT;
+    let released = left && !ev.down;
+    if left { s.mouse_down = ev.down; }
+
+    // Right-click cancels selection (or cancels overlay if no selection).
+    if button && ev.button == gfx::MOUSE_RIGHT && ev.down {
         if s.has_sel {
+            s.drag_mode = DRAG_NONE;
+            s.drawing = false;
             s.has_sel = false;
             s.tool = TOOL_NONE;
             s.shapes.clear();
@@ -714,18 +743,11 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
         return OUT_CANCEL;
     }
 
-    if !s.has_sel && !down {
+    if !s.has_sel && s.drag_mode == DRAG_NONE {
         update_hover_window(s, mx, my);
     }
-    var over_bar = false;
-    if s.has_sel && s.sel_w >= 4.0 && s.sel_h >= 4.0 && s.drag_mode != DRAG_CREATE {
-        let tb_c = toolbar_rect(s, vp, dpi);
-        if pt_in(tb_c, mx, my) { over_bar = true; }
-        else if s.tool != TOOL_NONE && pt_in(subbar_rect(s, tb_c, vp, dpi), mx, my) { over_bar = true; }
-    }
-    screen_cap::set_overlay_cursor(!over_bar);
 
-    if pressed {
+    if left && ev.down {
         let now_ms = (gfx::time() * 1000.0) as! i64;
         let is_dbl = (now_ms - s.last_click_ms < 360) && abs(mx - s.last_click_x) < 12.0 * dpi && abs(my - s.last_click_y) < 12.0 * dpi;
         s.last_click_ms = now_ms;
@@ -824,6 +846,8 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
 
         // 6) Start new region selection (if user releases immediately without dragging, snaps to hovered window!)
         if !s.has_sel || s.tool == TOOL_NONE {
+            if s.has_sel { update_hover_window(s, mx, my); }
+            s.has_sel = false;
             s.drag_mode = DRAG_CREATE;
             s.drag_sx = mx; s.drag_sy = my;
             s.shapes.clear();
@@ -835,7 +859,7 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
     }
 
     // Active dragging
-    if down && s.drag_mode != DRAG_NONE {
+    if accepts_drag_point(s.drag_mode, s.mouse_down, released) {
         if s.drag_mode == DRAG_CREATE {
             if abs(mx - s.drag_sx) >= 4.0 || abs(my - s.drag_sy) >= 4.0 {
                 s.has_sel = true;

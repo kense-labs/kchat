@@ -8,7 +8,18 @@ KACT_PORT ?= 10358
 lock:
 	$(K) lock
 
-build: build-server build-client
+build: build-server build-client build-cli
+
+.PHONY: build-cli install-cli
+build-cli: build/cli/kchat
+
+build/cli/kchat: cli_main.k k.kcl k.lock Makefile $(shell find src -name '*.k')
+	@mkdir -p build/cli
+	$(K) build --locked --offline cli_main.k -o build/cli/kchat
+
+install-cli: build-cli
+	install -d "$(HOME)/.local/bin"
+	install -m 755 build/cli/kchat "$(HOME)/.local/bin/kchat"
 
 build-server:
 	@mkdir -p build data
@@ -18,7 +29,7 @@ build-server:
 # Build once before starting the supervisor, then let kact track input changes.
 build-client: build/kchat
 
-build/kchat: main.k k.kcl k.lock Makefile $(shell find src assets -type f)
+build/kchat: main.k k.kcl k.lock Makefile $(shell find src assets -type f ! -name 'cli_*.k' ! -name '*_commands.k' ! -name 'kchat_cli.k')
 	@mkdir -p build
 	$(K) build --locked --offline main.k -O2 -o build/kchat
 
@@ -45,6 +56,8 @@ layers:
 	$(KFIK) validate --config gateway/kchat.acl
 
 check: layers
+	@set -e; for entry in cli_main.k cli_test.k cli_*_test.k cli_live.k async_net_test.k perf_state_test.k server_perf_test.k perf_render_test.k redis_client_test.k redis_directory_test.k; do \
+	  $(K) check --locked --offline "$$entry"; done
 	$(K) check --locked --offline server_main.k
 	$(K) check --locked --offline main.k
 	$(K) check --locked --offline pb_test.k
@@ -55,6 +68,9 @@ check: layers
 	$(K) check --locked --offline session_live.k
 
 test: layers
+	@set -e; for entry in cli_test.k cli_*_test.k perf_state_test.k server_perf_test.k perf_render_test.k; do \
+	  $(K) --locked --offline --debug "$$entry"; done
+	$(K) test --build --locked --offline --debug --timeout 120 async_net_test.k
 	$(K) --locked --offline --debug pb_test.k
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_test.k
@@ -70,7 +86,12 @@ e2e: layers build
 	  sleep 2; kill -0 $$up_pid; $(KACT) wait --port $(KACT_PORT) --timeout 120; \
 	  test -s "$$test_dir/kchat.db"; \
 	  KCHAT_LIVE_E2E=1 $(K) --locked --offline --debug e2e_live.k; \
+	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug cli_live.k; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_live.k
+
+.PHONY: test-redis
+test-redis:
+	bash scripts/test-redis.sh
 
 smoke: build-client
 	./build/kchat --smoke

@@ -52,6 +52,14 @@ Both backend (`server/`) and desktop client (`src/`) enforce strict inward DDD d
 - `kgpui` (`kense-labs/kgpui`), `gfx` (`kense-labs/k-gfx`), `ui` (`kense-labs/k-ui`) — native Metal GPUI desktop framework & headless test driver
 - `kboot_ddd`, `kboot_config`, `kboot_validation`, `kboot_http`, `kboot_orm`, `kboot_realtime` (`kense-labs/kboot-*`) — Pure-K DDD primitives, HTTP/1.1 reactor, SQLite3 WAL ORM, and WebSocket runtime
 
+## KChat CLI
+
+Use `k task cli` to build the pure-K command line client with `kcli` or `k task install-cli` to install it in `~/.local/bin`. Discover commands with `kchat schema`. See the [CLI guide in Chinese](docs/kchat-cli.md).
+
+[Redis caching, K3s deployment and performance tests (Chinese)](docs/performance.zh-CN.md)
+
+The full test suite uses a K 1.0.1-rc.1 development build with `http::Loopback` and `provide` support. K 0.9.3 cannot parse these tests.
+
 ## Development
 
 Install `k` (`>= 0.8.3`), `kact`, `kfik`, `make`, and `python3`.
@@ -73,7 +81,7 @@ k task dev
 # Run headless Metal GPU smoke check against live kact + kfik services
 k task dev -- --smoke
 
-# Run 72 live stages through kfik (:9000), then inject SQLite session write failures
+# Test desktop and CLI workflows through kfik (:9000), then inject SQLite session write failures
 k task e2e
 
 # Run 6 TLC models and 23 counterexamples, plus 3 SQL proofs and 9 Z3 mutants
@@ -90,15 +98,23 @@ Run `k task e2e` with local ports 9000–9004 and 10358 free. It starts a dedica
 
 ## Desktop client
 
-The login screen and **Reset default** use `http://212.74.39.37` (plain HTTP on port 80). Saved sessions stay on their original server. Development mode defaults to `http://127.0.0.1:9000`. Set `KCHAT_SERVER_URL` to override the login address.
+The login screen and **Reset default** use `http://212.74.39.37` (plain HTTP on port 80). On upgrade, clients using the former default `http://169.40.32.237:9000` clear the old local session and prompt for sign-in on the new gateway. Pending messages from the old gateway are archived in `outbox-retired.json` (timestamped if needed) and are never forwarded automatically. Other custom gateways and their sessions are preserved. Development mode defaults to `http://127.0.0.1:9000`. Set `KCHAT_SERVER_URL` to override the login address.
 
 On macOS, run `make macos-app` to build the local client with its app icon at `build/KChat.app`. Start local services separately with `k task up`, or preview the client offline with `open build/KChat.app --args --demo`.
+
+Use the arrow beside the scissors or right-click the scissors to start a screenshot with KChat visible or hidden. The scissors and keyboard shortcut reuse your last choice. Press Enter to add the selection to the active composer or Esc to cancel.
+
+The update prompt and **About KChat** show scrollable Markdown release notes, including headings, lists, quotes, code, bold text and links. The desktop client keeps up to 8 KiB of UTF-8 text.
 
 Under Contacts, search by account and send a request. New friends shows incoming and outgoing requests. Only the recipient can accept. Private names update direct chats. Removing a friend removes the relationship on both sides and preserves chat history.
 
 Use + to name a group and select friends, or start a group from direct chat details with the current peer selected. Group details support invitations and notices. Owners and admins can publish notices. Use @ in the composer to select a member.
 
-Use the folder in the composer to browse and confirm one nonempty attachment up to 8 MiB with a name up to 128 bytes. Preview a PNG or JPEG before sending. On macOS use Cmd + V to paste a PNG or JPEG in the composer and confirm the preview. Esc cancels without losing the draft. New photos appear inline in direct and group chats. Click to open the original. Older images without thumbnails still open from file cards. Change your profile photo in Settings. Only the centered square crop, at most 144 pixels across, is uploaded. Save to `~/Downloads/KChat` from the attachment card. New downloads require access to the original message. A forward creates an independent copy. Recall cannot remove previously saved copies.
+Screenshots, pasted photos, dropped files and files selected with the folder button appear in the current composer. Keep typing, add more items or remove individual items with ×. Each file must be nonempty, up to 8 MiB with a name of up to 128 bytes. A chat can hold nine items. All chats share a limit of 32 items and 64 MiB including thumbnails. Pending attachments stay in memory across chat switches and are cleared on exit or sign-out.
+
+Send with the button or your configured shortcut. The client waits for each attachment receipt in order and then sends the text as a separate message. Edits made during upload stay in the draft for review. After a failure check history before retrying the unconfirmed items.
+
+New photos appear inline in direct and group chats. Click to open the original. Older images without thumbnails still open from file cards. Change your profile photo in Settings. Only the centered square crop, at most 144 pixels across, is uploaded. Save to `~/Downloads/KChat` from the attachment card. New downloads require access to the original message. A forward creates an independent copy. Recall cannot remove previously saved copies.
 
 Owners can assign or remove admins from the member list with confirmation. Owners and admins can mute ordinary members. Nonowners can leave with confirmation in chat details. Deleting a chat keeps group membership.
 

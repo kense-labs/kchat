@@ -3,6 +3,7 @@ import std;
 import kgpui;
 import kgpui.desktop;
 import src.domain.thumbnail;
+import src.domain.media_queue;
 import src.infrastructure.ws_client;
 import src.application.chat_state;
 import src.interfaces.theme;
@@ -22,10 +23,9 @@ root struct Gallery {
     entries: Entry[>..] = [],
     png_blob: u8[>..] = [],
     owner: u8[..128] = "",
-    pending: Entry = Entry { .. },
     serial: i64 = 0,
     frame: i64 = 0,
-    sent: i64 = 0,
+    retry_at: i64 = 0,
 }
 
 // Smooth 1px anti-aliased rounded-corner alpha in half-pixel coordinates.
@@ -79,31 +79,50 @@ fn suppress_avatar_backdrop(scene: kgpui::Scene&, box: kgpui::Rect) {
 
 fn begin(g: Gallery&, st: chat_state::KChatState&, images: desktop::Images&) {
     g.frame += 1;
+    g.retry_at = 0;
     if !st.session.active || g.owner[..] != st.session.user_id[..] {
         for e in g.entries { if e.asset.key > 0 { let _ = desktop::unload_asset(images,e.asset.key); } }
         g.entries.clear();
         g.png_blob.clear();
         g.owner = st.session.user_id;
-        st.media_tag.clear();
-        st.media_ready = false;
+        st.media_requests.clear();
         st.media_bytes.clear();
     }
-    if st.media_tag.len == 0 || (!st.media_ready && ws_client::now_ms()-g.sent < 12000) { return; }
+    if st.media_requests.len == 0 { return; }
+    let now = ws_client::mono_ms();
+    // Keep a burst of thumbnails from monopolizing a frame. Additional
+    // completions request another paint without rebuilding text/layout.
+    for attempt in 2 {
+        let i = media_queue::next_ready(st.media_requests[..],now);
+        if i < 0 { break; }
+        let req = st.media_requests[i];
+        if i >= 0 && i < media_queue::WINDOW {
+            let start = media_queue::offset(i);
+            if req.size > 0 && start + req.size <= st.media_bytes.len {
+                install(g, images, req, st.media_bytes[start..start + req.size]);
+            } else {
+                var empty: u8[>..] = [];
+                install(g, images, req, empty[..]);
+            }
+            st.media_requests[i] = media_queue::Request { .. };
+        }
+    }
+}
+
+fn install(g: Gallery&, images: desktop::Images&, req: const media_queue::Request&, bytes: u8[:]) {
     var slot = g.entries.len;
     if slot >= 64 {
         slot = 0;
         for i in g.entries.len { if g.entries[i].used < g.entries[slot].used { slot = i; } }
         if g.entries[slot].asset.key > 0 { let _ = desktop::unload_asset(images,g.entries[slot].asset.key); }
     } else { g.entries.push(Entry { .. }); }
-    var e = g.pending;
-    e.png_start = 0;
-    e.png_len = 0;
-    let w,h = thumbnail::dimensions(st.media_bytes[..]);
+    var e = Entry { id: req.id, ref: req.ref, .. };
+    let w,h = thumbnail::dimensions(bytes);
     let portrait = e.ref.len > 0;
     if w > 0 && (!portrait || (w == h && w <= 144)) {
         if portrait {
             var tmp_png: u8[>..] = [];
-            if media_io::encode_png_fast(st.media_bytes[4..], w, h, tmp_png) && tmp_png.len > 8 && tmp_png.len <= 131072 {
+            if media_io::encode_png_fast(bytes[4..], w, h, tmp_png) && tmp_png.len > 8 && tmp_png.len <= 131072 {
                 if g.png_blob.len + tmp_png.len > 1048576 {
                     g.png_blob.clear();
                     for k in g.entries.len {
@@ -116,16 +135,13 @@ fn begin(g: Gallery&, st: chat_state::KChatState&, images: desktop::Images&) {
                 g.png_blob.append(tmp_png[..]);
             }
         }
-        mask(st.media_bytes[4..],w,h,portrait);
-        let asset = kgpui::Asset { 820000+slot,g.serial,w,h };
-        if desktop::upload_asset(images,asset,st.media_bytes[4..]) { e.asset = asset; }
+        mask(bytes[4..],w,h,portrait);
+        let asset = kgpui::Asset { 820000+slot,req.version,w,h };
+        if desktop::upload_asset(images,asset,bytes[4..]) { e.asset = asset; }
     }
-    e.retry = ws_client::now_ms()+30000;
+    e.retry = ws_client::mono_ms()+30000;
     e.used = g.frame;
     g.entries[slot] = e;
-    st.media_bytes.clear();
-    st.media_ready = false;
-    st.media_tag.clear();
 }
 
 fn draw(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scene: kgpui::Scene&,
@@ -145,19 +161,19 @@ fn draw(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scen
             let _ = scene.image_asset(clip,dst,g.entries[i].asset,if crop { kgpui::Fit.Cover } else { kgpui::Fit.Fill });
             return;
         }
-        if ws_client::now_ms() < g.entries[i].retry { return; }
+        if ws_client::mono_ms() < g.entries[i].retry {
+            if g.retry_at == 0 || g.entries[i].retry < g.retry_at { g.retry_at = g.entries[i].retry; }
+            return;
+        }
         g.entries[i].id.clear();
         g.entries[i].used = 0;
         break;
     }
-    if visible >= 64 || !ws.connected || st.media_tag.len > 0 { return; }
+    if visible >= 64 || !ws.connected || media_queue::available(st.media_requests[..],id,ref) < 0 { return; }
     g.serial += 1;
     let tag = str("media:",g.serial);
     if ws_client::query(ws,tag,if portrait { "qry_portrait" } else { "qry_thumbnail" },id,ref) {
-        g.sent = ws_client::now_ms();
-        chat_state::set128(st.media_tag,tag);
-        chat_state::set128(g.pending.id,id);
-        chat_state::set128(g.pending.ref,ref);
+        assert(media_queue::register(st.media_requests,id,ref,tag,g.serial,ws_client::mono_ms()));
     }
 }
 

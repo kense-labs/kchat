@@ -20,7 +20,8 @@ fn deliver_push(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         let nl = find(recipients_nl[pos..], "\n");
         let end = if nl < 0 { recipients_nl.len } else { pos + nl };
         let ruid = recipients_nl[pos..end];
-        if ruid.len > 0 && chat_repo::load_latest_msg_down_pb(db, app_key, ruid, msg_id, down_pb) {
+        if ruid.len > 0 && ws_hub::has_push_target(hub, app_key, ruid) &&
+           chat_repo::load_latest_msg_down_pb(db, app_key, ruid, msg_id, down_pb) {
             delivered += ws_hub::push_down_msg(hub, app_key, ruid, "", down_pb[..]);
         }
         if nl < 0 { break; }

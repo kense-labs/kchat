@@ -466,3 +466,36 @@ fn encode_down_msg_pb(target_id: const u8[:], channel_type: i32, msg_type: const
     put_i64(out, 23, unread_index);
     put_bytes(out, 38, sender_info_pb);
 }
+
+fn conversation_profile_field(channel: i32) -> i32
+    ensures group_profile: channel != 2 || result == 13
+    ensures user_profile: channel == 2 || result == 12
+{
+    return if channel == 2 { 13 } else { 12 };
+}
+
+// A page query can provide both nested records directly. Point lookups use the
+// same wire encoding, including the omission of unavailable latest messages.
+fn encode_conversation_pb(user_id: const u8[:], target_id: const u8[:], ch_type: i32, sort_time: i64,
+                           unread_cnt: i64, msg_pb: const u8[:], read_idx: i64, unread_idx: i64,
+                           is_top: i32, top_time: i64, undisturb: i32, is_del: i32, unread_tag: i32,
+                           sub_channel: const u8[:], mention_type: i32, profile: const u8[:], out: u8[>..]&) {
+    out.clear();
+    put_bytes(out, 1, user_id);
+    put_bytes(out, 2, target_id);
+    put_i32(out, 3, ch_type);
+    put_i64(out, 4, sort_time);
+    put_i64(out, 5, unread_cnt);
+    put_bytes(out, 6, msg_pb);
+    put_i64(out, 7, read_idx);
+    put_i32(out, 9, is_top);
+    put_i64(out, 10, top_time);
+    put_i32(out, 11, undisturb);
+    put_bytes(out, conversation_profile_field(ch_type), profile);
+    put_i64(out, 14, sort_time);
+    put_i32(out, 15, is_del);
+    put_i64(out, 16, unread_idx);
+    put_i32(out, 17, unread_tag);
+    put_bytes(out, 21, sub_channel);
+    if mention_type > 0 { put_i32(out, 22, mention_type); }
+}

@@ -15,7 +15,9 @@ import server.domain.json_codec;
 import server.domain.token;
 import server.infrastructure.id_gen;
 import server.infrastructure.db_dialect;
+import server.infrastructure.redis_cache;
 import server.infrastructure.chat_repo;
+import server.infrastructure.message_page;
 import server.infrastructure.ext_repo;
 
 struct WsConn {
@@ -39,6 +41,7 @@ struct WsConn {
 }
 
 root struct KChatWsHub {
+    cache: redis_cache::Client = redis_cache::Client { .. },
     conns:      WsConn[>..<] = [],
     rx_arena:   u8[>..] = [],
     total_msgs: i64 = 0,
@@ -84,6 +87,7 @@ fn close_slot(hub: KChatWsHub&, idx: i64) {
 }
 
 fn close_all(hub: KChatWsHub&) {
+    redis_cache::close(hub.cache);
     for i in hub.conns.len {
         if hub.conns[i].active || hub.conns[i].fd > 0 {
             close_slot(hub, i);
@@ -162,16 +166,38 @@ fn format_user_online_devices_json(hub: const KChatWsHub&, app_key: const u8[:],
     return online;
 }
 
+// Preflight expensive encodes only. Delivery rechecks the exact same predicate
+// with the current time after any database work, including session expiry.
+fn accepts_push(active: bool, connected: bool, targeted: bool, excluded: bool, now: i64, expiry: i64) -> bool
+    ensures online: !result || (active && connected)
+    ensures isolated: !result || (targeted && !excluded)
+    ensures unexpired: !result || now < expiry
+    ensures complete: !active || !connected || !targeted || excluded || now >= expiry || result
+{
+    return active && connected && targeted && !excluded && now < expiry;
+}
+
+fn push_target(conn: const WsConn&, app_key: const u8[:], user_id: const u8[:], exclude: const u8[:], now: i64) -> bool {
+    return accepts_push(conn.active,conn.connected,conn.app_key[..] == app_key && conn.user_id[..] == user_id,
+        exclude.len > 0 && conn.session_id[..] == exclude,now,conn.auth_expiry);
+}
+
+fn has_push_target(hub: const KChatWsHub&, app_key: const u8[:], user_id: const u8[:], exclude: const u8[:] = "") -> bool {
+    if hub.conns.len == 0 { return false; }
+    let now = kboot_ddd::now_ms();
+    for i in hub.conns.len {
+        if push_target(hub.conns[i],app_key,user_id,exclude,now) { return true; }
+    }
+    return false;
+}
+
 fn push_down_msg(hub: KChatWsHub&, app_key: const u8[:], user_id: const u8[:],
                  exclude_session: const u8[:], down_pb: const u8[:], topic: const u8[:] = "msg") -> i64 {
     let now = kboot_ddd::now_ms();
     var delivered: i64 = 0;
     var pub_pb: u8[>..] = [];
     for i in hub.conns.len {
-        if !hub.conns[i].active || !hub.conns[i].connected { continue; }
-        if hub.conns[i].app_key[..] != app_key || hub.conns[i].user_id[..] != user_id { continue; }
-        if now >= hub.conns[i].auth_expiry { continue; }
-        if exclude_session.len > 0 && hub.conns[i].session_id[..] == exclude_session { continue; }
+        if !push_target(hub.conns[i],app_key,user_id,exclude_session,now) { continue; }
         hub.conns[i].server_idx += 1;
         protocol::encode_publish_body(hub.conns[i].server_idx, topic, user_id, now, down_pb, pub_pb);
         if send_im_msg(hub.conns[i], protocol::CMD_PUBLISH, protocol::QOS_NEED_ACK, pub_pb[..]) {
@@ -437,11 +463,13 @@ fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
     let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
 
     // 2. Push DownMsg to sender's other devices (sendbox sync)
-    var sender_down: u8[>..] = [];
-    chat_repo::encode_msg_row_down_pb(db, app_key[..], sender_id[..], sender_id[..], pub_req.target_id[..],
-        ch_type, up.msg_type[..], sres.msg_id[..], sres.msg_seq, up.msg_content[..],
-        sres.msg_time, up.flags, up.client_uid[..], false, sres.member_count, 0, sender_down);
-    let _ = push_down_msg(hub, app_key[..], sender_id[..], sess_id[..], sender_down[..]);
+    if has_push_target(hub,app_key[..],sender_id[..],sess_id[..]) {
+        var sender_down: u8[>..] = [];
+        chat_repo::encode_msg_row_down_pb(db, app_key[..], sender_id[..], sender_id[..], pub_req.target_id[..],
+            ch_type, up.msg_type[..], sres.msg_id[..], sres.msg_seq, up.msg_content[..],
+            sres.msg_time, up.flags, up.client_uid[..], false, sres.member_count, 0, sender_down);
+        let _ = push_down_msg(hub, app_key[..], sender_id[..], sess_id[..], sender_down[..]);
+    }
 
     // 3. Push DownMsg to all online recipient(s)
     var pos: i64 = 0;
@@ -451,10 +479,14 @@ fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
         let end = if nl < 0 { recips.len } else { pos + nl };
         let ruid = recips[pos..end];
         if ruid.len > 0 && ruid != sender_id[..] {
-            chat_repo::encode_msg_row_down_pb(db, app_key[..], ruid, sender_id[..], pub_req.target_id[..],
-                ch_type, up.msg_type[..], sres.msg_id[..], sres.msg_seq, up.msg_content[..],
-                sres.msg_time, up.flags, up.client_uid[..], false, sres.member_count, 0, r_down);
-            let _ = push_down_msg(hub, app_key[..], ruid, "", r_down[..]);
+            // The publisher has a distinct is_send=true payload. Every other
+            // recipient of this new message sees the same unread DownMsg.
+            if r_down.len == 0 && has_push_target(hub,app_key[..],ruid) {
+                chat_repo::encode_msg_row_down_pb(db, app_key[..], ruid, sender_id[..], pub_req.target_id[..],
+                    ch_type, up.msg_type[..], sres.msg_id[..], sres.msg_seq, up.msg_content[..],
+                    sres.msg_time, up.flags, up.client_uid[..], false, sres.member_count, 0, r_down);
+            }
+            if r_down.len > 0 { let _ = push_down_msg(hub, app_key[..], ruid, "", r_down[..]); }
         }
         if nl < 0 { break; }
         pos = end + 1;
@@ -468,51 +500,30 @@ fn encode_conversation_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_i
                           latest_msg_id: const u8[:], read_idx: i64, unread_idx: i64,
                           is_top: i32, top_time: i64, undisturb: i32, is_del: i32,
                           unread_tag: i32, sub_channel: const u8[:], out: u8[>..]&, mention_type: i32 = 0) {
-    out.clear();
-    protocol::put_bytes(out, 1, user_id);
-    protocol::put_bytes(out, 2, target_id);
-    protocol::put_i32(out, 3, ch_type);
-    protocol::put_i64(out, 4, sort_time);
-    protocol::put_i64(out, 5, unread_cnt);
     var msg_pb: u8[>..] = [];
-    if chat_repo::load_latest_msg_down_pb(db, app_key, user_id, latest_msg_id, msg_pb) {
-        protocol::put_bytes(out, 6, msg_pb[..]);
-    }
-    protocol::put_i64(out, 7, read_idx);
-    protocol::put_i32(out, 9, is_top);
-    protocol::put_i64(out, 10, top_time);
-    protocol::put_i32(out, 11, undisturb);
-    if ch_type == 2 {
-        var gpb: u8[>..] = [];
-        chat_repo::encode_group_pb_by_id(db, app_key, target_id, gpb);
-        protocol::put_bytes(out, 13, gpb[..]);
-    } else {
-        var upb: u8[>..] = [];
-        chat_repo::encode_user_pb_by_id(db, app_key, target_id, upb);
-        protocol::put_bytes(out, 12, upb[..]);
-    }
-    protocol::put_i64(out, 14, sort_time);
-    protocol::put_i32(out, 15, is_del);
-    protocol::put_i64(out, 16, unread_idx);
-    protocol::put_i32(out, 17, unread_tag);
-    protocol::put_bytes(out, 21, sub_channel);
-    if mention_type > 0 { protocol::put_i32(out, 22, mention_type); }
+    let _ = chat_repo::load_latest_msg_down_pb(db, app_key, user_id, latest_msg_id, msg_pb);
+    var profile: u8[>..] = [];
+    if ch_type == 2 { chat_repo::encode_group_pb_by_id(db, app_key, target_id, profile); }
+    else { chat_repo::encode_user_pb_by_id(db, app_key, target_id, profile); }
+    protocol::encode_conversation_pb(user_id,target_id,ch_type,sort_time,unread_cnt,msg_pb[..],read_idx,
+        unread_idx,is_top,top_time,undisturb,is_del,unread_tag,sub_channel,mention_type,profile[..],out);
 }
 
 fn qry_conversations_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                         start_time: i64, count: i32, only_top: bool, is_sync: bool, out: u8[>..]&) {
     out.clear();
-    let lim: i64 = if count > 0 && count <= 200 { count } else { 50 };
-    let sql = if only_top {
-        "SELECT target_id, channel_type, sort_time, unread_count, latest_msg_id, latest_read_index, latest_unread_index, is_top, top_updated_time, undisturb_type, is_delete, unread_tag, sub_channel, mention_type FROM conversations WHERE app_key = ? AND user_id = ? AND is_delete = 0 AND is_top = 1 ORDER BY top_updated_time DESC LIMIT ?"
+    let lim = message_page::conversation_limit(count);
+    let scope = if only_top {
+        "c.is_delete=0 AND c.is_top=1 ORDER BY c.top_updated_time DESC LIMIT ?"
     } else if is_sync {
-        "SELECT target_id, channel_type, sort_time, unread_count, latest_msg_id, latest_read_index, latest_unread_index, is_top, top_updated_time, undisturb_type, is_delete, unread_tag, sub_channel, mention_type FROM conversations WHERE app_key = ? AND user_id = ? AND updated_time > ? ORDER BY updated_time ASC LIMIT ?"
+        "c.updated_time>? ORDER BY c.updated_time ASC LIMIT ?"
     } else if start_time > 0 {
-        "SELECT target_id, channel_type, sort_time, unread_count, latest_msg_id, latest_read_index, latest_unread_index, is_top, top_updated_time, undisturb_type, is_delete, unread_tag, sub_channel, mention_type FROM conversations WHERE app_key = ? AND user_id = ? AND is_delete = 0 AND sort_time < ? ORDER BY is_top DESC, sort_time DESC LIMIT ?"
+        "c.is_delete=0 AND c.sort_time<? ORDER BY c.is_top DESC,c.sort_time DESC LIMIT ?"
     } else {
-        "SELECT target_id, channel_type, sort_time, unread_count, latest_msg_id, latest_read_index, latest_unread_index, is_top, top_updated_time, undisturb_type, is_delete, unread_tag, sub_channel, mention_type FROM conversations WHERE app_key = ? AND user_id = ? AND is_delete = 0 ORDER BY is_top DESC, sort_time DESC LIMIT ?"
+        "c.is_delete=0 ORDER BY c.is_top DESC,c.sort_time DESC LIMIT ?"
     };
-    let st, err = kboot_orm::db_prepare(db, sql);
+    let sql = message_page::conversations(scope);
+    let st, err = kboot_orm::db_prepare(db, sql[..]);
     if !err.is_ok() {
         protocol::put_bool(out, 2, true);
         return;
@@ -526,47 +537,26 @@ fn qry_conversations_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id:
         let _ = kboot_orm::sqlite_bind_int(st, 3, start_time);
         let _ = kboot_orm::sqlite_bind_int(st, 4, lim);
     }
-    var n: i64 = 0;
-    var tid: u8[>..] = [];
-    var lmid: u8[>..] = [];
-    var subc: u8[>..] = [];
-    var cpb: u8[>..] = [];
-    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        chat_repo::col_str(st, 0, tid);
-        let ctype = kboot_orm::sqlite_col_int(st, 1) as! i32;
-        let stime = kboot_orm::sqlite_col_int(st, 2);
-        let ucnt = kboot_orm::sqlite_col_int(st, 3);
-        chat_repo::col_str(st, 4, lmid);
-        let ridx = kboot_orm::sqlite_col_int(st, 5);
-        let uidx = kboot_orm::sqlite_col_int(st, 6);
-        let is_top = kboot_orm::sqlite_col_int(st, 7) as! i32;
-        let top_t = kboot_orm::sqlite_col_int(st, 8);
-        let undist = kboot_orm::sqlite_col_int(st, 9) as! i32;
-        let is_del = kboot_orm::sqlite_col_int(st, 10) as! i32;
-        let utag = kboot_orm::sqlite_col_int(st, 11) as! i32;
-        chat_repo::col_str(st, 12, subc);
-        let mtype = kboot_orm::sqlite_col_int(st, 13) as! i32;
-        encode_conversation_pb(db, app_key, user_id, tid[..], ctype, stime, ucnt, lmid[..],
-            ridx, uidx, is_top, top_t, undist, is_del, utag, subc[..], cpb, mtype);
-        protocol::put_bytes(out, 1, cpb[..]);
-        n += 1;
-    }
-    protocol::put_bool(out, 2, n < lim);
+    message_page::render_conversations(st,user_id,lim,out);
 }
 
 fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                   target_id: const u8[:], ch_type: i32, start_time: i64, count: i32, order: i32, before_seq: i64, out: u8[>..]&,
                   search: bool = false, term: const u8[:] = "", category: i64 = 0, across: bool = false) -> bool {
     out.clear();
-    let lim: i64 = if count > 0 && count <= 100 { count } else { 20 };
+    let lim = message_page::page_limit(count);
     var conver_id: u8[>..] = [];
     types::make_conver_id(user_id, target_id, ch_type, conver_id);
 
     let has_cursor = before_seq > 0 || order == 1 || start_time > 0;
-    let order_sql = if before_seq > 0 { " AND msg_seq < ? ORDER BY msg_seq DESC LIMIT ?" }
-        else if order == 1 { " AND msg_time > ? ORDER BY msg_time ASC, msg_seq ASC LIMIT ?" }
-        else if start_time > 0 { " AND msg_time < ? ORDER BY msg_time DESC, msg_seq DESC LIMIT ?" }
-        else { " ORDER BY msg_seq DESC LIMIT ?" };
+    let cursor_sql = if before_seq > 0 { " AND m.msg_seq < ?" }
+        else if order == 1 { " AND m.msg_time > ?" }
+        else if start_time > 0 { " AND m.msg_time < ?" } else { "" };
+    let order_sql = if across { " ORDER BY m.msg_time DESC,m.id DESC" }
+        else if before_seq > 0 { " ORDER BY m.msg_seq DESC" }
+        else if order == 1 { " ORDER BY m.msg_time ASC,m.msg_seq ASC" }
+        else if start_time > 0 { " ORDER BY m.msg_time DESC,m.msg_seq DESC" }
+        else { " ORDER BY m.msg_seq DESC" };
     // Search only the displayed payload and the viewer's own contact alias.
     // Literal substring matching via db_dialect keeps wildcard characters literal.
     var filter: u8[>..] = [];
@@ -613,11 +603,11 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
             "OR (c.channel_type=2 AND m.target_id=c.target_id)) ",visible[..]," ORDER BY m.msg_seq DESC LIMIT 1) ",
             "FROM conversations c WHERE c.app_key=? AND c.user_id=? AND c.is_delete=0 AND c.sub_channel='' ",
             "AND (c.channel_type=1 OR (c.channel_type=2 AND EXISTS (SELECT 1 FROM group_members g WHERE g.app_key=c.app_key ",
-            "AND g.group_id=c.target_id AND g.member_id=? AND g.role>=0)))) ORDER BY m.msg_time DESC,m.id DESC LIMIT ?"));
+            "AND g.group_id=c.target_id AND g.member_id=? AND g.role>=0))))"));
     } else {
-        scope.append(str("m.conver_id=? AND m.channel_type=? ",visible[..],order_sql));
+        scope.append(str("m.conver_id=? AND m.channel_type=? ",visible[..],cursor_sql));
     }
-    let sql = str("SELECT sender_id, target_id, channel_type, msg_type, msg_id, msg_seq, msg_content, msg_time, flags, client_uid, CASE WHEN channel_type=2 AND sender_id!=? THEN (CASE WHEN EXISTS (SELECT 1 FROM user_msg_reads r WHERE r.app_key=m.app_key AND r.msg_id=m.msg_id AND r.user_id=?) THEN 1 ELSE 0 END) ELSE is_read END, member_count, read_count FROM messages m WHERE app_key=? AND ",scope[..]);
+    let sql = message_page::query(scope[..],order_sql,false,!across && ch_type != 2);
     let st, err = kboot_orm::db_prepare(db, sql[..]);
     if !err.is_ok() {
         return false;
@@ -657,44 +647,15 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
         }
         let _ = kboot_orm::sqlite_bind_int(st, bi, lim);
     }
-    var n: i64 = 0;
-    var max_t: i64 = start_time;
-    var sid: u8[>..] = []; var tid: u8[>..] = []; var mtype: u8[>..] = [];
-    var mid: u8[>..] = []; var mcontent: u8[>..] = []; var cuid: u8[>..] = [];
-    var dpb: u8[>..] = [];
-    while true {
-        let step = kboot_orm::sqlite_step(st);
-        if step == kboot_orm::SQLITE_DONE { break; }
-        if step != kboot_orm::SQLITE_ROW { out.clear(); return false; }
-        chat_repo::col_str(st, 0, sid);
-        chat_repo::col_str(st, 1, tid);
-        let ct = kboot_orm::sqlite_col_int(st, 2) as! i32;
-        chat_repo::col_str(st, 3, mtype);
-        chat_repo::col_str(st, 4, mid);
-        let mseq = kboot_orm::sqlite_col_int(st, 5);
-        chat_repo::col_str(st, 6, mcontent);
-        let mtime = kboot_orm::sqlite_col_int(st, 7);
-        let flags = kboot_orm::sqlite_col_int(st, 8) as! i32;
-        chat_repo::col_str(st, 9, cuid);
-        let is_read = kboot_orm::sqlite_col_int(st, 10) != 0;
-        let mcnt = kboot_orm::sqlite_col_int(st, 11) as! i32;
-        let rcnt = kboot_orm::sqlite_col_int(st, 12) as! i32;
-        if mtime > max_t { max_t = mtime; }
-        chat_repo::encode_msg_row_down_pb(db, app_key, user_id, sid[..], tid[..], ct, mtype[..], mid[..],
-            mseq, mcontent[..], mtime, flags, cuid[..], is_read, mcnt, rcnt, dpb);
-        protocol::put_bytes(out, 1, dpb[..]);
-        n += 1;
-    }
-    protocol::put_i64(out, 2, max_t);
-    protocol::put_bool(out, 3, n < lim);
-    return true;
+    return message_page::render(st,user_id,start_time,lim,false,out);
 }
 
 fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                 sync_time: i64, out: u8[>..]&) -> bool {
     out.clear();
-    let st, err = kboot_orm::db_prepare(db,
-        "SELECT m.sender_id, m.target_id, m.channel_type, m.msg_type, m.msg_id, m.msg_seq, m.msg_content, m.msg_time, m.flags, m.client_uid, CASE WHEN m.channel_type=2 AND m.sender_id!=? THEN (CASE WHEN EXISTS (SELECT 1 FROM user_msg_reads r WHERE r.app_key=m.app_key AND r.msg_id=m.msg_id AND r.user_id=?) THEN 1 ELSE 0 END) ELSE m.is_read END, m.member_count, m.read_count, m.updated_time FROM messages m WHERE m.app_key = ? AND m.is_delete = 0 AND (m.msg_time > ? OR m.updated_time > ?) AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=? AND h.msg_id=m.msg_id) AND NOT EXISTS (SELECT 1 FROM history_clears c WHERE c.app_key=m.app_key AND c.user_id=? AND c.conver_id=m.conver_id AND c.channel_type=m.channel_type AND c.through_seq>=m.msg_seq) AND ((m.channel_type != 2 AND (m.sender_id = ? OR m.target_id = ?)) OR (m.channel_type = 2 AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.app_key = m.app_key AND gm.group_id = m.target_id AND gm.member_id = ?))) ORDER BY CASE WHEN m.updated_time > m.msg_time THEN m.updated_time ELSE m.msg_time END ASC LIMIT 100");
+    let sql = message_page::query("m.is_delete = 0 AND (m.msg_time > ? OR m.updated_time > ?) AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=? AND h.msg_id=m.msg_id) AND NOT EXISTS (SELECT 1 FROM history_clears c WHERE c.app_key=m.app_key AND c.user_id=? AND c.conver_id=m.conver_id AND c.channel_type=m.channel_type AND c.through_seq>=m.msg_seq) AND ((m.channel_type != 2 AND (m.sender_id = ? OR m.target_id = ?)) OR (m.channel_type = 2 AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.app_key = m.app_key AND gm.group_id = m.target_id AND gm.member_id = ?)))",
+        " ORDER BY CASE WHEN m.updated_time > m.msg_time THEN m.updated_time ELSE m.msg_time END ASC",true,false);
+    let st, err = kboot_orm::db_prepare(db, sql[..]);
     if !err.is_ok() {
         return false;
     }
@@ -710,39 +671,7 @@ fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u
     let _ = kboot_orm::sqlite_bind_text(st, 9, user_id);
     let _ = kboot_orm::sqlite_bind_text(st, 10, user_id);
 
-    var n: i64 = 0;
-    var max_t = sync_time;
-    var sid: u8[>..] = []; var tid: u8[>..] = []; var mtype: u8[>..] = [];
-    var mid: u8[>..] = []; var mcontent: u8[>..] = []; var cuid: u8[>..] = [];
-    var dpb: u8[>..] = [];
-    while true {
-        let step = kboot_orm::sqlite_step(st);
-        if step == kboot_orm::SQLITE_DONE { break; }
-        if step != kboot_orm::SQLITE_ROW { out.clear(); return false; }
-        chat_repo::col_str(st, 0, sid);
-        chat_repo::col_str(st, 1, tid);
-        let ct = kboot_orm::sqlite_col_int(st, 2) as! i32;
-        chat_repo::col_str(st, 3, mtype);
-        chat_repo::col_str(st, 4, mid);
-        let mseq = kboot_orm::sqlite_col_int(st, 5);
-        chat_repo::col_str(st, 6, mcontent);
-        let mtime = kboot_orm::sqlite_col_int(st, 7);
-        let flags = kboot_orm::sqlite_col_int(st, 8) as! i32;
-        chat_repo::col_str(st, 9, cuid);
-        let is_read = kboot_orm::sqlite_col_int(st, 10) != 0;
-        let mcnt = kboot_orm::sqlite_col_int(st, 11) as! i32;
-        let rcnt = kboot_orm::sqlite_col_int(st, 12) as! i32;
-        let utime = kboot_orm::sqlite_col_int(st, 13);
-        let eff_t = if utime > mtime { utime } else { mtime };
-        if eff_t > max_t { max_t = eff_t; }
-        chat_repo::encode_msg_row_down_pb(db, app_key, user_id, sid[..], tid[..], ct, mtype[..], mid[..],
-            mseq, mcontent[..], mtime, flags, cuid[..], is_read, mcnt, rcnt, dpb);
-        protocol::put_bytes(out, 1, dpb[..]);
-        n += 1;
-    }
-    protocol::put_i64(out, 2, max_t);
-    protocol::put_bool(out, 3, n < 100);
-    return true;
+    return message_page::render(st,user_id,sync_time,100,true,out);
 }
 
 // Deliver changes to the original participants, respecting each viewer's visibility.
@@ -837,20 +766,23 @@ fn emit_group_sys(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8[
         return;
     }
     var down: u8[>..] = [];
-    if is_user_online(hub, app_key, actor_id) {
+    if has_push_target(hub, app_key, actor_id) {
         chat_repo::encode_msg_row_down_pb(db, app_key, actor_id, actor_id, gid, 2, types::MSG_SYS,
             sres.msg_id[..], sres.msg_seq, content[..], sres.msg_time, 0, "", false, sres.member_count, 0, down);
         let _ = push_down_msg(hub, app_key, actor_id, "", down[..]);
+        down.clear();
     }
     var pos: i64 = 0;
     while pos < recips.len {
         let nl = find(recips[pos..], "\n");
         let end = if nl < 0 { recips.len } else { pos + nl };
         let ruid = recips[pos..end];
-        if ruid.len > 0 && is_user_online(hub, app_key, ruid) {
-            chat_repo::encode_msg_row_down_pb(db, app_key, ruid, actor_id, gid, 2, types::MSG_SYS,
-                sres.msg_id[..], sres.msg_seq, content[..], sres.msg_time, 0, "", false, sres.member_count, 0, down);
-            let _ = push_down_msg(hub, app_key, ruid, "", down[..]);
+        if ruid.len > 0 && ruid != actor_id {
+            if down.len == 0 && has_push_target(hub,app_key,ruid) {
+                chat_repo::encode_msg_row_down_pb(db, app_key, ruid, actor_id, gid, 2, types::MSG_SYS,
+                    sres.msg_id[..], sres.msg_seq, content[..], sres.msg_time, 0, "", false, sres.member_count, 0, down);
+            }
+            if down.len > 0 { let _ = push_down_msg(hub, app_key, ruid, "", down[..]); }
         }
         if nl < 0 { break; }
         pos = end + 1;

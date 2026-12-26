@@ -696,7 +696,8 @@ fn reveal_in_finder(path: const u8[:]) -> bool {
     return sdl_open_url(ffi::slice_ptr(uri[..]));
 }
 
-fn pick_open_file(images_only: bool, path_out: u8[>..]&) -> bool {
+// A NUL separates full paths. Platform filenames cannot contain this byte.
+fn pick_open_files(images_only: bool, path_out: u8[>..]&) -> bool {
     path_out.clear();
     if macos::load_appkit() {
         let pool = macos::pool_push(macos::system.push);
@@ -705,14 +706,22 @@ fn pick_open_file(images_only: bool, path_out: u8[>..]&) -> bool {
         if panel == 0 { return false; }
         macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseFiles:"), 1);
         macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseDirectories:"), 0);
-        macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), 0);
+        macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), if images_only { 0 } else { 1 });
         let _ = images_only;
         if macos::get(panel, "runModal") != 1 { return false; }
-        let url = macos::get(panel, "URL");
-        if url == 0 { return false; }
-        let p = macos::get(url, "path");
-        if p == 0 { return false; }
-        return ffi::cstr(macos::get(p, "UTF8String"), path_out) && path_out.len > 0;
+        let urls = macos::get(panel, "URLs");
+        if urls == 0 { return false; }
+        let count = macos::get(urls, "count") as! i64;
+        for i in count {
+            let url = macos::call(urls, "objectAtIndex:", i as u64);
+            let path = macos::get(url, "path");
+            var item: u8[>..] = [];
+            if path != 0 && ffi::cstr(macos::get(path, "UTF8String"), item) && item.len > 0 {
+                if path_out.len > 0 { path_out.push(0); }
+                path_out.append(item[..]);
+            }
+        }
+        return path_out.len > 0;
     }
     if is_windows_host() {
         let cd = ffi::dlopen("comdlg32.dll");
@@ -742,11 +751,11 @@ fn pick_open_file(images_only: bool, path_out: u8[>..]&) -> bool {
         }
         push_u16_le(flt, 0);
 
-        let file_wchars: i64 = 4096;
+        let file_wchars: i64 = 32768;
         let file_buf = ffi::alloc(file_wchars * 2);
         if file_buf == 0 { return false; }
         defer ffi::free(file_buf);
-        ffi::store_u32(file_buf, 0);
+        for off in (file_wchars / 4) { ffi::store_u64(file_buf + (off * 8) as u64, 0); }
 
         // Win64 OPENFILENAMEW (sizeof == 152, offsets verified against Windows SDK commdlg.h)
         let ofn = ffi::alloc(152);
@@ -760,10 +769,29 @@ fn pick_open_file(images_only: bool, path_out: u8[>..]&) -> bool {
         ffi::store_u64(ofn + 48, file_buf);
         ffi::store_u32(ofn + 56, file_wchars as! u32);
         // OFN_FILEMUSTEXIST (0x1000) | OFN_PATHMUSTEXIST (0x0800) | OFN_NOCHANGEDIR (0x0008) | OFN_HIDEREADONLY (0x0004)
-        ffi::store_u32(ofn + 96, 0x0000180c);
+        // Explorer-style multi-select returns directory, names and a double terminator.
+        ffi::store_u32(ofn + 96, if images_only { 0x0000180c } else { 0x00081a0c });
 
         if win_call1_ptr_i32(p_open, ofn) == 0 { return false; }
-        return utf16_to_utf8(file_buf, file_wchars, path_out);
+        var first: u8[>..] = [];
+        if !utf16_to_utf8(file_buf, file_wchars, first) || first.len == 0 { return false; }
+        var at: i64 = 0;
+        while at < file_wchars {
+            let ptr = file_buf + (at * 2) as u64;
+            at += 1;
+            if ffi::load_u8(ptr) != 0 || ffi::load_u8(ptr + 1) != 0 { continue; }
+            if at >= file_wchars { break; }
+            let start = file_buf + (at * 2) as u64;
+            if ffi::load_u8(start) == 0 && ffi::load_u8(start + 1) == 0 { break; }
+            var name: u8[>..] = [];
+            if !utf16_to_utf8(start, file_wchars - at, name) || name.len == 0 { return false; }
+            if path_out.len > 0 { path_out.push(0); }
+            path_out.append(first[..]);
+            if !ends_with(first[..],"\\") { path_out.push('\\'); }
+            path_out.append(name[..]);
+        }
+        if path_out.len == 0 { path_out.append(first[..]); }
+        return true;
     }
     return false;
 }

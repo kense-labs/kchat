@@ -1,0 +1,58 @@
+# For the single-node hostNetwork kchat deployment only. No Service or ingress.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kchat-redis
+  namespace: kchat
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: kchat-redis}
+  template:
+    metadata:
+      labels: {app: kchat-redis}
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: redis
+        image: docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-ec"]
+        args:
+        - |
+          umask 077
+          test -n "$REDISCLI_AUTH"
+          printf 'requirepass %s\n' "$REDISCLI_AUTH" > /data/redis.conf
+          exec redis-server /data/redis.conf --bind 127.0.0.1 --port 16389 --protected-mode yes \
+            --save '' --appendonly no --maxmemory 96mb --maxmemory-policy allkeys-lru --dir /data
+        env:
+        - name: REDISCLI_AUTH
+          valueFrom:
+            secretKeyRef: {name: kchat-redis, key: password}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+          readOnlyRootFilesystem: true
+        resources:
+          requests: {cpu: 20m, memory: 32Mi}
+          limits: {memory: 192Mi}
+        readinessProbe: &health
+          exec:
+            command: ["/bin/sh", "-ec", "redis-cli -h 127.0.0.1 -p 16389 ping | grep -qx PONG"]
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 4
+        livenessProbe: *health
+        volumeMounts:
+        - {name: data, mountPath: /data}
+      volumes:
+      - name: data
+        emptyDir: {medium: Memory, sizeLimit: 1Mi}

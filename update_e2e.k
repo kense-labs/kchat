@@ -66,6 +66,13 @@ fn test_domain_logic() {
     assert(release_info::parse_github_release(sample, "0.2.0", "darwin-arm64", rel, err));
     assert(rel.has_update && rel.latest_version[..] == "0.2.1" && rel.asset_name[..] == "KChat-v0.2.1-darwin-arm64.tar.gz");
     assert(rel.checksum_api_url.len > 0 && rel.asset_api_url.len > 0);
+    var long_body: u8[>..] = [];
+    for i in 80 { long_body.append("- **截图** 与 [说明](https://example.org/notes)\\n"); }
+    let at = find(sample, "Release notes");
+    assert(at > 0);
+    let extended = str(sample[..at], long_body[..], "末行", sample[at + 13..]);
+    assert(release_info::parse_github_release(extended, "0.2.0", "darwin-arm64", rel, err));
+    assert(rel.notes.len > 3000 && starts_with(rel.notes[..], "- **截图**") && ends_with(rel.notes[..], "\n末行"));
     // Already on 0.2.1 -> has_update == false
     assert(release_info::parse_github_release(sample, "0.2.1", "darwin-arm64", rel, err));
     assert(!rel.has_update);
@@ -165,6 +172,8 @@ fn test_mock_server_e2e() {
     }
     assert(got_check && resp.ok && resp.release.has_update && resp.release.latest_version[..] == "0.2.2");
 
+    // Compare the worker's Markdown with a direct read of the same release below.
+    let received_notes = resp.release.notes;
     assert(async_net::request_update_apply(w, resp.release, fake_bin[..]));
     var got_apply = false;
     for _ in 400 {
@@ -191,6 +200,7 @@ fn test_mock_server_e2e() {
     var err2: u8[>..] = [];
     assert(updater::check_latest(rel2, err2, "0.2.2", mock_url[..], ""));
     assert(!rel2.has_update && rel2.latest_version[..] == "0.2.2");
+    assert(received_notes[..] == rel2.notes[..]);
 
     print("update_e2e: [2/3] mock HTTP release tampered-rollback + async atomic replace E2E PASSED\n");
 }

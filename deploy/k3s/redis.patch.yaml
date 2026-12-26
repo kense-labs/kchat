@@ -1,0 +1,14 @@
+# Apply with kubectl patch --type strategic to deployment/kchat.
+spec:
+  template:
+    spec:
+      containers:
+      - name: server
+        env:
+        - {name: KCHAT_REDIS_HOST, value: "127.0.0.1"}
+        - {name: KCHAT_REDIS_PORT, value: "16389"}
+        - {name: KCHAT_REDIS_TIMEOUT_MS, value: "15"}
+        - {name: KCHAT_REDIS_PREFIX, value: "kchat:prod"}
+        - name: KCHAT_REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: kchat-redis, key: password}

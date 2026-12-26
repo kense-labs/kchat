@@ -1560,7 +1560,7 @@ fn search_contacts(db: const kboot_orm::Db&, app: const u8[:], query: const u8[:
 }
 
 fn list_my_groups_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
-                       kw: const u8[:], out: u8[>..]&) {
+                       kw: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     out.append("{\"items\":[");
     var sql_g: u8[>..] = [];
@@ -1576,6 +1576,7 @@ fn list_my_groups_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
     }
     sql_g.append(" LIMIT 200");
     let st, e = kboot_orm::db_prepare(db, sql_g[..]);
+    var completed = false;
     var first = true;
     if e.is_ok() {
         let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -1585,7 +1586,8 @@ fn list_my_groups_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
             let _ = kboot_orm::sqlite_bind_text(st, 4, kw);
         }
         var gid: u8[>..] = []; var gn: u8[>..] = []; var gp: u8[>..] = [];
-        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        var rc = kboot_orm::sqlite_step(st);
+        while rc == kboot_orm::SQLITE_ROW {
             if !first { out.push(','); }
             first = false;
             col_str(st, 0, gid); col_str(st, 1, gn); col_str(st, 2, gp);
@@ -1599,10 +1601,42 @@ fn list_my_groups_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
             col_str(st, 5, faces);
             if faces.len > 0 { out.append(",\"faces\":"); out.append(faces[..]); }
             out.push('}');
+            rc = kboot_orm::sqlite_step(st);
         }
+        completed = rc == kboot_orm::SQLITE_DONE;
         kboot_orm::sqlite_finalize(st);
     }
     out.append("],\"offset\":\"\"}");
+    return completed;
+}
+
+fn applications_json(db: const kboot_orm::Db&, appkey: const u8[:], out: u8[>..]&) -> bool {
+    out.clear(); out.append("{\"items\":[");
+    let st, e = kboot_orm::db_prepare(db, "SELECT app_id, app_name, app_icon, app_url, app_order FROM applications WHERE app_key = ? ORDER BY app_order ASC, id ASC");
+    var completed = false;
+    var first = true;
+    if e.is_ok() {
+        let _ = kboot_orm::sqlite_bind_text(st, 1, appkey);
+        var aid: u8[>..] = []; var an: u8[>..] = []; var ai: u8[>..] = []; var au: u8[>..] = [];
+        var rc = kboot_orm::sqlite_step(st);
+        while rc == kboot_orm::SQLITE_ROW {
+            if !first { out.push(','); }
+            first = false;
+            col_str(st, 0, aid); col_str(st, 1, an); col_str(st, 2, ai); col_str(st, 3, au);
+            out.push('{');
+            json_codec::jb_str(out, "app_id", aid[..], false);
+            json_codec::jb_str(out, "app_name", an[..], true);
+            json_codec::jb_str(out, "app_icon", ai[..], true);
+            json_codec::jb_str(out, "app_url", au[..], true);
+            json_codec::jb_i64(out, "app_order", kboot_orm::sqlite_col_int(st, 4), true);
+            out.push('}');
+            rc = kboot_orm::sqlite_step(st);
+        }
+        completed = rc == kboot_orm::SQLITE_DONE;
+        kboot_orm::sqlite_finalize(st);
+    }
+    out.append("]}");
+    return completed;
 }
 
 fn list_group_members_json(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:],

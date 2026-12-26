@@ -1,6 +1,6 @@
 package {
     name = "kchat"
-    version = "0.2.16"
+    version = "0.2.17"
     license = "MIT"
     description = "KChat — 100% Self-Contained Pure-K IM Platform (kact-managed backend services + kgpui native desktop client)."
     edition = "2026"
@@ -8,6 +8,8 @@ package {
 toolchain { version = ">=0.8.3" }
 
 dependencies {
+    kcli = { git = "kense-labs/kcli" ref = "f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe" }
+
     kgpui            = { git = "kense-labs/kgpui" ref = "9c574e178fc53a5c9db0da0478d0c1a82cf4c536" }
     gfx              = { git = "kense-labs/k-gfx" ref = "3edeb2736899346bb9d468f593c4b0b09c7fe69f" }
     ui               = { git = "kense-labs/k-ui" ref = "main" }
@@ -49,8 +51,16 @@ tasks {
         run = ["make ci"]
     }
     build = {
-        desc = "Build self-contained KChat server and desktop client binaries"
+        desc = "Build KChat server, desktop client and KChat CLI"
         run = ["make build"]
+    }
+    cli = {
+        desc = "Build the pure-K KChat CLI at build/cli/kchat"
+        run = ["make build-cli"]
+    }
+    install-cli = {
+        desc = "Install the KChat CLI into ~/.local/bin"
+        run = ["make install-cli"]
     }
     test = {
         desc = "Run pure-K KChat unit and headless kgpui UI tests"

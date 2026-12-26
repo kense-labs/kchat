@@ -13,6 +13,7 @@ import kboot_orm;
 import server.infrastructure.db_dialect;
 import server.infrastructure.schema;
 import server.infrastructure.ws_hub;
+import server.infrastructure.directory_cache;
 import server.interfaces.reactor;
 import server.interfaces.nav_gateway;
 import server.interfaces.api_gateway;
@@ -105,6 +106,12 @@ fn main() {
         if port <= 0 { port = 9003; }
         var hub = ws_hub::KChatWsHub { .. };
         defer ws_hub::close_all(hub);
+        var cache_host: u8[>..] = [];
+        if env("KCHAT_REDIS_HOST",cache_host) && cache_host.len > 0 {
+            if directory_cache::open(hub.cache,db) {
+                write_stdout("[kchat-connect] Redis directory cache configured\n");
+            } else { write_stderr("[kchat-connect] Redis cache unavailable, using database\n"); }
+        }
         write_stdout(str("[kchat-connect] listening on http://", host[..], ":", port,
                          " (ws=/kchat/ws, api=/kchat/v1/*, files=/kchat/files/*)\n"));
         let rc = reactor::serve(host[..], port, 5) { is_tick, req, resp, now =>

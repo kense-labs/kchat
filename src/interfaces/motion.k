@@ -42,6 +42,7 @@ struct MsgArrival {
 
 // KUI Smooth Wheel Scroll + Auto-Hiding Overlay Scrollbar State (paint-only, zero tree rebuild!)
 struct ScrollSlot {
+    apply_offset: bool = false,
     id:         i64          = 0,
     active:     bool         = false,
     current_y:  f32          = 0.0,
@@ -68,6 +69,7 @@ struct MotionState {
 
     // Caret blink (paint-only: never forces full tree rebuild)
     caret_on:   bool = true,
+    typing_step: i64 = -1,
 
     // Pointer hover/press tracking (only animates registered interactive controls)
     hover:        i64 = 0,
@@ -214,6 +216,7 @@ fn push_scroll_wheel(id: i64, current_y: f32, delta_y: f32, now_ms: i64, reduced
             bar_alpha: 0.0,
         };
     }
+    engine.scrolls[idx].active = true;
     // If the scroll position was jumped externally (e.g. scroll_to_top / conversation switch), sync cleanly
     if !engine.scrolls[idx].scrolling || abs(engine.scrolls[idx].current_y - current_y) > 48.0 {
         engine.scrolls[idx].current_y = current_y;
@@ -241,6 +244,7 @@ fn cancel_scroll(id: i64) {
     for i in engine.scrolls.len {
         if engine.scrolls[i].id == id {
             engine.scrolls[i].scrolling = false;
+            engine.scrolls[i].apply_offset = false;
         }
     }
 }
@@ -268,6 +272,15 @@ fn scroll_bar_alpha(id: i64) -> f32 {
         }
     }
     return 0.0;
+}
+
+fn typing_step(now_ms: i64, active: bool) -> i64
+    ensures inactive: (active && now_ms >= 0) || result == -1
+    ensures cadence: !active || now_ms < 0 || result == now_ms / 50
+    ensures bounded: result >= -1 && result <= 184467440737095516
+{
+    if !active || now_ms < 0 { return -1; }
+    return now_ms / 50;
 }
 
 fn tick_frame(hover: i64, capture: i64, now_ms: i64, reduced: bool, focused: bool,
@@ -303,8 +316,10 @@ fn tick_frame(hover: i64, capture: i64, now_ms: i64, reduced: bool, focused: boo
 
     // 3. Smooth Wheel Scroll + KUI 900ms Auto-Hiding Overlay Scrollbar (PAINT-ONLY: zero tree rebuild!)
     for i in engine.scrolls.len {
+        engine.scrolls[i].apply_offset = false;
         if !engine.scrolls[i].active { continue; }
         if engine.scrolls[i].scrolling {
+            engine.scrolls[i].apply_offset = true;
             let ss = kgpui::sample(engine.scrolls[i].slide, engine.scrolls[i].target_y, OMEGA_SCROLL, now_ms, reduced);
             engine.scrolls[i].current_y = ss.value;
             res.scroll_dirty = true;
@@ -326,21 +341,18 @@ fn tick_frame(hover: i64, capture: i64, now_ms: i64, reduced: bool, focused: boo
             engine.scrolls[i].bar_alpha = na;
             res.paint_dirty = true;
         }
-        if bs.active || (engine.scrolls[i].bar.target && now_ms - engine.scrolls[i].last_act < 920) {
+        if bs.active {
             res.animating = true;
-        } else if !engine.scrolls[i].scrolling && na <= 0.005 {
+        } else if !engine.scrolls[i].bar.target && !engine.scrolls[i].scrolling && na <= 0.005 {
             engine.scrolls[i].bar_alpha = 0.0;
             engine.scrolls[i].active = false;
         }
     }
 
     // 4. Typing indicator subtle 3-dot pulse (throttled to ~20fps so CPU stays tiny)
-    if has_typing && focused && !reduced {
-        if ((now_ms / 50) != ((now_ms - 16) / 50)) {
-            res.tree_dirty = true;
-        }
-        res.animating = true;
-    }
+    let step = typing_step(now_ms, has_typing && focused && !reduced);
+    if step >= 0 && step != engine.typing_step { res.tree_dirty = true; }
+    engine.typing_step = step;
 
     // 5. Caret blink: PAINT-ONLY (never triggers expensive tree rebuild / text shaping!)
     var caret = true;

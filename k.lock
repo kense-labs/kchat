@@ -1,5 +1,6 @@
 KLOCK	1
-project	kchat	.	0.2.16	6eb38dadf3a94bdcdb218f26d2c8e2d9ce83a434a483492cd920208945336f3c
+project	kchat	.	0.2.17	1dd16d3b07ebd96e098dea42949b91eaa978c08153bdea97fdf0aeeb2b3c81cb
+git	kcli	https://github.com/kense-labs/kcli	1.0.0	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe	00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe
 git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	9c574e178fc53a5c9db0da0478d0c1a82cf4c536	9fc7168197cfc4d5d87d395665b1aa00050be6d8f60bfc38eb1553a7f8b906dd	9c574e178fc53a5c9db0da0478d0c1a82cf4c536
 git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	3edeb2736899346bb9d468f593c4b0b09c7fe69f	d3a72115ecf9b208ddda1067368794b08cc59c3b365a0ce4cd698659bd7fd9b7	3edeb2736899346bb9d468f593c4b0b09c7fe69f
 git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f38e54dbe7	06c7b08653ed56d9891fd06547e14d293410491e5d23db5e11f1e73537739484	main
@@ -9,20 +10,21 @@ git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	c77c8b
 git	kboot_http	https://github.com/kense-labs/kboot-http	0.5.0	17b7ef42c5bc3654230179da4dde736e05cfa460	ab8d85ccdb62b31e8b0949d9acc83543459a2af70f9e7dd854bcf560031421d7	main
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	143a4cb17fe83e438db014b08b92bd7fd5b83ca2	4526d55646ae5480eefb5993830e1c10645b9d510da51064e837efb693850245	main
 git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	f3549df3d0f129ee6315030ab19b854b3109e64c	b87328d1f68a4edaf040f2601335e29d1172026a0747a795a1169876049f77eb	main
-edge	0	1	run	9c574e178fc53a5c9db0da0478d0c1a82cf4c536
-edge	0	2	run	3edeb2736899346bb9d468f593c4b0b09c7fe69f
-edge	0	3	run	main
+edge	0	1	run	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe
+edge	0	2	run	9c574e178fc53a5c9db0da0478d0c1a82cf4c536
+edge	0	3	run	3edeb2736899346bb9d468f593c4b0b09c7fe69f
 edge	0	4	run	main
 edge	0	5	run	main
 edge	0	6	run	main
 edge	0	7	run	main
 edge	0	8	run	main
 edge	0	9	run	main
-edge	6	4	run	main
-edge	7	4	run	main
+edge	0	10	run	main
 edge	7	5	run	main
-edge	7	6	run	main
-edge	8	4	run	main
-edge	9	4	run	main
-edge	9	7	run	main
-checksum	3b680e18e1042972e88f38e0341edcc688dab360b09e48b6be02f1d7ff38a903
+edge	8	5	run	main
+edge	8	6	run	main
+edge	8	7	run	main
+edge	9	5	run	main
+edge	10	5	run	main
+edge	10	8	run	main
+checksum	05aa731238c0f9c95740e5e7dbea14b7c5cd3fed1fe79b914f1f6eb02a0b1fb5

@@ -21,9 +21,11 @@ import src.interfaces.screenshot;
 import src.interfaces.text_select;
 import src.interfaces.voice_io;
 import src.domain.thumbnail;
+import src.domain.media_queue;
 import src.interfaces.composer;
 import src.application.chat_state;
 import src.domain.link_preview;
+import src.domain.release_info;
 import src.domain.translator;
 import src.domain.voice;
 import src.domain.message;
@@ -355,6 +357,7 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
     p.voice_model.clear();
     p.voice_model.append(voice::model_id(st.voice_model_idx));
     p.voice_auto_translate = st.voice_auto_translate;
+    p.screenshot_hide_window = st.screenshot_hide_window;
     return p;
 }
 
@@ -363,6 +366,7 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.lang != b.lang || a.rtl_mode != b.rtl_mode ||
            a.voice_engine != b.voice_engine || a.voice_device[..] != b.voice_device[..] ||
            a.voice_model[..] != b.voice_model[..] || a.voice_auto_translate != b.voice_auto_translate ||
+           a.screenshot_hide_window != b.screenshot_hide_window ||
            a.reduced_motion != b.reduced_motion || a.modified_return != b.modified_return ||
            a.accent != b.accent || a.notify_sound != b.notify_sound || a.notify_dnd != b.notify_dnd ||
            a.theme_mode != b.theme_mode || a.font_size_level != b.font_size_level ||
@@ -617,12 +621,150 @@ fn paint_overlay_scrollbars(scene: kgpui::Scene&, tree: kgpui::Tree&, st: const 
     }
 }
 
+fn stage_composer_path(st: chat_state::KChatState&, field: i32&, path: const u8[:]) -> bool {
+    if !chat_state::stage_file_path(st, path) {
+        if st.err_modal.len > 0 { chat_state::notify_toast(st, st.err_modal[..]); }
+        return false;
+    }
+    st.choosing_avatar = false;
+    st.choosing_group_avatar = false;
+    return kchat_ui::queue_composer_attachment(st, field);
+}
+
+fn draft_slot(id: i64) -> i64
+    requires valid_id: id >= 35200000 && id < 35200032
+    ensures bounded: result >= 0 && result < 32
+    ensures roundtrip: result + 35200000 == id
+{
+    return id - 35200000;
+}
+
+fn paint_draft_images(st: const chat_state::KChatState&, tree: const kgpui::Tree&, images: desktop::Images&,
+                      scene: kgpui::Scene&, versions: i64[32]&, popup: kgpui::Rect) {
+    // Never reuse a different draft's image after a removal, reorder, or logout.
+    for i in 32 {
+        if versions[i] != 0 && (i >= st.draft_attachments.len || st.draft_attachments[i].id != versions[i]) {
+            let _ = desktop::unload_asset(images, 860000 + i);
+            versions[i] = 0;
+        }
+    }
+    if st.draft_attachments.len == 0 || st.nav != chat_state::NAV_CHATS || st.modal != chat_state::MODAL_NONE { return; }
+    var clip = kgpui::Rect { .. };
+    for node in tree.nodes {
+        if node.id == 2470 { clip = node.bounds; break; }
+    }
+    if clip.w <= 0 || clip.h <= 0 { return; }
+    for node in tree.nodes {
+        if node.id < 35200000 || node.id >= 35200032 { continue; }
+        let i = draft_slot(node.id);
+        if i >= st.draft_attachments.len || !chat_state::current_draft_attachment(st, st.draft_attachments[i]) { continue; }
+        let r = node.bounds;
+        if r.y + r.h <= clip.y || r.y >= clip.y + clip.h { continue; }
+        if popup.w > 0 && r.x < popup.x+popup.w && r.x+r.w > popup.x && r.y < popup.y+popup.h && r.y+r.h > popup.y { continue; }
+        let thumb = chat_state::draft_attachment_thumbnail(st,i);
+        let w,h = thumbnail::dimensions(thumb);
+        if w <= 0 || h <= 0 { continue; }
+        let asset = kgpui::Asset { 860000 + i, st.draft_attachments[i].id, w, h };
+        if versions[i] != asset.version {
+            if !desktop::upload_asset(images,asset,thumb[4..]) { continue; }
+            versions[i] = asset.version;
+        }
+        let _ = scene.image_asset(clip,r,asset,kgpui::Fit.Contain);
+    }
+}
+
+// Drain completed transfers before evaluating deadlines, including while hidden.
+// Continue only batches the user already submitted for sending.
+fn pump_attachments(st: chat_state::KChatState&, wsc: ws_client::WsClient&, net_worker: async_net::Worker&,
+                    att_cache: AttCache&, active_field: i32&) -> bool {
+    var changed = false;
+    var aresp = async_net::AttResp { .. };
+    while async_net::poll_att(net_worker, aresp) {
+        if aresp.kind == async_net::RESP_ATT_DOWNLOAD {
+            var dl_bytes: u8[>..] = [];
+            let got_file = aresp.ok && aresp.out_path.len > 0 && read_file(aresp.out_path[..], dl_bytes) && dl_bytes.len > 0;
+            if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
+            if got_file {
+                att_cache_put(att_cache, aresp.mid[..], dl_bytes[..]);
+            }
+            if aresp.seq == net_worker.att_dl_seq && st.modal == chat_state::MODAL_ATTACHMENT &&
+               st.attachment_mid[..] == aresp.mid[..] {
+                st.attachment_loading = false;
+                if got_file {
+                    st.attachment_bytes.clear();
+                    st.attachment_bytes.append(dl_bytes[..]);
+                    st.attachment_revision += 1;
+                    st.err_modal.clear();
+                } else {
+                    chat_state::set128(st.err_modal, theme::tr(st.zh, "Attachment unavailable", "附件已失效或无法下载"));
+                }
+                changed = true;
+            }
+        } else if aresp.kind == async_net::RESP_ATT_PROGRESS && aresp.seq == st.draft_upload_seq && st.draft_upload_seq > 0 {
+            st.att_upload_pct = aresp.progress_pct;
+            st.att_upload_sent = aresp.sent_bytes;
+            if aresp.total_bytes > 0 { st.att_upload_total = aresp.total_bytes; }
+            st.att_upload_bps = aresp.speed_bps;
+            changed = true;
+        } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.seq == st.draft_upload_seq && st.draft_upload_seq > 0 {
+            let upload_idx = chat_state::draft_upload_index(st);
+            st.draft_upload_seq = 0;
+            if aresp.ok && upload_idx >= 0 && aresp.target[..] == st.att_upload_target[..] &&
+               aresp.channel == st.att_upload_channel && aresp.name[..] == st.att_upload_name[..] &&
+               aresp.size == st.draft_attachments[upload_idx].size && aresp.image == st.draft_attachments[upload_idx].image {
+                let _ = chat_state::publish_draft_upload(st, wsc, aresp.file_ref[..], aresp.thumb_ref[..], aresp.thumb_w, aresp.thumb_h);
+            } else {
+                chat_state::fail_draft_upload(st);
+            }
+            changed = true;
+        } else if aresp.kind == async_net::RESP_ATT_PORTRAIT && aresp.seq == net_worker.att_up_seq {
+            st.attachment_sending = false;
+            if aresp.ok && st.session.active {
+                if aresp.group_avatar {
+                    let gi = chat_state::group_index(st, aresp.target[..]);
+                    if gi >= 0 { chat_state::set512(st.groups[gi].group_portrait, aresp.file_ref[..]); }
+                    st.choosing_group_avatar = false;
+                    chat_state::notify_toast(st, theme::tr(st.zh, "Group avatar updated", "群头像已更新"));
+                } else {
+                    chat_state::set512(st.session.avatar, aresp.file_ref[..]);
+                    st.in_avatar = st.session.avatar;
+                }
+                kchat_ui::close_picker(st, active_field);
+            } else if st.modal == chat_state::MODAL_ATTACHMENT {
+                chat_state::set128(st.err_modal, theme::tr(st.zh, "Choose a PNG or JPEG and check your connection", "请选择 PNG 或 JPEG 图片并检查连接"));
+            }
+            changed = true;
+        }
+    }
+    if chat_state::expire_draft_upload(st, ws_client::mono_ms()) { changed = true; }
+    let upload_i = if !st.attachment_sending && !st.async_att_portrait_pending { chat_state::begin_draft_upload(st) } else { -1 };
+    if upload_i >= 0 {
+        if wsc.connected && async_net::request_att_upload(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..],
+            st.att_upload_target[..], st.att_upload_channel, st.att_upload_name[..], st.draft_attachments[upload_i].image,
+            chat_state::draft_attachment_bytes(st, upload_i), chat_state::draft_attachment_thumbnail(st, upload_i)) {
+            st.draft_upload_seq = net_worker.att_up_seq;
+        } else { chat_state::fail_draft_upload(st); }
+        changed = true;
+    }
+    return changed;
+}
+
 fn main() {
     let smoke = parse_flag_smoke();
     // Cocoa can activate even a windowless SDL client during video initialization.
     if smoke { assert(setenv("SDL_MAC_BACKGROUND_APP", "1")); }
     let demo = parse_flag_demo();
     let dev_mode = parse_flag_dev();
+    // This opt-in test needs a visible, authorized desktop. Never use an account,
+    // save a screenshot or touch the clipboard during this test.
+    var capture_smoke = false;
+    if demo && !smoke {
+        for arg in args() {
+            if arg == "--capture-smoke" { capture_smoke = true; }
+        }
+    }
+    var capture_step: i32 = 0;
+    var overlay_frames: i32 = 0;
 
     var host = desktop::Host { .. };
     var dpi_env: u8[>..] = [];
@@ -633,14 +775,13 @@ fn main() {
     let ime_window = if smoke { 0 as u64 } else { input_window() };
     let native_window = window_frame::install(ime_window);
     if !smoke && native_window != 0 { window_frame::position_buttons(native_window); }
+    var images = desktop::Images { .. };
+    defer host.close(images);
     var ime_input = macos_ime::Input { .. };
     let ime_ready = !smoke && ime_input.open(host);
     defer if ime_ready { ime_input.close(); };
     if !smoke && !ime_ready { gfx::text_input(true); }
     defer if !smoke && !ime_ready { gfx::text_input(false); };
-    var images = desktop::Images { .. };
-    defer host.close(images);
-
     var logo_pixels: u8[>..<] = [];
     let lw, lh, decoded = kgpui::decode_png(logo_pixels, embed_file("assets/kchat-flat-128.png"));
     let logo = kgpui::Asset { 9001, 1, lw, lh };
@@ -797,6 +938,9 @@ fn main() {
 
     var st = chat_state::KChatState { dark: !smoke, .. };
     let prefs_dir = preferences::directory();
+    var saved_sess = preferences::SavedSession { .. };
+    var has_saved_session = false;
+    var gateway_migrated = true;
     if !smoke {
         var locale_tag: u8[>..] = [];
         if window_frame::system_locale(locale_tag) || preferences::env_locale(locale_tag) {
@@ -811,7 +955,12 @@ fn main() {
     }
     if !smoke && !demo {
         var prefs = preferences::Desktop { dark: st.dark, zh: st.zh, lang: st.lang, rtl_mode: st.rtl_mode, .. };
-        if preferences::load(prefs_dir[..],prefs) {
+        let have_prefs = preferences::load(prefs_dir[..], prefs);
+        has_saved_session = preferences::load_session(prefs_dir[..], saved_sess);
+        let retired_session = chat_state::is_previous_gateway(saved_sess.server_url[..]);
+        gateway_migrated = chat_state::migrate_gateway(prefs_dir[..], prefs, saved_sess, has_saved_session);
+        has_saved_session = gateway_migrated && has_saved_session && !retired_session;
+        if have_prefs {
             st.dark = prefs.dark;
             if prefs.lang_manual {
                 chat_state::set_language(st, prefs.lang, true);
@@ -846,6 +995,13 @@ fn main() {
                 chat_state::set_voice_model(st, voice::model_index_by_id(prefs.voice_model[..]));
             }
             st.voice_auto_translate = prefs.voice_auto_translate;
+            st.screenshot_hide_window = prefs.screenshot_hide_window;
+        }
+        if !gateway_migrated {
+            // Leave any pending migration intact for retry, with no disk-backed session or queue this run.
+            chat_state::set256(st.auth_error, theme::tr(st.zh, "Check storage permissions and restart. Sign-in will not be saved.", "请检查存储权限并重启，本次登录不会保存。"));
+        } else if retired_session {
+            chat_state::set256(st.auth_error, theme::tr(st.zh, "Gateway changed. Please sign in again.", "网关已更新，请重新登录。"));
         }
         voice_refresh_models(st);
         st.dev_mode = dev_mode;
@@ -861,7 +1017,7 @@ fn main() {
             let pfx = if host_os(hos) && hos[..] == "windows" { "win-" } else if hos[..] == "linux" { "lin-" } else { "mac-" };
             let gen_id = str(pfx, ws_client::now_ms());
             chat_state::set64(st.device_id, gen_id[..]);
-            let _ = preferences::save(prefs_dir[..], make_prefs(st));
+            if gateway_migrated { let _ = preferences::save(prefs_dir[..], make_prefs(st)); }
         }
         if st.theme_mode == 0 {
             st.dark = window_frame::system_is_dark();
@@ -869,11 +1025,6 @@ fn main() {
         var saved_drafts = preferences::SavedDrafts { .. };
         if preferences::load_drafts(prefs_dir[..], saved_drafts) {
             chat_state::import_drafts(st, saved_drafts);
-        }
-        var saved_outbox = preferences::SavedOutbox { .. };
-        if preferences::load_outbox(prefs_dir[..], saved_outbox) {
-            st.outbox.clear();
-            for item in saved_outbox.items { st.outbox.push(item); }
         }
     }
     var wsc = ws_client::WsClient { .. };
@@ -884,10 +1035,14 @@ fn main() {
         chat_state::seed_demo_state(st);
         active_field = kchat_ui::FLD_COMPOSER;
     } else if !smoke {
-        var saved_sess = preferences::SavedSession { .. };
-        if preferences::load_session(prefs_dir[..], saved_sess) {
+        if has_saved_session {
             var auth_rejected = false;
             if chat_state::restore_session(st, wsc, saved_sess, auth_rejected) {
+                var saved_outbox = preferences::SavedOutbox { .. };
+                if preferences::load_outbox(prefs_dir[..], saved_outbox) {
+                    st.outbox.clear();
+                    for item in saved_outbox.items { st.outbox.push(item); }
+                }
                 active_field = kchat_ui::FLD_COMPOSER;
             } else if auth_rejected {
                 let _ = preferences::clear_session(prefs_dir[..]);
@@ -962,6 +1117,8 @@ fn main() {
     };
     var trigger_screenshot = false;
     var preview = kgpui::Asset { 0, 0, 0, 0 };
+    var draft_versions: i64[32] = [0; 32];
+    var last_attachment_seq: i64 = 0;
     var preview_revision: i64 = -1;
     var preview_rot: i32 = 0;
     var preview_src_rgba: u8[>..<] = [];
@@ -1018,8 +1175,8 @@ fn main() {
     let auto_upd_enabled = !(env("KCHAT_DISABLE_AUTO_UPDATE", dis_upd_env) && dis_upd_env[..] == "1");
     var last_sys_theme_ms: i64 = 0;
     var smoke_frame: i64 = 0;
-    var pre_sc_ids: i64[10] = [230, 212, 580, 315, 27905, 2605, 321, 244, 0, 0];
-    var pre_sc_y: f32[10] = [0.0; 10];
+    var pre_sc_ids: i64[11] = [230, 212, 580, 315, 27905, 2605, 321, 244, 0, 0, 2470];
+    var pre_sc_y: f32[11] = [0.0; 11];
     var last_click_ms: i64 = 0;
     var last_click_x: f32 = -1000.0;
     var last_click_y: f32 = -1000.0;
@@ -1047,22 +1204,64 @@ fn main() {
                 else if st.modal != chat_state::MODAL_NONE { 27010 + st.modal }
                 else if st.faces_open { 24010 + st.face_tab }
                 else { 0 };
-            pre_sc_ids[9] = if st.modal == chat_state::MODAL_READ_DETAIL { 28560 } else { 0 };
-            for si in 10 {
+            pre_sc_ids[9] = if st.modal == chat_state::MODAL_READ_DETAIL { 28560 }
+                else if st.update_popover_open && st.modal == chat_state::MODAL_NONE { 29508 } else { 0 };
+            for si in pre_sc_ids.len {
                 pre_sc_y[si] = if pre_sc_ids[si] > 0 { kgpui::scroll_handle(pre_sc_ids[si]).offset(tree).y } else { 0.0 };
+            }
+        }
+        // Present the closed menu first. Start the overlay between frames so the host
+        // never sees an unfinished frame when its window changes size.
+        var capture_changed = false;
+        if !smoke && trigger_screenshot && !shot.active {
+            trigger_screenshot = false;
+            st.screenshot_menu_open = false;
+            host.dirty = true;
+            // The capture overlay takes over the event loop. Never leave a mic recording underneath it.
+            if voice::is_active_phase(st.voice_phase) && st.voice_phase != voice::PHASE_FINALIZING {
+                voice_cancel_all(st, vcap);
+                voice_key_active = false;
+                voice_fn_active = false;
+                capture_changed = true;
+            }
+            if screenshot::begin(shot, images, st.screenshot_hide_window, native_window, ime_window, st.zh) {
+                if !shot.active && shot.out_png.len > 0 {
+                    // macOS first-run TCC fallback via `/usr/sbin/screencapture -i -x`: stage immediately!
+                    let copied = media_io::write_clipboard_png(shot.out_png[..]);
+                    if st.session.active && st.has_active_conv && st.nav == chat_state::NAV_CHATS && st.modal == chat_state::MODAL_NONE {
+                        st.finding = false;
+                        active_field = kchat_ui::FLD_COMPOSER;
+                        let _ = kchat_ui::paste_image_bytes(st, active_field, shot.out_png[..]);
+                    } else {
+                        chat_state::notify_toast(st, if copied { theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板") }
+                            else { theme::tr(st.zh, "Could not copy screenshot", "截图未能复制到剪贴板") });
+                    }
+                    capture_changed = true;
+                }
+            } else if screenshot::cap.status == screen_cap::CAP_NO_PERMISSION {
+                st.modal = chat_state::MODAL_SCREEN_PERM;
+                capture_changed = true;
+            } else {
+                chat_state::notify_toast(st, theme::tr(st.zh, "Screenshot failed", "截屏失败，请重试"));
+                capture_changed = true;
+            }
+            if !shot.active && hidden_in_bg {
+                window_frame::show_from_background(native_window, ime_window);
+                hidden_in_bg = false;
             }
         }
         let frame_ok = if ime_ready { ime_input.begin_frame(host, tree, bindings) } else { host.begin_frame(tree, bindings) };
         if !frame_ok { break; }
         if !smoke {
             if window_frame::take_tray_quit() { break; }
-            if window_frame::take_tray_shot() { trigger_screenshot = true; }
+            if window_frame::take_tray_shot() && !shot.active { trigger_screenshot = true; }
             if window_frame::take_hide_request() && !hidden_in_bg && !shot.active {
                 window_frame::hide_to_background(native_window, ime_window);
                 hidden_in_bg = true;
-            } else if hidden_in_bg && (window_frame::take_tray_show() || window_frame::macos_app_reactivated()) {
+            } else if hidden_in_bg && !shot.active && (window_frame::take_tray_show() || window_frame::macos_app_reactivated()) {
                 window_frame::show_from_background(native_window, ime_window);
                 hidden_in_bg = false;
+                capture_changed = true;
                 let rnow = ws_client::mono_ms();
                 if st.update_next_auto_ms > 0 && rnow >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
                     st.update_next_auto_ms = rnow;
@@ -1070,13 +1269,14 @@ fn main() {
                 host.dirty = true;
             }
         }
-        if !smoke && !shot.active && screen_cap::poll_global_hotkey() {
+        if !smoke && screen_cap::poll_global_hotkey() && !shot.active {
             trigger_screenshot = true;
         }
-        if !smoke && hidden_in_bg && !shot.active && !trigger_screenshot {
+        if !smoke && hidden_in_bg && !shot.active {
             if st.session.active {
                 let _ = chat_state::pump_ws(st, wsc, 0);
                 let _ = chat_state::tick_reconnect(st, wsc);
+                let _ = pump_attachments(st,wsc,net_worker,att_cache,active_field);
                 if st.notify_event_pending {
                     st.notify_event_pending = false;
                     st.notify_event_bounce = false;
@@ -1108,7 +1308,19 @@ fn main() {
             let sdpi_raw = gfx::display_scale();
             let sdpi: f32 = if sdpi_raw > 1.0 { sdpi_raw } else { ui_dpi };
             let svp = kgpui::Rect { 0, 0, sdim.x, sdim.y };
-            let sc_out = screenshot::handle_input(shot, sc_evs, svp, sdpi, faces[..]);
+            var sc_out = screenshot::OUT_NONE;
+            if capture_smoke {
+                overlay_frames += 1;
+                if overlay_frames == 3 { sc_out = screenshot::OUT_CANCEL; }
+            } else {
+                sc_out = screenshot::handle_input(shot, sc_evs, svp, sdpi, faces[..]);
+            }
+            // Consume the entire input batch here. Return or a toolbar click must
+            // never also confirm the image preview or trigger a chat action.
+            host.state.capture = 0;
+            host.actions.clear();
+            screenshot::paint_overlay(shot, images, scene, svp, sdpi);
+            assert(host.finish_frame(scene, images, 0, fonts));
             if sc_out != screenshot::OUT_NONE {
                 var fin_png: u8[>..] = [];
                 if shot.out_png.len > 0 { fin_png.append(shot.out_png[..]); }
@@ -1138,12 +1350,15 @@ fn main() {
                 }
                 host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                if sc_out == screenshot::OUT_SEND && last_attachment_seq != st.draft_attachment_seq {
+                    last_attachment_seq = st.draft_attachment_seq;
+                    motion::cancel_scroll(2470);
+                    let _ = kgpui::scroll_handle(2470).scroll_to_bottom(tree);
+                }
                 host.dirty = true;
-            } else {
-                screenshot::paint_overlay(shot, images, scene, svp, sdpi);
-                assert(host.finish_frame(scene, images, 0, fonts));
-                continue;
+                if native_window != 0 { window_frame::layout(tree, ui_dpi, st.modal != chat_state::MODAL_NONE); }
             }
+            continue;
         }
         if st.finding && st.nav == chat_state::NAV_CHATS && !st.find_reset {
             st.find_offset = kgpui::scroll_handle(27905).offset(tree).y;
@@ -1163,7 +1378,7 @@ fn main() {
         let old_cursor = st.draft_cursor;
         let old_draft = st.in_composer.len;
         let old_field = active_field;
-        var changed = false;
+        var changed = capture_changed;
         var sent = false;
         if st.toast_text.len > 0 && ws_client::now_ms() >= st.toast_until {
             st.toast_text.clear();
@@ -1178,7 +1393,10 @@ fn main() {
         if voice_key_consumed && !gfx::key_down("D") { voice_key_consumed = false; }
         if voice_fn_consumed && !voice_io::macos_fn_key_down() { voice_fn_consumed = false; voice_fn_since = 0; }
         if !smoke && !st.intro_active && st.preedit.len == 0 && gfx::key_pressed("Escape") {
-            if voice::is_active_phase(st.voice_phase) {
+            if st.screenshot_menu_open {
+                st.screenshot_menu_open = false;
+                changed = true;
+            } else if voice::is_active_phase(st.voice_phase) {
                 voice_cancel_all(st, vcap);
                 voice_fn_active = false;
                 voice_key_active = false;
@@ -1394,17 +1612,17 @@ fn main() {
             if ev.kind == gfx::EVENT_MOUSE_BUTTON && ev.button == gfx::MOUSE_RIGHT && ev.down {
                 var hit_shot_btn = false;
                 for n in tree.nodes {
-                    if n.id == 248 && kchat_ui::inside(n.bounds, ev.x, ev.y) {
-                        st.screenshot_hide_window = !st.screenshot_hide_window;
-                        chat_state::notify_toast(st, if st.screenshot_hide_window {
-                            theme::tr(st.zh, "Hide KChat while capturing: ON", "截图时隐藏当前窗口：已开启")
-                        } else {
-                            theme::tr(st.zh, "Hide KChat while capturing: OFF", "截图时隐藏当前窗口：已关闭")
-                        });
+                    if (n.id == 248 || n.id == 24801) && st.modal == chat_state::MODAL_NONE && kchat_ui::inside(n.bounds, ev.x, ev.y) {
+                        let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_SCREENSHOT_MENU);
                         hit_shot_btn = true;
                         changed = true;
                         break;
                     }
+                }
+                if !hit_shot_btn && st.screenshot_menu_open {
+                    st.screenshot_menu_open = false;
+                    changed = true;
+                    continue;
                 }
                 if !hit_shot_btn && tsel.active && tsel.selected_text.len > 0 {
                     let ok_rc = gfx::set_clipboard(tsel.selected_text[..]);
@@ -1466,7 +1684,7 @@ fn main() {
                     if active_cursor != 0 && cur_default != 0 { let _ = set_cursor(cur_default); active_cursor = 0; }
                     continue;
                 }
-                let no_overlay_btn = st.modal == chat_state::MODAL_NONE && !st.quick_open && !st.faces_open &&
+                let no_overlay_btn = st.modal == chat_state::MODAL_NONE && !st.quick_open && !st.screenshot_menu_open && !st.faces_open &&
                     st.menu_target.len == 0 && st.message_menu.len == 0 && st.mention_start < 0;
                 if ev.down && no_overlay_btn && (st.nav == chat_state::NAV_CHATS || st.nav == chat_state::NAV_CONTACTS) {
                     let hit_pad = 5.0 * ui_dpi;
@@ -1580,7 +1798,7 @@ fn main() {
             } else if ev.kind == gfx::EVENT_MOUSE_WHEEL && (st.menu_target.len > 0 || st.message_menu.len > 0 || st.profile_pop_open) {
                 var in_ctx_wheel = false;
                 for n in tree.nodes {
-                    if (n.id == 29100 || n.id == 29601) && kchat_ui::inside(n.bounds, ev.x, ev.y) { in_ctx_wheel = true; break; }
+                    if (n.id == 29100 || n.id == 29601) && kchat_ui::inside(n.bounds, host.pointer.x, host.pointer.y) { in_ctx_wheel = true; break; }
                 }
                 if !in_ctx_wheel {
                     kchat_ui::dismiss_context(st);
@@ -1592,7 +1810,7 @@ fn main() {
         if !smoke && has_motion && st.session.active && !st.intro_active {
             var want_h_split = false;
             var want_v_split = false;
-            let no_overlay = st.modal == chat_state::MODAL_NONE && !st.quick_open && !st.faces_open &&
+            let no_overlay = st.modal == chat_state::MODAL_NONE && !st.quick_open && !st.screenshot_menu_open && !st.faces_open &&
                 !st.profile_pop_open && !st.update_popover_open &&
                 st.menu_target.len == 0 && st.message_menu.len == 0 && st.mention_start < 0;
             if no_overlay && (st.nav == chat_state::NAV_CHATS || st.nav == chat_state::NAV_CONTACTS) {
@@ -1644,7 +1862,7 @@ fn main() {
                 changed = true;
             }
             let any_modal_cur = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv);
-            let popover_blocks_ibeam = !any_modal_cur && (st.quick_open || st.menu_target.len > 0 || st.message_menu.len > 0 || st.mention_start >= 0 || st.update_popover_open);
+            let popover_blocks_ibeam = !any_modal_cur && (st.quick_open || st.screenshot_menu_open || st.menu_target.len > 0 || st.message_menu.len > 0 || st.mention_start >= 0 || st.update_popover_open);
             let want_ibeam = !want_h_split && !want_v_split && !popover_blocks_ibeam &&
                 text_select::wants_ibeam(elements, tree, motion_x, motion_y, ui_dpi, any_modal_cur);
             let want_cur: i32 = if want_h_split { 7 } else if want_v_split { 8 } else if want_ibeam { 1 } else { 0 };
@@ -1657,7 +1875,7 @@ fn main() {
         if !smoke {
             let fnow_ms = (gfx::time() * 1000.0) as! i64;
             if has_wheel && st.session.active {
-                for si in 10 {
+                for si in pre_sc_ids.len {
                     let sid = pre_sc_ids[si];
                     if sid <= 0 { continue; }
                     let sh = kgpui::scroll_handle(sid);
@@ -1689,9 +1907,11 @@ fn main() {
                 let focused = ime_window != 0 && keyboard_window() == ime_window;
                 if focused != st.window_focused {
                     st.window_focused = focused;
+                    if !focused { st.screenshot_menu_open = false; }
                     if native_window != 0 { window_frame::position_buttons(native_window); }
-                    if focused && st.update_next_auto_ms > 0 && fnow_ms >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
-                        st.update_next_auto_ms = fnow_ms;
+                    let resume_ms = ws_client::mono_ms();
+                    if focused && st.update_next_auto_ms > 0 && resume_ms >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
+                        st.update_next_auto_ms = resume_ms;
                     }
                     if !focused && st.preedit.len > 0 { st.preedit.clear(); st.preedit_start = 0; st.preedit_len = 0; }
                     changed = true;
@@ -1720,10 +1940,15 @@ fn main() {
             if st.reading_older && !was_loading && !st.finding && !st.jump_pending &&
                st.nav == chat_state::NAV_CHATS && st.messages.len > before_pump {
                 let messages = kgpui::scroll_handle(230);
+                motion::cancel_scroll(230);
                 let anchor = messages.scroll_anchor(tree);
                 let _ = messages.restore_scroll(tree,anchor);
             }
-            changed = true;
+            if st.media_only { host.dirty = true; } else { changed = true; }
+        }
+        if !host.dirty && ((media.retry_at > 0 && ws_client::mono_ms() >= media.retry_at) ||
+            (st.media_requests.len > 0 && media_queue::needs_paint(st.media_requests[..],ws_client::mono_ms()))) {
+            host.dirty = true;
         }
 
         if was_finding && !st.finding && st.jump_pending { active_field = kchat_ui::FLD_COMPOSER; }
@@ -1741,6 +1966,11 @@ fn main() {
                 continue;
             }
             if !smoke && ev.kind == gfx::EVENT_KEY && ev.down && st.preedit.len == 0 {
+                if ev.scancode == gfx::scancode("A") && (ev.mods & gfx::MOD_CTRL) != 0 &&
+                   ((ev.mods & (gfx::MOD_GUI | gfx::MOD_ALT)) != 0 || (!screen_cap::is_macos() && (ev.mods & gfx::MOD_SHIFT) != 0)) {
+                    if !ev.repeat { trigger_screenshot = true; }
+                    continue;
+                }
                 let cmd = (ev.mods & (gfx::MOD_CTRL | gfx::MOD_GUI)) != 0;
                 let extend = gfx::key_down("Left Shift") || gfx::key_down("Right Shift");
                 let alt = gfx::key_down("Left Alt") || gfx::key_down("Right Alt");
@@ -1913,11 +2143,6 @@ fn main() {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_DRAFT_TR_TOGGLE) { changed = true; }
                     continue;
                 }
-                if ev.scancode == gfx::scancode("A") && (ev.mods & gfx::MOD_CTRL) != 0 &&
-                   ((ev.mods & gfx::MOD_GUI) != 0 || (ev.mods & gfx::MOD_ALT) != 0) {
-                    trigger_screenshot = true;
-                    continue;
-                }
                 if ev.scancode == gfx::scancode("W") {
                     window_frame::hide_to_background(native_window, ime_window);
                     hidden_in_bg = true;
@@ -2061,6 +2286,21 @@ fn main() {
         }
 
         // 3) Dispatch UI click & shortcut actions
+        if capture_smoke {
+            host.actions.clear();
+            if capture_step == 2 || capture_step == 4 || capture_step == 5 {
+                assert(overlay_frames == 3 && !shot.active && st.modal == chat_state::MODAL_NONE);
+                assert(st.screenshot_hide_window == (capture_step != 2));
+                overlay_frames = 0;
+            }
+            if capture_step == 0 || capture_step == 2 { host.actions.push(kchat_ui::ACT_SCREENSHOT_MENU); }
+            if capture_step == 1 || capture_step == 3 {
+                assert(st.screenshot_menu_open);
+                host.actions.push(if capture_step == 1 { kchat_ui::ACT_SCREENSHOT_KEEP } else { kchat_ui::ACT_SCREENSHOT_HIDE });
+            }
+            if capture_step == 4 { host.actions.push(kchat_ui::ACT_SCREENSHOT); }
+            capture_step += 1;
+        }
         if host.actions.len > 0 && !suppress_drag_click && !st.resizing_sidebar && !st.resizing_composer {
             for raw_act in host.actions {
                 let resolved = elements.element_action(tree, raw_act);
@@ -2077,22 +2317,32 @@ fn main() {
                     }
                     continue;
                 }
-                if !smoke && !demo && act == kchat_ui::ACT_SCREENSHOT {
+                if !smoke && kchat_ui::starts_screenshot(act) {
+                    let _ = kchat_ui::handle_action(st, wsc, active_field, act);
                     trigger_screenshot = true;
-                    continue;
+                    changed = true;
+                    break;
                 }
-                if !smoke && !demo && (act == kchat_ui::ACT_ATTACH || act == kchat_ui::ACT_PORTRAIT || act == kchat_ui::ACT_GRP_AVATAR) {
+                if !smoke && !demo && (screen_cap::is_macos() || window_frame::is_windows_host()) &&
+                   (act == kchat_ui::ACT_ATTACH || act == kchat_ui::ACT_PORTRAIT || act == kchat_ui::ACT_GRP_AVATAR) {
                     var picked: u8[>..] = [];
-                    if window_frame::pick_open_file(act != kchat_ui::ACT_ATTACH, picked) && picked.len > 0 {
-                        if chat_state::stage_file_path(st, picked[..]) {
-                            st.choosing_avatar = act == kchat_ui::ACT_PORTRAIT;
+                    if window_frame::pick_open_files(act != kchat_ui::ACT_ATTACH, picked) && picked.len > 0 {
+                        if act == kchat_ui::ACT_ATTACH {
+                            var start: i64 = 0;
+                            for j in (picked.len + 1) {
+                                if j < picked.len && picked[j] != 0 { continue; }
+                                if j > start && !stage_composer_path(st, active_field, picked[start..j]) &&
+                                   chat_state::draft_attachment_count(st) >= 9 { break; }
+                                start = j + 1;
+                            }
+                        } else if chat_state::stage_file_path(st, picked[..]) {
+                            st.choosing_avatar = true;
                             st.choosing_group_avatar = act == kchat_ui::ACT_GRP_AVATAR;
                             st.modal = chat_state::MODAL_ATTACHMENT;
-                            changed = true;
                         } else if st.err_modal.len > 0 {
                             chat_state::notify_toast(st, st.err_modal[..]);
-                            changed = true;
                         }
+                        changed = true;
                     }
                     continue;
                 }
@@ -2112,6 +2362,16 @@ fn main() {
                     kchat_ui::dismiss_context(st);
                     chat_state::notify_toast(st,if ok { theme::tr(st.zh,"Copied","已复制") } else { theme::tr(st.zh,"Copy failed","复制失败") });
                     changed = true;
+                    continue;
+                }
+                if !smoke && act >= kchat_ui::NOTE_POP_BASE && act < kchat_ui::NOTE_ABOUT_BASE + release_info::MAX_NOTE_BYTES {
+                    let point = kgpui::Point { (click_x + kchat_ui::RAIL_W) * ui_dpi, click_y * ui_dpi };
+                    let tag = elements.hit_interactive_text(tree, act, point);
+                    var url: u8[>..] = [];
+                    if kchat_ui::note_link(st.update_release.notes[..], tag, url) && !window_frame::open_url(url[..]) {
+                        chat_state::notify_toast(st, theme::tr(st.zh, "Could not open link", "无法打开链接"));
+                        changed = true;
+                    }
                     continue;
                 }
                 if !smoke && act >= kchat_ui::ACT_OPEN_LINK_BASE && act < kchat_ui::ACT_OPEN_LINK_BASE + st.messages.len {
@@ -2202,9 +2462,11 @@ fn main() {
                 if st.modal == chat_state::MODAL_ATTACHMENT &&
                    (act == kchat_ui::ACT_ATTACH || act == kchat_ui::ACT_PORTRAIT || act == kchat_ui::ACT_GRP_AVATAR ||
                     act == kchat_ui::ACT_FILE_BACK || (act >= kchat_ui::ACT_LOCAL_FILE && act < kchat_ui::ACT_LOCAL_FILE + st.file_entries.len)) {
+                    motion::cancel_scroll(28013);
                     let _ = kgpui::scroll_handle(28013).scroll_to_top(tree);
                 }
                 if act >= kchat_ui::ACT_FACE_TAB && act <= kchat_ui::ACT_FACE_TAB+3 {
+                    motion::cancel_scroll(24010 + st.face_tab);
                     let _ = kgpui::scroll_handle(24010 + st.face_tab).scroll_to_top(tree);
                 }
                 if kchat_ui::handle_action(st, wsc, active_field, act) {
@@ -2223,7 +2485,7 @@ fn main() {
             if kchat_ui::handle_action(st, wsc, active_field, dbl_action) { changed = true; }
         }
 
-        if !smoke && !demo {
+        if !smoke && !demo && gateway_migrated {
             if st.session.active && (!last_sess_active || st.session.authorization[..] != last_sess_tok[..] ||
                 st.session.nickname[..] != last_sess_nick[..] || st.session.avatar[..] != last_sess_avatar[..]) {
                 var cur_sess = preferences::SavedSession { .. };
@@ -2241,7 +2503,7 @@ fn main() {
                 last_sess_avatar.clear();
             }
         }
-        if !smoke && !demo && changed {
+        if !smoke && !demo && gateway_migrated && changed {
             let cur_prefs = make_prefs(st);
             if prefs_changed(cur_prefs, last_saved_prefs) {
                 last_saved_prefs = cur_prefs;
@@ -2260,30 +2522,24 @@ fn main() {
             chat_state::export_drafts(st, sd);
             let _ = preferences::save_drafts(prefs_dir[..], sd);
         }
-        if !smoke && !demo && st.outbox_dirty {
+        if !smoke && !demo && gateway_migrated && st.outbox_dirty {
             st.outbox_dirty = false;
             var sob = preferences::SavedOutbox { .. };
             for item in st.outbox { sob.items.push(item); }
             let _ = preferences::save_outbox(prefs_dir[..], sob);
         }
-        if !smoke && file_drop.view != 0 && st.session.active && st.has_active_conv && st.nav == chat_state::NAV_CHATS {
+        if !smoke && file_drop.view != 0 && st.session.active && st.has_active_conv && st.nav == chat_state::NAV_CHATS && st.modal == chat_state::MODAL_NONE {
             var dropped = kgpui::FileDrops { .. };
             if macos::drain(file_drop, dropped) > 0 {
                 for ei in dropped.events.len {
                     if dropped.events[ei].phase == kgpui::FileDropPhase.Submit {
                         var clip_drop = kgpui::ClipboardItem { .. };
                         if dropped.take_drop(ei, drop_targets[..], clip_drop) > 0 && clip_drop.entries.len > 0 {
-                            let pe = clip_drop.entries[0];
-                            if pe.end > pe.start && pe.end <= clip_drop.bytes.len {
-                                if chat_state::stage_file_path(st, clip_drop.bytes[pe.start..pe.end]) {
-                                    st.choosing_avatar = false;
-                                    st.choosing_group_avatar = false;
-                                    st.modal = chat_state::MODAL_ATTACHMENT;
-                                    changed = true;
-                                } else if st.err_modal.len > 0 {
-                                    chat_state::notify_toast(st, st.err_modal[..]);
-                                    changed = true;
-                                }
+                            for pe in clip_drop.entries {
+                                if pe.end <= pe.start || pe.end > clip_drop.bytes.len { continue; }
+                                changed = true;
+                                if !stage_composer_path(st, active_field, clip_drop.bytes[pe.start..pe.end]) &&
+                                   chat_state::draft_attachment_count(st) >= 9 { break; }
                             }
                         }
                     }
@@ -2328,7 +2584,7 @@ fn main() {
         }
         if !smoke && !demo && st.health_check_pending {
             st.health_check_pending = false;
-            let _ = async_net::request_health(net_worker, trim(st.in_server[..]));
+            let _ = async_net::request_health(net_worker, chat_state::gateway_health_url(st));
         }
         if !smoke && !demo && st.auth_start_pending {
             st.auth_start_pending = false;
@@ -2382,24 +2638,6 @@ fn main() {
                     st.async_att_dl_mid[..], st.async_att_dl_name[..], st.async_att_dl_size, st.async_att_dl_image) {
                     st.attachment_loading = false;
                     chat_state::set128(st.err_modal, theme::tr(st.zh, "Attachment unavailable", "附件已失效或无法下载"));
-                    changed = true;
-                }
-            }
-            if st.async_att_send_pending {
-                st.async_att_send_pending = false;
-                if async_net::request_att_upload(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..],
-                    st.att_upload_target[..], st.att_upload_channel, st.attachment_name[..], st.attachment_image,
-                    st.attachment_bytes[..], st.attachment_thumb[..]) {
-                    // Non-blocking send: dismiss preview modal immediately and show live inline upload progress bar in chat!
-                    kchat_ui::close_picker(st, active_field);
-                    st.finding = false;
-                    active_field = kchat_ui::FLD_COMPOSER;
-                    changed = true;
-                } else {
-                    st.attachment_sending = false;
-                    st.att_upload_total = 0;
-                    st.att_upload_pct = 0;
-                    chat_state::set128(st.err_modal, theme::tr(st.zh, "Not sent. Check connection.", "未发出，请检查连接后重试"));
                     changed = true;
                 }
             }
@@ -2537,8 +2775,12 @@ fn main() {
                 }
             }
             var nresp = async_net::NetResp { .. };
-            while async_net::poll(net_worker, nresp) {
-                if nresp.kind == async_net::RESP_HEALTH && nresp.seq == net_worker.health_seq {
+            // Bound large address-book imports per frame so input and WS keep progressing.
+            var processed: i64 = 0;
+            while processed < 192 && async_net::poll(net_worker, nresp) {
+                processed += 1;
+                if nresp.kind == async_net::RESP_HEALTH && nresp.seq == net_worker.health_seq &&
+                   nresp.server_url[..] == chat_state::gateway_health_url(st) {
                     chat_state::apply_health_result(st, nresp.ok);
                     changed = true;
                 } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == net_worker.auth_seq {
@@ -2667,78 +2909,7 @@ fn main() {
                     }
                 }
             }
-            var aresp = async_net::AttResp { .. };
-            while async_net::poll_att(net_worker, aresp) {
-                if aresp.kind == async_net::RESP_ATT_DOWNLOAD {
-                    var dl_bytes: u8[>..] = [];
-                    let got_file = aresp.ok && aresp.out_path.len > 0 && read_file(aresp.out_path[..], dl_bytes) && dl_bytes.len > 0;
-                    if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
-                    if got_file {
-                        att_cache_put(att_cache, aresp.mid[..], dl_bytes[..]);
-                    }
-                    if aresp.seq == net_worker.att_dl_seq && st.modal == chat_state::MODAL_ATTACHMENT &&
-                       st.attachment_mid[..] == aresp.mid[..] {
-                        st.attachment_loading = false;
-                        if got_file {
-                            st.attachment_bytes.clear();
-                            st.attachment_bytes.append(dl_bytes[..]);
-                            st.attachment_revision += 1;
-                            st.err_modal.clear();
-                        } else {
-                            chat_state::set128(st.err_modal, theme::tr(st.zh, "Attachment unavailable", "附件已失效或无法下载"));
-                        }
-                        changed = true;
-                    }
-                } else if aresp.kind == async_net::RESP_ATT_PROGRESS && aresp.seq == net_worker.att_up_seq {
-                    st.att_upload_pct = aresp.progress_pct;
-                    st.att_upload_sent = aresp.sent_bytes;
-                    if aresp.total_bytes > 0 { st.att_upload_total = aresp.total_bytes; }
-                    st.att_upload_bps = aresp.speed_bps;
-                    changed = true;
-                } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.seq == net_worker.att_up_seq {
-                    st.attachment_sending = false;
-                    st.att_upload_total = 0;
-                    st.att_upload_pct = 0;
-                    st.att_upload_sent = 0;
-                    st.att_upload_bps = 0;
-                    if aresp.ok && st.session.active && wsc.connected {
-                        var kind: u8[>..] = [];
-                        var content: u8[>..] = [];
-                        message::build_file_payload(aresp.name[..], aresp.file_ref[..], aresp.size, aresp.image,
-                            kind, content, aresp.thumb_ref[..], aresp.thumb_w, aresp.thumb_h);
-                        if chat_state::publish_message(st, wsc, aresp.target[..], aresp.channel, kind[..], content[..]) {
-                            if st.modal == chat_state::MODAL_ATTACHMENT { kchat_ui::close_picker(st, active_field); }
-                            st.finding = false;
-                            chat_state::reset_location(st);
-                            chat_state::invalidate_search(st);
-                            st.jump_pending = true;
-                            sent = true;
-                        } else {
-                            chat_state::notify_toast(st, theme::tr(st.zh, "Not sent. Check connection.", "发送失败，请检查网络连接"));
-                        }
-                    } else {
-                        chat_state::notify_toast(st, theme::tr(st.zh, "Upload failed. Check connection.", "图片/文件上传失败，请检查网络连接"));
-                    }
-                    changed = true;
-                } else if aresp.kind == async_net::RESP_ATT_PORTRAIT && aresp.seq == net_worker.att_up_seq {
-                    st.attachment_sending = false;
-                    if aresp.ok && st.session.active {
-                        if aresp.group_avatar {
-                            let gi = chat_state::group_index(st, aresp.target[..]);
-                            if gi >= 0 { chat_state::set512(st.groups[gi].group_portrait, aresp.file_ref[..]); }
-                            st.choosing_group_avatar = false;
-                            chat_state::notify_toast(st, theme::tr(st.zh, "Group avatar updated", "群头像已更新"));
-                        } else {
-                            chat_state::set512(st.session.avatar, aresp.file_ref[..]);
-                            st.in_avatar = st.session.avatar;
-                        }
-                        kchat_ui::close_picker(st, active_field);
-                    } else if st.modal == chat_state::MODAL_ATTACHMENT {
-                        chat_state::set128(st.err_modal, theme::tr(st.zh, "Choose a PNG or JPEG and check your connection", "请选择 PNG 或 JPEG 图片并检查连接"));
-                    }
-                    changed = true;
-                }
-            }
+            if pump_attachments(st,wsc,net_worker,att_cache,active_field) { changed = true; }
             // Queue webpage OpenGraph link previews for visible text messages in the active conversation.
             if !demo && st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv {
                 var scanned: i64 = 0;
@@ -3100,38 +3271,9 @@ fn main() {
             }
         }
 
-        if !smoke && trigger_screenshot && !shot.active {
-            trigger_screenshot = false;
-            // The capture overlay takes over the event loop. Never leave a mic recording underneath it.
-            if voice::is_active_phase(st.voice_phase) && st.voice_phase != voice::PHASE_FINALIZING {
-                voice_cancel_all(st, vcap);
-                voice_key_active = false;
-                voice_fn_active = false;
-                changed = true;
-            }
-            if screenshot::begin(shot, images, st.screenshot_hide_window, native_window, ime_window, st.zh) {
-                if !shot.active && shot.out_png.len > 0 {
-                    // macOS first-run TCC fallback via `/usr/sbin/screencapture -i -x`: stage immediately!
-                    let copied = media_io::write_clipboard_png(shot.out_png[..]);
-                    if st.session.active && st.has_active_conv && st.nav == chat_state::NAV_CHATS && st.modal == chat_state::MODAL_NONE {
-                        st.finding = false;
-                        active_field = kchat_ui::FLD_COMPOSER;
-                        let _ = kchat_ui::paste_image_bytes(st, active_field, shot.out_png[..]);
-                    } else {
-                        chat_state::notify_toast(st, if copied { theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板") }
-                            else { theme::tr(st.zh, "Could not copy screenshot", "截图未能复制到剪贴板") });
-                    }
-                    changed = true;
-                } else if shot.active {
-                    continue;
-                }
-            } else if screenshot::cap.status == screen_cap::CAP_NO_PERMISSION {
-                st.modal = chat_state::MODAL_SCREEN_PERM;
-                changed = true;
-            } else {
-                chat_state::notify_toast(st, theme::tr(st.zh, "Screenshot failed", "截屏失败，请重试"));
-                changed = true;
-            }
+        if trigger_screenshot && st.screenshot_menu_open {
+            st.screenshot_menu_open = false;
+            changed = true;
         }
         // 4) KUI spring transitions, paint-only caret blink & smooth scroll, then rebuild only when tree is dirty
         let state_changed = changed;
@@ -3142,8 +3284,9 @@ fn main() {
             if tr.scroll_dirty && st.session.active {
                 for si in motion::engine.scrolls.len {
                     let sl = motion::engine.scrolls[si];
-                    if sl.active && sl.scrolling {
+                    if sl.apply_offset {
                         let sh = kgpui::scroll_handle(sl.id);
+                        if sh.scroll_node(tree) < 0 { motion::cancel_scroll(sl.id); continue; }
                         let _ = sh.set_offset(tree, kgpui::Point { 0, sl.current_y });
                         motion::clamp_scroll_slot(sl.id, sh.offset(tree).y);
                     }
@@ -3267,12 +3410,15 @@ fn main() {
         }
         if changed {
             if kchat_ui::picker_open(st.modal) && (old_modal != st.modal || old_picker[..] != st.picker_query[..]) {
+                motion::cancel_scroll(27010+st.modal);
                 let _ = kgpui::scroll_handle(27010+st.modal).scroll_to_top(tree);
             }
             if st.nav == chat_state::NAV_CONTACTS && (old_tab != st.contacts_tab || old_directory[..] != st.directory_query[..]) {
+                motion::cancel_scroll(315+st.contacts_tab);
                 let _ = kgpui::scroll_handle(315+st.contacts_tab).scroll_to_top(tree);
             }
             if old_query[..] != st.in_search[..] || old_filter != st.conv_filter {
+                motion::cancel_scroll(212);
                 let _ = kgpui::scroll_handle(212).scroll_to_top(tree);
             }
             if (old_draft > 0 && st.in_composer.len == 0 && (sent || gfx::key_pressed("Return"))) {
@@ -3285,12 +3431,22 @@ fn main() {
                 if !st.scroll_restore_pending { let _ = kgpui::scroll_handle(230).scroll_to_top(tree); }
             }
             if (old_draft != st.in_composer.len || old_cursor != st.draft_cursor) && st.draft_cursor < 0 {
+                motion::cancel_scroll(244);
                 let _ = kgpui::scroll_handle(244).scroll_to_bottom(tree);
             }
             host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
             assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+            if st.draft_attachment_seq != last_attachment_seq {
+                last_attachment_seq = st.draft_attachment_seq;
+                if chat_state::draft_attachment_count(st) > 0 {
+                    motion::cancel_scroll(2470);
+                    let _ = kgpui::scroll_handle(2470).scroll_to_bottom(tree);
+                    assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                }
+            }
             if st.settings_scroll_voice && st.nav == chat_state::NAV_SETTINGS && st.settings_page == 7 {
                 st.settings_scroll_voice = false;
+                motion::cancel_scroll(587);
                 let _ = kgpui::scroll_handle(587).scroll_to_bottom(tree);
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
             }
@@ -3313,6 +3469,7 @@ fn main() {
                     let y = scroll.offset(tree).y;
                     let delta = if caret.y < field_clip.y { field_clip.y-caret.y }
                         else if caret.y+caret.h > field_clip.y+field_clip.h { field_clip.y+field_clip.h-caret.y-caret.h } else { 0.0 };
+                    if delta != 0 { motion::cancel_scroll(244); }
                     if delta != 0 && scroll.set_offset(tree,kgpui::Point { 0,y+delta }) { caret.y += scroll.offset(tree).y-y; }
                 }
             }
@@ -3530,12 +3687,12 @@ fn main() {
                 scene.commands.resize(modal_split, kgpui::Command { .. });
             }
             let show_composer_caret = active_field == kchat_ui::FLD_COMPOSER && field_clip.h > 0 && st.draft_anchor < 0 &&
-               !any_modal && !st.faces_open && !st.quick_open && st.message_menu.len == 0 && st.menu_target.len == 0;
+               !any_modal && !st.faces_open && !st.quick_open && !st.screenshot_menu_open && st.message_menu.len == 0 && st.menu_target.len == 0;
             let in_modal_field = active_field == kchat_ui::FLD_GROUP_NAME || active_field == kchat_ui::FLD_PICKER ||
                active_field == kchat_ui::FLD_FAV_SEARCH || (history_modal && active_field == kchat_ui::FLD_FIND);
             let caret_unoccluded = if any_modal { in_modal_field }
                 else if st.faces_open { active_field == kchat_ui::FLD_FACE_SEARCH }
-                else { !st.quick_open && st.message_menu.len == 0 && st.menu_target.len == 0 };
+                else { !st.quick_open && !st.screenshot_menu_open && st.message_menu.len == 0 && st.menu_target.len == 0 };
             let show_input_caret = active_field != kchat_ui::FLD_NONE && active_field != kchat_ui::FLD_COMPOSER && has_caret && caret_clip.h > 0 && caret_unoccluded;
             if (show_composer_caret || (show_input_caret && !in_modal_field)) && st.window_focused && kchat_ui::ui_motion.caret_on {
                 let draw_clip = if show_composer_caret { field_clip } else { caret_clip };
@@ -3552,10 +3709,11 @@ fn main() {
                 if n.id == 580 + st.settings_page { settings_clip = n.bounds; }
                 if n.id == 230 { messages_clip = n.bounds; }
                 if n.id == 212 { list_clip = n.bounds; }
-                if n.id == 24001 || n.id == 29001 || n.id == 29100 || n.id == 29501 || n.id == 29601 || n.id == 71000 { popup = n.bounds; }
+                if n.id == 24001 || n.id == 24803 || n.id == 29001 || n.id == 29100 || n.id == 29501 || n.id == 29601 || n.id == 71000 { popup = n.bounds; }
                 if n.id == 27924 { pill = n.bounds; }
             }
             if details.w > 0 && details.x > messages_clip.x { messages_clip.w = details.x-messages_clip.x; }
+            paint_draft_images(st,tree,images,scene,draft_versions,popup);
             gallery::begin(media,st,images);
             if !st.intro_active {
                 gallery::paint_people(media,st,wsc,scene,tree,host.viewport,popup,false);
@@ -3770,7 +3928,7 @@ fn main() {
             if !smoke && st.session.active {
                 paint_overlay_scrollbars(scene, tree, st, ui_dpi, false);
             }
-            text_select::paint_highlights(tsel, st, scene, elements, tree, false);
+            text_select::paint_highlights(tsel, text_select::highlight_context(st), scene, elements, tree, false);
             let paint_photo_lb = st.modal == chat_state::MODAL_ATTACHMENT && st.attachment_mid.len > 0 &&
                 st.attachment_name.len > 0 && st.attachment_image && !st.choosing_avatar;
             if modal_cmds.len > 0 {
@@ -3890,7 +4048,7 @@ fn main() {
                 if show_input_caret && in_modal_field && st.window_focused && kchat_ui::ui_motion.caret_on {
                     scene.draw(caret_clip, caret, theme::accent_color(st.accent, st.dark), kgpui::Paint.Fill { 0 });
                 }
-                text_select::paint_highlights(tsel, st, scene, elements, tree, true);
+                text_select::paint_highlights(tsel, text_select::highlight_context(st), scene, elements, tree, true);
                 if !smoke && st.session.active {
                     paint_overlay_scrollbars(scene, tree, st, ui_dpi, true);
                 }
@@ -3903,7 +4061,14 @@ fn main() {
         }
 
         let presented_frame = host.dirty;
-        assert(host.finish_frame(scene, images, 0, fonts));
+        if host.dirty || host.next_frame || smoke || capture_smoke {
+            assert(host.finish_frame(scene, images, 0, fonts));
+        } else {
+            // gfx retains the last framebuffer. Keep routing events and timers without
+            // laying out the same glyphs or replaying the entire idle scene on the GPU.
+            host.active = false;
+        }
+        if capture_smoke && capture_step == 6 { break; }
         // Enforce tightened macOS traffic lights inside the 60dp ActivityBar after AppKit's first display/layout pass.
         if !smoke && native_window != 0 && (presented_frame || changed || evs.len > 0) {
             window_frame::position_buttons(native_window);
@@ -4079,21 +4244,20 @@ fn main() {
                 chat_state::set128(photo.file_name,"chat.png");
                 chat_state::set512(photo.file_url,"attachment:demo-photo");
                 st.messages.push(photo);
-                media.pending.id = photo.msg_id;
                 media.serial += 1;
-                chat_state::set128(st.media_tag,"media:photo");
-                st.media_ready = true;
+                assert(media_queue::register(st.media_requests,photo.msg_id[..],"","media:photo",media.serial,0));
+                st.media_requests[0].ready = true;
+                st.media_requests[0].size = st.media_bytes.len;
                 assert(kchat_ui::render_kchat(elements,tree,host.state,host.viewport,st,active_field,ui_dpi,faces[..],fonts.default_size,fonts.scale,mono_faces[..]));
                 host.dirty = true;
             } else if smoke_frame == 16 {
                 assert(media.entries.len == 1 && media.entries[0].asset.width == 384);
                 chat_state::set512(st.session.avatar,"portrait:0123456789abcdef0123456789abcdef");
                 thumbnail::build(logo_pixels[..],lw,lh,true,st.media_bytes);
-                media.pending.id = st.session.user_id;
-                chat_state::set128(media.pending.ref,st.session.avatar[..]);
                 media.serial += 1;
-                chat_state::set128(st.media_tag,"media:avatar");
-                st.media_ready = true;
+                assert(media_queue::register(st.media_requests,st.session.user_id[..],st.session.avatar[..],"media:avatar",media.serial,0));
+                st.media_requests[0].ready = true;
+                st.media_requests[0].size = st.media_bytes.len;
                 host.dirty = true;
             } else if smoke_frame == 17 {
                 assert(media.entries.len == 2 && media.entries[1].asset.width == 128);
@@ -4265,12 +4429,16 @@ fn main() {
                     assert(paste_from_board(st,active_field,board,text));
                     board.close();
                 } else { assert(kchat_ui::paste_image(st,active_field,item)); }
-                assert(st.attachment_pasted && st.attachment_image && st.attachment_bytes[..] == item.bytes[..]);
+                assert(st.modal == chat_state::MODAL_NONE && active_field == kchat_ui::FLD_COMPOSER);
+                assert(chat_state::draft_attachment_count(st) == 1);
+                let pending = chat_state::draft_attachment_index(st,0);
+                assert(pending >= 0 && chat_state::draft_attachment_bytes(st,pending) == item.bytes[..]);
                 assert(kchat_ui::render_kchat(elements,tree,host.state,host.viewport,st,active_field,ui_dpi,faces[..],fonts.default_size,fonts.scale,mono_faces[..]));
                 host.dirty = true;
             } else if smoke_frame == 37 {
-                assert(preview.key != 0 && st.attachment_thumb.len > 0);
-                assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_MODAL_CLOSE));
+                let pending = chat_state::draft_attachment_index(st,0);
+                assert(pending >= 0 && pending < 32 && draft_versions[pending] != 0);
+                assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_REMOVE_DRAFT_FILE + pending));
                 assert(st.in_composer[..] == "@林晓蓝 " && !st.attachment_pasted && st.attachment_bytes.len == 0);
                 assert(kchat_ui::handle_text_input(st,active_field,"明天见！\n时间定在下午三点"));
                 for j in 4 { composer::move_cursor(st,false,false,true); }
@@ -4628,8 +4796,25 @@ fn main() {
                     screenshot::cap.rgba[pi * 4 + 2] = 50;
                     screenshot::cap.rgba[pi * 4 + 3] = 255;
                 }
-                shot.has_sel = true;
-                shot.sel_x = 20.0; shot.sel_y = 20.0; shot.sel_w = 160.0; shot.sel_h = 100.0;
+                assert(screen_cap::should_hide_window(true, false) && !screen_cap::should_hide_window(true, true));
+                assert(!screen_cap::should_hide_window(false, false));
+                // A click snaps to the window. A drag without a motion event still
+                // includes the final pointer position, even in a single frame.
+                let cvp = kgpui::Rect { 0, 0, 240, 160 };
+                let press = gfx::Event { kind: gfx::EVENT_MOUSE_BUTTON, down: true, button: gfx::MOUSE_LEFT, x: 20.0, y: 20.0, .. };
+                var release = press;
+                release.down = false;
+                screenshot::cap.windows.push(screen_cap::WinRect { 10, 10, 200, 120 });
+                var snap_shot = screenshot::Session { .. };
+                assert(screenshot::handle_pointer(snap_shot, press, cvp, 1.0, faces[..]) == screenshot::OUT_NONE);
+                assert(screenshot::handle_pointer(snap_shot, release, cvp, 1.0, faces[..]) == screenshot::OUT_NONE);
+                assert(snap_shot.has_sel && snap_shot.sel_x == 10 && snap_shot.sel_w == 200 && !snap_shot.mouse_down);
+                screenshot::cap.windows.clear();
+                release.x = 180.0;
+                release.y = 120.0;
+                assert(screenshot::handle_pointer(shot, press, cvp, 1.0, faces[..]) == screenshot::OUT_NONE);
+                assert(screenshot::handle_pointer(shot, release, cvp, 1.0, faces[..]) == screenshot::OUT_NONE);
+                assert(shot.has_sel && shot.sel_x == 20 && shot.sel_y == 20 && shot.sel_w == 160 && shot.sel_h == 100 && !shot.mouse_down);
                 shot.shapes.clear();
                 shot.shapes.push(screenshot::Shape { kind: screenshot::TOOL_RECT, color: 0xff3b30, stroke: 4.0, x0: 30.0, y0: 30.0, x1: 140.0, y1: 90.0, .. });
                 shot.shapes.push(screenshot::Shape { kind: screenshot::TOOL_ARROW, color: 0x34c759, stroke: 4.0, x0: 40.0, y0: 40.0, x1: 120.0, y1: 80.0, .. });
@@ -4678,6 +4863,10 @@ fn main() {
         }
     }
 
+    if capture_smoke {
+        assert(capture_step == 6 && !host.active);
+        print("KChat capture smoke passed (keep, hide, repeat, cancel and return to chat)\n");
+    }
     if smoke {
         assert(smoke_frame == 67);
         print("kchat pure-K GPU smoke passed (", gfx::driver(), ", 68 rendered views + RGBA readback)\n");

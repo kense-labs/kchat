@@ -114,7 +114,15 @@ struct UpdateReq {
     api_url:         u8[..256]                  = "",
     current_ver:     u8[..32]                   = "",
     install_target:  u8[..256]                  = "",
-    release:         release_info::ReleaseCheck = release_info::ReleaseCheck { .. },
+    // The blocking request channel uses a 4 KiB native task frame. Send
+    // only install metadata back to the worker, never the Markdown body.
+    latest_version:       u8[..32]  = "",
+    asset_name:           u8[..128] = "",
+    asset_api_url:        u8[..256] = "",
+    asset_browser_url:    u8[..256] = "",
+    asset_size:           i64       = 0,
+    checksum_api_url:     u8[..256] = "",
+    checksum_browser_url: u8[..256] = "",
 }
 
 struct UpdateResp {
@@ -289,31 +297,45 @@ fn cpy512(dst: u8[..512]&, src: const u8[:]) {
     if n > 0 { dst.append(src[0..n]); }
 }
 
+fn reply_is_progress(kind: i32) -> bool
+    ensures only_progress: !result || kind == RESP_UPDATE_PROGRESS || kind == RESP_ATT_PROGRESS || kind == RESP_VOICE_DL_PROGRESS
+    ensures skip_redundant: result || (kind != RESP_UPDATE_PROGRESS && kind != RESP_ATT_PROGRESS && kind != RESP_VOICE_DL_PROGRESS)
+{
+    return kind == RESP_UPDATE_PROGRESS || kind == RESP_ATT_PROGRESS || kind == RESP_VOICE_DL_PROGRESS;
+}
+
+// Only dedicated workers may wait for capacity. The UI always posts and polls without waiting.
+// Intermediate progress is replaceable. Every item and terminal reply stays in FIFO order.
+fn deliver<T>(ch: channel::Channel<T>, reply: T) -> bool {
+    if reply_is_progress(reply.kind) { return channel::try_send<T>(ch, reply) >= 0; }
+    return channel::send_blocking<T>(ch, reply);
+}
+
 thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel<NetResp>) {
     loop {
         let req, ok = channel::recv_blocking<NetReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<NetReq>(req_ch) { break; }
         var err: u8[>..] = [];
 
         if req.kind == REQ_HEALTH {
             var resp = NetResp { kind: RESP_HEALTH, seq: req.seq, done: true, server_url: req.server_url, .. };
             resp.ok = api_client::health_check(req.server_url[..], err);
             cpy256(resp.err, err[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, resp);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_AUTH_START {
             var resp = NetResp { kind: RESP_AUTH_START, seq: req.seq, done: true, server_url: req.server_url, .. };
             var setting = api_client::ServerSetting { .. };
             if !api_client::resolve_org(req.server_url[..], req.arg1[..], setting, err) {
                 cpy256(resp.err, err[..]);
-                let _ = channel::try_send<NetResp>(resp_ch, resp);
+                if !deliver<NetResp>(resp_ch, resp) { return; }
                 continue;
             }
             let base_api = api_client::make_client(req.server_url[..], setting.app_key[..], "");
             var ch = api_client::WalletChallenge { .. };
             if !api_client::wallet_challenge(base_api, ch, err) {
                 cpy256(resp.err, err[..]);
-                let _ = channel::try_send<NetResp>(resp_ch, resp);
+                if !deliver<NetResp>(resp_ch, resp) { return; }
                 continue;
             }
             resp.ok = true;
@@ -322,7 +344,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             else { cpy256(resp.arg2, req.server_url[..]); }
             cpy64(resp.status, ch.challenge_id[..]);
             cpy512(resp.text, ch.poll_secret[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, resp);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_WALLET_POLL {
             var resp = NetResp { kind: RESP_WALLET_POLL, seq: req.seq, done: true, server_url: req.server_url, .. };
@@ -340,14 +362,14 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                     cpy256(resp.arg2, nav_servers[0].val[..]);
                 }
             }
-            let _ = channel::try_send<NetResp>(resp_ch, resp);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_SYNC_SETTINGS {
             var resp = NetResp { kind: RESP_SYNC_SETTINGS, seq: req.seq, done: true, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
             resp.ok = api_client::set_user_settings(c, req.payload[..], err);
             cpy256(resp.err, err[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, resp);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_GROUP_SYNC {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -358,7 +380,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var nresp = NetResp { kind: RESP_GROUP_NOTICE, seq: req.seq, ok: ok_set, done: true, flag_a: silent, int_a: role, .. };
             cpy128(nresp.arg1, req.arg1[..]);
             cpy512(nresp.text, ann[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, nresp);
+            if !deliver<NetResp>(resp_ch, nresp) { return; }
 
             var members: api_client::UserItem[>..] = [];
             let ok_mem = api_client::list_group_members(c, req.arg1[..], members, err);
@@ -366,12 +388,12 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                 for m in members {
                     var mr = NetResp { kind: RESP_GROUP_MEMBER, seq: req.seq, ok: true, done: false, user: m, .. };
                     cpy128(mr.arg1, req.arg1[..]);
-                    let _ = channel::try_send<NetResp>(resp_ch, mr);
+                    if !deliver<NetResp>(resp_ch, mr) { return; }
                 }
             }
             var mdone = NetResp { kind: RESP_GROUP_MEMBER, seq: req.seq, ok: ok_mem, done: true, .. };
             cpy128(mdone.arg1, req.arg1[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, mdone);
+            if !deliver<NetResp>(resp_ch, mdone) { return; }
 
         } else if req.kind == REQ_BLOCKED {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -379,10 +401,10 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let ok_b = api_client::list_blocked_users(c, blocked, err);
             if ok_b {
                 for u in blocked {
-                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: true, done: false, user: u, .. });
+                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: true, done: false, user: u, .. }) { return; }
                 }
             }
-            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: ok_b, done: true, .. });
+            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: ok_b, done: true, .. }) { return; }
 
         } else if req.kind == REQ_SESSIONS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -390,10 +412,10 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let ok_s = api_client::list_sessions(c, sess, err);
             if ok_s {
                 for s in sess {
-                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: true, done: false, session: s, .. });
+                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: true, done: false, session: s, .. }) { return; }
                 }
             }
-            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: ok_s, done: true, .. });
+            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: ok_s, done: true, .. }) { return; }
 
         } else if req.kind == REQ_CONTACTS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -402,10 +424,10 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let ok_c = api_client::list_friends(c, friends, err) && api_client::list_requests(c, pending, err);
             if ok_c {
                 for f in friends {
-                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_FRIEND_ITEM, seq: req.seq, ok: true, done: false, user: f, .. });
+                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_FRIEND_ITEM, seq: req.seq, ok: true, done: false, user: f, .. }) { return; }
                 }
                 for r in pending {
-                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_REQUEST_ITEM, seq: req.seq, ok: true, done: false, user: r, .. });
+                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_REQUEST_ITEM, seq: req.seq, ok: true, done: false, user: r, .. }) { return; }
                 }
                 if friends.len > 0 {
                     var uids: api_client::StrItem[>..] = [];
@@ -415,12 +437,12 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                         for o in onl {
                             var orsp = NetResp { kind: RESP_ONLINE_ITEM, seq: req.seq, ok: true, flag_a: o.is_online, .. };
                             cpy128(orsp.arg1, o.user_id[..]);
-                            let _ = channel::try_send<NetResp>(resp_ch, orsp);
+                            if !deliver<NetResp>(resp_ch, orsp) { return; }
                         }
                     }
                 }
             }
-            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_CONTACTS_DONE, seq: req.seq, ok: ok_c, done: true, .. });
+            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_CONTACTS_DONE, seq: req.seq, ok: ok_c, done: true, .. }) { return; }
 
         } else if req.kind == REQ_GROUPS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -428,10 +450,10 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let ok_g = api_client::list_my_groups(c, grps, err);
             if ok_g {
                 for g in grps {
-                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_GROUP_ITEM, seq: req.seq, ok: true, done: false, group: g, .. });
+                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_GROUP_ITEM, seq: req.seq, ok: true, done: false, group: g, .. }) { return; }
                 }
             }
-            let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_GROUPS_DONE, seq: req.seq, ok: ok_g, done: true, .. });
+            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_GROUPS_DONE, seq: req.seq, ok: ok_g, done: true, .. }) { return; }
 
         } else if req.kind == REQ_SETTINGS_PULL {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -439,7 +461,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let ok_p = api_client::get_user_settings(c, raw, err);
             var resp = NetResp { kind: RESP_SETTINGS_PULL, seq: req.seq, ok: ok_p, done: true, .. };
             cpy512(resp.text, raw[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, resp);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_SEARCH_USERS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -447,12 +469,12 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let ok_u = api_client::search_users(c, req.arg1[..], found, err);
             if ok_u {
                 for u in found {
-                    let _ = channel::try_send<NetResp>(resp_ch, NetResp { kind: RESP_SEARCH_ITEM, seq: req.seq, ok: true, done: false, user: u, .. });
+                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_SEARCH_ITEM, seq: req.seq, ok: true, done: false, user: u, .. }) { return; }
                 }
             }
             var done_r = NetResp { kind: RESP_SEARCH_DONE, seq: req.seq, ok: ok_u, done: true, .. };
             cpy256(done_r.err, err[..]);
-            let _ = channel::try_send<NetResp>(resp_ch, done_r);
+            if !deliver<NetResp>(resp_ch, done_r) { return; }
         }
     }
 }
@@ -460,17 +482,17 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
 thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::Channel<UpdateResp>) {
     loop {
         let req, ok = channel::recv_blocking<UpdateReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<UpdateReq>(req_ch) { break; }
         var err: u8[>..] = [];
         if req.kind == REQ_UPDATE_CHECK {
             var resp = UpdateResp { kind: RESP_UPDATE_CHECK, seq: req.seq, .. };
             resp.ok = updater::check_latest(resp.release, err, req.current_ver[..], req.api_url[..]);
             cpy256(resp.err, err[..]);
-            let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+            if !deliver<UpdateResp>(resp_ch, resp) { return; }
         } else if req.kind == REQ_UPDATE_APPLY {
             var resp = UpdateResp { kind: RESP_UPDATE_APPLY, seq: req.seq, .. };
-            release_info::cpy32(resp.update_apply.new_version, req.release.latest_version[..]);
-            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+            release_info::cpy32(resp.update_apply.new_version, req.latest_version[..]);
+            let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                 progress_pct: 12, progress_stage: UPD_STAGE_PREPARE, ..
             });
@@ -488,7 +510,7 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
             if !have_target {
                 cpy256(resp.update_apply.err, "could not resolve current KChat install path");
                 cpy256(resp.err, resp.update_apply.err[..]);
-                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                if !deliver<UpdateResp>(resp_ch, resp) { return; }
                 continue;
             }
             updater::cpy512(resp.update_apply.installed_path, target_path[..]);
@@ -498,22 +520,27 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
             if !os::create_temp_dir("kchat-upd-", stage_dir) {
                 cpy256(resp.update_apply.err, "failed to create temp update directory");
                 cpy256(resp.err, resp.update_apply.err[..]);
-                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                if !deliver<UpdateResp>(resp_ch, resp) { return; }
                 continue;
             }
             defer { let _ = os::remove_dir_all(stage_dir[..]); };
 
-            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+            let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                 progress_pct: 5, progress_stage: UPD_STAGE_PREPARE,
-                total_bytes: req.release.asset_size, ..
+                total_bytes: req.asset_size, ..
             });
             var archive_path: u8[>..] = [];
             var sha_hex: u8[>..] = [];
             var last_dl: i64 = 0;
-            var last_tot: i64 = req.release.asset_size;
+            var last_tot: i64 = req.asset_size;
             var last_bps: i64 = 0;
-            let ok_dl = updater::download_and_verify_progress(req.release, stage_dir[..], archive_path, sha_hex, err) { dl, tot, bps =>
+            let asset = release_info::ReleaseCheck {
+                latest_version: req.latest_version, asset_name: req.asset_name,
+                asset_api_url: req.asset_api_url, asset_browser_url: req.asset_browser_url, asset_size: req.asset_size,
+                checksum_api_url: req.checksum_api_url, checksum_browser_url: req.checksum_browser_url, ..
+            };
+            let ok_dl = updater::download_and_verify_progress(asset, stage_dir[..], archive_path, sha_hex, err) { dl, tot, bps =>
                 last_dl = dl;
                 if tot > 0 { last_tot = tot; }
                 last_bps = bps;
@@ -521,7 +548,7 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
                     let raw_p = 8 + ((dl * 77) / last_tot);
                     (if raw_p > 85 { 85 } else if raw_p < 8 { 8 } else { raw_p }) as! i32
                 } else { 30 };
-                let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+                let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                     kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                     progress_pct: pct, progress_stage: UPD_STAGE_DOWNLOAD,
                     downloaded_bytes: dl, total_bytes: last_tot, speed_bps: bps, ..
@@ -530,12 +557,12 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
             if !ok_dl {
                 cpy256(resp.update_apply.err, err[..]);
                 cpy256(resp.err, err[..]);
-                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                if !deliver<UpdateResp>(resp_ch, resp) { return; }
                 continue;
             }
             release_info::cpy64(resp.update_apply.sha256, sha_hex[..]);
 
-            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+            let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                 progress_pct: 90, progress_stage: UPD_STAGE_VERIFY_INSTALL,
                 downloaded_bytes: last_dl, total_bytes: last_tot, speed_bps: last_bps, ..
@@ -543,17 +570,17 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
             if !updater::install_archive_in_place(archive_path[..], stage_dir[..], target_path[..], is_app, err) {
                 cpy256(resp.update_apply.err, err[..]);
                 cpy256(resp.err, err[..]);
-                let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+                if !deliver<UpdateResp>(resp_ch, resp) { return; }
                 continue;
             }
             resp.update_apply.ok = true;
             resp.ok = true;
-            let _ = channel::try_send<UpdateResp>(resp_ch, UpdateResp {
+            let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                 progress_pct: 100, progress_stage: UPD_STAGE_DONE,
                 downloaded_bytes: last_dl, total_bytes: last_tot, speed_bps: last_bps, ..
             });
-            let _ = channel::try_send<UpdateResp>(resp_ch, resp);
+            if !deliver<UpdateResp>(resp_ch, resp) { return; }
         }
     }
 }
@@ -561,7 +588,7 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
 thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel<AttResp>) {
     loop {
         let req, ok = channel::recv_blocking<AttReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<AttReq>(req_ch) { break; }
         let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
 
         if req.kind == REQ_ATT_UPLOAD {
@@ -584,7 +611,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                     let pct: i32 = if total_all > 0 && total_all <= 16777216 {
                         attachments::upload_progress_pct(clamped_sent, total_all, 2, 95)
                     } else { 50 };
-                    let _ = channel::try_send<AttResp>(resp_ch, AttResp {
+                    let _ = deliver<AttResp>(resp_ch, AttResp {
                         kind: RESP_ATT_PROGRESS, seq: req.seq, ok: true,
                         target: req.target, channel: req.channel, name: req.name, image: req.image,
                         progress_pct: pct, sent_bytes: clamped_sent, total_bytes: total_all, speed_bps: bps, ..
@@ -604,7 +631,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                                 let pct: i32 = if total_all > 0 && total_all <= 16777216 {
                                     attachments::upload_progress_pct(clamped_comb, total_all, 95, 99)
                                 } else { 98 };
-                                let _ = channel::try_send<AttResp>(resp_ch, AttResp {
+                                let _ = deliver<AttResp>(resp_ch, AttResp {
                                     kind: RESP_ATT_PROGRESS, seq: req.seq, ok: true,
                                     target: req.target, channel: req.channel, name: req.name, image: req.image,
                                     progress_pct: pct, sent_bytes: clamped_comb, total_bytes: total_all, speed_bps: bps, ..
@@ -620,7 +647,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                     resp.ok = true;
                 }
             }
-            let _ = channel::try_send<AttResp>(resp_ch, resp);
+            if !deliver<AttResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_ATT_PORTRAIT {
             var resp = AttResp {
@@ -652,7 +679,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                     }
                 }
             }
-            let _ = channel::try_send<AttResp>(resp_ch, resp);
+            if !deliver<AttResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_ATT_DOWNLOAD {
             var resp = AttResp {
@@ -665,7 +692,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                     resp.ok = true;
                 }
             }
-            let _ = channel::try_send<AttResp>(resp_ch, resp);
+            if !deliver<AttResp>(resp_ch, resp) { return; }
         }
     }
 }
@@ -673,11 +700,11 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
 thread_fn link_worker(req_ch: channel::Channel<LinkReq>, resp_ch: channel::Channel<LinkResp>) {
     loop {
         let req, ok = channel::recv_blocking<LinkReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<LinkReq>(req_ch) { break; }
         if req.kind == REQ_LINK_PREVIEW {
             var resp = LinkResp { kind: RESP_LINK_PREVIEW, .. };
             let _ = link_fetcher::fetch(req.url[..], resp.preview, req.allow_local);
-            let _ = channel::try_send<LinkResp>(resp_ch, resp);
+            if !deliver<LinkResp>(resp_ch, resp) { return; }
         }
     }
 }
@@ -685,7 +712,7 @@ thread_fn link_worker(req_ch: channel::Channel<LinkReq>, resp_ch: channel::Chann
 thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: channel::Channel<TranslateResp>) {
     loop {
         let req, ok = channel::recv_blocking<TranslateReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN { break; }
+        if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<TranslateReq>(req_ch) { break; }
         if req.kind == REQ_TRANSLATE {
             var resp = TranslateResp { kind: RESP_TRANSLATE, .. };
             translator::cpy128(resp.translation.msg_key, req.msg_key[..]);
@@ -701,7 +728,7 @@ thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: chan
                 translator::cpy128(resp.translation.err, err_txt[..]);
                 resp.translation.status = translator::STATUS_FAILED;
             }
-            let _ = channel::try_send<TranslateResp>(resp_ch, resp);
+            if !deliver<TranslateResp>(resp_ch, resp) { return; }
         }
     }
 }
@@ -709,7 +736,7 @@ thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: chan
 thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Channel<VoiceResp>) {
     loop {
         var req, ok = channel::recv_blocking<VoiceReq>(req_ch);
-        if !ok || req.kind == REQ_SHUTDOWN {
+        if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<VoiceReq>(req_ch) {
             if ok && req.cancel_tok.h != 0 { sync::cancel_token_release(req.cancel_tok); }
             break;
         }
@@ -726,7 +753,7 @@ thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Cha
                     speed_bps: bps,
                     ..
                 };
-                let _ = channel::try_send<VoiceResp>(resp_ch, pr);
+                let _ = deliver<VoiceResp>(resp_ch, pr);
             };
             if req.cancel_tok.h != 0 { sync::cancel_token_release(req.cancel_tok); }
             if ok_dl {
@@ -734,7 +761,7 @@ thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Cha
             } else {
                 translator::cpy128(resp.err, derr[..]);
             }
-            let _ = channel::try_send<VoiceResp>(resp_ch, resp);
+            if !deliver<VoiceResp>(resp_ch, resp) { return; }
         } else if req.kind == REQ_VOICE_ASR {
             var resp = VoiceResp { kind: RESP_VOICE_ASR, serial: req.serial, .. };
             var out_txt: u8[>..] = [];
@@ -769,7 +796,7 @@ thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Cha
                 }
             }
             if req.wav_path.len > 0 { let _ = os::delete_file(req.wav_path[..]); }
-            let _ = channel::try_send<VoiceResp>(resp_ch, resp);
+            if !deliver<VoiceResp>(resp_ch, resp) { return; }
         }
     }
 }
@@ -779,7 +806,7 @@ fn start(w: Worker&) {
     w.req_ch = channel::open<NetReq>(64);
     w.resp_ch = channel::open<NetResp>(256);
     w.upd_req_ch = channel::open<UpdateReq>(8);
-    w.upd_resp_ch = channel::open<UpdateResp>(64);
+    w.upd_resp_ch = channel::open<UpdateResp>(64, 16384);
     w.att_req_ch = channel::open<AttReq>(16);
     w.att_resp_ch = channel::open<AttResp>(32);
     w.link_req_ch = channel::open<LinkReq>(32);
@@ -805,13 +832,8 @@ fn start(w: Worker&) {
 
 fn stop(w: Worker&) {
     if !w.started { return; }
-    let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
-    let _ = channel::try_send<NetReq>(w.req_ch, NetReq { kind: REQ_SHUTDOWN, .. });
-    let _ = channel::try_send<UpdateReq>(w.upd_req_ch, UpdateReq { kind: REQ_SHUTDOWN, .. });
-    let _ = channel::try_send<AttReq>(w.att_req_ch, AttReq { kind: REQ_SHUTDOWN, .. });
-    let _ = channel::try_send<LinkReq>(w.link_req_ch, LinkReq { kind: REQ_SHUTDOWN, .. });
-    let _ = channel::try_send<TranslateReq>(w.tr_req_ch, TranslateReq { kind: REQ_SHUTDOWN, .. });
-    let _ = channel::try_send<VoiceReq>(w.voice_req_ch, VoiceReq { kind: REQ_SHUTDOWN, .. });
+    // Closing both directions wakes blocked senders and receivers even when every queue is full.
+    // Wait for worker exits before releasing handles.
     if w.voice_dl_cancel.h != 0 { sync::cancel_token_cancel(w.voice_dl_cancel); }
     channel::close<NetReq>(w.req_ch);
     channel::close<NetResp>(w.resp_ch);
@@ -832,6 +854,12 @@ fn stop(w: Worker&) {
     thread_wait(w.tid_link);
     thread_wait(w.tid_tr);
     thread_wait(w.tid_voice);
+    // Each queued download owns a token clone. A worker can exit while publishing a prior reply.
+    loop {
+        let pending, status = channel::try_recv<VoiceReq>(w.voice_req_ch);
+        if status <= 0 { break; }
+        if pending.cancel_tok.h != 0 { sync::cancel_token_release(pending.cancel_tok); }
+    }
     channel::release<NetReq>(w.req_ch);
     channel::release<NetResp>(w.resp_ch);
     channel::release<UpdateReq>(w.upd_req_ch);
@@ -997,7 +1025,11 @@ fn request_update_check(w: Worker&, api_url_override: const u8[:] = "", current_
 fn request_update_apply(w: Worker&, rel: const release_info::ReleaseCheck&, install_target_override: const u8[:] = "") -> bool {
     if !w.started || w.update_inflight || rel.asset_name.len == 0 { return false; }
     w.update_seq += 1;
-    var req = UpdateReq { kind: REQ_UPDATE_APPLY, seq: w.update_seq, release: rel, .. };
+    var req = UpdateReq {
+        kind: REQ_UPDATE_APPLY, seq: w.update_seq, latest_version: rel.latest_version, asset_name: rel.asset_name,
+        asset_api_url: rel.asset_api_url, asset_browser_url: rel.asset_browser_url, asset_size: rel.asset_size,
+        checksum_api_url: rel.checksum_api_url, checksum_browser_url: rel.checksum_browser_url, ..
+    };
     cpy256(req.install_target, install_target_override);
     if channel::try_send<UpdateReq>(w.upd_req_ch, req) > 0 {
         w.update_inflight = true;

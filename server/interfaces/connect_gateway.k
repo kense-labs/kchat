@@ -15,6 +15,7 @@ import server.domain.token;
 import server.domain.eth_wallet;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
+import server.infrastructure.directory_cache;
 import server.infrastructure.ext_repo;
 import server.infrastructure.ws_hub;
 import server.infrastructure.update_proxy;
@@ -853,7 +854,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     // ---- Friends ----
     if sub == "/friends/list" || sub == "/friends/applications" || sub == "/friends/myapplications" || sub == "/friends/mypendingapplications" {
         var out: u8[>..] = [];
-        if !chat_repo::contact_list(db,appkey,me,sub != "/friends/list",out) {
+        if !directory_cache::load(hub.cache,db,appkey,me,if sub == "/friends/list" { "friends" } else { "requests" },"",out) {
             http_envelope::err_json(resp,200,14001,"contact list unavailable");
             return;
         }
@@ -1064,7 +1065,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             if kw.len == 0 { json_codec::body_str_def(body, "keyword", "", kw); }
         }
         var out: u8[>..] = [];
-        chat_repo::list_my_groups_json(db, appkey, me, kw[..], out);
+        if !directory_cache::load(hub.cache,db,appkey,me,"groups",kw[..],out) {
+            http_envelope::err_json(resp,200,14001,"group list unavailable");
+            return;
+        }
         http_envelope::ok_json(resp, out[..]);
         return;
     }
@@ -1501,27 +1505,11 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     }
 
     if sub == "/applications/list" {
-        var out: u8[>..] = []; out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT app_id, app_name, app_icon, app_url, app_order FROM applications WHERE app_key = ? ORDER BY app_order ASC");
-        var first = true;
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, appkey);
-            var aid: u8[>..] = []; var an: u8[>..] = []; var ai: u8[>..] = []; var au: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if !first { out.push(','); }
-                first = false;
-                chat_repo::col_str(st, 0, aid); chat_repo::col_str(st, 1, an); chat_repo::col_str(st, 2, ai); chat_repo::col_str(st, 3, au);
-                out.push('{');
-                json_codec::jb_str(out, "app_id", aid[..], false);
-                json_codec::jb_str(out, "app_name", an[..], true);
-                json_codec::jb_str(out, "app_icon", ai[..], true);
-                json_codec::jb_str(out, "app_url", au[..], true);
-                json_codec::jb_i64(out, "app_order", kboot_orm::sqlite_col_int(st, 4), true);
-                out.push('}');
-            }
-            kboot_orm::sqlite_finalize(st);
+        var out: u8[>..] = [];
+        if !directory_cache::load(hub.cache,db,appkey,me,"applications","",out) {
+            http_envelope::err_json(resp,200,14001,"application list unavailable");
+            return;
         }
-        out.append("]}");
         http_envelope::ok_json(resp, out[..]);
         return;
     }
@@ -1594,7 +1582,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.16\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.17\"}");
         return;
     }
     if p == "/metrics" {

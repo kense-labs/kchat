@@ -35,6 +35,7 @@ struct Desktop {
     voice_device: u8[..128] = "",
     voice_model: u8[..64] = "whisper-tiny",
     voice_auto_translate: bool = false,
+    screenshot_hide_window: bool = false,
 }
 
 struct OutboxEntry {
@@ -219,6 +220,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         rtl_mode: rm,
         voice_engine: ve,
         voice_auto_translate: json_codec::body_bool(raw[..],"voice_auto_translate",false),
+        screenshot_hide_window: json_codec::body_bool(raw[..],"screenshot_hide_window",false),
         ..
     };
     out.notify_sound_name.clear();
@@ -266,8 +268,20 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_str(buf, "voice_device", prefs.voice_device[..], true);
     json_codec::jb_str(buf, "voice_model", if prefs.voice_model.len > 0 { prefs.voice_model[..] } else { "whisper-tiny" }, true);
     json_codec::jb_bool(buf, "voice_auto_translate", prefs.voice_auto_translate, true);
+    json_codec::jb_bool(buf, "screenshot_hide_window", prefs.screenshot_hide_window, true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
+}
+
+// Old queue entries have no gateway or account binding. Keep a local copy out of the send path.
+fn archive_previous_outbox(dir: const u8[:], stamp: i64) -> bool {
+    if dir.len == 0 { return false; }
+    let path = str(dir, "/outbox.json");
+    if !file_exists(path) { return true; }
+    let archive = str(dir, "/outbox-retired.json");
+    if !file_exists(archive) { return os::rename_file(path, archive); }
+    let dated = str(dir, "/outbox-retired-", stamp, ".json");
+    return !file_exists(dated) && os::rename_file(path, dated);
 }
 
 fn load_outbox(dir: const u8[:], out: SavedOutbox&) -> bool {
