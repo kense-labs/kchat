@@ -127,6 +127,24 @@ dpkg-deb --build --root-owner-group "$PKG" "$DEB_PATH" >/dev/null
 dpkg-deb --info "$DEB_PATH" | grep -E "Package:|Version:|Architecture:|Depends:"
 test "$(dpkg-deb --field "$DEB_PATH" Depends)" = "libc6 (>= ${GLIBC_MIN}), libsqlite3-0"
 
+# Offscreen rendering skips native window and input setup. Exercise the installed
+# client on the native runner with a disposable display and no user session.
+if [ "$ARCH" = arm64 ] && [ "$(uname -m)" = aarch64 ] && command -v xvfb-run >/dev/null; then
+  (
+    ui_dir=$(mktemp -d)
+    trap 'rm -r -- "$ui_dir"' EXIT
+    dpkg-deb -x "$DEB_PATH" "$ui_dir"
+    mkdir -m 700 "$ui_dir/profile" "$ui_dir/runtime"
+    export HOME="$ui_dir/profile" XDG_CONFIG_HOME="$ui_dir/profile/config" XDG_RUNTIME_DIR="$ui_dir/runtime"
+    export KCHAT_DISABLE_AUTO_UPDATE=1 SDL_VIDEODRIVER=x11 LP_NUM_THREADS=2
+    if [ -r /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+      export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+    fi
+    cd "$ui_dir"
+    timeout 120 xvfb-run -a -s "-screen 0 1920x1080x24" ./usr/bin/kchat --demo --navigation-smoke
+  )
+fi
+
 TAR_STAGE="$OUT/tar-root"
 rm -rf "$TAR_STAGE"
 mkdir -p "$TAR_STAGE/kchat-v${VERSION}-linux-${ARCH}"
