@@ -98,6 +98,13 @@ Categories=Network;InstantMessaging;Chat;
 StartupWMClass=kchat
 EOF
 
+# Both programs ship in one package. Require the newest glibc symbol version
+# referenced by either executable, including when cross-compiling for x64.
+GLIBC_MIN="$(LC_ALL=C readelf --version-info "$PKG/usr/bin/kchat" "$PKG/usr/bin/kchat-server" \
+  | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | LC_ALL=C sort -Vu | tail -n 1)"
+GLIBC_MIN="${GLIBC_MIN#GLIBC_}"
+[[ "$GLIBC_MIN" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "Could not determine required glibc version" >&2; exit 1; }
+
 cat > "$PKG/DEBIAN/control" <<EOF
 Package: kchat
 Version: ${VERSION}
@@ -105,7 +112,7 @@ Section: net
 Priority: optional
 Architecture: ${DEB_ARCH}
 Maintainer: Kense Labs <dev@kense.ai>
-Depends: libc6
+Depends: libc6 (>= ${GLIBC_MIN})
 Recommends: libsqlite3-0, libx11-6 | libwayland-client0
 Description: KChat pure-K native desktop client and IM server
  Self-contained pure-K instant messaging desktop client (kgpui/SDL3 GPU)
@@ -117,7 +124,8 @@ TAR_PATH="$DIST/KChat-v${VERSION}-linux-${ARCH}.tar.gz"
 rm -f "$DEB_PATH" "$TAR_PATH"
 
 dpkg-deb --build --root-owner-group "$PKG" "$DEB_PATH" >/dev/null
-dpkg-deb --info "$DEB_PATH" | grep -E "Package:|Version:|Architecture:"
+dpkg-deb --info "$DEB_PATH" | grep -E "Package:|Version:|Architecture:|Depends:"
+test "$(dpkg-deb --field "$DEB_PATH" Depends)" = "libc6 (>= ${GLIBC_MIN})"
 
 TAR_STAGE="$OUT/tar-root"
 rm -rf "$TAR_STAGE"
