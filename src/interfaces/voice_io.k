@@ -10,6 +10,7 @@ import kgpui;
 import kgpui.macos;
 import src.domain.voice;
 import src.domain.message;
+import src.interfaces.window_frame;
 
 const SDL_INIT_AUDIO:                   u32 = 0x00000010;
 const SDL_AUDIO_S16:                    u32 = 0x8010;
@@ -207,7 +208,7 @@ fn init_global_block(slot: u64&, isa: u64, invoke: u64) -> u64 {
 fn macos_request_mic_permission() -> bool {
     if !is_macos_host() || !macos_bundle_has_plist_key("NSMicrophoneUsageDescription") { return false; }
     let _ = ffi::dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
-    let isa = ffi::dlsym(0, "_NSConcreteGlobalBlock");
+    let isa = window_frame::macos_global_block_isa();
     if isa == 0 { return false; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
@@ -368,7 +369,7 @@ fn macos_speech_auth_status() -> i32 {
 
 fn macos_request_speech_permission() -> bool {
     if !load_macos_speech() { return false; }
-    let isa = ffi::dlsym(0, "_NSConcreteGlobalBlock");
+    let isa = window_frame::macos_global_block_isa();
     if isa == 0 { return false; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
@@ -438,11 +439,23 @@ export raw fn sf_was_cancelled(_self: u64, _cmd: u64, _task: u64) {
     g_sf_ok = false;
 }
 
+fn macos_speech_runtime_ready() -> bool {
+    if !is_macos_host() { return true; }
+    if window_frame::macos_global_block_isa() == 0 { return false; }
+    let libobjc = ffi::dlopen("/usr/lib/libobjc.A.dylib");
+    if libobjc == 0 { return false; }
+    return ffi::dlsym(libobjc, "objc_allocateClassPair") != 0 &&
+           ffi::dlsym(libobjc, "class_addMethod") != 0 &&
+           ffi::dlsym(libobjc, "objc_registerClassPair") != 0;
+}
+
 fn ensure_sf_delegate() -> u64 {
     if g_sf_delegate != 0 { return g_sf_delegate; }
-    let p_alloc = ffi::dlsym(0, "objc_allocateClassPair");
-    let p_add = ffi::dlsym(0, "class_addMethod");
-    let p_reg = ffi::dlsym(0, "objc_registerClassPair");
+    let libobjc = ffi::dlopen("/usr/lib/libobjc.A.dylib");
+    if libobjc == 0 { return 0; }
+    let p_alloc = ffi::dlsym(libobjc, "objc_allocateClassPair");
+    let p_add = ffi::dlsym(libobjc, "class_addMethod");
+    let p_reg = ffi::dlsym(libobjc, "objc_registerClassPair");
     if p_alloc == 0 || p_add == 0 || p_reg == 0 { return 0; }
     var cname: u8[>..] = []; cname.append("KChatSpeechDelegate"); cname.push(0);
     var t_obj: u8[>..] = []; t_obj.append("v@:@@"); t_obj.push(0);
@@ -494,7 +507,7 @@ fn start_macos_speech_wav(wav: const u8[:], ui_lang: i32, serial: i64, err_out: 
     let cls = macos::cls("SFSpeechRecognizer");
     let auth = macos::get(cls, "authorizationStatus");
     if auth == 0 {
-        let isa = ffi::dlsym(0, "_NSConcreteGlobalBlock");
+        let isa = window_frame::macos_global_block_isa();
         if isa != 0 {
             let blk = init_global_block(g_speech_auth_block_ptr, isa, c_fn_ptr(speech_auth_block_invoke));
             if blk != 0 {

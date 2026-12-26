@@ -135,6 +135,39 @@ var g_hotkey_ref1: u64 = 0;
 var g_hotkey_ref2: u64 = 0;
 var g_carb_unreg: u64 = 0;
 var g_pin_windows: u64[>..] = [];
+var g_sc_perm_block: u64 = 0;
+
+export raw fn sc_perm_block_invoke(_blk: u64, _content: u64, _err: u64) {
+    let _ = _blk;
+    let _ = _content;
+    let _ = _err;
+}
+
+// Triggers BOTH legacy CGRequestScreenCaptureAccess() and macOS 15+/26+/27+ ScreenCaptureKit
+// SCShareableContent authorization sheet so macOS reliably prompts & registers KChat in TCC.
+fn request_macos_screen_permission(p_req: u64) {
+    if p_req != 0 { let _ = cg_preflight(p_req); }
+    if !macos::load_appkit() { return; }
+    let sck = ffi::dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit");
+    if sck == 0 { return; }
+    let isa = window_frame::macos_global_block_isa();
+    if isa == 0 { return; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    let cls = macos::cls("SCShareableContent");
+    if cls == 0 { return; }
+    if g_sc_perm_block == 0 {
+        g_sc_perm_block = ffi::alloc(48);
+        if g_sc_perm_block == 0 { return; }
+    }
+    ffi::store_u64(g_sc_perm_block + 32, 0);
+    ffi::store_u64(g_sc_perm_block + 40, 32);
+    ffi::store_u64(g_sc_perm_block + 0, isa);
+    ffi::store_u64(g_sc_perm_block + 8, 0x10000000); // BLOCK_IS_GLOBAL
+    ffi::store_u64(g_sc_perm_block + 16, c_fn_ptr(sc_perm_block_invoke));
+    ffi::store_u64(g_sc_perm_block + 24, g_sc_perm_block + 32);
+    let _ = macos::call(cls, "getShareableContentWithCompletionHandler:", g_sc_perm_block);
+}
 
 export raw "kchat_carbon_hotkey_cb" fn carbon_hotkey_cb(next: u64, event: u64, user_data: u64) -> i32 {
     let _ = next;
@@ -218,9 +251,7 @@ fn install_global_hotkey() {
     let p_reg = ffi::dlsym(carb, "RegisterEventHotKey");
     g_carb_unreg = ffi::dlsym(carb, "UnregisterEventHotKey");
     if p_target == 0 || p_install == 0 || p_reg == 0 { return; }
-    let self_h = ffi::dlopen("");
-    if self_h == 0 { return; }
-    let cb = ffi::dlsym(self_h, "kchat_carbon_hotkey_cb");
+    let cb = c_fn_ptr(carbon_hotkey_cb);
     if cb == 0 { return; }
 
     let target = carb_app_target(p_target);
@@ -368,7 +399,7 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
         // so macOS displays the native system authorization prompt & registers KChat in Privacy Settings,
         // while KChat shows a clean guidance dialog with a one-click "Open System Settings" button.
         if p_pre != 0 && cg_preflight(p_pre) == 0 {
-            if p_req != 0 { let _ = cg_preflight(p_req); }
+            request_macos_screen_permission(p_req);
             out.status = classify_capture_outcome(false, false);
             return false;
         }
@@ -485,7 +516,15 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
         }
 
         if !captured_ok {
-            out.status = classify_capture_outcome(true, false);
+            if p_pre != 0 && cg_preflight(p_pre) == 0 {
+                request_macos_screen_permission(p_req);
+                out.status = classify_capture_outcome(false, false);
+            } else {
+                // On macOS 15+/26+/27+, recurring ScreenCaptureKit consent can cause screencapture
+                // to exit non-zero even if preflight returned stale 1: trigger SCShareableContent prompt.
+                request_macos_screen_permission(p_req);
+                out.status = classify_capture_outcome(false, false);
+            }
             if hide_window && native_window != 0 && macos::load_appkit() {
                 macos::notify1(macos::system.msg, native_window, macos::selector("makeKeyAndOrderFront:"), 0);
             }

@@ -154,6 +154,20 @@ var g_saw_inactive_since_hide: bool = false;
 var g_sdl_push_event_fn:      u64  = 0;
 var g_tray_handle:            u64  = 0;
 var g_tray_icon_rgba:         u8[>..] = [];
+var g_global_block_isa:       u64  = 0;
+var g_global_block_checked:   bool = false;
+
+// Resolves _NSConcreteGlobalBlock via dlopen (K's ffi::dlsym(0, ...) always returns 0).
+fn macos_global_block_isa() -> u64 {
+    if g_global_block_checked { return g_global_block_isa; }
+    g_global_block_checked = true;
+    var h = ffi::dlopen("/usr/lib/system/libsystem_blocks.dylib");
+    if h == 0 { h = ffi::dlopen("/usr/lib/libSystem.B.dylib"); }
+    if h != 0 {
+        g_global_block_isa = ffi::dlsym(h, "_NSConcreteGlobalBlock");
+    }
+    return g_global_block_isa;
+}
 
 fn push_wake_event() {
     if g_sdl_push_event_fn == 0 { return; }
@@ -284,19 +298,24 @@ fn open_url(url_str: const u8[:]) -> bool {
     return sdl_open_url(ffi::slice_ptr(z[..]));
 }
 
-// Opens macOS System Settings -> Privacy & Security -> Screen & System Audio Recording
-// (exact URL scheme used by macOS WeChat 4.x and Apple HIG best practices).
-fn open_screen_capture_settings() -> bool {
-    if !macos::load_appkit() { return false; }
+// Opens macOS System Settings -> Privacy & Security -> <pane>
+// (e.g. Privacy_ScreenCapture, Privacy_Microphone, Privacy_SpeechRecognition).
+fn open_privacy_settings(pane: const u8[:]) -> bool {
+    if !macos::load_appkit() || pane.len == 0 { return false; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
-    let ns_str = macos::string("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+    let url_s = str("x-apple.systempreferences:com.apple.preference.security?", pane);
+    let ns_str = macos::string(url_s[..]);
     if ns_str == 0 { return false; }
     let ns_url = macos::call(macos::cls("NSURL"), "URLWithString:", ns_str);
     if ns_url == 0 { return false; }
     let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
     if ws == 0 { return false; }
     return macos::call(ws, "openURL:", ns_url) != 0;
+}
+
+fn open_screen_capture_settings() -> bool {
+    return open_privacy_settings("Privacy_ScreenCapture");
 }
 
 fn system_locale(out: u8[>..]&) -> bool {
@@ -444,7 +463,7 @@ export raw fn un_will_present(_self: u64, _cmd: u64, _center: u64, _notif: u64, 
 
 fn un_make_auth_block() -> u64 {
     if g_un_auth_block != 0 { return g_un_auth_block; }
-    let isa = ffi::dlsym(0, "_NSConcreteGlobalBlock");
+    let isa = macos_global_block_isa();
     if isa == 0 { return 0; }
     let mem = ffi::alloc(48);
     if mem == 0 { return 0; }
@@ -875,7 +894,10 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     var h_name: u8[>..] = []; h_name.append("SDL_QUIT_ON_LAST_WINDOW_CLOSE"); h_name.push(0);
     var h_val: u8[>..] = []; h_val.append("0"); h_val.push(0);
     let _ = sdl_set_hint(ffi::slice_ptr(h_name[..]), ffi::slice_ptr(h_val[..]));
-    g_sdl_push_event_fn = ffi::dlsym(0, "SDL_PushEvent");
+    if macos::load_appkit() {
+        // macOS RTLD_DEFAULT is (void*)-2; resolves statically-linked SDL_PushEvent without breaking headless libtcc.
+        g_sdl_push_event_fn = ffi::dlsym(0xfffffffffffffffe, "SDL_PushEvent");
+    }
     sdl_set_event_filter(c_fn_ptr(close_event_filter), 0);
 
     if g_tray_handle != 0 { return; }

@@ -427,7 +427,7 @@ fn voice_cancel_all(st: chat_state::KChatState&, vcap: voice_io::Capture&) {
 }
 
 fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
-                       asking_mic: bool&, hold_mode: bool, now_ms: i64) -> bool {
+                       asking_mic: bool&, asking_speech: bool&, hold_mode: bool, now_ms: i64) -> bool {
     let muted_locked = st.active_ch_type == 2 && st.group_silent && st.group_role == 0;
     if !st.session.active || st.nav != chat_state::NAV_CHATS || !st.has_active_conv ||
        st.modal != chat_state::MODAL_NONE || st.finding || muted_locked {
@@ -449,6 +449,7 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     }
     let perm = voice_io::macos_mic_permission_status();
     if perm == -1 {
+        let _ = window_frame::open_privacy_settings("Privacy_Microphone");
         chat_state::notify_toast(st, theme::tr(st.zh,
             "Allow KChat microphone access in System Settings → Privacy & Security → Microphone",
             "请在 系统设置 → 隐私与安全性 → 麦克风 中允许 KChat 访问麦克风"));
@@ -471,6 +472,7 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     if !has_whisper && !has_cloud && st.voice_engine != voice::ENGINE_ZHIPU {
         let sp_perm = voice_io::macos_speech_auth_status();
         if sp_perm == -1 {
+            let _ = window_frame::open_privacy_settings("Privacy_SpeechRecognition");
             chat_state::notify_toast(st, theme::tr(st.zh,
                 "Allow KChat Speech Recognition in System Settings → Privacy & Security → Speech Recognition",
                 "请在 系统设置 → 隐私与安全性 → 语音识别 中允许 KChat 使用语音识别"));
@@ -478,9 +480,10 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
         }
         if sp_perm == 0 {
             if voice_io::macos_request_speech_permission() {
+                asking_speech = true;
                 chat_state::notify_toast(st, theme::tr(st.zh,
-                    "Please allow Speech Recognition access, then click Mic again",
-                    "请在弹出的系统窗口中允许语音识别权限，允许后即可说话"));
+                    "Please allow Speech Recognition access to start voice input",
+                    "请在弹出的系统窗口中允许语音识别权限"));
                 return false;
             }
         }
@@ -1063,6 +1066,7 @@ fn main() {
     var vcap = voice_io::Capture { .. };
     defer voice_cancel_all(st, vcap);
     var voice_asking_mic = false;
+    var voice_asking_speech = false;
     var voice_fn_since: i64 = 0;
     var voice_fn_active = false;
     var voice_key_active = false;
@@ -1956,7 +1960,7 @@ fn main() {
                 } else if ev.scancode == gfx::scancode("D") && st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv && st.modal == chat_state::MODAL_NONE && !st.finding {
                     if !voice_key_active && !voice::is_active_phase(st.voice_phase) {
                         active_field = kchat_ui::FLD_COMPOSER;
-                        if voice_begin_session(st, vcap, voice_asking_mic, true, ws_client::now_ms()) {
+                        if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, true, ws_client::now_ms()) {
                             voice_key_active = true;
                             changed = true;
                         } else if st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
@@ -2875,7 +2879,7 @@ fn main() {
                     let vreq = st.voice_action_req;
                     st.voice_action_req = 0;
                     if vreq == 1 {
-                        if voice_begin_session(st, vcap, voice_asking_mic, false, vnow) ||
+                        if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, false, vnow) ||
                            st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 { changed = true; }
                     } else if vreq == 3 {
                         if voice_finish_session(st, vcap, net_worker, vnow) { changed = true; }
@@ -2893,12 +2897,27 @@ fn main() {
                     let mres = voice_io::poll_mic_permission_result();
                     if mres == 1 {
                         voice_asking_mic = false;
-                        if voice_begin_session(st, vcap, voice_asking_mic, false, vnow) { changed = true; }
+                        if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, false, vnow) || st.toast_text.len > 0 { changed = true; }
                     } else if mres == 0 {
                         voice_asking_mic = false;
+                        let _ = window_frame::open_privacy_settings("Privacy_Microphone");
                         chat_state::notify_toast(st, theme::tr(st.zh,
                             "Microphone permission denied",
                             "未获得麦克风权限，请在系统设置中开启"));
+                        changed = true;
+                    }
+                }
+                if voice_asking_speech {
+                    let sres = voice_io::poll_speech_permission_result();
+                    if sres == 3 {
+                        voice_asking_speech = false;
+                        if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, false, vnow) || st.toast_text.len > 0 { changed = true; }
+                    } else if sres >= 0 {
+                        voice_asking_speech = false;
+                        let _ = window_frame::open_privacy_settings("Privacy_SpeechRecognition");
+                        chat_state::notify_toast(st, theme::tr(st.zh,
+                            "Speech Recognition permission denied",
+                            "未获得语音识别权限，请在系统设置中开启"));
                         changed = true;
                     }
                 }
@@ -2924,7 +2943,7 @@ fn main() {
                         if voice_fn_since == 0 { voice_fn_since = vnow; }
                         if !voice_fn_active && !voice::is_active_phase(st.voice_phase) && vnow - voice_fn_since >= 150 {
                             active_field = kchat_ui::FLD_COMPOSER;
-                            if voice_begin_session(st, vcap, voice_asking_mic, true, vnow) {
+                            if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, true, vnow) {
                                 voice_fn_active = true;
                                 changed = true;
                             } else if st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
@@ -3114,7 +3133,7 @@ fn main() {
             }
             if tr.tree_dirty { changed = true; }
             if tr.paint_dirty { host.dirty = true; }
-            if tr.animating || voice::is_active_phase(st.voice_phase) || voice_asking_mic || st.voice_dl_idx >= 0 {
+            if tr.animating || voice::is_active_phase(st.voice_phase) || voice_asking_mic || voice_asking_speech || st.voice_dl_idx >= 0 {
                 let _ = host.request_animation_frame();
             }
             if st.intro_active {
@@ -4604,8 +4623,11 @@ fn main() {
                 test_sc.draw(host.viewport, av_r, theme::hex(0xd4d4d8), kgpui::Paint.Stroke { 8.0, 1.0 });
                 gallery::suppress_avatar_backdrop(test_sc, av_r);
                 assert(test_sc.commands[0].opacity == 0.0 && test_sc.commands[1].opacity == 1.0);
-                // Regression: verify screen_cap::run_argv double-NUL + real macOS capture_display never returns CAP_FAILED
+                // Regression: verify macOS Objective-C block ISA + libobjc symbols resolve (never dlsym(0,...)),
+                // and screen_cap::run_argv double-NUL + real macOS capture_display never returns CAP_FAILED.
                 if screen_cap::is_macos() {
+                    assert(window_frame::macos_global_block_isa() != 0);
+                    assert(voice_io::macos_speech_runtime_ready());
                     var ok_av: u8[>..] = [];
                     screen_cap::push_arg(ok_av, "/usr/bin/true");
                     assert(screen_cap::run_argv(ok_av[..], 5000) == 0);
