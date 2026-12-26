@@ -16,8 +16,22 @@ import std;
 import os;
 import time;
 import src.domain.release_info;
+import src.domain.voice;
+import src.domain.translator;
 import src.infrastructure.updater;
 import src.infrastructure.async_net;
+
+// Check the desktop identifiers and language defaults used across client upgrades.
+fn test_desktop_compatibility() {
+    for idx in voice::MODEL_COUNT {
+        assert(voice::model_index_by_id(voice::model_id(idx)) == idx);
+    }
+    assert(voice::model_index_by_id("") == voice::MODEL_TINY);
+    assert(translator::parse_draft_seq("__draft_tr__:0") == 0);
+    assert(translator::parse_draft_seq("__draft_tr__:") == -1);
+    assert(translator::detect_target_lang("Update ready", true) == translator::TARGET_ZH);
+    assert(translator::detect_target_lang("更新完成", false) == translator::TARGET_EN);
+}
 
 fn test_domain_logic() {
     // 1. SemVer parsing & ordering
@@ -263,6 +277,7 @@ fn test_live_github_release_e2e() {
 
 fn main() {
     test_domain_logic();
+    test_desktop_compatibility();
     test_mock_server_e2e();
     test_live_github_release_e2e();
     print("update_e2e: ALL PASS\n");
