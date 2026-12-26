@@ -72,6 +72,27 @@ fn check_chat_recovery() {
     assert(st.outbox.len == 1 && st.messages.len == 1 && st.messages[0].uncertain && st.in_composer.len == 0 && !st.has_reply);
     chat_state::select_conversation(st, wsc, "peer", 2);
     assert(st.in_composer[..] == "群聊" && !st.has_reply);
+    // Returning through the rail must not reselect the same chat or invalidate
+    // outstanding replies and its saved reading position.
+    let epoch = st.view_epoch;
+    st.history_busy = true;
+    st.history_before = 103;
+    st.reading_older = true;
+    st.read_pending = true;
+    chat_state::save_scroll(st, -240.0);
+    var field = kchat_ui::FLD_COMPOSER;
+    for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
+        assert(kchat_ui::handle_action(st,wsc,field,target));
+        assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_NAV_CHATS));
+        assert(st.view_epoch == epoch && st.history_busy && st.history_before == 103);
+        assert(st.scroll_restore_pending && st.scroll_restore_y == -240.0 && st.reading_older && st.read_pending);
+        assert(st.in_composer[..] == "群聊" && field == kchat_ui::FLD_COMPOSER);
+    }
+    st.history_busy = false;
+    st.reading_older = false;
+    st.scroll_restore_pending = false;
+    st.read_pending = false;
+    chat_state::clear_scroll(st,"peer",2);
     st.editing_msg_id.append("mine");
     st.has_editing = true;
     st.pending_edit = st.editing_msg_id;
@@ -1223,6 +1244,11 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, clicked_act));
     assert(st.nav == chat_state::NAV_CONTACTS);
 
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    let back_to_chat = click_node(drv,app,tree,keymap,contexts,router,elements,102);
+    assert(back_to_chat == kchat_ui::ACT_NAV_CHATS);
+    assert(kchat_ui::handle_action(st,wsc,active_field,back_to_chat) && st.nav == chat_state::NAV_CHATS);
+    assert(kchat_ui::handle_action(st,wsc,active_field,clicked_act));
     assert(kchat_ui::handle_text_input(st,kchat_ui::FLD_DIRECTORY,"core"));
     assert(kchat_ui::first_directory_result(st) == kchat_ui::ACT_OTHER_DIRECTORY);
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));

@@ -749,6 +749,37 @@ fn pump_attachments(st: chat_state::KChatState&, wsc: ws_client::WsClient&, net_
     return changed;
 }
 
+// Mark only the demo window. The smoke test never writes the desktop to disk.
+fn paint_capture_marker(scene: kgpui::Scene&, vp: kgpui::Rect) {
+    let y = vp.h * 0.5 - 48.0;
+    scene.draw(vp, kgpui::Rect { vp.w * 0.5 - 96.0, y, 96.0, 96.0 }, kgpui::Color { 255, 0, 255 }, kgpui::Paint.Fill { 0 });
+    scene.draw(vp, kgpui::Rect { vp.w * 0.5, y, 96.0, 96.0 }, kgpui::Color { 0, 255, 0 }, kgpui::Paint.Fill { 0 });
+}
+
+fn captured_marker(saved: const screen_cap::SavedWindow&, cap: const screen_cap::CaptureResult&) -> bool {
+    let frame = saved.mac_frame;
+    let x = ((frame.x + frame.w * 0.5 - cap.cocoa_x) * cap.pixel_w / cap.screen_w) as! i64;
+    let y = ((cap.cocoa_y + cap.screen_h - frame.y - frame.h * 0.5) * cap.pixel_h / cap.screen_h) as! i64;
+    let r, g, b = screenshot::sample_rgb(cap, x - 40, y);
+    let r2, g2, b2 = screenshot::sample_rgb(cap, x + 40, y);
+    return r > 180 && g < 110 && b > 180 && r2 < 110 && g2 > 180 && b2 < 110;
+}
+
+fn click_smoke_control(tree: const kgpui::Tree&, id: i64) {
+    for n in tree.nodes {
+        if n.id == id {
+            assert(n.bounds.w > 0 && n.bounds.h > 0);
+            let x = n.bounds.x + n.bounds.w * 0.5;
+            let y = n.bounds.y + n.bounds.h * 0.5;
+            assert(gfx::inject_focus(true));
+            gfx::inject_mouse(x, y, gfx::MOUSE_LEFT, true);
+            gfx::inject_mouse(x, y, gfx::MOUSE_LEFT, false);
+            return;
+        }
+    }
+    assert(false);
+}
+
 fn main() {
     let smoke = parse_flag_smoke();
     // Cocoa can activate even a windowless SDL client during video initialization.
@@ -758,9 +789,12 @@ fn main() {
     // This opt-in test needs a visible, authorized desktop. Never use an account,
     // save a screenshot or touch the clipboard during this test.
     var capture_smoke = false;
+    var navigation_smoke = false;
+    var navigation_step: i32 = 0;
     if demo && !smoke {
         for arg in args() {
             if arg == "--capture-smoke" { capture_smoke = true; }
+            if arg == "--navigation-smoke" { navigation_smoke = true; }
         }
     }
     var capture_step: i32 = 0;
@@ -1028,7 +1062,10 @@ fn main() {
         }
     }
     var wsc = ws_client::WsClient { .. };
-    defer ws_client::disconnect(wsc);
+    defer {
+        ws_client::disconnect(wsc);
+        let _ = ws_client::poll_reconnect(wsc, false, true);
+    };
 
     var active_field: i32 = kchat_ui::FLD_NONE;
     if demo {
@@ -1101,6 +1138,7 @@ fn main() {
     var att_cache = AttCache { .. };
     var link_thumbs = LinkThumbCache { .. };
     var shot = screenshot::Session { .. };
+    var overlay_painted = false;
     var tsel = text_select::State { .. };
     var hidden_in_bg = false;
     if !smoke {
@@ -1225,6 +1263,13 @@ fn main() {
                 capture_changed = true;
             }
             if screenshot::begin(shot, images, st.screenshot_hide_window, native_window, ime_window, st.zh) {
+                overlay_painted = false;
+                if capture_smoke && screen_cap::is_macos() {
+                    assert(shot.active && shot.saved.is_macos);
+                    let marked = captured_marker(shot.saved, screenshot::cap);
+                    print(str("capture smoke: hide=", st.screenshot_hide_window, " marker=", marked, "\n"));
+                    assert(marked != st.screenshot_hide_window);
+                }
                 if !shot.active && shot.out_png.len > 0 {
                     // macOS first-run TCC fallback via `/usr/sbin/screencapture -i -x`: stage immediately!
                     let copied = media_io::write_clipboard_png(shot.out_png[..]);
@@ -1301,6 +1346,12 @@ fn main() {
             continue;
         }
         if !smoke && shot.active {
+            // begin_frame presents the preceding frame. The first one after a resize
+            // still contains chat pixels, so reveal only a completed overlay.
+            if overlay_painted && shot.saved.reveal_pending {
+                gfx::flush();
+                screen_cap::reveal_overlay(shot.saved);
+            }
             var sc_fb_evs: gfx::Event[>..] = [];
             if !ime_ready { sc_fb_evs.append(gfx::events()); }
             let sc_evs = if ime_ready { ime_input.events[..] } else { sc_fb_evs[..] };
@@ -1321,6 +1372,7 @@ fn main() {
             host.actions.clear();
             screenshot::paint_overlay(shot, images, scene, svp, sdpi);
             assert(host.finish_frame(scene, images, 0, fonts));
+            overlay_painted = true;
             if sc_out != screenshot::OUT_NONE {
                 var fin_png: u8[>..] = [];
                 if shot.out_png.len > 0 { fin_png.append(shot.out_png[..]); }
@@ -1591,7 +1643,7 @@ fn main() {
                     if active_cursor != 8 && cur_ns != 0 { let _ = set_cursor(cur_ns); active_cursor = 8; }
                     continue;
                 }
-                if !smoke && (tsel.dragging || tsel.dragging_composer) {
+                if !smoke && !st.screenshot_menu_open && (tsel.dragging || tsel.dragging_composer) {
                     let any_modal_ev = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv);
                     if text_select::on_mouse_move(tsel, st, elements, tree, ev.x, ev.y, ui_dpi, any_modal_ev) {
                         changed = true;
@@ -1738,6 +1790,8 @@ fn main() {
                 }
                 if ev.down {
                     left_click_down = true;
+                    // The menu owns this click even when it overlaps a tall draft.
+                    if st.screenshot_menu_open { continue; }
                     let click_now = (gfx::time() * 1000.0) as! i64;
                     if !smoke {
                         let any_modal_dn = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv);
@@ -1917,42 +1971,21 @@ fn main() {
                     changed = true;
                 }
             }
-            let offset = kgpui::scroll_handle(230).offset(tree).y;
-            let was_older = st.reading_older;
-            st.reading_older = offset > 2*ui_dpi || offset < -2*ui_dpi;
-            if st.reading_older != was_older { changed = true; }
+            // A detached chat list has no offset. Do not mistake that for a
+            // scroll to the latest message while contacts or settings are open.
             if st.nav == chat_state::NAV_CHATS && st.has_active_conv && !st.finding && !st.jump_pending && !st.scroll_restore_pending {
+                let offset = kgpui::scroll_handle(230).offset(tree).y;
+                let was_older = st.reading_older;
+                st.reading_older = offset > 2*ui_dpi || offset < -2*ui_dpi;
+                if st.reading_older != was_older { changed = true; }
                 chat_state::save_scroll(st, offset);
-            }
-            if was_older && !st.reading_older && !st.context_open && st.located.len > 0 && !st.jump_pending {
-                chat_state::reset_location(st);
-                changed = true;
+                if was_older && !st.reading_older && !st.context_open && st.located.len > 0 {
+                    chat_state::reset_location(st);
+                    changed = true;
+                }
             }
         }
-        // 1) Non-blocking WebSocket event pump
-        let before_pump = st.messages.len;
-        let was_loading = st.history_busy;
-        let was_finding = st.finding;
-        if !right_click && host.actions.len == 0 && chat_state::pump_ws(st, wsc, 0) {
-            // A live append shifts every bubble in a reverse list. Preserve the
-            // visible row while reading earlier messages. Prepending history
-            // changes row IDs and already preserves the bottom-relative offset.
-            if st.reading_older && !was_loading && !st.finding && !st.jump_pending &&
-               st.nav == chat_state::NAV_CHATS && st.messages.len > before_pump {
-                let messages = kgpui::scroll_handle(230);
-                motion::cancel_scroll(230);
-                let anchor = messages.scroll_anchor(tree);
-                let _ = messages.restore_scroll(tree,anchor);
-            }
-            if st.media_only { host.dirty = true; } else { changed = true; }
-        }
-        if !host.dirty && ((media.retry_at > 0 && ws_client::mono_ms() >= media.retry_at) ||
-            (st.media_requests.len > 0 && media_queue::needs_paint(st.media_requests[..],ws_client::mono_ms()))) {
-            host.dirty = true;
-        }
-
-        if was_finding && !st.finding && st.jump_pending { active_field = kchat_ui::FLD_COMPOSER; }
-        // 2) Route text input, IME preedit, backspace (with key repeat), and navigation to active input field
+        // Route text input, IME preedit, backspace (with key repeat), and navigation to active input field
         for ev in evs {
             if ime_ready && ev.kind == desktop::PREEDIT {
                 let idx = ev.codepoint as i64;
@@ -2285,22 +2318,7 @@ fn main() {
             }
         }
 
-        // 3) Dispatch UI click & shortcut actions
-        if capture_smoke {
-            host.actions.clear();
-            if capture_step == 2 || capture_step == 4 || capture_step == 5 {
-                assert(overlay_frames == 3 && !shot.active && st.modal == chat_state::MODAL_NONE);
-                assert(st.screenshot_hide_window == (capture_step != 2));
-                overlay_frames = 0;
-            }
-            if capture_step == 0 || capture_step == 2 { host.actions.push(kchat_ui::ACT_SCREENSHOT_MENU); }
-            if capture_step == 1 || capture_step == 3 {
-                assert(st.screenshot_menu_open);
-                host.actions.push(if capture_step == 1 { kchat_ui::ACT_SCREENSHOT_KEEP } else { kchat_ui::ACT_SCREENSHOT_HIDE });
-            }
-            if capture_step == 4 { host.actions.push(kchat_ui::ACT_SCREENSHOT); }
-            capture_step += 1;
-        }
+        // Dispatch UI click & shortcut actions
         if host.actions.len > 0 && !suppress_drag_click && !st.resizing_sidebar && !st.resizing_composer {
             for raw_act in host.actions {
                 let resolved = elements.element_action(tree, raw_act);
@@ -2484,6 +2502,32 @@ fn main() {
         if !smoke && dbl_action > 0 {
             if kchat_ui::handle_action(st, wsc, active_field, dbl_action) { changed = true; }
         }
+
+        // Resolve all row-indexed actions against the tree the user clicked before
+        // receiving events that can reorder it. Keep polling even on busy frames.
+        let before_pump = st.messages.len;
+        let was_loading = st.history_busy;
+        let was_finding = st.finding;
+        if !right_click && chat_state::pump_ws(st, wsc, 0) {
+            // A live append shifts every bubble in a reverse list. Preserve the
+            // visible row while reading earlier messages. Prepending history
+            // changes row IDs and already preserves the bottom-relative offset.
+            if st.reading_older && !was_loading && !st.finding && !st.jump_pending &&
+               old_nav == chat_state::NAV_CHATS && st.nav == old_nav && old_type == st.active_ch_type &&
+               old_target[..] == st.active_target[..] && st.messages.len > before_pump {
+                let messages = kgpui::scroll_handle(230);
+                motion::cancel_scroll(230);
+                let anchor = messages.scroll_anchor(tree);
+                let _ = messages.restore_scroll(tree,anchor);
+            }
+            if st.media_only { host.dirty = true; } else { changed = true; }
+        }
+        if !host.dirty && ((media.retry_at > 0 && ws_client::mono_ms() >= media.retry_at) ||
+            (st.media_requests.len > 0 && media_queue::needs_paint(st.media_requests[..],ws_client::mono_ms()))) {
+            host.dirty = true;
+        }
+
+        if was_finding && !st.finding && st.jump_pending { active_field = kchat_ui::FLD_COMPOSER; }
 
         if !smoke && !demo && gateway_migrated {
             if st.session.active && (!last_sess_active || st.session.authorization[..] != last_sess_tok[..] ||
@@ -4062,13 +4106,40 @@ fn main() {
 
         let presented_frame = host.dirty;
         if host.dirty || host.next_frame || smoke || capture_smoke {
+            if capture_smoke && screen_cap::is_macos() { paint_capture_marker(scene, host.viewport); }
             assert(host.finish_frame(scene, images, 0, fonts));
         } else {
             // gfx retains the last framebuffer. Keep routing events and timers without
             // laying out the same glyphs or replaying the entire idle scene on the GPU.
             host.active = false;
         }
-        if capture_smoke && capture_step == 6 { break; }
+        if navigation_smoke {
+            let stage = navigation_step % 4;
+            if navigation_step > 0 {
+                let expected = if stage == 1 { chat_state::NAV_CONTACTS } else if stage == 3 { chat_state::NAV_SETTINGS } else { chat_state::NAV_CHATS };
+                assert(st.nav == expected);
+            }
+            if navigation_step == 40 { break; }
+            click_smoke_control(tree, if stage == 0 { 103 } else if stage == 2 { 105 } else { 102 });
+            navigation_step += 1;
+        }
+        if capture_smoke {
+            // Exercise real hit testing and input routing, including the composer under the menu.
+            if capture_step == 3 || capture_step == 6 || capture_step == 8 {
+                assert(overlay_frames == 3 && !shot.active && st.modal == chat_state::MODAL_NONE);
+                assert(st.screenshot_hide_window == (capture_step != 3));
+                overlay_frames = 0;
+                if capture_step == 8 { break; }
+            }
+            if capture_step == 0 || capture_step == 3 { click_smoke_control(tree, 24801); }
+            if capture_step == 1 || capture_step == 4 {
+                assert(st.screenshot_menu_open);
+                click_smoke_control(tree, if capture_step == 1 { 24804 } else { 24805 });
+            }
+            if capture_step == 6 { click_smoke_control(tree, 248); }
+            if capture_step == 2 || capture_step == 5 || capture_step == 7 { assert(trigger_screenshot); }
+            capture_step += 1;
+        }
         // Enforce tightened macOS traffic lights inside the 60dp ActivityBar after AppKit's first display/layout pass.
         if !smoke && native_window != 0 && (presented_frame || changed || evs.len > 0) {
             window_frame::position_buttons(native_window);
@@ -4863,8 +4934,12 @@ fn main() {
         }
     }
 
+    if navigation_smoke {
+        assert(navigation_step == 40 && !host.active);
+        print("KChat navigation smoke passed (40 ActivityBar clicks)\n");
+    }
     if capture_smoke {
-        assert(capture_step == 6 && !host.active);
+        assert(capture_step == 8 && !host.active);
         print("KChat capture smoke passed (keep, hide, repeat, cancel and return to chat)\n");
     }
     if smoke {

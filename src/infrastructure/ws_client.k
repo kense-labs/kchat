@@ -5,6 +5,8 @@ namespace ws_client;
 
 import std;
 import net;
+import channel;
+import sync;
 import base64;
 import time;
 import json;
@@ -60,7 +62,17 @@ fn ws_set256(dst: u8[..256]&, src: const u8[:]) {
     dst.append(src[..n]);
 }
 
+// The worker only opens a transport. A login, logout or manual reconnect
+// invalidates it before any account credentials can be sent.
+struct Upgrade {
+    socket: i64 = -1,
+    tail: u8[..2048] = "",
+}
+
 root struct WsClient {
+    dial_reply: channel::Channel<Upgrade> = channel::Channel<Upgrade> { id: 0 },
+    dial_thread: i64 = -1,
+    dial_current: bool = false,
     sock:           i64              = -1,
     connected:      bool             = false,
     handshaken:     bool             = false,
@@ -175,6 +187,7 @@ fn find_header_end(buf: const u8[:]) -> i64 {
 }
 
 fn disconnect(c: WsClient&) {
+    c.dial_current = false;
     if c.sock > 0 {
         net::close(c.sock);
         c.sock = -1;
@@ -186,25 +199,30 @@ fn disconnect(c: WsClient&) {
     c.pending_qry.clear();
 }
 
-fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:], err: u8[>..]&) -> bool {
+fn prepare_connection(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:]) {
     disconnect(c);
-    err.clear();
     parse_host_port(ws_addr, c.host, c.port);
     c.app_key.clear(); c.app_key.append(app_key);
     c.kchat_token.clear(); c.kchat_token.append(kchat_token);
     c.device_id.clear(); c.device_id.append(device_id);
     c.next_idx = 1;
     c.last_retry_ms = mono_ms();
+}
 
-    let sock = net::connect_tcp(c.host[..], c.port, 4000);
+fn upgrade_transport(host: const u8[:], port: i32, result: Upgrade&, err: u8[>..]&) -> bool {
+    let sock = net::connect_tcp(host, port, 4000);
     if sock <= 0 {
         err.append("TCP connect failed to ");
-        err.append(c.host[..]);
+        err.append(host);
         err.push(':');
-        format(err, c.port);
+        format(err, port);
         return false;
     }
-    let _ = net::set_timeout(sock, 4000, 4000);
+    if !net::set_timeout(sock, 4000, 4000) {
+        net::close(sock);
+        err.append("WS timeout setup failed");
+        return false;
+    }
 
     let key_raw: u8[16] = [
         0x4b, 0x43, 0x68, 0x61, 0x74, 0x2d, 0x4b, 0x55,
@@ -215,9 +233,9 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token
 
     var req: u8[>..] = [];
     req.append("GET /kchat/ws HTTP/1.1\r\nHost: ");
-    req.append(c.host[..]);
+    req.append(host);
     req.push(':');
-    format(req, c.port);
+    format(req, port);
     req.append("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
     req.append(key_b64[..]);
     req.append("\r\nSec-WebSocket-Version: 13\r\n\r\n");
@@ -230,7 +248,13 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token
 
     var hdr_buf: u8[>..] = [];
     var hdr_end: i64 = -1;
+    let started = mono_ms();
     while hdr_end < 0 {
+        if mono_ms() - started >= 4000 {
+            net::close(sock);
+            err.append("WS upgrade timed out");
+            return false;
+        }
         let n = net::read(sock, hdr_buf, 2048);
         if n <= 0 {
             net::close(sock);
@@ -250,11 +274,73 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token
         return false;
     }
 
-    c.sock = sock;
-    c.rx_buf.clear();
-    if hdr_end + 4 < hdr_buf.len {
-        c.rx_buf.append(hdr_buf[hdr_end + 4..]);
+    result.socket = sock;
+    // Only the final read can contain bytes beyond the header terminator.
+    if hdr_end + 4 < hdr_buf.len { result.tail.append(hdr_buf[hdr_end + 4..]); }
+    return true;
+}
+
+thread_fn upgrade_worker(address: u8[..256], port: i32, reply: channel::Channel<Upgrade>) {
+    var result = Upgrade { .. };
+    var err: u8[>..] = [];
+    let _ = upgrade_transport(address[..], port, result, err);
+    if channel::try_send<Upgrade>(reply, result) <= 0 && result.socket > 0 { net::close(result.socket); }
+    channel::close<Upgrade>(reply);
+}
+
+fn begin_reconnect(c: WsClient&, addr: const u8[:], app: const u8[:], token: const u8[:], device: const u8[:]) -> bool {
+    if c.dial_thread >= 0 || c.connected || c.handshaken || addr.len > 256 || token.len == 0 { return false; }
+    prepare_connection(c, addr, app, token, device);
+    var host: u8[..256] = [];
+    if c.host.len > 256 { return false; }
+    host.append(c.host[..]);
+    c.dial_reply = channel::open<Upgrade>(1);
+    if c.dial_reply.id == 0 { return false; }
+    let tid = thread_spawn(upgrade_worker, host, c.port, c.dial_reply);
+    c.dial_thread = tid;
+    c.dial_current = true;
+    return true;
+}
+
+fn may_adopt_upgrade(current: bool, active: bool, socket: i64) -> bool
+    ensures valid_session: result == (current && active && socket > 0)
+{
+    return current && active && socket > 0;
+}
+
+// 0 pending or cancelled, 1 adopted, -1 failed. Join only after the worker
+// publishes its result, or when explicitly draining it on application exit.
+fn poll_reconnect(c: WsClient&, active: bool, stopping: bool = false) -> i32 {
+    if c.dial_thread < 0 { return 0; }
+    if stopping { thread_wait(c.dial_thread); }
+    let answer, status = channel::try_recv<Upgrade>(c.dial_reply);
+    if status == 0 && !stopping { return 0; }
+    if !stopping { thread_wait(c.dial_thread); }
+    channel::release<Upgrade>(c.dial_reply);
+    c.dial_thread = -1;
+    let current = c.dial_current;
+    c.dial_current = false;
+    if status <= 0 || !may_adopt_upgrade(current, active && !stopping, answer.socket) {
+        if status > 0 && answer.socket > 0 { net::close(answer.socket); }
+        return if current && active && !stopping { -1 } else { 0 };
     }
+    var err: u8[>..] = [];
+    if start_session(c, answer, err) { return 1; }
+    return -1;
+}
+
+fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:], err: u8[>..]&) -> bool {
+    err.clear();
+    prepare_connection(c, ws_addr, app_key, kchat_token, device_id);
+    var result = Upgrade { .. };
+    if !upgrade_transport(c.host[..], c.port, result, err) { return false; }
+    return start_session(c, result, err);
+}
+
+fn start_session(c: WsClient&, answer: const Upgrade&, err: u8[>..]&) -> bool {
+    c.sock = answer.socket;
+    c.rx_buf.clear();
+    c.rx_buf.append(answer.tail[..]);
     c.last_ping_ms = mono_ms();
 
     // Send KChat CMD_CONNECT with 8-byte XOR obfuscation.

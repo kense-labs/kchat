@@ -1172,12 +1172,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
     if action == ACT_NAV_CHATS || action == ACT_OPEN_CMD || action == ACT_SETTINGS_CLOSE {
         if action == ACT_OPEN_CMD && st.modal != chat_state::MODAL_NONE { return false; }
-        let resume = st.nav != chat_state::NAV_CHATS && st.has_active_conv && !st.demo;
-        st.nav = chat_state::NAV_CHATS;
-        if resume {
-            let tid = st.active_target;
-            chat_state::select_conversation(st, wsc, tid[..], st.active_ch_type);
-        }
+        chat_state::show_chats(st);
         if action == ACT_OPEN_CMD {
             st.finding = false;
             st.conv_filter = chat_state::FILTER_ALL;

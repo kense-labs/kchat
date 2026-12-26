@@ -1799,6 +1799,23 @@ fn saved_scroll(st: const KChatState&, target: const u8[:], ch: i32) -> f32 {
     return 0;
 }
 
+fn resume_scroll(nav: i32, active: bool, finding: bool, jumping: bool) -> bool
+    ensures restore_on_return: result == (nav != NAV_CHATS && active && !finding && !jumping)
+{
+    return nav != NAV_CHATS && active && !finding && !jumping;
+}
+
+// Switching a rail tab does not switch conversations. Keep the current history
+// generation, pending acknowledgements and composer intact, including offline.
+fn show_chats(st: KChatState&) {
+    if resume_scroll(st.nav, st.has_active_conv, st.finding, st.jump_pending) {
+        st.scroll_restore_y = saved_scroll(st, st.active_target[..], st.active_ch_type);
+        st.scroll_restore_pending = true;
+    }
+    if st.nav != NAV_CHATS && st.finding { st.find_reset = true; }
+    st.nav = NAV_CHATS;
+}
+
 fn clear_scroll(st: KChatState&, target: const u8[:], ch: i32) {
     for i in st.scroll_offsets.len {
         if st.scroll_offsets[i].target[..] == target && st.scroll_offsets[i].channel == ch {
@@ -2764,31 +2781,46 @@ fn request_read_detail(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const
     return ws_client::query(wsc, str("readdet:", msg_id), "qry_read_detail", "", q[..]);
 }
 
+fn retry_delay_ms(attempts: i32) -> i64
+    ensures bounded_retry: result >= 1000 && result <= 30000
+    ensures first_retry: attempts > 0 || result == 1000
+    ensures capped_retry: attempts < 5 || result == 30000
+{
+    if attempts <= 0 { return 1000; }
+    if attempts == 1 { return 2000; }
+    if attempts == 2 { return 4000; }
+    if attempts == 3 { return 8000; }
+    if attempts == 4 { return 15000; }
+    return 30000;
+}
+
 fn tick_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
-    if !st.session.active || st.demo || st.ws_connected || wsc.connected { return false; }
+    let active = st.session.active && !st.demo && !st.ws_connected && !wsc.connected;
+    let outcome = ws_client::poll_reconnect(wsc, active);
+    if !active || wsc.dial_thread >= 0 { return false; }
     let now = ws_client::mono_ms();
-    if st.reconnect_next_ms == 0 {
-        st.reconnect_next_ms = now + 1000;
-        return false;
+    if outcome == 1 { return true; }
+    if wsc.handshaken {
+        // The server may still be sending its login acknowledgement.
+        if now - wsc.last_ping_ms < 8000 { return false; }
+        ws_client::disconnect(wsc);
+    } else if outcome == 0 {
+        if st.reconnect_next_ms == 0 {
+            st.reconnect_next_ms = now + 1000;
+            return false;
+        }
+        if now < st.reconnect_next_ms { return false; }
+        let dev = str("kchat-k-", st.session.user_id[..]);
+        if ws_client::begin_reconnect(wsc, st.session.ws_host[..], st.session.app_key[..], st.session.kchat_token[..], dev[..]) {
+            set128(st.ws_status_text, message::tr(st.zh, "Reconnecting…", "正在重连…"));
+            return true;
+        }
     }
-    if now < st.reconnect_next_ms { return false; }
-    var delay: i64 = 1000;
-    let att = st.reconnect_attempts;
-    if att == 0 { delay = 1000; }
-    else if att == 1 { delay = 2000; }
-    else if att == 2 { delay = 4000; }
-    else if att == 3 { delay = 8000; }
-    else if att == 4 { delay = 15000; }
-    else { delay = 30000; }
-    st.reconnect_attempts += 1;
-    st.reconnect_next_ms = now + delay;
-    var err: u8[>..] = [];
-    let dev_id = str("kchat-k-", st.session.user_id[..]);
-    if ws_client::connect(wsc, st.session.ws_host[..], st.session.app_key[..], st.session.kchat_token[..], dev_id[..], err) {
-        set128(st.ws_status_text, message::tr(st.zh, "Reconnecting…", "正在重连…"));
-        return true;
-    }
-    return false;
+    // The backoff starts when a failed attempt finishes, not when it started.
+    st.reconnect_next_ms = now + retry_delay_ms(st.reconnect_attempts);
+    if st.reconnect_attempts < 5 { st.reconnect_attempts += 1; }
+    set128(st.ws_status_text, message::tr(st.zh, "Offline", "已断开"));
+    return true;
 }
 
 // A live inbox can reorder between pointer down and confirmation. Freeze the
@@ -3501,7 +3533,9 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                 let _ = ws_client::publish(wsc, topic, oe.target_id[..], oe.msg_type[..], oe.msg_content[..], 3, oe.client_uid[..]);
             }
         }
-        if st.has_active_conv && st.nav == NAV_CHATS {
+        // Reconnect refreshes the active conversation even while another tab is
+        // visible. viewing_latest() defers read receipts until the chat is visible.
+        if st.has_active_conv {
             load_conversation_details(st, wsc, st.active_target[..], st.active_ch_type);
         }
     } else if ev.kind == ws_client::EV_DISCONNECTED {

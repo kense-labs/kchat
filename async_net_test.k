@@ -2,6 +2,8 @@
 import std;
 import os;
 import time;
+import net;
+import src.infrastructure.ws_client;
 import channel;
 import sync;
 import src.domain.voice;
@@ -120,7 +122,59 @@ fn check_worker_metadata() {
     channel::close<async_net::VoiceResp>(replies);
 }
 
+// Keep the gateway's Upgrade reply pending while the caller runs its frame loop.
+// No worker may send login credentials after the account is disconnected.
+fn check_reconnect() {
+    let listener = net::listen_tcp("127.0.0.1", 0);
+    assert(listener > 0);
+    defer net::close(listener);
+    let host = str("127.0.0.1:", net::local_port(listener));
+    var ws = ws_client::WsClient { .. };
+    defer { ws_client::disconnect(ws); let _ = ws_client::poll_reconnect(ws, false, true); };
+    for pass in 3 {
+        let started = time::monotonic_ns();
+        assert(ws_client::begin_reconnect(ws, host[..], "test", "synthetic", "local"));
+        assert(!ws_client::begin_reconnect(ws, host[..], "test", "synthetic", "local"));
+        let peer = net::accept(listener, 2000);
+        assert(peer > 0);
+        defer net::close(peer);
+        assert(net::set_timeout(peer, 2000, 2000));
+        var buf: u8[>..] = [];
+        while ws_client::find_header_end(buf[..]) < 0 {
+            assert(net::read(peer, buf, 2048) > 0 && buf.len < 16384);
+        }
+        assert(find(buf[..], "synthetic") < 0);
+        for frame in 40 {
+            assert(ws_client::poll_reconnect(ws, true) == 0 && ws.sock < 0);
+        }
+        assert(time::monotonic_ns() - started < 2000000000);
+        if pass == 1 { ws_client::disconnect(ws); }
+        if pass == 2 {
+            assert(net::write_all(peer, "HTTP/1.1 503 Service Unavailable\r\n\r\n"));
+        } else {
+            assert(net::write_all(peer, "HTTP/1.1 101 Switching Protocols\r\n\r\n"));
+        }
+        var result: i32 = 0;
+        for attempt in 2000 {
+            result = ws_client::poll_reconnect(ws, true);
+            if ws.dial_thread < 0 { break; }
+            sleep_ms(1);
+        }
+        assert(ws.dial_thread < 0);
+        buf.clear();
+        if pass == 0 {
+            assert(result == 1 && ws.sock > 0 && ws.handshaken && !ws.connected);
+            assert(net::read(peer, buf, 2048) > 0);
+            ws_client::disconnect(ws);
+        } else {
+            assert(result == (if pass == 1 { 0 } else { -1 }));
+            assert(ws.sock < 0 && !ws.handshaken && net::read(peer, buf, 2048) == 0);
+        }
+    }
+}
+
 fn main() {
+    check_reconnect();
     check_worker_metadata();
     check_lists();
     var w = async_net::Worker { .. };

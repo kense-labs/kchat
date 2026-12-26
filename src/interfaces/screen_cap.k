@@ -68,6 +68,8 @@ struct SavedWindow {
     mac_level:     i64             = 0,
     mac_style:     u64             = 0,
     mac_behavior:  u64             = 0,
+    mac_alpha:     f64             = 1.0,
+    reveal_pending: bool           = false,
     sdl_x:         i32             = 0,
     sdl_y:         i32             = 0,
     sdl_w:         i32             = 0,
@@ -123,6 +125,7 @@ extern ptr fn objc_set_frame(fp: u64, obj: u64, sel: u64, rect: macos::AXRect, d
 extern ptr fn objc_init_panel(fp: u64, obj: u64, sel: u64, rect: macos::AXRect, style: u64, backing: u64, defer_flag: u8) -> u64;
 extern ptr fn objc_init_frame(fp: u64, obj: u64, sel: u64, rect: macos::AXRect) -> u64;
 extern ptr fn objc_set_level(fp: u64, obj: u64, sel: u64, lvl: i64);
+extern ptr fn objc_set_alpha(fp: u64, obj: u64, sel: u64, alpha: f64);
 extern ptr fn objc_get_i64(fp: u64, obj: u64, sel: u64) -> i64;
 extern ptr fn objc_get_bool(fp: u64, obj: u64, sel: u64) -> u8;
 extern ptr fn objc_data_bytes(fp: u64, cls: u64, sel: u64, bytes: u64, len: u64) -> u64;
@@ -360,9 +363,48 @@ fn window_visibility(native_window: u64, sdl_window: u64) -> WindowVisibility {
     if native_window != 0 && is_macos() && macos::load_appkit() {
         let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
         v.app_hidden = app != 0 && objc_get_bool(macos::system.msg, app, macos::selector("isHidden")) != 0;
-        v.hidden = v.hidden || v.app_hidden || objc_get_bool(macos::system.msg, native_window, macos::selector("isVisible")) == 0;
+        // SDL can still report HIDDEN between an AppKit orderFront: and its next event pump.
+        v.hidden = v.app_hidden || objc_get_bool(macos::system.msg, native_window, macos::selector("isVisible")) == 0;
     }
     return v;
+}
+
+// The compositor, rather than the client's local visibility flag, determines what
+// a display capture sees. CGWindowListCreate returns raw CGWindowIDs, not NSNumbers.
+fn mac_window_absent(window_id: i64, create: u64, count: u64, value: u64, release: u64) -> bool {
+    if window_id <= 0 || create == 0 || count == 0 || value == 0 || release == 0 { return false; }
+    let ids = cg_win_list(create, 1, 0); // kCGWindowListOptionOnScreenOnly
+    if ids == 0 { return false; }
+    defer cf_rel(release, ids);
+    let n = cf_arr_count(count, ids);
+    if n <= 0 { return false; }
+    for i in n {
+        if cf_arr_val(value, ids, i) == window_id as u64 { return false; }
+    }
+    return true;
+}
+
+fn capture_ready(previously_absent: bool, absent: bool) -> bool
+    ensures confirmed: result == (previously_absent && absent)
+{
+    return previously_absent && absent;
+}
+
+fn wait_for_window_removal(window_id: i64, cg: u64, count: u64, value: u64, release: u64) -> bool {
+    let create = ffi::dlsym(cg, "CGWindowListCreate");
+    if window_id <= 0 || create == 0 { return false; }
+    let transaction = macos::cls("CATransaction");
+    if transaction != 0 { macos::notify0(macos::system.msg, transaction, macos::selector("flush")); }
+    var previous = false;
+    // Require two observations separated by a display refresh. Never fall back to
+    // capturing an unverified desktop after a timeout.
+    for attempt in 12 {
+        if attempt != 0 { sleep_ms(17); }
+        let absent = mac_window_absent(window_id, create, count, value, release);
+        if capture_ready(previous, absent) { return true; }
+        previous = absent;
+    }
+    return false;
 }
 
 // Only roll back a hide performed by this capture. An already hidden window must stay hidden.
@@ -463,14 +505,17 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
             }
         }
         let bnds = cg_display_bounds(p_bnds, did);
-        if hide && native_window != 0 && macos::load_appkit() {
-            macos::notify1(macos::system.msg, native_window, macos::selector("orderOut:"), 0);
-            out.hid_window = true;
-            sleep_ms(140);
-        } else if hide && sdl_window != 0 {
-            if !sdl_hide_win(sdl_window) { return false; }
-            out.hid_window = true;
-            sleep_ms(140);
+        if hide_window {
+            if native_window == 0 || !macos::load_appkit() { return false; }
+            let id = objc_get_i64(macos::system.msg, native_window, macos::selector("windowNumber"));
+            if hide {
+                let animation = macos::get(native_window, "animationBehavior");
+                macos::notify1(macos::system.msg, native_window, macos::selector("setAnimationBehavior:"), 2);
+                macos::notify1(macos::system.msg, native_window, macos::selector("orderOut:"), 0);
+                macos::notify1(macos::system.msg, native_window, macos::selector("setAnimationBehavior:"), animation);
+                out.hid_window = true;
+            }
+            if !wait_for_window_removal(id, cg, p_cnt, p_val, p_cfrel) { return false; }
         }
         var pw: i64 = 0;
         var ph: i64 = 0;
@@ -727,6 +772,13 @@ fn enter_overlay(saved: SavedWindow&, native_window: u64, sdl_window: u64, cap: 
         saved.mac_level = objc_get_i64(macos::system.msg, native_window, macos::selector("level"));
         saved.mac_style = macos::get(native_window, "styleMask");
         saved.mac_behavior = macos::get(native_window, "collectionBehavior");
+        // gfx::frame presents the last chat buffer before processing a resize.
+        // Keep it invisible until the first screenshot frame has actually been presented.
+        saved.reveal_pending = cap.hid_window || cap.visibility.hidden;
+        if saved.reveal_pending {
+            saved.mac_alpha = macos::ax_double_value(macos::system.msg, native_window, macos::selector("alphaValue"));
+            objc_set_alpha(macos::system.msg, native_window, macos::selector("setAlphaValue:"), 0.0);
+        }
 
         // AppKit owns the style and frame of a window already in its own fullscreen Space.
         if (saved.mac_style & MAC_FULL_SCREEN) == 0 {
@@ -774,6 +826,12 @@ fn enter_overlay(saved: SavedWindow&, native_window: u64, sdl_window: u64, cap: 
     return false;
 }
 
+fn reveal_overlay(saved: SavedWindow&) {
+    if !saved.reveal_pending { return; }
+    saved.reveal_pending = false;
+    objc_set_alpha(macos::system.msg, saved.native_window, macos::selector("setAlphaValue:"), saved.mac_alpha);
+}
+
 // Restores KChat's exact previous window frame, style, level, and macOS traffic lights.
 fn exit_overlay(saved: SavedWindow&) {
     if !saved.active { return; }
@@ -796,6 +854,7 @@ fn exit_overlay(saved: SavedWindow&) {
         } else {
             macos::notify1(macos::system.msg, saved.native_window, macos::selector("makeKeyAndOrderFront:"), 0);
         }
+        reveal_overlay(saved);
         set_overlay_cursor(false);
         return;
     }

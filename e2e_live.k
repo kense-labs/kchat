@@ -1218,6 +1218,14 @@ fn main() {
     assert(result_action >= kchat_ui::ACT_SELECT_CONV_BASE && result_action < kchat_ui::ACT_SELECT_CONV_BASE+ui_st.conversations.len);
     assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,result_action));
     assert(ui_st.active_target[..] == bid[..] && ui_st.in_search.len == 0);
+    let rail_epoch = ui_st.view_epoch;
+    let next_query = ui_ws.next_idx;
+    for tab in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
+        assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,tab));
+        assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_NAV_CHATS));
+        assert(ui_ws.connected && ui_ws.next_idx == next_query && ui_st.view_epoch == rail_epoch);
+        assert(ui_st.active_target[..] == bid[..] && ui_st.in_search.len == 0);
+    }
     assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_NAV_CONTACTS));
     assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_PORTRAIT));
     assert(ui_st.choosing_avatar && chat_state::browse_files(ui_st,"assets"));
