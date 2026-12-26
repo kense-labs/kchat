@@ -7,6 +7,7 @@ namespace link_fetcher;
 import std;
 import os;
 import http.client;
+import src.infrastructure.http_bridge;
 import src.domain.link_preview;
 
 const HTML_MAX_BYTES:  i64 = 1572864; // 1.5 MiB HTML ceiling
@@ -64,7 +65,7 @@ fn safe_get(url: const u8[:], accept: const u8[:], max_bytes: i64, timeout_ms: i
 
         var resp = http::Response { .. };
         var herr: u8[>..] = [];
-        if !http::request(req, resp, herr) { return false; }
+        if !http_bridge::request(req, resp, herr) { return false; }
         if resp.status >= 200 && resp.status < 300 {
             body_out.append(resp.body[..]);
             final_url.append(cur[..]);

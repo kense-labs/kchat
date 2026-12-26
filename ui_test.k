@@ -286,6 +286,116 @@ fn check_composer_edits() {
     assert(st.in_composer[..] == "你好@ob 请确认" && st.mentions.len == 0);
 }
 
+fn prepare_transcript(st: chat_state::KChatState&) {
+    st.voice_serial += 1;
+    st.voice_phase = voice::PHASE_FINALIZING;
+    st.voice_target = st.active_target;
+    st.voice_ch_type = st.active_ch_type;
+}
+
+fn check_voice_transcript_edits() {
+    assert(voice::accepts_speech_event(2, 2, false));
+    assert(!voice::accepts_speech_event(1, 2, false));
+    assert(!voice::accepts_speech_event(0, 0, false));
+    assert(!voice::accepts_speech_event(2, 2, true));
+    assert(!voice::recognition_expired(10, 9));
+    assert(!voice::recognition_expired(10, 60009));
+    assert(voice::recognition_expired(10, 60010));
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.active_target = "team";
+    st.active_ch_type = 2;
+    st.group_members.clear();
+    st.group_members.push(api_client::UserItem { user_id:"b", nickname:"Bob", .. });
+    assert(chat_state::insert_mention(st, 0, 0));
+    st.draft_cursor = 0;
+    prepare_transcript(st);
+    assert(chat_state::apply_voice_transcript(st, st.voice_serial, "你好"));
+    assert(st.in_composer[..] == "你好@Bob " && st.draft_cursor == 6);
+    assert(st.mentions.len == 1 && st.mentions[0].start == 6 && st.mentions[0].end == 10);
+    st.draft_anchor = 10;
+    prepare_transcript(st);
+    assert(chat_state::apply_voice_transcript(st, st.voice_serial, "大家"));
+    assert(st.in_composer[..] == "你好大家 " && st.mentions.len == 0 && st.draft_anchor == -1);
+    assert(!chat_state::apply_voice_transcript(st, st.voice_serial, "duplicate"));
+
+    // A lost composer release must not suppress the next navigation click.
+    var selection = text_select::State { dragging_composer: true, .. };
+    text_select::cancel_drag(selection);
+    assert(!selection.dragging_composer && !text_select::on_mouse_up(selection));
+    selection.dragging_composer = true;
+    assert(text_select::on_mouse_up(selection));
+    assert(!text_select::on_mouse_up(selection));
+    selection.active = true;
+    selection.dragging = true;
+    selection.drag_moved = true;
+    selection.anchor_node = 123;
+    selection.focus_node = 123;
+    selection.focus_off = 3;
+    selection.click_count = 2;
+    selection.selected_text.append("Bob");
+    text_select::cancel_drag(selection);
+    assert(!selection.dragging && !selection.drag_moved && !text_select::on_mouse_up(selection));
+    assert(selection.active && selection.anchor_node == 123 && selection.focus_node == 123 && selection.focus_off == 3);
+    assert(selection.selected_text[..] == "Bob" && selection.click_count == 2);
+
+    // After dictation, moving between all three pages must preserve the editable draft.
+    var wsc = ws_client::WsClient { .. };
+    var field = kchat_ui::FLD_COMPOSER;
+    for i in 10 {
+        for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
+            assert(kchat_ui::handle_action(st, wsc, field, target));
+            assert(st.voice_phase == voice::PHASE_IDLE && st.nav != chat_state::NAV_CHATS);
+            assert(kchat_ui::handle_action(st, wsc, field, kchat_ui::ACT_NAV_CHATS));
+            assert(st.in_composer[..] == "你好大家 " && field == kchat_ui::FLD_COMPOSER);
+        }
+    }
+    prepare_transcript(st);
+    assert(!chat_state::apply_voice_transcript(st, st.voice_serial - 1, "old"));
+    assert(st.voice_phase == voice::PHASE_FINALIZING);
+    st.voice_phase = voice::PHASE_LISTENING;
+    assert(!chat_state::apply_voice_transcript(st, st.voice_serial, "early"));
+    assert(st.voice_phase == voice::PHASE_LISTENING);
+    chat_state::cancel_voice_state(st);
+
+    for i in 7 {
+        prepare_transcript(st);
+        if i == 0 { st.nav = chat_state::NAV_CONTACTS; }
+        if i == 1 { st.session.active = false; }
+        if i == 2 { st.has_active_conv = false; }
+        if i == 3 { st.modal = chat_state::MODAL_ATTACHMENT; }
+        if i == 4 { st.finding = true; }
+        if i == 5 { st.voice_target = "other"; }
+        if i == 6 { st.voice_ch_type = 1; }
+        assert(!chat_state::apply_voice_transcript(st, st.voice_serial, "late"));
+        assert(st.in_composer[..] == "你好大家 " && st.voice_phase == voice::PHASE_IDLE);
+        st.nav = chat_state::NAV_CHATS;
+        st.session.active = true;
+        st.has_active_conv = true;
+        st.modal = chat_state::MODAL_NONE;
+        st.finding = false;
+    }
+
+    chat_state::reset_cursor(st);
+    st.in_composer.clear();
+    st.in_composer.resize(2047, 'a');
+    prepare_transcript(st);
+    assert(!chat_state::apply_voice_transcript(st, st.voice_serial, "word") && st.in_composer.len == 2047);
+    st.in_composer.push('z');
+    prepare_transcript(st);
+    assert(!chat_state::apply_voice_transcript(st, st.voice_serial, "word") && st.in_composer.len == 2048);
+    st.draft_cursor = 2047;
+    st.draft_anchor = 2045;
+    prepare_transcript(st);
+    assert(!chat_state::apply_voice_transcript(st, st.voice_serial, "中"));
+    assert(st.draft_cursor == 2047 && st.draft_anchor == 2045 && st.in_composer[2047] == 'z');
+    st.draft_anchor = 2044;
+    prepare_transcript(st);
+    st.voice_send_on_done = true;
+    assert(chat_state::apply_voice_transcript(st, st.voice_serial, "中文"));
+    assert(st.in_composer.len == 2048 && st.in_composer[2044..] == "中z" && !st.voice_send_on_done);
+}
+
 fn check_history_navigation() {
     var app = kgpui::App<i64> { .. };
     var tree = kgpui::Tree { .. };
@@ -598,7 +708,10 @@ fn check_desktop_regressions() {
     // 3. Mention boundary edits: appending text at m.end or deleting trailing space invalidates mention.
     st.active_ch_type = 2;
     st.active_target = "grp_core";
+    st.friends.push(api_client::UserItem { user_id:"bob",nickname:"Bob",display_name:"项目备注",.. });
     st.group_members.push(api_client::UserItem { user_id:"bob",nickname:"Bob",.. });
+    chat_state::apply_friend_remarks_to_group(st);
+    assert(st.group_members[0].display_name[..] == "项目备注");
     st.in_composer.clear();
     assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "@"));
     assert(kchat_ui::choose_mention(st));
@@ -617,6 +730,14 @@ fn check_desktop_regressions() {
     // 4. @所有人 followed by newline counts as mention_all.
     assert(chat_state::has_mention_token("请@所有人\n开会", "@所有人"));
     assert(!chat_state::has_mention_token("@所有人名", "@所有人"));
+
+    // Keyboard navigation includes the @所有人 option before member rows.
+    st.group_role = 1;
+    st.in_composer.clear();
+    assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "@"));
+    assert(kchat_ui::move_mention(st, 1));
+    assert(kchat_ui::move_mention(st, -1) && st.mention_cursor == 0);
+    assert(kchat_ui::choose_mention(st) && st.in_composer[..] == "@所有人 ");
 
     // 5. Scroll position & reading_older survive conversation switch without premature unread clear.
     chat_state::seed_demo_state(st);
@@ -825,6 +946,7 @@ fn main() {
     check_chat_lookup();
     check_group_directory();
     check_composer_edits();
+    check_voice_transcript_edits();
     check_history_navigation();
     check_photo_data();
     test_files();
@@ -3499,6 +3621,8 @@ fn main() {
         ux.in_composer.clear();
         ux.in_composer.append("Hello");
         ux.draft_cursor = -1;
+        assert(!chat_state::apply_voice_transcript(ux, 7, "early") && ux.voice_phase == voice::PHASE_LISTENING);
+        ux.voice_phase = voice::PHASE_FINALIZING;
         assert(!chat_state::apply_voice_transcript(ux, 6, "stale")); // wrong serial ignored
         assert(chat_state::apply_voice_transcript(ux, 7, "world"));
         assert(ux.in_composer[..] == "Hello world" && ux.voice_phase == voice::PHASE_IDLE);

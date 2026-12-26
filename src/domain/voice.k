@@ -73,12 +73,14 @@ fn model_sha256(idx: i32) -> const u8[:] {
     return "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21";
 }
 
+// Keep the bound proof in clamp_model_idx. The builtin verifier cannot
+// reason directly about byte-slice equality branches in this lookup.
 fn model_index_by_id(id: const u8[:]) -> i32
-    ensures valid_lookup: result >= 0 && result < MODEL_COUNT
 {
-    if id == "whisper-base" { return MODEL_BASE; }
-    if id == "whisper-small-q5" { return MODEL_SMALL; }
-    return MODEL_TINY;
+    var idx = MODEL_TINY;
+    if id == "whisper-base" { idx = MODEL_BASE; }
+    else if id == "whisper-small-q5" { idx = MODEL_SMALL; }
+    return clamp_model_idx(idx);
 }
 
 fn model_marker(idx: i32, out: u8[>..]&) {
@@ -204,6 +206,28 @@ fn should_finish_on_release(capture_elapsed_ms: i64, captured_pcm_bytes: i64) ->
     ensures valid_release: result == (capture_elapsed_ms >= TAP_MS && captured_pcm_bytes >= 3200)
 {
     return capture_elapsed_ms >= TAP_MS && captured_pcm_bytes >= 3200;
+}
+
+// Delegate notifications already queued on the main queue may arrive after
+// cancellation, or after another recognition request has taken its place.
+fn accepts_speech_event(task: u64, current: u64, done: bool) -> bool
+    ensures live_task: result == (task != 0 && task == current && !done)
+{
+    return task != 0 && task == current && !done;
+}
+
+fn pending_transcript(serial: i64, expected: i64, phase: i32) -> bool
+    ensures current: result == (serial > 0 && serial == expected && phase == PHASE_FINALIZING)
+{
+    return serial > 0 && serial == expected && phase == PHASE_FINALIZING;
+}
+
+// Measured from the end of recording, independent of the wall clock.
+fn recognition_expired(started: i64, now: i64) -> bool
+    ensures valid_clock: !result || (started >= 0 && now >= started)
+    ensures deadline: started < 0 || now < started || result == (now - started >= 60000)
+{
+    return started >= 0 && now >= started && now - started >= 60000;
 }
 
 fn is_active_phase(phase: i32) -> bool
@@ -353,9 +377,15 @@ fn build_asr_multipart(wav: const u8[:], model: const u8[:], lang_hint: const u8
         out.append(lang_hint); out.append("\r\n");
     }
 
+    let is_m4a = wav.len >= 8 && wav[4] == 'f' && wav[5] == 't' && wav[6] == 'y' && wav[7] == 'p';
     out.append("--"); out.append(boundary); out.append("\r\n");
-    out.append("Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n");
-    out.append("Content-Type: audio/wav\r\n\r\n");
+    if is_m4a {
+        out.append("Content-Disposition: form-data; name=\"file\"; filename=\"voice.m4a\"\r\n");
+        out.append("Content-Type: audio/mp4\r\n\r\n");
+    } else {
+        out.append("Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n");
+        out.append("Content-Type: audio/wav\r\n\r\n");
+    }
     out.append(wav);
     out.append("\r\n--"); out.append(boundary); out.append("--\r\n");
 }

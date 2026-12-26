@@ -10,6 +10,7 @@ import os;
 import sync;
 import channel;
 import src.domain.release_info;
+import src.domain.activity;
 import src.domain.link_preview;
 import src.domain.translator;
 import src.domain.voice;
@@ -20,6 +21,7 @@ import src.infrastructure.link_fetcher;
 import src.infrastructure.translate_client;
 import src.infrastructure.voice_client;
 import src.infrastructure.updater;
+import src.infrastructure.activity_fetcher;
 
 // Request kinds
 const REQ_SHUTDOWN:      i32 = 0;
@@ -43,6 +45,7 @@ const REQ_LINK_PREVIEW:  i32 = 17;
 const REQ_TRANSLATE:     i32 = 18;
 const REQ_VOICE_ASR:     i32 = 19;
 const REQ_VOICE_DL:      i32 = 20;
+const REQ_ACTIVITY_FEED: i32 = 21;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -71,6 +74,8 @@ const RESP_ATT_DOWNLOAD:    i32 = 23;
 const RESP_ATT_PROGRESS:    i32 = 24;
 const RESP_LINK_PREVIEW:    i32 = 25;
 const RESP_TRANSLATE:       i32 = 26;
+const RESP_ACTIVITY_ITEM:   i32 = 30;
+const RESP_ACTIVITY_DONE:   i32 = 31;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -112,6 +117,7 @@ struct UpdateReq {
     kind:            i32                        = 0,
     seq:             i64                        = 0,
     api_url:         u8[..256]                  = "",
+    fallback_url:    u8[..256]                  = "",
     current_ver:     u8[..32]                   = "",
     install_target:  u8[..256]                  = "",
     // The blocking request channel uses a 4 KiB native task frame. Send
@@ -264,6 +270,7 @@ struct Worker {
     blocked_seq:     i64                          = 0,
     sessions_seq:    i64                          = 0,
     search_seq:      i64                          = 0,
+    activity_seq:    i64                          = 0,
     update_seq:      i64                          = 0,
     att_up_seq:      i64                          = 0,
     att_dl_seq:      i64                          = 0,
@@ -307,7 +314,9 @@ fn reply_is_progress(kind: i32) -> bool
 // Only dedicated workers may wait for capacity. The UI always posts and polls without waiting.
 // Intermediate progress is replaceable. Every item and terminal reply stays in FIFO order.
 fn deliver<T>(ch: channel::Channel<T>, reply: T) -> bool {
-    if reply_is_progress(reply.kind) { return channel::try_send<T>(ch, reply) >= 0; }
+    if reply_is_progress(reply.kind) {
+        return channel::try_send<T>(ch, reply) >= 0;
+    }
     return channel::send_blocking<T>(ch, reply);
 }
 
@@ -475,6 +484,36 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var done_r = NetResp { kind: RESP_SEARCH_DONE, seq: req.seq, ok: ok_u, done: true, .. };
             cpy256(done_r.err, err[..]);
             if !deliver<NetResp>(resp_ch, done_r) { return; }
+
+        } else if req.kind == REQ_ACTIVITY_FEED {
+            var entries: activity::Item[>..] = [];
+            var ferr: u8[>..] = [];
+            var ok_feed = false;
+            if req.server_url.len > 0 && req.app_key.len > 0 && req.auth_token.len > 0 {
+                let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+                ok_feed = api_client::get_activity_feed(c, if req.arg1[..] == "GitHub" { "github" } else { "x" }, entries, ferr);
+            } else if req.payload.len > 0 {
+                // Legacy, unauthenticated builds may still use a local feed URL.
+                // Authenticated KChat sessions stay server-owned and never scrape
+                // an upstream source from the desktop worker.
+                ferr.clear();
+                ok_feed = activity_fetcher::fetch(req.payload[..], req.arg1[..], entries, ferr);
+            }
+            if ok_feed {
+                for entry in entries {
+                    var item_resp = NetResp { kind: RESP_ACTIVITY_ITEM, seq: req.seq, ok: true, done: false, .. };
+                    cpy128(item_resp.arg1, entry.source[..]);
+                    cpy256(item_resp.arg2, entry.title[..]);
+                    cpy512(item_resp.text, entry.summary[..]);
+                    cpy256(item_resp.server_url, entry.url[..]);
+                    cpy64(item_resp.status, entry.published[..]);
+                    if !deliver<NetResp>(resp_ch, item_resp) { return; }
+                }
+            }
+            var done_feed = NetResp { kind: RESP_ACTIVITY_DONE, seq: req.seq, ok: ok_feed, done: true, .. };
+            cpy256(done_feed.err, ferr[..]);
+            cpy128(done_feed.arg1, req.arg1[..]);
+            if !deliver<NetResp>(resp_ch, done_feed) { return; }
         }
     }
 }
@@ -486,12 +525,49 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
         var err: u8[>..] = [];
         if req.kind == REQ_UPDATE_CHECK {
             var resp = UpdateResp { kind: RESP_UPDATE_CHECK, seq: req.seq, .. };
-            resp.ok = updater::check_latest(resp.release, err, req.current_ver[..], req.api_url[..]);
+            resp.ok = updater::check_latest(resp.release, err, req.current_ver[..], req.api_url[..], "", req.fallback_url[..]);
             cpy256(resp.err, err[..]);
             if !deliver<UpdateResp>(resp_ch, resp) { return; }
         } else if req.kind == REQ_UPDATE_APPLY {
             var resp = UpdateResp { kind: RESP_UPDATE_APPLY, seq: req.seq, .. };
             release_info::cpy32(resp.update_apply.new_version, req.latest_version[..]);
+            if release_info::is_android_apk_asset(req.asset_name[..]) {
+                let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
+                    kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                    progress_pct: 5, progress_stage: UPD_STAGE_PREPARE,
+                    total_bytes: req.asset_size, ..
+                });
+                let dest_dir = if req.install_target.len > 0 { req.install_target[..] } else { "/tmp" };
+                let asset = release_info::ReleaseCheck {
+                    latest_version: req.latest_version, asset_name: req.asset_name,
+                    asset_api_url: req.asset_api_url, asset_browser_url: req.asset_browser_url, asset_size: req.asset_size,
+                    checksum_api_url: req.checksum_api_url, checksum_browser_url: req.checksum_browser_url, ..
+                };
+                var apk_path: u8[>..] = [];
+                var sha_hex: u8[>..] = [];
+                let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
+                    kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                    progress_pct: 12, progress_stage: UPD_STAGE_DOWNLOAD,
+                    total_bytes: req.asset_size, ..
+                });
+                if !updater::download_and_verify_apk(asset, dest_dir, apk_path, sha_hex, err) {
+                    cpy256(resp.update_apply.err, err[..]);
+                    cpy256(resp.err, err[..]);
+                    if !deliver<UpdateResp>(resp_ch, resp) { return; }
+                    continue;
+                }
+                updater::cpy512(resp.update_apply.installed_path, apk_path[..]);
+                release_info::cpy64(resp.update_apply.sha256, sha_hex[..]);
+                resp.update_apply.ok = true;
+                resp.ok = true;
+                let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
+                    kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
+                    progress_pct: 100, progress_stage: UPD_STAGE_DONE,
+                    downloaded_bytes: req.asset_size, total_bytes: req.asset_size, ..
+                });
+                if !deliver<UpdateResp>(resp_ch, resp) { return; }
+                continue;
+            }
             let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                 kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                 progress_pct: 12, progress_stage: UPD_STAGE_PREPARE, ..
@@ -801,7 +877,7 @@ thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Cha
     }
 }
 
-fn start(w: Worker&) {
+fn start(w: Worker&, base_tmp_dir: const u8[:] = "") {
     if w.started { return; }
     w.req_ch = channel::open<NetReq>(64);
     w.resp_ch = channel::open<NetResp>(256);
@@ -817,7 +893,10 @@ fn start(w: Worker&) {
     w.voice_resp_ch = channel::open<VoiceResp>(32);
     w.voice_dl_cancel = sync::cancel_token_new();
     var tdir: u8[>..] = [];
-    if os::create_temp_dir("kchat-att-", tdir) {
+    if base_tmp_dir.len > 0 {
+        let sub = str(base_tmp_dir, "/att_tmp");
+        if make_dir_all(sub[..]) { cpy256(w.att_tmp_dir, sub[..]); }
+    } else if os::create_temp_dir("kchat-att-", tdir) {
         cpy256(w.att_tmp_dir, tdir[..]);
     }
     w.tid_a = thread_spawn(net_worker, w.req_ch, w.resp_ch);
@@ -1009,11 +1088,26 @@ fn request_search_users(w: Worker&, server_url: const u8[:], app_key: const u8[:
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 
-fn request_update_check(w: Worker&, api_url_override: const u8[:] = "", current_ver_override: const u8[:] = "") -> bool {
+fn request_activity_feed(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                        feed_url: const u8[:], source: const u8[:]) -> bool {
+    if !w.started || source.len == 0 || (feed_url.len == 0 && (server_url.len == 0 || app_key.len == 0 || auth_token.len == 0)) { return false; }
+    w.activity_seq += 1;
+    var req = NetReq { kind: REQ_ACTIVITY_FEED, seq: w.activity_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.arg1, source);
+    cpy512(req.payload, feed_url);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_update_check(w: Worker&, api_url_override: const u8[:] = "", current_ver_override: const u8[:] = "",
+                        fallback_url_override: const u8[:] = "") -> bool {
     if !w.started || w.update_inflight { return false; }
     w.update_seq += 1;
     var req = UpdateReq { kind: REQ_UPDATE_CHECK, seq: w.update_seq, .. };
     cpy256(req.api_url, api_url_override);
+    cpy256(req.fallback_url, fallback_url_override);
     release_info::cpy32(req.current_ver, current_ver_override);
     if channel::try_send<UpdateReq>(w.upd_req_ch, req) > 0 {
         w.update_inflight = true;

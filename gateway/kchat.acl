@@ -1,9 +1,9 @@
 # KChat Unified Edge Gateway (kfik)
-# Routes all external KChat HTTP/WebSocket traffic through :9000 to KBoot DDD services.
+# Routes all external KChat HTTP/WebSocket traffic through :80 to KBoot DDD services.
 # Internal service-to-service endpoints (/kchat/internal/*) remain loopback-only on :9003.
 
 entrypoints "kchat" {
-  address = "127.0.0.1:9000"
+  address = "0.0.0.0:80"
 }
 
 routers "kchat-ws" {
@@ -41,6 +41,20 @@ routers "kchat-admin" {
   priority = 60
 }
 
+routers "kchat-plugin-broker" {
+  rule = "PathPrefix(`/kchat/broker/`)"
+  service = "kchat-plugin-broker"
+  entrypoints = ["kchat"]
+  priority = 60
+}
+
+routers "kchat-plugin-ktrade" {
+  rule = "PathPrefix(`/kchat/plugins/ktrade/`)"
+  service = "kchat-plugin-ktrade"
+  entrypoints = ["kchat"]
+  priority = 65
+}
+
 services "kchat-connect" {
   load_balancer {
     servers = [{ url = "http://127.0.0.1:9003" }]
@@ -62,5 +76,17 @@ services "kchat-api" {
 services "kchat-admin" {
   load_balancer {
     servers = [{ url = "http://127.0.0.1:9004" }]
+  }
+}
+
+services "kchat-plugin-broker" {
+  load_balancer {
+    servers = [{ url = "http://127.0.0.1:9005" }]
+  }
+}
+
+services "kchat-plugin-ktrade" {
+  load_balancer {
+    servers = [{ url = "http://127.0.0.1:9010" }]
   }
 }

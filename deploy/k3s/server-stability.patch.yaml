@@ -1,0 +1,13 @@
+# Apply with kubectl patch --type strategic to deployment/kchat.
+# kact records an exited serve_cmd as an error and keeps its control process
+# alive.  The probes therefore need to restart the Pod promptly when any
+# required KChat listener disappears.
+spec:
+  template:
+    spec:
+      containers:
+      - name: server
+        readinessProbe:
+          failureThreshold: 4
+        livenessProbe:
+          failureThreshold: 4

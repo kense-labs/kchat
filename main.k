@@ -11,6 +11,8 @@ import kgpui.desktop;
 import gfx;
 import ui;
 import src.interfaces.window_frame;
+import src.interfaces.pointer_input;
+import src.interfaces.navigation_smoke;
 import src.interfaces.theme;
 import src.interfaces.brand;
 import src.interfaces.emoji;
@@ -25,11 +27,13 @@ import src.domain.media_queue;
 import src.interfaces.composer;
 import src.application.chat_state;
 import src.domain.link_preview;
+import src.domain.activity;
 import src.domain.release_info;
 import src.domain.translator;
 import src.domain.voice;
 import src.domain.message;
 import src.infrastructure.preferences;
+import src.infrastructure.draft_writer;
 import src.infrastructure.api_client;
 import src.infrastructure.async_net;
 import src.infrastructure.voice_client;
@@ -37,6 +41,10 @@ import src.infrastructure.updater;
 import src.infrastructure.ws_client;
 import src.interfaces.motion;
 import src.interfaces.ui;
+import ktrade_core;
+import ktrade_render;
+import kense_plugin_protocol;
+import src.interfaces.trade_surface;
 
 // Auto-update cadence: 5 min periodic check (server caches GitHub metadata for 60s),
 // immediate re-check on window focus / tray resume if >= 60s since last check, 60s error retry.
@@ -344,6 +352,11 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
         notify_dock_badge: st.notify_dock_badge,
         notify_mention_only: st.notify_mention_only,
         intro_seen: st.intro_seen,
+        activity_enabled: st.activity_enabled,
+        activity_show_x: st.activity_show_x,
+        activity_show_github: st.activity_show_github,
+        activity_notify: st.activity_notify,
+        activity_refresh_minutes: st.activity_refresh_minutes,
         ..
     };
     p.notify_sound_name = st.notify_sound_name;
@@ -358,6 +371,8 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
     p.voice_model.append(voice::model_id(st.voice_model_idx));
     p.voice_auto_translate = st.voice_auto_translate;
     p.screenshot_hide_window = st.screenshot_hide_window;
+    p.activity_x_feed_url = st.activity_x_feed_url;
+    p.activity_github_feed_url = st.activity_github_feed_url;
     return p;
 }
 
@@ -374,6 +389,11 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.composer_height != b.composer_height ||
            a.notify_preview != b.notify_preview || a.notify_dock_badge != b.notify_dock_badge ||
            a.notify_mention_only != b.notify_mention_only || a.intro_seen != b.intro_seen ||
+           a.activity_enabled != b.activity_enabled || a.activity_show_x != b.activity_show_x ||
+           a.activity_show_github != b.activity_show_github || a.activity_notify != b.activity_notify ||
+           a.activity_refresh_minutes != b.activity_refresh_minutes ||
+           a.activity_x_feed_url[..] != b.activity_x_feed_url[..] ||
+           a.activity_github_feed_url[..] != b.activity_github_feed_url[..] ||
            a.notify_sound_name[..] != b.notify_sound_name[..] || a.device_id[..] != b.device_id[..] ||
            a.server_url[..] != b.server_url[..] || a.zhipu_api_key[..] != b.zhipu_api_key[..];
 }
@@ -394,6 +414,13 @@ fn dispatch_os_notification(st: const chat_state::KChatState&, media: const gall
     }
     let _ = window_frame::post_notification(st.notify_title[..], st.notify_subtitle[..], st.notify_body[..],
         sid, sname, st.notify_target[..], st.notify_channel, av_png[..]);
+}
+
+fn queue_drafts(st: chat_state::KChatState&, writer: draft_writer::Writer&) {
+    if !st.drafts_dirty { return; }
+    var snapshot = preferences::SavedDrafts { .. };
+    chat_state::export_drafts(st, snapshot);
+    st.drafts_dirty = !draft_writer::submit(writer, snapshot);
 }
 
 fn voice_refresh_models(st: chat_state::KChatState&) {
@@ -427,9 +454,10 @@ fn voice_refresh_devices(st: chat_state::KChatState&) {
 }
 
 fn voice_cancel_all(st: chat_state::KChatState&, vcap: voice_io::Capture&) {
+    chat_state::cancel_voice_state(st);
+    st.voice_action_req = 0;
     voice_io::stop_capture(vcap);
     voice_io::cancel_macos_speech();
-    chat_state::cancel_voice_state(st);
 }
 
 fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
@@ -473,7 +501,7 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     }
     st.voice_backend = backend;
     var err: u8[>..] = [];
-    if !voice_io::start_capture(vcap, st.voice_device[..], now_ms, err) {
+    if !voice_io::start_capture(vcap, st.voice_device[..], now_ms, err, st.zh) {
         chat_state::notify_toast(st, if err.len > 0 { err[..] } else { theme::tr(st.zh, "Could not open microphone", "无法打开麦克风") });
         return false;
     }
@@ -509,6 +537,7 @@ fn voice_finish_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     voice::encode_wav(vcap.pcm[..], voice::SAMPLE_RATE, wav);
     vcap.pcm.clear();
     st.voice_phase = voice::PHASE_FINALIZING;
+    st.voice_finalizing_ms = ws_client::mono_ms();
     let engine = st.voice_backend;
     let lang_hint = if st.lang == message::LANG_ZH { "zh" }
         else if st.lang == message::LANG_FA { "fa" }
@@ -791,10 +820,13 @@ fn main() {
     var capture_smoke = false;
     var navigation_smoke = false;
     var navigation_step: i32 = 0;
+    var native_navigation = false;
+    var activation_frames: i32 = 0;
     if demo && !smoke {
         for arg in args() {
             if arg == "--capture-smoke" { capture_smoke = true; }
             if arg == "--navigation-smoke" { navigation_smoke = true; }
+            if arg == "--native-navigation-smoke" { navigation_smoke = true; native_navigation = true; }
         }
     }
     var capture_step: i32 = 0;
@@ -811,6 +843,13 @@ fn main() {
     if !smoke && native_window != 0 { window_frame::position_buttons(native_window); }
     var images = desktop::Images { .. };
     defer host.close(images);
+    var trade_renderer = kt_gpu::KtGpuRenderer { .. };
+    var trade_canvas = kt_gpu::KtCanvas { .. };
+    var trade_arena = kt_model::IndicatorArena { .. };
+    var trade_drawings = kt_draw::DrawingStore { .. };
+    var trade_host = kt_render::EmbeddedChartHost { .. };
+    defer kt_render::embedded_destroy(trade_host);
+    defer kt_gpu::gpu_destroy(trade_renderer);
     var ime_input = macos_ime::Input { .. };
     let ime_ready = window_frame::use_macos_ime(smoke, screen_cap::is_macos()) && ime_input.open(host);
     defer if ime_ready { ime_input.close(); };
@@ -1030,6 +1069,15 @@ fn main() {
             }
             st.voice_auto_translate = prefs.voice_auto_translate;
             st.screenshot_hide_window = prefs.screenshot_hide_window;
+            st.activity_enabled = prefs.activity_enabled;
+            st.activity_show_x = prefs.activity_show_x;
+            st.activity_show_github = prefs.activity_show_github;
+            st.activity_notify = prefs.activity_notify;
+            st.activity_refresh_minutes = prefs.activity_refresh_minutes;
+            st.activity_x_feed_url = prefs.activity_x_feed_url;
+            st.activity_github_feed_url = prefs.activity_github_feed_url;
+            st.in_activity_x_feed_url = prefs.activity_x_feed_url;
+            st.in_activity_github_feed_url = prefs.activity_github_feed_url;
         }
         if !gateway_migrated {
             // Leave any pending migration intact for retry, with no disk-backed session or queue this run.
@@ -1071,6 +1119,13 @@ fn main() {
     if demo {
         chat_state::seed_demo_state(st);
         active_field = kchat_ui::FLD_COMPOSER;
+        if navigation_smoke {
+            st.voice_serial += 1;
+            st.voice_phase = voice::PHASE_FINALIZING;
+            st.voice_target = st.active_target;
+            st.voice_ch_type = st.active_ch_type;
+            assert(chat_state::apply_voice_transcript(st, st.voice_serial, "你好"));
+        }
     } else if !smoke {
         if has_saved_session {
             var auth_rejected = false;
@@ -1220,7 +1275,16 @@ fn main() {
     var last_click_y: f32 = -1000.0;
     var last_click_id: i64 = 0;
     var vcap = voice_io::Capture { .. };
+    defer voice_io::shutdown_capture(vcap);
     defer voice_cancel_all(st, vcap);
+    var drafts = draft_writer::Writer { .. };
+    if !smoke && !demo { let _ = draft_writer::start(drafts, prefs_dir[..]); }
+    defer {
+        if !smoke && !demo {
+            queue_drafts(st, drafts);
+            if !draft_writer::stop(drafts) { print("KChat could not save drafts on exit\n"); }
+        }
+    };
     var voice_asking_mic = false;
     var voice_asking_speech = false;
     var voice_fn_since: i64 = 0;
@@ -1231,6 +1295,7 @@ fn main() {
     var voice_key_active = false;
     var voice_devices_loaded = false;
     loop {
+        voice_io::poll_close(vcap);
         if !smoke && st.session.active {
             pre_sc_ids[2] = 580 + st.settings_page;
             pre_sc_ids[3] = 315 + st.contacts_tab;
@@ -1301,6 +1366,10 @@ fn main() {
             if window_frame::take_tray_quit() { break; }
             if window_frame::take_tray_shot() && !shot.active { trigger_screenshot = true; }
             if window_frame::take_hide_request() && !hidden_in_bg && !shot.active {
+                voice_cancel_all(st, vcap);
+                voice_fn_active = false;
+                voice_key_active = false;
+                voice_fn_since = 0;
                 window_frame::hide_to_background(native_window, ime_window);
                 hidden_in_bg = true;
             } else if hidden_in_bg && !shot.active && (window_frame::take_tray_show() || window_frame::macos_app_reactivated()) {
@@ -1334,10 +1403,11 @@ fn main() {
                         dispatch_os_notification(st, media, faces[..]);
                     }
                 }
-                let bg_badge: i64 = if st.notify_dock_badge { chat_state::total_unread(st) + chat_state::incoming_count(st) } else { 0 };
+                let bg_badge: i64 = if st.notify_dock_badge { chat_state::notification_badge_count(st) } else { 0 };
                 if bg_badge != last_dock_badge {
                     last_dock_badge = bg_badge;
                     window_frame::set_dock_badge(bg_badge);
+                    window_frame::set_status_badge(bg_badge);
                 }
             }
             host.active = false;
@@ -1559,6 +1629,9 @@ fn main() {
         var fallback_evs: gfx::Event[>..] = [];
         if !ime_ready { fallback_evs.append(gfx::events()); }
         let evs = if ime_ready { ime_input.events[..] } else { fallback_evs[..] };
+        if evs.len >= 3 {
+            pointer_input::resume_frame(host, tree, bindings, evs, gfx::focused() && !host.visibility.suspended());
+        }
         var modified_enter = false;
         var right_click = false;
         var left_click_down = false;
@@ -1571,9 +1644,32 @@ fn main() {
         var dbl_action: i64 = 0;
         suppress_drag_click = false;
         for ev in evs {
+            if ev.kind == gfx::EVENT_FOCUS_LOST {
+                text_select::cancel_drag(tsel);
+                st.resizing_sidebar = false;
+                st.resizing_composer = false;
+                photo_dragging = false;
+                left_click_down = false;
+                st.screenshot_menu_open = false;
+                changed = true;
+                continue;
+            }
+            if ev.kind == gfx::EVENT_MOUSE_BUTTON && ev.button == gfx::MOUSE_LEFT && ev.down {
+                text_select::cancel_drag(tsel);
+            }
             let in_photo_lb = !smoke && st.session.active && st.modal == chat_state::MODAL_ATTACHMENT &&
                 st.attachment_mid.len > 0 && st.attachment_name.len > 0 && st.attachment_image && !st.choosing_avatar;
             if ev.kind == gfx::EVENT_MOUSE_WHEEL {
+                if !smoke && st.session.active && st.modal == chat_state::MODAL_NONE &&
+                   (st.nav == chat_state::NAV_TRADE || st.trade_drawer_open) &&
+                   st.trade_rect_w > 0.0 && st.trade_rect_h > 0.0 {
+                    let tr_r = kgpui::Rect { st.trade_rect_x, st.trade_rect_y, st.trade_rect_w, st.trade_rect_h };
+                    if kchat_ui::inside(tr_r, motion_x, motion_y) {
+                        kt_render::embedded_on_wheel(trade_host, (motion_x - st.trade_rect_x) / max(1.0, ui_dpi), ev.y);
+                        host.dirty = true;
+                        continue;
+                    }
+                }
                 if in_photo_lb {
                     let delta: i32 = if ev.y > 0.0 { 15 } else if ev.y < 0.0 { -15 } else { 0 };
                     if delta != 0 {
@@ -1595,6 +1691,17 @@ fn main() {
             }
             if smoke || st.intro_active || !st.session.active { continue; }
             if ev.kind == gfx::EVENT_MOUSE_MOTION {
+                if !smoke && st.modal == chat_state::MODAL_NONE &&
+                   (st.nav == chat_state::NAV_TRADE || st.trade_drawer_open) &&
+                   st.trade_rect_w > 0.0 && st.trade_rect_h > 0.0 {
+                    let tr_r = kgpui::Rect { st.trade_rect_x, st.trade_rect_y, st.trade_rect_w, st.trade_rect_h };
+                    let inside_tr = kchat_ui::inside(tr_r, ev.x, ev.y);
+                    if inside_tr || trade_host.dragging {
+                        kt_render::embedded_on_pointer_move(trade_host, (ev.x - st.trade_rect_x) / max(1.0, ui_dpi), (ev.y - st.trade_rect_y) / max(1.0, ui_dpi), inside_tr);
+                        if trade_host.dirty { host.dirty = true; }
+                        if trade_host.dragging { suppress_drag_click = true; continue; }
+                    }
+                }
                 if photo_dragging {
                     if in_photo_lb && st.photo_zoom > 100 {
                         let dx = (ev.x - photo_drag_x) / ui_dpi;
@@ -1683,6 +1790,23 @@ fn main() {
                 } else if !hit_shot_btn && kchat_ui::context_at(st,tree,ev.x,ev.y,ui_dpi) { changed = true; }
                 right_click = true;
             } else if ev.kind == gfx::EVENT_MOUSE_BUTTON && ev.button == gfx::MOUSE_LEFT {
+                if !smoke && st.modal == chat_state::MODAL_NONE &&
+                   (st.nav == chat_state::NAV_TRADE || st.trade_drawer_open) &&
+                   st.trade_rect_w > 0.0 && st.trade_rect_h > 0.0 {
+                    let tr_r = kgpui::Rect { st.trade_rect_x, st.trade_rect_y, st.trade_rect_w, st.trade_rect_h };
+                    if !ev.down && trade_host.dragging {
+                        kt_render::embedded_on_pointer_button(trade_host, (ev.x - st.trade_rect_x) / max(1.0, ui_dpi), (ev.y - st.trade_rect_y) / max(1.0, ui_dpi), false);
+                        suppress_drag_click = true;
+                        host.dirty = true;
+                        continue;
+                    }
+                    if ev.down && kchat_ui::inside(tr_r, ev.x, ev.y) {
+                        kt_render::embedded_on_pointer_button(trade_host, (ev.x - st.trade_rect_x) / max(1.0, ui_dpi), (ev.y - st.trade_rect_y) / max(1.0, ui_dpi), true);
+                        suppress_drag_click = true;
+                        host.dirty = true;
+                        continue;
+                    }
+                }
                 if !ev.down && photo_dragging {
                     photo_dragging = false;
                     if photo_drag_moved {
@@ -1828,6 +1952,24 @@ fn main() {
                         } else if hit_row_id > 0 {
                             last_click_ms = click_now; last_click_x = ev.x; last_click_y = ev.y; last_click_id = hit_row_id;
                         }
+                    } else if !smoke && window_frame::is_windows_host() {
+                        var chrome_id: i64 = 0;
+                        for n in tree.nodes {
+                            if n.id >= 62001 && n.id <= 62003 && kchat_ui::inside(n.bounds, ev.x, ev.y) { chrome_id = n.id; break; }
+                        }
+                        if chrome_id == 0 {
+                            for n in tree.nodes {
+                                if n.id == 62000 && kchat_ui::inside(n.bounds, ev.x, ev.y) { chrome_id = 62000; break; }
+                            }
+                        }
+                        if chrome_id == 62000 {
+                            if last_click_id == chrome_id && click_now - last_click_ms < 360 && abs(ev.x - last_click_x) < 10.0 * ui_dpi {
+                                dbl_action = kchat_ui::ACT_WINDOW_MAXIMIZE;
+                                last_click_id = 0;
+                            } else {
+                                last_click_ms = click_now; last_click_x = ev.x; last_click_y = ev.y; last_click_id = chrome_id;
+                            }
+                        }
                     }
                 }
                 if ev.down && st.mention_start >= 0 {
@@ -1961,7 +2103,13 @@ fn main() {
                 let focused = ime_window != 0 && keyboard_window() == ime_window;
                 if focused != st.window_focused {
                     st.window_focused = focused;
-                    if !focused { st.screenshot_menu_open = false; }
+                    if !focused {
+                        st.screenshot_menu_open = false;
+                        text_select::cancel_drag(tsel);
+                        st.resizing_sidebar = false;
+                        st.resizing_composer = false;
+                        photo_dragging = false;
+                    }
                     if native_window != 0 { window_frame::position_buttons(native_window); }
                     let resume_ms = ws_client::mono_ms();
                     if focused && st.update_next_auto_ms > 0 && resume_ms >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
@@ -2177,6 +2325,10 @@ fn main() {
                     continue;
                 }
                 if ev.scancode == gfx::scancode("W") {
+                    voice_cancel_all(st, vcap);
+                    voice_fn_active = false;
+                    voice_key_active = false;
+                    voice_fn_since = 0;
                     window_frame::hide_to_background(native_window, ime_window);
                     hidden_in_bg = true;
                     break;
@@ -2319,10 +2471,16 @@ fn main() {
         }
 
         // Dispatch UI click & shortcut actions
-        if host.actions.len > 0 && !suppress_drag_click && !st.resizing_sidebar && !st.resizing_composer {
+        if host.actions.len > 0 && !st.resizing_sidebar && !st.resizing_composer {
             for raw_act in host.actions {
                 let resolved = elements.element_action(tree, raw_act);
                 let act = if resolved > 0 { resolved } else { raw_act };
+                let rail = (raw_act == 102 && resolved == kchat_ui::ACT_NAV_CHATS) ||
+                           (raw_act == 103 && resolved == kchat_ui::ACT_NAV_CONTACTS) ||
+                           (raw_act == 108 && resolved == kchat_ui::ACT_NAV_ACTIVITY) ||
+                           (raw_act == 107 && resolved == kchat_ui::ACT_NAV_TRADE) ||
+                           (raw_act == 105 && resolved == kchat_ui::ACT_NAV_SETTINGS);
+                if !pointer_input::allow_action(suppress_drag_click, rail) { continue; }
                 if !smoke && act == kchat_ui::ACT_REVEAL_DOWNLOADS {
                     var home_dir: u8[>..] = [];
                     if preferences::home_dir(home_dir) {
@@ -2560,11 +2718,12 @@ fn main() {
         if !smoke && !demo && old_target[..] == st.active_target[..] && old_type == st.active_ch_type && st.in_composer.len != old_draft {
             st.drafts_dirty = true;
         }
-        if !smoke && !demo && st.drafts_dirty {
-            st.drafts_dirty = false;
-            var sd = preferences::SavedDrafts { .. };
-            chat_state::export_drafts(st, sd);
-            let _ = preferences::save_drafts(prefs_dir[..], sd);
+        if !smoke && !demo {
+            queue_drafts(st, drafts);
+            if !draft_writer::poll(drafts) {
+                chat_state::notify_toast(st, theme::tr(st.zh, "Could not save drafts", "草稿保存失败"));
+                changed = true;
+            }
         }
         if !smoke && !demo && gateway_migrated && st.outbox_dirty {
             st.outbox_dirty = false;
@@ -2633,6 +2792,41 @@ fn main() {
         if !smoke && !demo && st.auth_start_pending {
             st.auth_start_pending = false;
             let _ = async_net::request_auth_start(net_worker, trim(st.in_server[..]), trim(st.in_org[..]));
+        }
+        if !smoke && !demo && st.activity_enabled && st.nav == chat_state::NAV_ACTIVITY &&
+           !st.activity_loading && st.activity_next_refresh_ms > 0 && ws_client::now_ms() >= st.activity_next_refresh_ms {
+            st.activity_refresh_requested = true;
+        }
+        if !smoke && !demo && st.activity_refresh_requested && !st.activity_loading && st.activity_enabled {
+            st.activity_refresh_requested = false;
+            // Keep the last successful feed visible while the next request is
+            // in flight. Responses are staged and swapped in atomically below.
+            st.activity_pending_items.clear();
+            st.activity_error.clear();
+            st.activity_pending_count = 0;
+            st.activity_request_floor = net_worker.activity_seq + 1;
+            chat_state::activity_copy_defaults(st);
+            if st.activity_show_github &&
+               async_net::request_activity_feed(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], st.activity_github_feed_url[..], "GitHub") {
+                st.activity_pending_count += 1;
+            }
+            if st.activity_show_x && st.activity_x_feed_url.len > 0 &&
+               async_net::request_activity_feed(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], st.activity_x_feed_url[..], "X") {
+                st.activity_pending_count += 1;
+            }
+            if st.activity_pending_count > 0 { st.activity_loading = true; }
+            else {
+                st.activity_last_refresh_ms = ws_client::now_ms();
+                st.activity_next_refresh_ms = st.activity_last_refresh_ms + (st.activity_refresh_minutes as i64) * 60000;
+                if st.activity_show_x && st.activity_x_feed_url.len == 0 && st.activity_show_github {
+                    st.activity_error = theme::tr(st.zh, "GitHub is ready. Add a public X RSS/API URL in Preferences.", "GitHub 已就绪，请在偏好中添加公开 X RSS/API 地址。");
+                } else if !st.activity_show_x && !st.activity_show_github {
+                    st.activity_error = theme::tr(st.zh, "Enable at least one source in Preferences.", "请在偏好中至少启用一个信息源。");
+                } else {
+                    st.activity_error = theme::tr(st.zh, "No activity source is configured.", "尚未配置动态信息源。");
+                }
+            }
+            changed = true;
         }
         if !smoke && !demo && st.session.active {
             if st.settings_sync_dirty {
@@ -2856,6 +3050,7 @@ fn main() {
                     } else if nresp.ok && st.session.active && st.active_ch_type == 2 && st.active_target[..] == nresp.arg1[..] {
                         st.group_members.clear();
                         st.group_members.append(staged_members[..]);
+                        chat_state::apply_friend_remarks_to_group(st);
                         chat_state::sync_group_faces(st);
                         changed = true;
                     }
@@ -2928,6 +3123,27 @@ fn main() {
                         st.groups.append(staged_groups[..]);
                         changed = true;
                     }
+                } else if nresp.kind == async_net::RESP_ACTIVITY_ITEM &&
+                          nresp.seq >= st.activity_request_floor && st.activity_loading {
+                    if st.activity_pending_items.len < 32 {
+                        st.activity_pending_items.push(activity::make_item(nresp.arg1[..], nresp.arg2[..], nresp.text[..], nresp.server_url[..], nresp.status[..], ""));
+                    }
+                    changed = true;
+                } else if nresp.kind == async_net::RESP_ACTIVITY_DONE &&
+                          nresp.seq >= st.activity_request_floor && st.activity_loading {
+                    if !nresp.ok && st.activity_error.len == 0 { chat_state::set256(st.activity_error, nresp.err[..]); }
+                    if st.activity_pending_count > 0 { st.activity_pending_count -= 1; }
+                    if st.activity_pending_count == 0 {
+                        if st.activity_pending_items.len > 0 {
+                            st.activity_items.clear();
+                            for feed_item in st.activity_pending_items { st.activity_items.push(feed_item); }
+                        }
+                        st.activity_pending_items.clear();
+                        st.activity_loading = false;
+                        st.activity_last_refresh_ms = ws_client::now_ms();
+                        st.activity_next_refresh_ms = st.activity_last_refresh_ms + (st.activity_refresh_minutes as i64) * 60000;
+                    }
+                    changed = true;
                 } else if nresp.kind == async_net::RESP_SETTINGS_PULL && st.session.active {
                     if nresp.ok {
                         chat_state::apply_settings_pull_raw(st, nresp.text[..]);
@@ -3059,6 +3275,20 @@ fn main() {
             }
             // Voice input controller: button/Settings requests, Hold Fn (macOS), Hold Cmd/Ctrl+D,
             // SDL3 audio meter polling, and async cloud/native macOS Speech results.
+            // Resolve navigation before stop requests and ASR results. Logout
+            // can reset the logical phase while a native handle is still live.
+            if voice::is_active_phase(st.voice_phase) || vcap.stream != 0 || voice_io::has_speech_task() {
+                let same_chat = st.active_target[..] == st.voice_target[..] && st.active_ch_type == st.voice_ch_type;
+                if !voice::is_active_phase(st.voice_phase) ||
+                   !chat_state::voice_destination_valid(st.session.active, st.nav, st.modal, st.finding, st.has_active_conv, same_chat) ||
+                   (st.voice_hold_mode && !st.window_focused) {
+                    voice_cancel_all(st, vcap);
+                    voice_fn_active = false;
+                    voice_key_active = false;
+                    voice_fn_since = 0;
+                    changed = true;
+                }
+            }
             if !smoke && st.session.active {
                 let vnow = ws_client::now_ms();
                 if st.nav == chat_state::NAV_SETTINGS && st.settings_page == 7 && !voice_devices_loaded {
@@ -3140,17 +3370,6 @@ fn main() {
                         } else if st.modal == chat_state::MODAL_NONE && st.nav == chat_state::NAV_CHATS {
                             st.modal = if mic { chat_state::MODAL_MIC_PERM } else { chat_state::MODAL_SPEECH_PERM };
                         }
-                        changed = true;
-                    }
-                }
-                if voice::is_active_phase(st.voice_phase) {
-                    let conv_changed = st.nav != chat_state::NAV_CHATS || !st.has_active_conv ||
-                        st.active_target[..] != st.voice_target[..] || st.active_ch_type != st.voice_ch_type ||
-                        st.modal != chat_state::MODAL_NONE || st.finding;
-                    if conv_changed || (st.voice_hold_mode && !st.window_focused) {
-                        voice_cancel_all(st, vcap);
-                        voice_fn_active = false;
-                        voice_key_active = false;
                         changed = true;
                     }
                 }
@@ -3258,7 +3477,7 @@ fn main() {
                             chat_state::notify_toast(st, if vresp.err.len > 0 { vresp.err[..] } else { theme::tr(st.zh, "Model installation failed", "模型安装失败") });
                         }
                         changed = true;
-                    } else if vresp.kind == async_net::RESP_VOICE_ASR && vresp.serial == st.voice_serial && st.voice_phase == voice::PHASE_FINALIZING {
+                    } else if vresp.kind == async_net::RESP_VOICE_ASR && voice::pending_transcript(vresp.serial, st.voice_serial, st.voice_phase) {
                         if vresp.ok && vresp.text.len > 0 {
                             composer::undo_push(undo_ring, st.in_composer[..], st.draft_cursor);
                             if chat_state::apply_voice_transcript(st, vresp.serial, vresp.text[..]) {
@@ -3276,7 +3495,7 @@ fn main() {
                     }
                 }
                 // Poll native macOS Speech.framework task
-                if st.voice_phase == voice::PHASE_FINALIZING {
+                if st.voice_phase == voice::PHASE_FINALIZING && st.voice_backend == voice::ENGINE_SYSTEM {
                     var sf_txt: u8[>..] = [];
                     var sf_err: u8[>..] = [];
                     let sf_st = voice_io::poll_macos_speech(st.voice_serial, sf_txt, sf_err);
@@ -3296,6 +3515,15 @@ fn main() {
                         changed = true;
                     }
                 }
+                if st.voice_phase == voice::PHASE_FINALIZING && voice::recognition_expired(st.voice_finalizing_ms, ws_client::mono_ms()) {
+                    voice_cancel_all(st, vcap);
+                    chat_state::notify_toast(st, theme::tr(st.zh, "Transcription timed out. Try again.", "语音识别超时，请重试"));
+                    changed = true;
+                }
+                if st.voice_phase == voice::PHASE_IDLE || st.voice_phase == voice::PHASE_FINALIZING {
+                    voice_fn_active = false;
+                    voice_key_active = false;
+                }
             }
         }
         if !smoke && chat_state::resume_reads(st,wsc) { changed = true; }
@@ -3307,11 +3535,12 @@ fn main() {
         if !st.session.active { contacts_synced_once = false; }
         if !smoke {
             let badge: i64 = if st.session.active && st.notify_dock_badge {
-                chat_state::total_unread(st) + chat_state::incoming_count(st)
+                chat_state::notification_badge_count(st)
             } else { 0 };
             if badge != last_dock_badge {
                 last_dock_badge = badge;
                 window_frame::set_dock_badge(badge);
+                window_frame::set_status_badge(badge);
             }
         }
 
@@ -3497,6 +3726,16 @@ fn main() {
             if !smoke && motion::engine.animating { let _ = host.request_animation_frame(); }
             host.dirty = true;
         }
+        if st.trade_share_req && st.has_active_conv {
+            st.trade_share_req = false;
+            var card_wire: u8[>..] = [];
+            if trade_surface::build_share_card(st, ws_client::now_ms(), card_wire) {
+                let ok_s = chat_state::publish_message(st, wsc, st.active_target[..], st.active_ch_type, message::MSG_CARD, card_wire[..]);
+                chat_state::notify_toast(st, if ok_s { theme::tr(st.zh, "Shared KTrade card to chat", "已发送行情卡片到聊天") } else { theme::tr(st.zh, "Failed to share card", "发送卡片失败") });
+                changed = true;
+                host.dirty = true;
+            }
+        }
         let history_modal = st.modal == chat_state::MODAL_NONE && st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv;
         let any_modal = st.modal != chat_state::MODAL_NONE || history_modal;
         if changed && native_window != 0 { window_frame::layout(tree, ui_dpi, any_modal); }
@@ -3504,7 +3743,8 @@ fn main() {
             kchat_ui::position_history(st,tree);
             var caret = kgpui::Rect { .. };
             var caret_clip = kgpui::Rect { .. };
-            let has_caret = kchat_ui::input_caret_and_clip(elements, tree, st, active_field, ui_dpi, kchat_ui::composer_caret_cluster(st), caret, caret_clip);
+            let cluster = if active_field == kchat_ui::FLD_COMPOSER { kchat_ui::composer_caret_cluster(st) } else { -1 };
+            let has_caret = kchat_ui::input_caret_and_clip(elements, tree, st, active_field, ui_dpi, cluster, caret, caret_clip);
             var field_clip = kgpui::Rect { .. };
             if active_field == kchat_ui::FLD_COMPOSER {
                 field_clip = caret_clip;
@@ -3517,7 +3757,11 @@ fn main() {
                     if delta != 0 && scroll.set_offset(tree,kgpui::Point { 0,y+delta }) { caret.y += scroll.offset(tree).y-y; }
                 }
             }
-            if !smoke && st.window_focused {
+            // Leaving the composer invalidates the anchor. Do not send an
+            // empty candidate rect to AppKit while switching pages.
+            if !has_caret || !st.window_focused {
+                last_ime_caret = kgpui::Rect { -1, -1, -1, -1 };
+            } else if !smoke {
                 var ime_caret = caret;
                 if field_clip.h > 0 {
                     if ime_caret.y < field_clip.y { ime_caret.y = field_clip.y; }
@@ -3749,6 +3993,11 @@ fn main() {
             var popup = kgpui::Rect { .. };
             var pill = kgpui::Rect { .. };
             for n in tree.nodes {
+                if n.id == trade_surface::TRADE_CANVAS_NODE_ID && n.bounds.w >= 64.0 && n.bounds.h >= 64.0 {
+                    if trade_surface::sync_and_render(trade_host, trade_renderer, trade_canvas, trade_arena, trade_drawings, st, images, n.bounds, ui_dpi) {
+                        let _ = scene.image_asset(n.bounds, n.bounds, trade_surface::asset_for(trade_host), kgpui::Fit.Fill);
+                    }
+                }
                 if n.id == 260 { details = n.bounds; }
                 if n.id == 580 + st.settings_page { settings_clip = n.bounds; }
                 if n.id == 230 { messages_clip = n.bounds; }
@@ -3806,6 +4055,10 @@ fn main() {
                 if !st.session.active { continue; }
                 let r = n.bounds;
                 let covered = popup.w > 0 && r.x < popup.x+popup.w && r.x+r.w > popup.x && r.y < popup.y+popup.h && r.y+r.h > popup.y;
+                if n.id == 101 {
+                    let _ = scene.image_asset(host.viewport, r, logo, kgpui::Fit.Contain);
+                    continue;
+                }
                 if n.id == 221 && !covered {
                     let side = if r.w < r.h { r.w } else { r.h };
                     let sz = if side < 84.0 * ui_dpi { side } else { 84.0 * ui_dpi };
@@ -3951,13 +4204,14 @@ fn main() {
                     if id != n.id && !(id == 202 && n.id == 3112 && !covered) { continue; }
                     let active = (id == 550+st.settings_page) || (id == 102 && st.nav == chat_state::NAV_CHATS) ||
                                  (id == 103 && st.nav == chat_state::NAV_CONTACTS) ||
+                                 (id == 108 && st.nav == chat_state::NAV_ACTIVITY) ||
                                  (id == 104) ||
                                  (id == 105 && st.nav == chat_state::NAV_SETTINGS) ||
                                  (id == 106 && !st.dark) ||
                                  (id == 227 && st.inspector_open) ||
                                  (id == 250 && voice::is_active_phase(st.voice_phase));
                     let search = id == 202 || id == 311;
-                    let size = (if search || (id >= 3065 && id <= 3067) { 14.0 } else if id == 3061 { 24.0 } else if id == 2701 { 36.0 } else if id == 103 { 22.0 } else if id == 104 || id == 106 { 20.0 } else if id <= 105 { 24.0 } else { 20.0 }) * ui_dpi;
+                    let size = (if search || (id >= 3065 && id <= 3067) { 14.0 } else if id == 3061 { 24.0 } else if id == 2701 { 36.0 } else if id == 103 { 22.0 } else if id == 104 || id == 106 { 20.0 } else if id <= 105 || id == 108 { 24.0 } else { 20.0 }) * ui_dpi;
                     let sx_off = if st.rtl && search {
                         r.w - size - (if n.id == 3112 { 8.0 } else { 6.0 }) * ui_dpi
                     } else if search {
@@ -4120,8 +4374,24 @@ fn main() {
                 assert(st.nav == expected);
             }
             if navigation_step == 40 { break; }
-            click_smoke_control(tree, if stage == 0 { 103 } else if stage == 2 { 105 } else { 102 });
-            navigation_step += 1;
+            let button: i64 = if stage == 0 { 103 } else if stage == 2 { 105 } else { 102 };
+            if native_navigation && activation_frames < 12 {
+                activation_frames += 1;
+                host.dirty = true;
+                if activation_frames == 12 {
+                    navigation_smoke_test::native_click(native_window, tree, button, true);
+                }
+            } else {
+                if native_navigation {
+                    if navigation_step == 0 { assert(st.nav == chat_state::NAV_CHATS); }
+                    navigation_smoke_test::native_click(native_window, tree, button, false);
+                } else {
+                    if navigation_step == 4 { assert(gfx::inject_focus(false)); }
+                    if navigation_step == 8 { click_smoke_control(tree, 241); }
+                    click_smoke_control(tree, button);
+                }
+                navigation_step += 1;
+            }
         }
         if capture_smoke {
             // Exercise real hit testing and input routing, including the composer under the menu.
@@ -4454,6 +4724,7 @@ fn main() {
             } else if smoke_frame == 31 {
                 assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_TOGGLE_INSPECTOR));
                 assert(kchat_ui::handle_text_input(st,active_field,"@"));
+                // The first keyboard step selects the first member row after @所有人.
                 assert(kchat_ui::move_mention(st,1));
                 assert(kchat_ui::render_kchat(elements,tree,host.state,host.viewport,st,active_field,ui_dpi,faces[..],fonts.default_size,fonts.scale,mono_faces[..]));
                 host.dirty = true;
@@ -4704,12 +4975,21 @@ fn main() {
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 host.dirty = true;
             } else if smoke_frame == 51 {
-                // Frame 52: Contacts Contact Profile with Mutual Groups
+                // Frame 52: Activity timeline, source filters and external-link affordance
                 st.modal = chat_state::MODAL_NONE;
-                st.nav = chat_state::NAV_CONTACTS;
-                st.contacts_tab = chat_state::TAB_FRIENDS;
-                assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_DIRECTORY_BASE));
+                st.nav = chat_state::NAV_ACTIVITY;
+                st.activity_filter = 0;
+                st.activity_loading = false;
+                st.activity_error.clear();
+                st.activity_items.clear();
+                st.activity_items.push(activity::make_item("GitHub", "feat: refresh the Activity timeline", "A compact timeline keeps product and engineering updates easy to scan.", "https://github.com/kense-labs/kchat", "2 min ago", "kense-labs"));
+                st.activity_items.push(activity::make_item("X", "KChat community update", "A second source demonstrates local filtering without another network request.", "https://x.com", "12 min ago", "KChat"));
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ACTIVITY_FILTER_GITHUB));
+                assert(st.activity_filter == 1);
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ACTIVITY_FILTER_ALL));
+                assert(st.activity_filter == 0);
                 host.dirty = true;
             } else if smoke_frame == 52 {
                 // Frame 53: Settings 2.0 General (Auto/Dark/Light + Font Size Large + Compact density)
@@ -4936,7 +5216,7 @@ fn main() {
 
     if navigation_smoke {
         assert(navigation_step == 40 && !host.active);
-        print("KChat navigation smoke passed (40 ActivityBar clicks)\n");
+        print(str("KChat navigation smoke passed (40 ActivityBar clicks), native=", native_navigation, ", draft preserved\n"));
     }
     if capture_smoke {
         assert(capture_step == 8 && !host.active);

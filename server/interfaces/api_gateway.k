@@ -7,13 +7,28 @@ import json;
 import kboot_ddd;
 import kboot_http;
 import kboot_orm;
+import kense_plugin_protocol;
 import server.domain.types;
 import server.domain.json_codec;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
 import server.infrastructure.ext_repo;
+import server.infrastructure.redis_cache;
+import server.infrastructure.activity_proxy;
 import server.application.auth_service;
 import server.interfaces.http_envelope;
+
+var ACTIVITY_CACHE: redis_cache::Client = redis_cache::Client { .. };
+
+fn init_activity_cache() -> bool {
+    var host: u8[>..] = [];
+    if !env("KCHAT_REDIS_HOST", host) || host.len == 0 { return false; }
+    return redis_cache::init(ACTIVITY_CACHE);
+}
+
+fn close_activity_cache() {
+    redis_cache::close(ACTIVITY_CACHE);
+}
 
 fn notify_ws_push(ws_port: i32, app_key: const u8[:], sender_id: const u8[:],
                   target_id: const u8[:], ch_type: i32, msg_id: const u8[:],
@@ -113,6 +128,23 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     let app_key = app.app_key[..];
     let now = kboot_ddd::now_ms();
     let body = req.body[..];
+
+    if sub == "/activity/feed" {
+        var source: u8[>..] = [];
+        let _ = kboot_http::req_query(req, "source", source);
+        if source[..] != "github" && source[..] != "x" {
+            http_envelope::err_json(resp, 400, 10007, "source must be github or x");
+            return;
+        }
+        var data: u8[>..] = [];
+        var aerr: u8[>..] = [];
+        if !activity_proxy::read(ACTIVITY_CACHE, source[..], data, aerr) {
+            http_envelope::err_json(resp, 502, 18010, if aerr.len > 0 { aerr[..] } else { "activity unavailable" });
+            return;
+        }
+        http_envelope::ok_json(resp, data[..]);
+        return;
+    }
 
     // ---- Users & Bots ----
     if sub == "/users/register" || sub == "/bots/register" {
@@ -359,6 +391,13 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
         if sender_id.len == 0 || msg_type.len == 0 || msg_content.len == 0 {
             http_envelope::err_json(resp, 400, 10007, "req body illegal");
             return;
+        }
+        if msg_type[..] == types::MSG_CARD {
+            var chk = kplugin::PluginCardEnvelope { .. };
+            if !kplugin::decode_card_envelope(msg_content[..], chk) {
+                http_envelope::err_json(resp, 400, 10007, "invalid kchat:card envelope");
+                return;
+            }
         }
         let ch_type: i32 = if sub == "/messages/group/send" { 2 } else if sub == "/messages/system/send" { 4 } else if sub == "/messages/broadcast/send" { 6 } else { 1 };
 
@@ -851,16 +890,17 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     }
 
     // ---- Extended Server API Routes ----
-    if sub == "/messages/private/stream/send" {
+    if sub == "/messages/private/stream/send" || sub == "/messages/group/stream/send" {
         var fid: u8[>..] = []; var tid: u8[>..] = []; var mid: u8[>..] = []; var part: u8[>..] = [];
         let _ = json_codec::body_str(body, "from_id", fid);
         let _ = json_codec::body_str(body, "target_id", tid);
         let _ = json_codec::body_str(body, "msg_id", mid);
         json_codec::body_str_def(body, "partial_content", "", part);
         if fid.len == 0 || tid.len == 0 { http_envelope::err_json(resp, 400, 10007, "req body illegal"); return; }
+        let s_ch: i32 = if sub == "/messages/group/stream/send" { 2 } else { 1 };
         var recips: u8[>..] = []; var sres = types::SentMsgResult { .. };
-        let ok = chat_repo::send_message(db, app_key, fid[..], tid[..], 1, types::MSG_STREAM, part[..], 3, "", mid[..], "", recips, sres);
-        if ok { notify_ws_push(ws_port, app_key, fid[..], tid[..], 1, sres.msg_id[..], recips[..]); }
+        let ok = chat_repo::send_message(db, app_key, fid[..], tid[..], s_ch, types::MSG_STREAM, part[..], 3, "", mid[..], "", recips, sres);
+        if ok { notify_ws_push(ws_port, app_key, fid[..], tid[..], s_ch, sres.msg_id[..], recips[..]); }
         var out: u8[>..] = [];
         out.push('{'); json_codec::jb_str(out, "msg_id", sres.msg_id[..], false); out.push('}');
         http_envelope::ok_json(resp, out[..]);

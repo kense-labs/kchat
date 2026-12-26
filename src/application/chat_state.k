@@ -10,10 +10,13 @@ import time;
 import src.domain.json_codec;
 import src.domain.protocol;
 import src.domain.message;
+import kense_plugin_protocol;
+import ktrade_core;
 import src.domain.link_preview;
 import src.domain.translator;
 import src.domain.voice;
 import src.domain.release_info;
+import src.domain.activity;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.preferences;
@@ -27,7 +30,9 @@ const DEV_SERVER_URL:     const u8[:] = "http://127.0.0.1:9000";
 // Navigation sections
 const NAV_CHATS:     i32 = 0;
 const NAV_CONTACTS:  i32 = 1;
-const NAV_SETTINGS:  i32 = 3;
+const NAV_TRADE:     i32 = 2;
+const NAV_ACTIVITY:  i32 = 3;
+const NAV_SETTINGS:  i32 = 4;
 
 // Conversation filters
 const FILTER_ALL:    i32 = 0;
@@ -278,6 +283,31 @@ root struct KChatState {
     saved_faces:     i64[>..] = [],
     inspector_open:  bool    = false,
 
+    // Embedded KTrade GPU Analytics Drawer & Workspace (`NAV_TRADE = 2`)
+    trade_drawer_open:  bool      = false,
+    trade_symbol:       u8[..32]  = "BTCUSDT",
+    trade_tf:           u8[..16]  = "1h",
+    trade_source:       u8[..32]  = "DEMO FIXTURE",
+    trade_ind_ema:      bool      = true,
+    trade_ind_rsi:      bool      = true,
+    trade_ind_macd:     bool      = false,
+    trade_ind_vpvr:     bool      = false,
+    trade_dirty:        bool      = true,
+    trade_rect_x:       f32       = 0.0,
+    trade_rect_y:       f32       = 0.0,
+    trade_rect_w:       f32       = 0.0,
+    trade_rect_h:       f32       = 0.0,
+    trade_asset_ver:    u64       = 0,
+    trade_asset_w:      i32       = 0,
+    trade_asset_h:      i32       = 0,
+    trade_last_price:   u8[..32]  = "",
+    trade_last_rsi:     u8[..24]  = "",
+    trade_last_trend:   u8[..24]  = "NEUTRAL",
+    trade_backtest_sum: u8[..128] = "",
+    trade_deeplink:     u8[..160] = "",
+    trade_pine_run_req: bool      = false,
+    trade_share_req:    bool      = false,
+
     // Appearance & preferences
     dark:            bool    = false,
     accent:          i32     = message::ACCENT_BLUE,
@@ -301,6 +331,29 @@ root struct KChatState {
     async_settings_pull_pending: bool     = false,
     async_group_sync_target:     u8[..128] = "",
     async_search_kw:             u8[..128] = "",
+
+    // ActivityBar feed center
+    activity_items:              activity::Item[>..] = [],
+    activity_enabled:            bool = true,
+    activity_show_x:             bool = true,
+    activity_show_github:        bool = true,
+    activity_notify:             bool = false,
+    activity_refresh_minutes:    i32 = 15,
+    // Transient feed view filter. 0=all, 1=GitHub, 2=X.
+    activity_filter:             i32 = 0,
+    activity_x_feed_url:         u8[..512] = "",
+    activity_github_feed_url:    u8[..512] = "https://github.com/kense-labs/kchat/commits/main.atom",
+    in_activity_x_feed_url:      u8[..512] = "",
+    in_activity_github_feed_url: u8[..512] = "https://github.com/kense-labs/kchat/commits/main.atom",
+    activity_preferences_open:   bool = false,
+    activity_refresh_requested:  bool = false,
+    activity_loading:            bool = false,
+    activity_pending_count:      i32 = 0,
+    activity_request_floor:      i64 = 0,
+    activity_last_refresh_ms:    i64 = 0,
+    activity_next_refresh_ms:    i64 = 0,
+    activity_error:              u8[..256] = "",
+    activity_pending_items:      activity::Item[>..] = [],
 
     // GitHub Releases update state
     update_state:                i32                        = 0, // UPD_*
@@ -567,6 +620,7 @@ root struct KChatState {
     voice_phase: i32 = voice::PHASE_IDLE,
     voice_serial: i64 = 0,
     voice_start_ms: i64 = 0,
+    voice_finalizing_ms: i64 = 0,
     voice_hold_mode: bool = false,
     voice_send_on_done: bool = false,
     voice_levels: f32[>..] = [],
@@ -798,6 +852,40 @@ fn notify_toast(st: KChatState&, msg: const u8[:]) {
     set256(st.toast_text, msg);
 }
 
+fn activity_copy_defaults(st: KChatState&) {
+    if st.activity_github_feed_url.len == 0 {
+        st.activity_github_feed_url.append("https://github.com/kense-labs/kchat/commits/main.atom");
+    }
+    if st.in_activity_github_feed_url.len == 0 { st.in_activity_github_feed_url = st.activity_github_feed_url; }
+    if st.in_activity_x_feed_url.len == 0 && st.activity_x_feed_url.len > 0 { st.in_activity_x_feed_url = st.activity_x_feed_url; }
+    if st.activity_refresh_minutes < 5 { st.activity_refresh_minutes = 5; }
+    if st.activity_refresh_minutes > 120 { st.activity_refresh_minutes = 120; }
+}
+
+fn show_activity(st: KChatState&) {
+    st.nav = NAV_ACTIVITY;
+    st.activity_preferences_open = false;
+    activity_copy_defaults(st);
+    if st.demo && st.activity_items.len == 0 {
+        st.activity_items.push(activity::make_item("GitHub", "KChat ActivityBar", "动态中心已启用，可在偏好中选择 X 与 GitHub 信息源。", "https://github.com/kense-labs/kchat", "刚刚", "kense-labs"));
+        st.activity_items.push(activity::make_item("X", "X 动态源尚未配置", "添加公开 RSS 或 API 代理地址后即可查看 X 最新动态。", "https://x.com", "", ""));
+    }
+    st.activity_refresh_requested = true;
+}
+
+fn activity_request_refresh(st: KChatState&) {
+    st.activity_refresh_requested = true;
+}
+
+fn activity_commit_preferences(st: KChatState&) {
+    activity_copy_defaults(st);
+    st.activity_x_feed_url = st.in_activity_x_feed_url;
+    st.activity_github_feed_url = st.in_activity_github_feed_url;
+    st.activity_preferences_open = false;
+    activity_request_refresh(st);
+    notify_toast(st, if st.zh { "动态偏好已保存" } else { "Activity preferences saved" });
+}
+
 fn make_api(st: const KChatState&) -> api_client::ApiClient {
     return api_client::make_client(st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]);
 }
@@ -1014,6 +1102,86 @@ fn incoming_count(st: const KChatState&) -> i64 {
     return count;
 }
 
+// One source of truth for the app icon, taskbar title and background badge.
+// Conversation unread counts and pending incoming requests share the same
+// notification surface so they cannot drift between platform implementations.
+fn notification_badge_count(st: const KChatState&) -> i64 {
+    return total_unread(st) + incoming_count(st);
+}
+
+fn friend_remark(st: const KChatState&, uid: const u8[:]) -> const u8[:] {
+    let i = friend_index(st, uid);
+    if i >= 0 && st.friends[i].display_name.len > 0 { return st.friends[i].display_name[..]; }
+    return "";
+}
+
+fn friend_nickname(st: const KChatState&, uid: const u8[:]) -> const u8[:] {
+    let i = friend_index(st, uid);
+    if i >= 0 && st.friends[i].nickname.len > 0 { return st.friends[i].nickname[..]; }
+    return "";
+}
+
+fn group_member_alias(st: const KChatState&, uid: const u8[:]) -> const u8[:] {
+    if uid.len == 0 { return ""; }
+    for i in st.group_members.len {
+        if st.group_members[i].user_id[..] == uid && st.group_members[i].display_name.len > 0 {
+            return st.group_members[i].display_name[..];
+        }
+    }
+    return "";
+}
+
+fn group_member_nickname(st: const KChatState&, uid: const u8[:]) -> const u8[:] {
+    if uid.len == 0 { return ""; }
+    for i in st.group_members.len {
+        if st.group_members[i].user_id[..] == uid && st.group_members[i].nickname.len > 0 {
+            return st.group_members[i].nickname[..];
+        }
+    }
+    return "";
+}
+
+// Single source of truth for displaying any user's name across Desktop & Mobile.
+// Follows WeChat precedence: Remark > Group Alias (in group) > Nickname > Fallback > ID.
+fn resolve_user_name(st: const KChatState&, uid: const u8[:], fallback: const u8[:], in_group: bool = false) -> const u8[:] {
+    let is_self = uid.len > 0 && uid == st.session.user_id[..];
+    let remark = if !is_self { friend_remark(st, uid) } else { "" };
+    let gnick = if in_group { group_member_alias(st, uid) } else { "" };
+    let nick = if is_self {
+        st.session.nickname[..]
+    } else {
+        let fnk = friend_nickname(st, uid);
+        if fnk.len > 0 { fnk } else if in_group { group_member_nickname(st, uid) } else { "" }
+    };
+    let src = message::pick_contact_name_source(is_self, in_group, remark.len > 0, gnick.len > 0, nick.len > 0, fallback.len > 0, uid.len > 0);
+    if src == message::NAME_SRC_REMARK { return remark; }
+    if src == message::NAME_SRC_GROUP_NICK { return gnick; }
+    if src == message::NAME_SRC_NICKNAME { return nick; }
+    if src == message::NAME_SRC_FALLBACK { return fallback; }
+    if src == message::NAME_SRC_UID { return uid; }
+    return "";
+}
+
+fn resolve_conv_title(st: const KChatState&, target_id: const u8[:], ch_type: i32, fallback: const u8[:]) -> const u8[:] {
+    if ch_type == 1 { return resolve_user_name(st, target_id, fallback, false); }
+    if fallback.len > 0 { return fallback; }
+    let gi = group_index(st, target_id);
+    if gi >= 0 && st.groups[gi].group_name.len > 0 { return st.groups[gi].group_name[..]; }
+    return target_id;
+}
+
+fn matches_ci(value: const u8[:], query: const u8[:]) -> bool {
+    if query.len == 0 { return true; }
+    if query.len > value.len { return false; }
+    var hay: u8[..128] = "";
+    var ndl: u8[..128] = "";
+    set128(hay, value);
+    set128(ndl, query);
+    to_lower(hay[..]);
+    to_lower(ndl[..]);
+    return find(hay[..], ndl[..]) >= 0;
+}
+
 fn sync_contact_title(st: KChatState&, uid: const u8[:], name: const u8[:]) {
     if uid.len == 0 { return; }
     let label = if name.len > 0 { name } else { uid };
@@ -1023,6 +1191,68 @@ fn sync_contact_title(st: KChatState&, uid: const u8[:], name: const u8[:]) {
             set128(st.conversations[i].title,label);
         }
     }
+    for i in st.messages.len {
+        if !st.messages[i].is_send && st.messages[i].sender_id[..] == uid {
+            set128(st.messages[i].sender_name, label);
+        }
+    }
+    for i in st.merged_msgs.len {
+        if st.merged_msgs[i].sender_id[..] == uid {
+            set128(st.merged_msgs[i].sender_name, label);
+        }
+    }
+    for i in st.typing_entries.len {
+        if st.typing_entries[i].sender_id[..] == uid {
+            set128(st.typing_entries[i].sender_name, label);
+        }
+    }
+    for i in st.favorites.len {
+        if st.favorites[i].msg.sender_id[..] == uid {
+            set128(st.favorites[i].msg.sender_name, label);
+        }
+        if st.favorites[i].msg.channel_type == 1 && st.favorites[i].msg.target_id[..] == uid {
+            set128(st.favorites[i].msg.target_name, label);
+        }
+    }
+}
+
+fn clear_group_member_old_remark(st: KChatState&, uid: const u8[:], old_remark: const u8[:]) {
+    if uid.len == 0 || old_remark.len == 0 { return; }
+    for i in st.group_members.len {
+        if st.group_members[i].user_id[..] == uid && st.group_members[i].display_name[..] == old_remark {
+            st.group_members[i].display_name.clear();
+        }
+    }
+}
+
+fn save_friend_remark(st: KChatState&, uid: const u8[:], raw_remark: const u8[:]) -> bool {
+    let i = friend_index(st, uid);
+    if i < 0 { return false; }
+    let clean = trim(raw_remark);
+    if !st.demo {
+        let c = make_api(st);
+        var err: u8[>..] = [];
+        if !api_client::set_friend_display_name(c, uid, clean, err) {
+            notify_toast(st, if err.len > 0 { err[..] } else { message::tr(st.zh, "Failed to save remark", "备注保存失败") });
+            return false;
+        }
+    }
+    let old_remark = st.friends[i].display_name;
+    set128(st.friends[i].display_name, clean);
+    if old_remark.len > 0 { clear_group_member_old_remark(st, uid, old_remark[..]); }
+    let effective = if clean.len > 0 { clean }
+        else if st.friends[i].nickname.len > 0 { st.friends[i].nickname[..] }
+        else { uid };
+    sync_contact_title(st, uid, effective);
+    apply_friend_remarks_to_group(st);
+    for si in st.search_results.len {
+        if st.search_results[si].user_id[..] == uid { set128(st.search_results[si].display_name, clean); }
+    }
+    for bi in st.blocked_users.len {
+        if st.blocked_users[bi].user_id[..] == uid { set128(st.blocked_users[bi].display_name, clean); }
+    }
+    notify_toast(st, if clean.len > 0 { message::tr(st.zh, "Remark saved", "备注已保存") } else { message::tr(st.zh, "Remark cleared", "已清除备注") });
+    return true;
 }
 
 fn apply_contacts_lists(st: KChatState&, items: const api_client::UserItem[:], pending: const api_client::UserItem[:]) {
@@ -1034,7 +1264,10 @@ fn apply_contacts_lists(st: KChatState&, items: const api_client::UserItem[:], p
         }
     }
     for old in st.friends {
-        if old.display_name.len > 0 { sync_contact_title(st,old.user_id[..],old.nickname[..]); }
+        if old.display_name.len > 0 {
+            clear_group_member_old_remark(st, old.user_id[..], old.display_name[..]);
+            sync_contact_title(st,old.user_id[..],old.nickname[..]);
+        }
     }
     st.friends.clear();
     st.friends.append(items);
@@ -1043,6 +1276,7 @@ fn apply_contacts_lists(st: KChatState&, items: const api_client::UserItem[:], p
     for u in st.friends {
         sync_contact_title(st,u.user_id[..],if u.display_name.len > 0 { u.display_name[..] } else { u.nickname[..] });
     }
+    apply_friend_remarks_to_group(st);
     if st.contacts_tab == TAB_FRIENDS && st.directory_id.len > 0 && friend_index(st,st.directory_id[..]) < 0 {
         st.directory_id.clear();
         st.edit_note = false;
@@ -1566,6 +1800,43 @@ fn reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
         set128(st.ws_status_text, message::tr(st.zh, "Connecting…", "连接中…"));
     }
     return true;
+}
+
+// User-triggered reconnects must use the same asynchronous dial path as the
+// automatic retry loop.  A retry worker may already be in flight when the
+// banner is clicked.  Calling the blocking connect path in that state leaves
+// the worker's channel and thread attached to the client, so the next poll can
+// overwrite the newly opened socket or keep all later retries disabled.
+fn request_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
+    if !st.session.active || st.demo || st.session.kchat_token.len == 0 { return false; }
+
+    st.ws_connected = false;
+    st.reconnect_attempts = 0;
+    st.reconnect_next_ms = 0;
+
+    // Let the existing asynchronous attempt finish.  The frame loop polls it
+    // before starting another attempt, and this keeps the button responsive.
+    if wsc.dial_thread >= 0 {
+        set128(st.ws_status_text, message::tr(st.zh, "Reconnecting…", "正在重连…"));
+        return true;
+    }
+
+    // A stale transport can remain handshaken while its CONNECT ACK is lost.
+    // Close it before creating a new worker so begin_reconnect's invariants
+    // hold and no writes race with the new socket.
+    if wsc.connected || wsc.handshaken { ws_client::disconnect(wsc); }
+
+    let dev = str("kchat-k-", st.session.user_id[..]);
+    if ws_client::begin_reconnect(wsc, st.session.ws_host[..], st.session.app_key[..],
+                                 st.session.kchat_token[..], dev[..]) {
+        set128(st.ws_status_text, message::tr(st.zh, "Reconnecting…", "正在重连…"));
+        return true;
+    }
+
+    set128(st.ws_status_text, message::tr(st.zh, "Offline", "已断开"));
+    notify_toast(st, message::tr(st.zh, "Reconnect could not start", "无法开始重连，请稍后再试"));
+    st.reconnect_next_ms = ws_client::mono_ms() + retry_delay_ms(st.reconnect_attempts);
+    return false;
 }
 
 fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
@@ -2332,7 +2603,10 @@ fn load_conversation_details(st: KChatState&, wsc: ws_client::WsClient&, target_
             refresh_notice(st);
             let c = make_api(st);
             var err: u8[>..] = [];
-            if api_client::list_group_members(c,target_id,st.group_members,err) { sync_group_faces(st); }
+            if api_client::list_group_members(c,target_id,st.group_members,err) {
+                apply_friend_remarks_to_group(st);
+                sync_group_faces(st);
+            }
         }
     }
 }
@@ -2354,6 +2628,22 @@ fn sync_group_faces(st: KChatState&) {
         st.groups[i].faces.push(face);
     }
     if st.group_members.len < 500 { st.groups[i].member_count = st.group_members.len; }
+}
+
+// WeChat-aligned precedence: a contact's friend remark takes priority over
+// per-group nicknames so one friend keeps one familiar name across chats,
+// mentions, and member grids. Self keeps its own per-group alias.
+fn apply_friend_remarks_to_group(st: KChatState&) {
+    if st.group_members.len == 0 || st.friends.len == 0 { return; }
+    for i in st.group_members.len {
+        if st.group_members[i].user_id[..] == st.session.user_id[..] { continue; }
+        for f in st.friends {
+            if f.user_id[..] == st.group_members[i].user_id[..] && f.display_name.len > 0 {
+                set128(st.group_members[i].display_name, f.display_name[..]);
+                break;
+            }
+        }
+    }
 }
 
 fn refresh_notice(st: KChatState&) {
@@ -2410,10 +2700,12 @@ fn select_conversation(st: KChatState&, wsc: ws_client::WsClient&, target_id: co
     st.unread_divider_count = 0;
     restore_draft(st);
 
-    set128(st.active_title, target_id);
+    set128(st.active_title, resolve_conv_title(st, target_id, ch_type, target_id));
     for i in st.conversations.len {
         if st.conversations[i].target_id[..] == target_id && st.conversations[i].channel_type == ch_type {
-            set128(st.active_title, st.conversations[i].title[..]);
+            let ct = resolve_conv_title(st, target_id, ch_type, st.conversations[i].title[..]);
+            set128(st.active_title, ct);
+            set128(st.conversations[i].title, ct);
             if st.conversations[i].unread_count > 0 {
                 st.unread_divider_count = st.conversations[i].unread_count;
             }
@@ -2440,7 +2732,8 @@ fn open_or_create_conversation(st: KChatState&, wsc: ws_client::WsClient&, targe
             ..
         };
         set128(ci.target_id, target_id);
-        set128(ci.title, if title.len > 0 { title } else { target_id });
+        let rt = resolve_conv_title(st, target_id, ch_type, title);
+        set128(ci.title, if rt.len > 0 { rt } else { target_id });
         st.conversations.push(ci);
         sort_conversations(st);
         var q: u8[>..] = [];
@@ -3799,7 +4092,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                             else { n_title.append("KChat"); }
                             if mkind == 1 { n_sub.append(message::tr(st.zh, "[@All] ", "[有人@全体] ")); }
                             else if mkind == 2 { n_sub.append(message::tr(st.zh, "[@Me] ", "[有人@我] ")); }
-                            n_sub.append(if cm.sender_name.len > 0 { cm.sender_name[..] } else { cm.sender_id[..] });
+                            n_sub.append(resolve_user_name(st, cm.sender_id[..], cm.sender_name[..], true));
                         } else {
                             var dtitle: u8[>..] = [];
                             for c_it in st.conversations {
@@ -3808,9 +4101,8 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                                     break;
                                 }
                             }
-                            if dtitle.len > 0 { n_title.append(dtitle[..]); }
-                            else if cm.sender_name.len > 0 { n_title.append(cm.sender_name[..]); }
-                            else { n_title.append(cm.sender_id[..]); }
+                            let resolved_dm = resolve_user_name(st, cm.conv_target[..], if dtitle.len > 0 { dtitle[..] } else { cm.sender_name[..] }, false);
+                            n_title.append(if resolved_dm.len > 0 { resolved_dm } else { cm.sender_id[..] });
                         }
                         if cm.text.len > 0 { n_body.append(cm.text[..]); }
                         else { n_body.append(message::tr(st.zh, "New message", "收到一条新消息")); }
@@ -3818,9 +4110,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                         n_title.append("KChat");
                         n_body.append(message::tr(st.zh, "You have a new message", "收到一条新消息"));
                     }
-                    let s_name = if cm.sender_name.len > 0 { cm.sender_name[..] }
-                        else if cm.channel_type == 1 && n_title.len > 0 { n_title[..] }
-                        else { cm.sender_id[..] };
+                    let s_name = resolve_user_name(st, cm.sender_id[..], if cm.sender_name.len > 0 { cm.sender_name[..] } else if cm.channel_type == 1 && n_title.len > 0 { n_title[..] } else { cm.sender_id[..] }, cm.channel_type == 2);
                     queue_notification(st, n_title[..], n_sub[..], n_body[..],
                         cm.conv_target[..], cm.channel_type, !st.window_focused, false,
                         cm.sender_id[..], s_name);
@@ -3872,7 +4162,10 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                 set128(st.active_title, gname[..]);
                 st.group_role = st.groups[gi].my_role;
                 refresh_notice(st);
-                if api_client::list_group_members(c, gid[..], st.group_members, err) { sync_group_faces(st); }
+                if api_client::list_group_members(c, gid[..], st.group_members, err) {
+                    apply_friend_remarks_to_group(st);
+                    sync_group_faces(st);
+                }
             }
             if kind[..] == "created" || kind[..] == "invited" {
                 var q: u8[>..] = [];
@@ -4701,6 +4994,7 @@ fn set_member_mute(st: KChatState&, member_id: const u8[:], is_mute: bool, durat
             return false;
         }
         let _ = api_client::list_group_members(c, st.active_target[..], st.group_members, err);
+        apply_friend_remarks_to_group(st);
     } else {
         for i in st.group_members.len {
             if st.group_members[i].user_id[..] == member_id {
@@ -4725,6 +5019,7 @@ fn save_group_nickname(st: KChatState&, display_name: const u8[:]) -> bool {
             return false;
         }
         let _ = api_client::list_group_members(c, st.active_target[..], st.group_members, err);
+        apply_friend_remarks_to_group(st);
     }
     st.editing_group_nick = false;
     notify_toast(st, message::tr(st.zh, "Group nickname updated", "群昵称已更新"));
@@ -4781,9 +5076,10 @@ fn batch_delete_selected(st: KChatState&, wsc: ws_client::WsClient&) {
 
 fn merge_forward_selected(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32) -> bool {
     if st.selected_mids.len == 0 || target_id.len == 0 { return false; }
+    let conv_t = resolve_conv_title(st, st.active_target[..], st.active_ch_type, st.active_title[..]);
     var title: u8[>..] = [];
-    if st.zh { format(title, st.active_title[..], " 的聊天记录"); }
-    else { format(title, "Chat with ", st.active_title[..]); }
+    if st.zh { format(title, conv_t, " 的聊天记录"); }
+    else { format(title, "Chat with ", conv_t); }
     if !st.demo {
         let c = make_api(st);
         var out_mid: u8[>..] = [];
@@ -4827,8 +5123,9 @@ fn typing_label_for(st: const KChatState&, target_id: const u8[:], ch_type: i32,
     for te in st.typing_entries {
         if te.channel == ch_type && te.target[..] == target_id && te.until_ms > now_ms {
             if ch_type == 2 {
-                if st.zh { format(out, te.sender_name[..], " 正在输入…"); }
-                else { format(out, te.sender_name[..], " is typing…"); }
+                let sname = resolve_user_name(st, te.sender_id[..], te.sender_name[..], true);
+                if st.zh { format(out, sname, " 正在输入…"); }
+                else { format(out, sname, " is typing…"); }
             } else {
                 out.append(message::tr(st.zh, "Typing…", "正在输入…"));
             }
@@ -4968,6 +5265,7 @@ fn make_quote_preview(m: const ChatMessage&, zh: bool, out: u8[>..]&) {
 fn cancel_voice_state(st: KChatState&) {
     st.voice_phase = voice::PHASE_IDLE;
     st.voice_start_ms = 0;
+    st.voice_finalizing_ms = 0;
     st.voice_hold_mode = false;
     st.voice_send_on_done = false;
     st.voice_levels.clear();
@@ -4976,47 +5274,108 @@ fn cancel_voice_state(st: KChatState&) {
     st.voice_elapsed_sec = 0;
 }
 
-// Inserts finalized speech transcript at the composer caret (preserving surrounding draft & guarding target/serial).
+fn open_trade_symbol(st: KChatState&, raw_sym: const u8[:], raw_tf: const u8[:], open_drawer: bool) {
+    var norm_s: u8[..32] = "";
+    if !kplugin::normalize_symbol(raw_sym, norm_s) {
+        kplugin::copy_trunc_str32(norm_s, "BTCUSDT");
+    }
+    var norm_tf: u8[..16] = "";
+    kplugin::normalize_timeframe(if raw_tf.len > 0 { raw_tf } else { st.trade_tf[..] }, norm_tf);
+    st.trade_symbol = norm_s;
+    st.trade_tf = norm_tf;
+    st.trade_dirty = true;
+    if open_drawer {
+        st.inspector_open = false;
+        st.trade_drawer_open = true;
+    }
+}
+
+fn open_trade_from_card_json(st: KChatState&, raw_card: const u8[:], open_drawer: bool) -> bool {
+    var card = kplugin::PluginCardEnvelope { .. };
+    if !kplugin::decode_card_envelope(raw_card, card) { return false; }
+    st.trade_symbol = card.recipe.symbol;
+    st.trade_tf = card.recipe.timeframe;
+    st.trade_ind_ema = false;
+    st.trade_ind_rsi = false;
+    st.trade_ind_macd = false;
+    st.trade_ind_vpvr = false;
+    let ic = clamp(card.recipe.indicator_count, 0, kplugin::MAX_RECIPE_INDICATORS);
+    for i in 0..ic {
+        let ind = card.recipe.indicators[i][..];
+        if ind == "ema" { st.trade_ind_ema = true; }
+        else if ind == "rsi" { st.trade_ind_rsi = true; }
+        else if ind == "macd" { st.trade_ind_macd = true; }
+        else if ind == "vpvr" { st.trade_ind_vpvr = true; }
+    }
+    st.trade_dirty = true;
+    if open_drawer {
+        st.inspector_open = false;
+        st.trade_drawer_open = true;
+    }
+    return true;
+}
+
+fn build_active_trade_recipe(st: const KChatState&, out: kplugin::TradeRecipe&) {
+    out = kplugin::TradeRecipe { .. };
+    out.symbol = st.trade_symbol;
+    out.timeframe = st.trade_tf;
+    kplugin::copy_trunc_str16(out.theme, if st.dark { "dark" } else { "light" });
+    if st.trade_ind_ema  { let _ = kplugin::recipe_add_indicator(out, "ema"); }
+    if st.trade_ind_rsi  { let _ = kplugin::recipe_add_indicator(out, "rsi"); }
+    if st.trade_ind_macd { let _ = kplugin::recipe_add_indicator(out, "macd"); }
+    if st.trade_ind_vpvr { let _ = kplugin::recipe_add_indicator(out, "vpvr"); }
+}
+
+fn voice_destination_valid(signed_in: bool, nav: i32, modal: i32, finding: bool, active: bool, same_chat: bool) -> bool
+    ensures available: result == (signed_in && nav == NAV_CHATS && modal == MODAL_NONE && !finding && active && same_chat)
+{
+    return signed_in && nav == NAV_CHATS && modal == MODAL_NONE && !finding && active && same_chat;
+}
+
+fn voice_text_room(length: i64, left: i64, right: i64, separator: i64) -> i64
+    ensures bounded: result >= 0 && result <= 2048
+    ensures valid_range: result == 0 || (left >= 0 && left <= right && right <= length && length <= 2048)
+    ensures fits: result == 0 || length - (right - left) + separator + result == 2048
+{
+    if length < 0 || length > 2048 || left < 0 || right < left || right > length || separator < 0 || separator > 1 { return 0; }
+    let room = 2048 - length + (right - left);
+    return if room > separator { room - separator } else { 0 };
+}
+
+// Ignore stale callbacks without cancelling a newer recording. Consume the current result only once.
 fn apply_voice_transcript(st: KChatState&, serial: i64, spoken: const u8[:]) -> bool {
-    if serial != st.voice_serial || !voice::is_active_phase(st.voice_phase) { return false; }
-    let same_conv = st.has_active_conv && st.active_target[..] == st.voice_target[..] && st.active_ch_type == st.voice_ch_type;
+    if !voice::pending_transcript(serial, st.voice_serial, st.voice_phase) { return false; }
+    let same_chat = st.active_target.len > 0 && st.active_target[..] == st.voice_target[..] && st.active_ch_type == st.voice_ch_type;
     let should_send = st.voice_send_on_done;
     cancel_voice_state(st);
-    if !same_conv { return false; }
+    if !voice_destination_valid(st.session.active, st.nav, st.modal, st.finding, st.has_active_conv, same_chat) { return false; }
     let clean = trim(spoken);
     if clean.len == 0 {
         notify_toast(st, message::tr(st.zh, "No speech recognized", "未识别到语音内容"));
         return false;
     }
-    let cur = cursor_at(st);
     let left, right = draft_range(st);
-    let ins_start = if right > left { left } else { cur };
-    let ins_end = if right > left { right } else { cur };
-    var next_draft: u8[>..] = [];
-    next_draft.append(st.in_composer[..ins_start]);
-    // Insert a space between adjacent ASCII words when dictating into existing Latin text
-    if ins_start > 0 && st.in_composer[ins_start - 1] < 128 && st.in_composer[ins_start - 1] != ' ' &&
-       st.in_composer[ins_start - 1] != '\n' && clean[0] < 128 && clean[0] != ',' && clean[0] != '.' && clean[0] != '!' && clean[0] != '?' {
-        next_draft.push(' ');
+    let space = left > 0 && st.in_composer[left - 1] < 128 && st.in_composer[left - 1] != ' ' &&
+        st.in_composer[left - 1] != '\n' && clean[0] < 128 && clean[0] != ',' && clean[0] != '.' && clean[0] != '!' && clean[0] != '?';
+    let room = voice_text_room(st.in_composer.len, left, right, if space { 1 } else { 0 });
+    let take = translator::utf8_safe_cap(clean, room);
+    if take == 0 {
+        notify_toast(st, message::tr(st.zh, "No room for dictation", "输入框剩余空间不足"));
+        return false;
     }
-    let room = 2048 - next_draft.len - (st.in_composer.len - ins_end);
-    if room > 0 {
-        let take = text_prefix(clean, room);
-        next_draft.append(clean[..take]);
-    }
-    let new_cursor = next_draft.len;
-    next_draft.append(st.in_composer[ins_end..]);
-    st.in_composer.clear();
-    st.in_composer.append(next_draft[..]);
-    st.draft_cursor = if new_cursor < st.in_composer.len { new_cursor } else { -1 };
-    st.draft_anchor = -1;
+    var insertion: u8[>..] = [];
+    if space { insertion.push(' '); }
+    insertion.append(clean[..take]);
+    if !replace_draft(st, left, right, insertion[..]) { return false; }
+    st.mention_start = -1;
+    st.mention_cursor = 0;
     st.drafts_dirty = true;
     if st.draft_tr_open || st.voice_auto_translate {
         let tgt = if st.draft_tr_open { st.draft_tr_target } else { 0 };
         let _ = open_draft_translation(st, tgt);
         st.voice_send_on_done = false;
     } else {
-        st.voice_send_on_done = should_send;
+        st.voice_send_on_done = should_send && take == clean.len;
     }
     return true;
 }

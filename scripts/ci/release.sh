@@ -4,6 +4,7 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
+KACT_CONCURRENCY="${KACT_CONCURRENCY:-1}"
 if [ -z "${K_BIN:-}" ]; then
   if [ -x "$ROOT/../klang/build/k" ]; then
     K_BIN="$ROOT/../klang/build/k"
@@ -71,6 +72,8 @@ rules = [
     ("server/domain/types.k", r'(const KCHAT_VERSION\s*=\s*")[^"]+(")', rf'\g<1>{v}\2'),
     ("server/interfaces/connect_gateway.k", r'(\\"version\\":\\")[^\\]+(\\")', rf'\g<1>{v}\2'),
     ("src/domain/release_info.k", r'(const APP_VERSION\s*=\s*")[^"]+(")', rf'\g<1>{v}\2'),
+    ("kmobile.kcl", r'(?m)^([ \t]+version_name\s*=\s*")[^"]+(")', rf'\g<1>{v}\2'),
+    ("scripts/ci/build-android.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
     ("scripts/ci/build-linux.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
     ("scripts/ci/build-macos.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
     ("scripts/ci/build-windows.sh", r'(VERSION="\$\{VERSION:-)[^}]+(\}")', rf'\g<1>{v}\2'),
@@ -82,6 +85,13 @@ for rel, pat, rep in rules:
     nxt, n = re.subn(pat, rep, txt)
     assert n >= 1, f"version pattern not matched in {rel}"
     p.write_text(nxt, encoding="utf-8")
+parts = [int(x) for x in v.split("-")[0].split(".")[:3]]
+vcode = parts[0] * 10000 + parts[1] * 100 + parts[2]
+km_p = root / "kmobile.kcl"
+km_txt = km_p.read_text(encoding="utf-8")
+km_nxt, km_n = re.subn(r'(?m)^([ \t]+version_code\s*=\s*)[0-9]+', rf'\g<1>{vcode}', km_txt)
+assert km_n >= 1, "version_code pattern not matched in kmobile.kcl"
+km_p.write_text(km_nxt, encoding="utf-8")
 PY
   "$K_BIN" lock
   echo "[release] bumped version $cur_v -> $new_v"
@@ -121,7 +131,7 @@ fi
 T_TEST_1=$(date +%s)
 
 if [ "$DRY_RUN" = "1" ]; then
-  "$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency 2 --dir "$ROOT" --dry-run --wait
+  "$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency "$KACT_CONCURRENCY" --dir "$ROOT" --dry-run --wait
   echo "[release] DRY-RUN PASS (elapsed $(( $(date +%s) - T_START ))s)"
   exit 0
 fi
@@ -142,10 +152,15 @@ trap cleanup EXIT
 
 T_VM_0=$(date +%s)
 if [ "$NEED_VM" = "1" ]; then
-  if ! "$KACT_BIN" vm probe "$VM_NAME" 2>/dev/null | grep -q '"sshTcpReachable":true'; then
+  VM_READY=0
+  if "$KACT_BIN" vm probe "$VM_NAME" 2>/dev/null | grep -q '"sshTcpReachable":true'; then
+    VM_READY=1
+  else
     VM_STARTED_BY_US=1
   fi
-  "$KACT_BIN" vm start "$VM_NAME" --wait >/dev/null
+  if [ "$VM_READY" = "0" ]; then
+    "$KACT_BIN" vm start "$VM_NAME" --wait >/dev/null
+  fi
   bash scripts/ci/stage-c.sh
 elif printf '%s' "$TARGETS" | grep -q 'darwin-x64'; then
   STAGE_LOCAL_ONLY=1 bash scripts/ci/stage-c.sh
@@ -153,7 +168,7 @@ fi
 T_VM_1=$(date +%s)
 
 T_BUILD_0=$(date +%s)
-"$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency 2 --dir "$ROOT" --wait
+"$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency "$KACT_CONCURRENCY" --dir "$ROOT" --wait
 T_BUILD_1=$(date +%s)
 
 # Verify artifacts & generate SHA256SUMS

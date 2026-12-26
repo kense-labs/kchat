@@ -19,6 +19,8 @@ import server.infrastructure.directory_cache;
 import server.infrastructure.ext_repo;
 import server.infrastructure.ws_hub;
 import server.infrastructure.update_proxy;
+import server.infrastructure.activity_proxy;
+import server.infrastructure.kfs_store;
 import server.application.auth_service;
 import server.application.messaging_service;
 import server.interfaces.http_envelope;
@@ -226,6 +228,33 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     let sub = if p.len > 9 { p[9..] } else { "" };
     let now = kboot_ddd::now_ms();
     let body = req.body[..];
+
+    if sub == "/activity/feed" && req.method[..] == "GET" {
+        let appkey = http_envelope::header_app(req);
+        let auth = trim(kboot_http::req_header(req, "Authorization"));
+        var source: u8[>..] = [];
+        let _ = kboot_http::req_query(req, "source", source);
+        if (source[..] != "github" && source[..] != "x") || appkey.len == 0 || auth.len == 0 {
+            http_envelope::err_json(resp, 401, 18004, "not login");
+            return;
+        }
+        var app = types::AppInfo { .. };
+        var me_buf: u8[>..] = [];
+        var sid: u8[>..] = [];
+        if !chat_repo::find_app_by_key(db, appkey, app) ||
+           !auth_service::verify_user_session(db, auth, appkey, app.app_secure_key[..], me_buf, sid) {
+            http_envelope::err_json(resp, 401, 18004, "not login");
+            return;
+        }
+        var data: u8[>..] = [];
+        var ferr: u8[>..] = [];
+        if !activity_proxy::read(hub.cache, source[..], data, ferr) {
+            http_envelope::err_json(resp, 502, 18010, if ferr.len > 0 { ferr[..] } else { "activity unavailable" });
+            return;
+        }
+        http_envelope::ok_json(resp, data[..]);
+        return;
+    }
 
     if sub == "/serverinfos" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
@@ -1553,7 +1582,36 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    if sub == "/bots/list" || starts_with(sub, "/groups/my") || starts_with(sub, "/groups/grp") {
+    if sub == "/bots/list" {
+        var out: u8[>..] = [];
+        ext_repo::list_bots_json(db, appkey, out);
+        http_envelope::ok_json(resp, out[..]);
+        return;
+    }
+
+    if sub == "/plugins/list" {
+        var out: u8[>..] = [];
+        ext_repo::list_plugins_json(db, appkey, out);
+        http_envelope::ok_json(resp, out[..]);
+        return;
+    }
+
+    if sub == "/plugins/bind" {
+        var pid: u8[>..] = []; var cid: u8[>..] = [];
+        let _ = json_codec::body_str(body, "plugin_id", pid);
+        let _ = json_codec::body_str(body, "channel_id", cid);
+        let ctype = json_codec::body_i64(body, "channel_type", 2) as! i32;
+        let en = json_codec::body_bool(body, "enabled", true);
+        if pid.len == 0 || cid.len == 0 {
+            http_envelope::err_json(resp, 400, 10007, "plugin_id and channel_id required");
+            return;
+        }
+        let _ = ext_repo::set_plugin_binding(db, appkey, pid[..], cid[..], ctype, en);
+        http_envelope::ok_null(resp);
+        return;
+    }
+
+    if starts_with(sub, "/groups/my") || starts_with(sub, "/groups/grp") {
         http_envelope::ok_json(resp, "{\"items\":[]}");
         return;
     }
@@ -1582,7 +1640,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.18\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.19\"}");
         return;
     }
     if p == "/metrics" {
@@ -1620,13 +1678,15 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
             http_envelope::err_json(resp, 400, 15001, "invalid file id");
             return;
         }
-        let _ = make_dir_all("data/files");
         var fpath: u8[>..] = []; format(fpath, "data/files/", fid[..]);
-        if stat_kind(fpath[..], false) != 0 {
+        if !kfs_store::using_kfs() && stat_kind(fpath[..], false) != 0 {
             http_envelope::err_json(resp, 409, 15003, "file already exists");
             return;
         }
-        if write_file(fpath[..], req.body[..]) {
+        let stored = if kfs_store::using_kfs() { kfs_store::put_file(appkey, me_buf[..], fid[..], req.body[..]) }
+                     else if kfs_store::enabled() { let _ = make_dir_all("data/files"); write_file(fpath[..], req.body[..]) }
+                     else { false };
+        if stored {
             let stf, ef = kboot_orm::db_prepare(db,
                 "INSERT INTO local_files(file_id, app_key, uploader_id, size_bytes, created_time) VALUES(?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
             if ef.is_ok() {
@@ -1667,19 +1727,25 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         }
         let rel = p[13..];
         var allowed = false;
+        var uploader: u8[>..] = [];
         let stf, ef = kboot_orm::db_prepare(db, "SELECT app_key, uploader_id FROM local_files WHERE file_id = ? LIMIT 1");
         if ef.is_ok() {
             defer kboot_orm::sqlite_finalize(stf);
             let _ = kboot_orm::sqlite_bind_text(stf, 1, rel);
             if kboot_orm::sqlite_step(stf) == kboot_orm::SQLITE_ROW {
                 var owner_ak: u8[>..] = [];
-                var uploader: u8[>..] = [];
                 chat_repo::col_str(stf, 0, owner_ak);
                 chat_repo::col_str(stf, 1, uploader);
                 allowed = owner_ak[..] == appkey && uploader[..] == me_buf[..];
             }
         }
-        if !allowed || !kboot_http::serve_static_file(req, resp, "data/files", rel, "private, max-age=3600") {
+        var file_bytes: u8[>..] = [];
+        let served_kfs = allowed && kfs_store::using_kfs() && kfs_store::get_file(appkey, uploader[..], rel, file_bytes);
+        if served_kfs {
+            kboot_http::resp_bytes(resp, 200, "application/octet-stream", file_bytes[..]);
+            kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=3600");
+        } else if !allowed || !kfs_store::enabled() ||
+                  (kfs_store::using_kfs() || !kboot_http::serve_static_file(req, resp, "data/files", rel, "private, max-age=3600")) {
             kboot_http::resp_empty(resp, 404);
         }
         return;

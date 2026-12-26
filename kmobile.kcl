@@ -1,0 +1,28 @@
+// KChat Declarative Mobile App Manifest (Pure-K Android & iOS via kmobile KMOB v3)
+
+app {
+    name = "KChat"
+    bundle_id = "com.kense_labs.kchat"
+    entry = "mobile_main.k"
+    version_name = "0.2.19"
+    version_code = 219
+    icon = "assets/kchat-flat.png"
+    url_scheme = "kchat"
+}
+
+android {
+    min_sdk = 26
+    target_sdk = 35
+    abis = ["arm64-v8a", "x86_64"]
+    cleartext_debug = true
+}
+
+ios {
+    min_os = "16.0"
+    permissions = {
+        camera = "KChat needs Camera access to take and share photos."
+        photos = "KChat needs Photo Library access to share images."
+        microphone = "KChat needs Microphone access for voice messages."
+        notifications = true
+    }
+}

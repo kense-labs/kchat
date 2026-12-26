@@ -126,13 +126,22 @@ fn cjk_path(out: u8[>..]&) -> bool {
 }
 
 extern fn hit_test(window: u64, callback: u64, data: u64) -> bool = "SDL_SetWindowHitTest";
-extern fn sdl_open_url(url: u64) -> bool = "SDL_OpenURL";
+// Resolve SDL_OpenURL at runtime. Headless UI tests do not link the SDL
+// library, while desktop builds still expose the symbol through RTLD_DEFAULT.
+extern ptr fn sdl_open_url_ptr(fp: u64, url: u64) -> bool;
 extern fn sdl_set_hint(name: u64, val: u64) -> bool = "SDL_SetHint";
 extern fn sdl_set_event_filter(cb: u64, userdata: u64) = "SDL_SetEventFilter";
+extern fn sdl_window_id(window: u64) -> u32 = "SDL_GetWindowID";
 extern ptr fn sdl_push_event_ptr(fp: u64, event: u64) -> bool;
 extern fn sdl_hide_window(w: u64) -> bool = "SDL_HideWindow";
 extern fn sdl_show_window(w: u64) -> bool = "SDL_ShowWindow";
 extern fn sdl_raise_window(w: u64) -> bool = "SDL_RaiseWindow";
+extern fn sdl_set_window_bordered(w: u64, bordered: bool) -> bool = "SDL_SetWindowBordered";
+extern fn sdl_set_window_title(w: u64, title: u64) = "SDL_SetWindowTitle";
+extern fn sdl_minimize_window(w: u64) = "SDL_MinimizeWindow";
+extern fn sdl_maximize_window(w: u64) = "SDL_MaximizeWindow";
+extern fn sdl_restore_window(w: u64) = "SDL_RestoreWindow";
+extern fn sdl_get_window_flags(w: u64) -> u64 = "SDL_GetWindowFlags";
 extern fn sdl_create_surface_from(w: i32, h: i32, fmt: u32, pixels: u64, pitch: i32) -> u64 = "SDL_CreateSurfaceFrom";
 extern fn sdl_destroy_surface(surf: u64) = "SDL_DestroySurface";
 extern fn sdl_create_tray(icon: u64, tooltip: u64) -> u64 = "SDL_CreateTray";
@@ -156,6 +165,16 @@ var g_tray_handle:            u64  = 0;
 var g_tray_icon_rgba:         u8[>..] = [];
 var g_global_block_isa:       u64  = 0;
 var g_global_block_checked:   bool = false;
+var g_sdl_window:             u64  = 0;
+var g_sdl_open_url_fn:        u64  = 0;
+
+fn sdl_open_url(url: u64) -> bool {
+    if g_sdl_open_url_fn == 0 {
+        g_sdl_open_url_fn = ffi::dlsym(0xfffffffffffffffe, "SDL_OpenURL");
+    }
+    if g_sdl_open_url_fn == 0 { return false; }
+    return sdl_open_url_ptr(g_sdl_open_url_fn, url);
+}
 
 // Resolves _NSConcreteGlobalBlock via dlopen (K's ffi::dlsym(0, ...) always returns 0).
 fn macos_global_block_isa() -> u64 {
@@ -176,9 +195,53 @@ fn push_wake_event() {
     let _ = sdl_push_event_ptr(g_sdl_push_event_fn, ffi::slice_ptr(ev[..]));
 }
 
+// SDL3 Cocoa can populate button.x/y from the preceding mouse motion. An
+// AppKit click need not have a preceding motion (including after a focus
+// change). Resolve each edge while NSApp is dispatching that same event.
+const SDL_BUTTON_DOWN: u32 = 0x401;
+const SDL_BUTTON_UP: u32 = 0x402;
+var pointer_window: u64 = 0;
+var pointer_window_id: u32 = 0;
+
+fn native_button_matches(down: bool, button: u8, kind: u64) -> bool
+    ensures left: button != 1 || result == ((down && kind == 1) || (!down && kind == 2))
+    ensures right: button != 3 || result == ((down && kind == 3) || (!down && kind == 4))
+    ensures supported: !result || button == 1 || button == 3
+{
+    if button == 1 { return if down { kind == 1 } else { kind == 2 }; }
+    if button == 3 { return if down { kind == 3 } else { kind == 4 }; }
+    return false;
+}
+
+fn correct_button_position(event: u64, down: bool) {
+    // SDL3 MouseButtonEvent: windowID, which, button, x and y. Only the
+    // normal Cocoa mouse (which=0), never injected, touch or pen events.
+    if pointer_window == 0 || pointer_window_id == 0 || ffi::load_u32(event + 16) != pointer_window_id ||
+       ffi::load_u32(event + 20) != 0 { return; }
+    let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
+    let current = macos::get(app, "currentEvent");
+    if current == 0 || !native_button_matches(down, ffi::load_u8(event + 24), macos::get(current, "type")) ||
+       macos::get(current, "window") != pointer_window { return; }
+    let view = macos::get(pointer_window, "contentView");
+    if view == 0 { return; }
+    let pt = macos::drag_location(macos::system.msg, current, macos::selector("locationInWindow"));
+    let local = macos::convert_location(macos::system.msg, view, macos::selector("convertPoint:fromView:"), pt, 0);
+    let bounds = macos::ax_rect(macos::system.msg_stret, view, macos::selector("bounds"));
+    if bounds.w <= 0 || bounds.h <= 0 { return; }
+    let x = local.x - bounds.x;
+    let y = if macos::get(view, "isFlipped") != 0 { local.y - bounds.y } else { bounds.h - (local.y - bounds.y) };
+    // Keep outside releases outside. gfx scales points to pixels exactly once.
+    ffi::store_f32(event + 28, x as! f32);
+    ffi::store_f32(event + 32, y as! f32);
+}
+
 export raw "kchat_close_event_filter" fn close_event_filter(userdata: u64, event: u64) -> u8 {
-    let _ = userdata;
-    if event != 0 && ffi::load_u32(event) == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+    if event == 0 { return 1; }
+    let kind = ffi::load_u32(event);
+    if (kind == SDL_BUTTON_DOWN || kind == SDL_BUTTON_UP) && userdata != 0 && sdl::main_thread(userdata) != 0 {
+        correct_button_position(event, kind == SDL_BUTTON_DOWN);
+    }
+    if kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
         g_bg_hide_requested = true;
         // Rewrite close event to harmless SDL_EVENT_USER so SDL_WaitEventTimeout wakes in 0ms
         // without triggering k-gfx's quit path; KChat hides cleanly to background instead.
@@ -213,6 +276,7 @@ var drag_end: f32 = 0;
 
 fn draggable(x: i32, y: i32) -> bool {
     if x < 60 || y < 0 || y >= 46 { return false; }
+    if is_windows_host() { return x >= drag_start && x < drag_end; }
     return y < 8 || (x >= drag_start && x < drag_end);
 }
 
@@ -241,6 +305,7 @@ fn layout(tree: const kgpui::Tree&, dpi: f32, modal: bool) {
     var find_btn = kgpui::Rect { .. };
     for n in tree.nodes {
         if n.id == 222 { head = n.bounds; }
+        else if n.id == 1 && head.w <= 0 { head = n.bounds; }
         else if n.id == 223 { title = n.bounds; }
         else if n.id == 224 { find_btn = n.bounds; }
     }
@@ -396,6 +461,21 @@ fn set_dock_badge(count: i64) {
     var lbl: u8[>..] = [];
     if count > 99 { lbl.append("99+"); } else { format(lbl, count); }
     macos::notify1(macos::system.msg, tile, macos::selector("setBadgeLabel:"), macos::string(lbl[..]));
+}
+
+// Keep the native window/taskbar label useful on platforms that do not expose
+// a dock badge API. The count is intentionally capped so a burst of messages
+// does not make the title bar jump in width.
+fn set_status_badge(count: i64) {
+    if g_sdl_window == 0 { return; }
+    var title: u8[>..] = [];
+    title.append("KChat");
+    if count > 0 {
+        title.append(" · ");
+        if count > 99 { title.append("99+"); } else { format(title, count); }
+    }
+    title.push(0);
+    sdl_set_window_title(g_sdl_window, ffi::slice_ptr(title[..]));
 }
 
 fn bounce_dock() {
@@ -848,9 +928,18 @@ fn use_macos_ime(offscreen: bool, macos_host: bool) -> bool
 }
 
 fn install(handle: u64) -> u64 {
-    if handle == 0 || !macos::load_appkit() { return 0; }
+    if handle == 0 { return 0; }
+    g_sdl_window = handle;
+    if is_windows_host() {
+        let _ = sdl_set_window_bordered(handle, false);
+        let _ = hit_test(handle, c_fn_ptr(frame_hit), 0);
+        return handle;
+    }
+    if !macos::load_appkit() { return 0; }
     let window = sdl::cocoa_window();
     if window == 0 || !hit_test(handle,c_fn_ptr(frame_hit),0) { return 0; }
+    pointer_window = window;
+    pointer_window_id = sdl_window_id(handle);
     let flags = macos::get(window,"styleMask");
     macos::notify1(macos::system.msg,window,macos::selector("setStyleMask:"),flags | FULL_CONTENT);
     macos::notify1(macos::system.msg,window,macos::selector("setTitleVisibility:"),1);
@@ -859,6 +948,34 @@ fn install(handle: u64) -> u64 {
     macos::notify0(macos::system.msg,window,macos::selector("layoutIfNeeded"));
     position_buttons(window);
     return window;
+}
+
+const WINDOW_ACTION_MINIMIZE: i64 = 6200;
+const WINDOW_ACTION_MAXIMIZE: i64 = 6201;
+const WINDOW_ACTION_CLOSE:    i64 = 6202;
+
+fn request_close_to_background() {
+    g_bg_hide_requested = true;
+    push_wake_event();
+}
+
+fn native_window_action(action: i64) -> bool {
+    if !is_windows_host() || g_sdl_window == 0 { return false; }
+    if action == WINDOW_ACTION_MINIMIZE {
+        sdl_minimize_window(g_sdl_window);
+        return true;
+    }
+    if action == WINDOW_ACTION_MAXIMIZE {
+        let flags = sdl_get_window_flags(g_sdl_window);
+        if (flags & 0x40) != 0 { sdl_restore_window(g_sdl_window); }
+        else { sdl_maximize_window(g_sdl_window); }
+        return true;
+    }
+    if action == WINDOW_ACTION_CLOSE {
+        request_close_to_background();
+        return true;
+    }
+    return false;
 }
 
 fn tray_pip(x: f32, y: f32, px: const f32[:], py: const f32[:]) -> bool
@@ -935,7 +1052,7 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
         // macOS RTLD_DEFAULT is (void*)-2; resolves statically-linked SDL_PushEvent without breaking headless libtcc.
         g_sdl_push_event_fn = ffi::dlsym(0xfffffffffffffffe, "SDL_PushEvent");
     }
-    sdl_set_event_filter(c_fn_ptr(close_event_filter), 0);
+    install_event_filter();
 
     if g_tray_handle != 0 { return; }
     let is_macos = macos::load_appkit();
@@ -998,7 +1115,14 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     if e_quit != 0 { sdl_set_tray_cb(e_quit, c_fn_ptr(tray_quit_cb), 0); }
 }
 
+fn install_event_filter() {
+    let check = if pointer_window != 0 { sdl::symbol("SDL_IsMainThread") } else { 0 };
+    sdl_set_event_filter(c_fn_ptr(close_event_filter), check);
+}
+
 fn destroy_background_tray() {
+    pointer_window = 0;
+    pointer_window_id = 0;
     if g_tray_handle != 0 {
         sdl_destroy_tray(g_tray_handle);
         g_tray_handle = 0;

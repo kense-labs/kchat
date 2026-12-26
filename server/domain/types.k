@@ -4,7 +4,7 @@ namespace types;
 
 import std;
 
-const KCHAT_VERSION   = "0.2.18";
+const KCHAT_VERSION   = "0.2.19";
 const DEFAULT_APP_KEY = "kchat";
 const DEFAULT_ALIAS   = "100001";
 const DEFAULT_GW_HOST = "127.0.0.1:9000";
@@ -19,6 +19,36 @@ const MSG_STREAM      = "kchat:stream";
 const MSG_ONLINE      = "kchat:online";
 const MSG_SYS         = "kchat:sys";
 const MSG_MERGE       = "kchat:merge";
+const MSG_CARD        = "kchat:card";
+
+const OUTBOX_PENDING:      i32 = 0;
+const OUTBOX_PROCESSING:   i32 = 1;
+const OUTBOX_DELIVERED:    i32 = 2;
+const OUTBOX_DEAD:         i32 = 3;
+const OUTBOX_MAX_ATTEMPTS: i32 = 5;
+
+fn outbox_backoff_ms(attempt: i32) -> i64
+    requires valid_attempt: attempt >= 0 && attempt <= OUTBOX_MAX_ATTEMPTS
+    ensures bounded: result >= 250 && result <= 8000
+{
+    if attempt <= 0 { return 250; }
+    if attempt == 1 { return 500; }
+    if attempt == 2 { return 1000; }
+    if attempt == 3 { return 2000; }
+    if attempt == 4 { return 4000; }
+    return 8000;
+}
+
+fn outbox_next_status(attempts: i32, ok: bool) -> i32
+    requires valid_attempts: attempts >= 0 && attempts <= OUTBOX_MAX_ATTEMPTS
+    ensures delivered_on_ok: !ok || result == OUTBOX_DELIVERED
+    ensures dead_at_limit: ok || attempts < OUTBOX_MAX_ATTEMPTS || result == OUTBOX_DEAD
+    ensures pending_below_limit: ok || attempts >= OUTBOX_MAX_ATTEMPTS || result == OUTBOX_PENDING
+{
+    if ok { return OUTBOX_DELIVERED; }
+    if attempts >= OUTBOX_MAX_ATTEMPTS { return OUTBOX_DEAD; }
+    return OUTBOX_PENDING;
+}
 
 root struct AppInfo {
     id:             i64 = 0,

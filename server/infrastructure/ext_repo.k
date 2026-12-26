@@ -8,6 +8,7 @@ import json;
 import kboot_ddd;
 import http.client;
 import kboot_orm;
+import kense_plugin_protocol;
 import server.domain.types;
 import server.domain.protocol;
 import server.domain.json_codec;
@@ -274,6 +275,211 @@ fn deliver_event_webhook(db: const kboot_orm::Db&, app_key: const u8[:], event_t
     var resp = http::Response { .. };
     var herr: u8[>..] = [];
     let _ = http::request(req, resp, herr);
+}
+
+// ---- Async Plugin Event Outbox & Plugin Registry ----
+
+fn enqueue_plugin_event(
+    db: const kboot_orm::Db&,
+    app_key: const u8[:],
+    plugin_id: const u8[:],
+    event_type: const u8[:],
+    msg_id: const u8[:],
+    sender_id: const u8[:],
+    target_id: const u8[:],
+    ch_type: i32,
+    payload_json: const u8[:],
+) -> bool {
+    let now = kboot_ddd::now_ms();
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT INTO plugin_event_outbox(app_key, plugin_id, event_type, msg_id, sender_id, target_id, channel_type, payload_json, status, attempts, next_attempt_ms, last_error, created_time, updated_time) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, '', ?, ?)");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, plugin_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, event_type);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, sender_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, target_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 7, ch_type);
+    let _ = kboot_orm::sqlite_bind_text(st, 8, payload_json);
+    let _ = kboot_orm::sqlite_bind_int(st, 9, now);
+    let _ = kboot_orm::sqlite_bind_int(st, 10, now);
+    let _ = kboot_orm::sqlite_bind_int(st, 11, now);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+fn enqueue_matching_plugin_events(
+    db: const kboot_orm::Db&,
+    app_key: const u8[:],
+    msg_id: const u8[:],
+    sender_id: const u8[:],
+    target_id: const u8[:],
+    ch_type: i32,
+    msg_type: const u8[:],
+    msg_content: const u8[:],
+) {
+    // Also enqueue legacy event_sub_config asynchronously so WS reactor never stalls on HTTP I/O
+    var wcfg: u8[>..] = [];
+    if chat_repo::get_app_config(db, app_key, "event_sub_config", wcfg) && wcfg.len > 0 {
+        var wh_pay: u8[>..] = [];
+        wh_pay.push('{');
+        json_codec::jb_str(wh_pay, "msg_id", msg_id, false);
+        json_codec::jb_str(wh_pay, "sender_id", sender_id, true);
+        json_codec::jb_str(wh_pay, "target_id", target_id, true);
+        json_codec::jb_i64(wh_pay, "channel_type", ch_type, true);
+        json_codec::jb_str(wh_pay, "msg_type", msg_type, true);
+        wh_pay.push('}');
+        let _ = enqueue_plugin_event(db, app_key, "__webhook__", "msg_send", msg_id, sender_id, target_id, ch_type, wh_pay[..]);
+    }
+
+    // Prevent plugin self-echo loops (ignore card replies and bot senders)
+    if msg_type != types::MSG_TEXT || sender_id == "ktrade-bot" { return; }
+    var text: u8[>..] = [];
+    if !json_codec::body_str(msg_content, "content", text) || text.len == 0 { return; }
+
+    var cmd = kplugin::SlashTradeCmd { .. };
+    var tags = kplugin::CashtagList { .. };
+    let is_slash = kplugin::parse_slash_trade_cmd(text[..], cmd);
+    let tag_cnt = if is_slash { 0 } else { kplugin::extract_cashtags(text[..], tags) };
+    if !is_slash && tag_cnt == 0 { return; }
+
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT plugin_id, bot_user_id FROM plugins WHERE app_key = ? AND enabled = 1 LIMIT 16");
+    if !e.is_ok() { return; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    var pid: u8[>..] = [];
+    var buid: u8[>..] = [];
+    var ev_pay: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        chat_repo::col_str(st, 0, pid);
+        chat_repo::col_str(st, 1, buid);
+        if pid.len == 0 || sender_id == buid[..] { continue; }
+        ev_pay.clear();
+        ev_pay.push('{');
+        json_codec::jb_str(ev_pay, "msgId", msg_id, false);
+        json_codec::jb_str(ev_pay, "senderId", sender_id, true);
+        json_codec::jb_str(ev_pay, "targetId", target_id, true);
+        json_codec::jb_i64(ev_pay, "channelType", ch_type, true);
+        json_codec::jb_str(ev_pay, "text", text[..], true);
+        json_codec::jb_bool(ev_pay, "autoPush", false, true);
+        ev_pay.push('}');
+        let ev_kind = if is_slash { "slash_cmd" } else { "cashtag" };
+        let _ = enqueue_plugin_event(db, app_key, pid[..], ev_kind, msg_id, sender_id, target_id, ch_type, ev_pay[..]);
+    }
+}
+
+fn upsert_plugin(
+    db: const kboot_orm::Db&,
+    app_key: const u8[:],
+    plugin_id: const u8[:],
+    name: const u8[:],
+    endpoint_url: const u8[:],
+    manifest_json: const u8[:],
+    enabled: bool,
+    bot_user_id: const u8[:],
+) -> bool {
+    if !kplugin::validate_plugin_id(plugin_id) || endpoint_url.len == 0 { return false; }
+    let now = kboot_ddd::now_ms();
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT INTO plugins(app_key, plugin_id, name, endpoint_url, manifest_json, enabled, bot_user_id, updated_time) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, plugin_id) DO UPDATE SET name=excluded.name, endpoint_url=excluded.endpoint_url, manifest_json=excluded.manifest_json, enabled=excluded.enabled, bot_user_id=excluded.bot_user_id, updated_time=excluded.updated_time");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, plugin_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, name);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, endpoint_url);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, manifest_json);
+    let _ = kboot_orm::sqlite_bind_int(st, 6, if enabled { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_text(st, 7, bot_user_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 8, now);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+fn toggle_plugin(db: const kboot_orm::Db&, app_key: const u8[:], plugin_id: const u8[:], enabled: bool) -> bool {
+    let st, e = kboot_orm::db_prepare(db, "UPDATE plugins SET enabled = ?, updated_time = ? WHERE app_key = ? AND plugin_id = ?");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_int(st, 1, if enabled { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(st, 2, kboot_ddd::now_ms());
+    let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, plugin_id);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+fn set_plugin_binding(db: const kboot_orm::Db&, app_key: const u8[:], plugin_id: const u8[:], channel_id: const u8[:], ch_type: i32, enabled: bool) -> bool {
+    let st, e = kboot_orm::db_prepare(db,
+        "INSERT INTO plugin_bindings(app_key, plugin_id, channel_id, channel_type, enabled, updated_time) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, plugin_id, channel_id, channel_type) DO UPDATE SET enabled=excluded.enabled, updated_time=excluded.updated_time");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, plugin_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, channel_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, ch_type);
+    let _ = kboot_orm::sqlite_bind_int(st, 5, if enabled { 1 } else { 0 });
+    let _ = kboot_orm::sqlite_bind_int(st, 6, kboot_ddd::now_ms());
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+fn list_plugins_json(db: const kboot_orm::Db&, app_key: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT plugin_id, name, endpoint_url, enabled, bot_user_id, updated_time FROM plugins WHERE app_key = ? ORDER BY plugin_id ASC LIMIT 100");
+    var first = true;
+    if e.is_ok() {
+        defer kboot_orm::sqlite_finalize(st);
+        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+        var pid: u8[>..] = []; var nm: u8[>..] = []; var ep: u8[>..] = []; var bu: u8[>..] = [];
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            if !first { out.push(','); }
+            first = false;
+            chat_repo::col_str(st, 0, pid);
+            chat_repo::col_str(st, 1, nm);
+            chat_repo::col_str(st, 2, ep);
+            let en = kboot_orm::sqlite_col_int(st, 3) != 0;
+            chat_repo::col_str(st, 4, bu);
+            let ut = kboot_orm::sqlite_col_int(st, 5);
+            out.push('{');
+            json_codec::jb_str(out, "plugin_id", pid[..], false);
+            json_codec::jb_str(out, "name", nm[..], true);
+            json_codec::jb_str(out, "endpoint_url", ep[..], true);
+            json_codec::jb_bool(out, "enabled", en, true);
+            json_codec::jb_str(out, "bot_user_id", bu[..], true);
+            json_codec::jb_i64(out, "updated_time", ut, true);
+            out.push('}');
+        }
+    }
+    out.append("]}");
+}
+
+fn list_bots_json(db: const kboot_orm::Db&, app_key: const u8[:], out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT user_id, nickname, user_portrait, ext_fields FROM users WHERE app_key = ? AND user_type = 1 ORDER BY user_id ASC LIMIT 100");
+    var first = true;
+    if e.is_ok() {
+        defer kboot_orm::sqlite_finalize(st);
+        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+        var uid: u8[>..] = []; var nick: u8[>..] = []; var port: u8[>..] = []; var ext: u8[>..] = [];
+        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+            if !first { out.push(','); }
+            first = false;
+            chat_repo::col_str(st, 0, uid);
+            chat_repo::col_str(st, 1, nick);
+            chat_repo::col_str(st, 2, port);
+            chat_repo::col_str(st, 3, ext);
+            out.push('{');
+            json_codec::jb_str(out, "user_id", uid[..], false);
+            json_codec::jb_str(out, "nickname", nick[..], true);
+            json_codec::jb_str(out, "avatar", port[..], true);
+            json_codec::jb_raw(out, "ext", if ext.len > 0 { ext[..] } else { "{}" }, true);
+            out.push('}');
+        }
+    }
+    out.append("]}");
 }
 
 // ---- Message Extensions (msg_exset / del_msg_exset / qry_msg_exset) ----

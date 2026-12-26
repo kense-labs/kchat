@@ -7,6 +7,7 @@ namespace translate_client;
 import std;
 import os;
 import http.client;
+import src.infrastructure.http_bridge;
 import src.domain.translator;
 
 const ZHIPU_ENDPOINT: const u8[:] = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
@@ -64,7 +65,7 @@ fn call_zhipu(text: const u8[:], target_lang: i32, api_key: const u8[:],
 
     var resp = http::Response { .. };
     var herr: u8[>..] = [];
-    if !http::request(req, resp, herr) {
+    if !http_bridge::request(req, resp, herr) {
         let n = translator::utf8_safe_cap(herr[..], 128);
         if n > 0 { err_out.append(herr[0..n]); }
         return 0;
@@ -123,7 +124,7 @@ fn call_mymemory(text: const u8[:], target_lang: i32, out_text: u8[>..]&, err_ou
 
     var resp = http::Response { .. };
     var herr: u8[>..] = [];
-    if !http::request(req, resp, herr) || resp.status < 200 || resp.status >= 300 {
+    if !http_bridge::request(req, resp, herr) || resp.status < 200 || resp.status >= 300 {
         let n = translator::utf8_safe_cap(herr[..], 128);
         if n > 0 { err_out.append(herr[0..n]); }
         return false;

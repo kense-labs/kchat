@@ -1,9 +1,10 @@
 K ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" k
 KACT ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kact
 KFIK ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kfik
+KMOBILE ?= ../kmobile/build/kmobile
 KACT_PORT ?= 10358
 
-.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check layers clean dist release
+.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check layers clean dist release android-test android-apk android-release ios-sim mobile-dev
 
 lock:
 	$(K) lock
@@ -61,20 +62,25 @@ check: layers
 	$(K) check --locked --offline server_main.k
 	$(K) check --locked --offline main.k
 	$(K) check --locked --offline pb_test.k
+	$(K) check --locked --offline draft_writer_test.k
 	$(K) check --locked --offline session_test.k
 	$(K) check --locked --offline ui_test.k
 	$(K) check --locked --offline update_e2e.k
 	$(K) check --locked --offline e2e_live.k
 	$(K) check --locked --offline session_live.k
+	$(K) check --locked --offline mobile_main.k
+	$(K) check --locked --offline mobile_test.k
 
 test: layers
 	@set -e; for entry in cli_test.k cli_*_test.k perf_state_test.k server_perf_test.k perf_render_test.k; do \
 	  $(K) --locked --offline --debug "$$entry"; done
 	$(K) test --build --locked --offline --debug --timeout 120 async_net_test.k
+	$(K) test --build --locked --offline --debug --timeout 30 draft_writer_test.k
 	$(K) --locked --offline --debug pb_test.k
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_test.k
-	$(K) --locked --offline --debug ui_test.k
+	@set -e; mkdir -p build; ui_store=$$(mktemp -d build/ui-test-store.XXXXXX); trap 'rm -rf "$$ui_store"' EXIT; \
+		$(K) test --build --store "$$ui_store" --locked --offline --debug --timeout 300 ui_test.k
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
 	./build/update_e2e
@@ -118,3 +124,27 @@ dist:
 
 release:
 	bash scripts/ci/release.sh --publish
+
+android-test: layers
+	$(K) check --locked --offline mobile_main.k
+	$(K) check --locked --offline mobile_test.k
+	@mkdir -p build
+	$(K) build --locked --offline mobile_test.k -o build/mobile_test
+	./build/mobile_test
+	$(K) verify --locked --offline src/domain/mobile_nav.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/mobile_motion.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/emoji_catalog.k --solver builtin --stats
+	$(K) verify --locked --offline src/interfaces/mobile_aurora.k --solver builtin --stats
+	$(K) verify --locked --offline update_e2e.k --solver builtin --stats
+
+android-apk:
+	$(KMOBILE) build --dir . --target android-apk
+
+android-release:
+	bash scripts/ci/build-android.sh
+
+ios-sim:
+	$(KMOBILE) build --dir . --target ios-sim
+
+mobile-dev:
+	$(KMOBILE) dev --dir .

@@ -105,6 +105,11 @@ check_counterexample 3 InactiveTokenRejected
 check_counterexample 4 SocketVersionCurrent
 check_counterexample 5 NoLateWrite
 check_counterexample 6 RefreshTerminates liveness
+check_model KChatPluginDispatch
+check_counterexample 1 ReactorNonBlocking
+check_counterexample 2 NoBotSelfEcho
+check_counterexample 3 BoundedRetries
+check_counterexample 4 CardDeliveryAtMostOnce
 
 # Reject untested properties, duplicated mutants and unregistered models.
 sort "$work/declared" >"$work/expected"

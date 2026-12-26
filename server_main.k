@@ -14,11 +14,13 @@ import server.infrastructure.db_dialect;
 import server.infrastructure.schema;
 import server.infrastructure.ws_hub;
 import server.infrastructure.directory_cache;
+import server.infrastructure.kfs_store;
 import server.interfaces.reactor;
 import server.interfaces.nav_gateway;
 import server.interfaces.api_gateway;
 import server.interfaces.admin_gateway;
 import server.interfaces.connect_gateway;
+import server.interfaces.plugin_broker;
 
 fn parse_port_from_url(url: const u8[:], def: i32) -> i32 {
     let last_colon = rfind(url, ":");
@@ -104,6 +106,10 @@ fn main() {
 
     if cmd[..] == "connect" {
         if port <= 0 { port = 9003; }
+        let storage_ready = kfs_store::init();
+        if storage_ready && kfs_store::using_kfs() { write_stdout("[kchat-connect] KFS object storage configured\n"); }
+        else if storage_ready { write_stdout("[kchat-connect] local object storage explicitly configured\n"); }
+        else { write_stderr("[kchat-connect] KFS object storage is not configured; uploads will fail closed\n"); }
         var hub = ws_hub::KChatWsHub { .. };
         defer ws_hub::close_all(hub);
         var cache_host: u8[>..] = [];
@@ -126,6 +132,10 @@ fn main() {
 
     if cmd[..] == "api" {
         if port <= 0 { port = 9001; }
+        if api_gateway::init_activity_cache() {
+            write_stdout("[kchat-api] Redis activity cache configured\n");
+        }
+        defer api_gateway::close_activity_cache();
         write_stdout(str("[kchat-api] listening on http://", host[..], ":", port,
                          " (/kchat/api/*, ws_push_port=", ws_port, ")\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
@@ -160,6 +170,21 @@ fn main() {
         exit(rc);
     }
 
-    write_stderr(str("unknown subcommand: ", cmd[..], " (expected: init | connect | api | nav | admin)\n"));
+    if cmd[..] == "broker" {
+        if port <= 0 { port = 9005; }
+        var stats = plugin_broker::BrokerStats { .. };
+        write_stdout(str("[kchat-plugin-broker] listening on http://", host[..], ":", port,
+                         " (outbox poll=100ms, ws_push_port=", ws_port, ")\n"));
+        let rc = reactor::serve(host[..], port, 100) { is_tick, req, resp, now =>
+            if is_tick {
+                plugin_broker::poll_outbox(db, ws_port, now, stats);
+            } else {
+                plugin_broker::dispatch(stats, req, resp);
+            }
+        };
+        exit(rc);
+    }
+
+    write_stderr(str("unknown subcommand: ", cmd[..], " (expected: init | connect | api | nav | admin | broker)\n"));
     exit(2);
 }

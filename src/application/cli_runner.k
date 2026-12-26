@@ -7,6 +7,7 @@ import src.domain.message_commands;
 import src.domain.social_commands;
 import src.domain.local_commands;
 import src.domain.admin_commands;
+import src.domain.trade_commands;
 import src.domain.json_codec;
 import src.infrastructure.preferences;
 import src.application.chat_state;
@@ -15,6 +16,7 @@ import src.application.cli_messages;
 import src.application.cli_social;
 import src.application.cli_local;
 import src.application.cli_admin;
+import src.application.cli_trade;
 
 root struct Catalog {
     ops: cli_contract::Operation[>..] = [],
@@ -22,6 +24,7 @@ root struct Catalog {
     messages_end: i64 = 0,
     social_end: i64 = 0,
     local_end: i64 = 0,
+    admin_end: i64 = 0,
 }
 
 fn catalog(c: Catalog&) {
@@ -35,6 +38,8 @@ fn catalog(c: Catalog&) {
     local_commands::register(c.ops);
     c.local_end = c.ops.len;
     admin_commands::register(c.ops);
+    c.admin_end = c.ops.len;
+    trade_commands::register(c.ops);
 }
 
 fn error(out: u8[>..]&, code: const u8[:], message: const u8[:], status: i32) -> i32 {
@@ -113,7 +118,8 @@ fn execute(c: const Catalog&, idx: i64, input: const u8[:], dir: const u8[:], ov
         else if idx < c.messages_end { cli_messages::execute(name,input,saved,result,err) }
         else if idx < c.social_end { cli_social::execute(name,input,saved,result,err) }
         else if idx < c.local_end { cli_local::execute(name,input,saved,dir,result,err) }
-        else { cli_admin::execute(name,input,saved,result,err) };
+        else if idx < c.admin_end { cli_admin::execute(name,input,saved,result,err) }
+        else { cli_trade::execute(name,input,saved,result,err) };
     if !ok {
         if err.len == 0 || (saved.authorization.len > 0 && find(err[..],saved.authorization[..]) >= 0) ||
            (saved.kchat_token.len > 0 && find(err[..],saved.kchat_token[..]) >= 0) {

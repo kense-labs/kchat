@@ -21,8 +21,21 @@ fn valid_name(name: const u8[:]) -> bool {
     return true;
 }
 
+var g_sandbox_dir: u8[..512] = "";
+
+fn set_sandbox_dir(dir: const u8[:]) {
+    g_sandbox_dir.clear();
+    let t = trim(dir);
+    let n = if t.len > 512 { 512 } else { t.len };
+    if n > 0 { g_sandbox_dir.append(t[..n]); }
+}
+
 fn resolve_home(out: u8[>..]&) -> bool {
     out.clear();
+    if g_sandbox_dir.len > 0 {
+        out.append(g_sandbox_dir[..]);
+        return true;
+    }
     if env("HOME", out) && trim(out[..]).len > 0 { return true; }
     out.clear();
     if env("USERPROFILE", out) && trim(out[..]).len > 0 { return true; }

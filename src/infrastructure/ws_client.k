@@ -331,6 +331,14 @@ fn poll_reconnect(c: WsClient&, active: bool, stopping: bool = false) -> i32 {
 
 fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:], err: u8[>..]&) -> bool {
     err.clear();
+    // A blocking connect must never race an asynchronous retry worker.  The
+    // worker owns its reply channel until poll_reconnect drains it.  Returning
+    // here keeps that ownership explicit and lets the caller continue through
+    // the normal retry state machine.
+    if c.dial_thread >= 0 {
+        err.append("WS reconnect already in progress");
+        return false;
+    }
     prepare_connection(c, ws_addr, app_key, kchat_token, device_id);
     var result = Upgrade { .. };
     if !upgrade_transport(c.host[..], c.port, result, err) { return false; }

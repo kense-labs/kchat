@@ -31,11 +31,23 @@ root struct State {
     selected_text:     u8[>..]  = [],
 }
 
+// Focus changes can interrupt a press before its release reaches the app.
+// End that gesture without discarding the selection or double-click history.
+fn cancel_drag_flag(flag: bool&)
+    ensures released: !flag
+{
+    flag = false;
+}
+
+fn cancel_drag(s: State&) {
+    cancel_drag_flag(s.dragging);
+    cancel_drag_flag(s.dragging_composer);
+    cancel_drag_flag(s.drag_moved);
+}
+
 fn clear(s: State&) {
     s.active = false;
-    s.dragging = false;
-    s.dragging_composer = false;
-    s.drag_moved = false;
+    cancel_drag(s);
     s.anchor_node = 0;
     s.anchor_off = 0;
     s.focus_node = 0;
@@ -436,11 +448,18 @@ fn on_mouse_move(s: State&, st: chat_state::KChatState&, ui: const kgpui::Elemen
     return true;
 }
 
+fn suppress_drag_release(dragging: bool, dragging_composer: bool, drag_moved: bool) -> bool
+    ensures next_click_allowed: dragging || dragging_composer || !result
+    ensures composer_consumed: !dragging_composer || result
+    ensures text_consumed_only_after_motion: dragging_composer || result == (dragging && drag_moved)
+{
+    return (dragging && drag_moved) || dragging_composer;
+}
+
 // Handles left mouse up. Returns true if click should be suppressed because a drag-selection occurred.
 fn on_mouse_up(s: State&) -> bool {
-    let suppress = (s.dragging && s.drag_moved) || s.dragging_composer;
-    s.dragging = false;
-    s.dragging_composer = false;
+    let suppress = suppress_drag_release(s.dragging, s.dragging_composer, s.drag_moved);
+    cancel_drag(s);
     if s.active && s.selected_text.len == 0 {
         clear(s);
     }

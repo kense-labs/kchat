@@ -1,0 +1,23 @@
+# Apply with kubectl patch --type strategic to deployment/kchat.
+# The kchat-kfs Secret is intentionally external to this repository.
+spec:
+  template:
+    spec:
+      containers:
+      - name: server
+        env:
+        - name: KCHAT_KFS_ENDPOINT
+          valueFrom:
+            secretKeyRef: {name: kchat-kfs, key: endpoint}
+        - name: KCHAT_KFS_BUCKET
+          valueFrom:
+            secretKeyRef: {name: kchat-kfs, key: bucket}
+        - name: KCHAT_KFS_REGION
+          valueFrom:
+            secretKeyRef: {name: kchat-kfs, key: region}
+        - name: KCHAT_KFS_ACCESS_KEY
+          valueFrom:
+            secretKeyRef: {name: kchat-kfs, key: access_key}
+        - name: KCHAT_KFS_SECRET_KEY
+          valueFrom:
+            secretKeyRef: {name: kchat-kfs, key: secret_key}

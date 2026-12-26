@@ -15,6 +15,7 @@ import server.domain.json_codec;
 import server.domain.token;
 import server.infrastructure.id_gen;
 import server.infrastructure.db_dialect;
+import server.infrastructure.kfs_store;
 
 fn col_str(stmt: u64, col: i32, out: u8[>..]&) {
     out.clear();
@@ -1261,6 +1262,10 @@ fn store_attachment(app: const u8[:], sender: const u8[:], bytes: const u8[:], k
     var nonce: u8[16] = [0; 16];
     if bytes.len == 0 || bytes.len > 8388608 || !random_bytes(nonce[..]) { return false; }
     hex::encode(key, nonce[..]);
+    if kfs_store::using_kfs() {
+        return kfs_store::put_attachment(app, sender, key[..], bytes);
+    }
+    if !kfs_store::enabled() { return false; }
     var path: u8[>..] = [];
     if !attachment_path(app, sender, key[..], path) || !make_dir_all(path[..path.len-33]) { return false; }
     return write_file_atomic(path[..], bytes);
@@ -1274,9 +1279,20 @@ fn read_thumbnail(path: const u8[:], portrait: bool, out: u8[>..]&) -> bool {
     return true;
 }
 
-fn portrait_data(app: const u8[:], uid: const u8[:], ref: const u8[:], out: u8[>..]&) -> bool {
+fn read_thumbnail_attachment(app: const u8[:], sender: const u8[:], key: const u8[:], portrait: bool, out: u8[>..]&) -> bool {
+    if kfs_store::using_kfs() {
+        out.clear();
+        if !kfs_store::get_attachment(app, sender, key, out) || out.len > thumbnail::MAX_BYTES { out.clear(); return false; }
+        let w,h = thumbnail::dimensions(out[..]);
+        if w == 0 || (portrait && (w != h || w > 144)) { out.clear(); return false; }
+        return true;
+    }
     var path: u8[>..] = [];
-    return starts_with(ref,"portrait:") && attachment_path(app,uid,ref[9..],path) && read_thumbnail(path[..],true,out);
+    return attachment_path(app, sender, key, path) && read_thumbnail(path[..], portrait, out);
+}
+
+fn portrait_data(app: const u8[:], uid: const u8[:], ref: const u8[:], out: u8[>..]&) -> bool {
+    return starts_with(ref,"portrait:") && read_thumbnail_attachment(app, uid, ref[9..], true, out);
 }
 
 fn copy_group_portrait(app: const u8[:], uploader: const u8[:], gid: const u8[:], ref: const u8[:]) -> bool {
@@ -1285,6 +1301,9 @@ fn copy_group_portrait(app: const u8[:], uploader: const u8[:], gid: const u8[:]
     let key = ref[9..];
     var gscope: u8[>..] = [];
     format(gscope, "grp:", gid);
+    if kfs_store::using_kfs() {
+        return kfs_store::put_attachment(app, gscope[..], key, pixels[..]);
+    }
     var dst: u8[>..] = [];
     if !attachment_path(app, gscope[..], key, dst) || !make_dir_all(dst[..dst.len - 33]) { return false; }
     return write_file_atomic(dst[..], pixels[..]);
@@ -1293,8 +1312,7 @@ fn copy_group_portrait(app: const u8[:], uploader: const u8[:], gid: const u8[:]
 fn group_portrait_data(app: const u8[:], gid: const u8[:], ref: const u8[:], out: u8[>..]&) -> bool {
     var gscope: u8[>..] = [];
     format(gscope, "grp:", gid);
-    var path: u8[>..] = [];
-    return starts_with(ref, "portrait:") && attachment_path(app, gscope[..], ref[9..], path) && read_thumbnail(path[..], true, out);
+    return starts_with(ref, "portrait:") && read_thumbnail_attachment(app, gscope[..], ref[9..], true, out);
 }
 
 fn can_view_message(db: const kboot_orm::Db&, app_key: const u8[:], viewer_id: const u8[:], msg_id: const u8[:]) -> bool {
@@ -1342,7 +1360,8 @@ fn load_latest_msg_down_pb(db: const kboot_orm::Db&, app_key: const u8[:], viewe
         if preview && mtype[..] != "kchat:img" { return false; }
         if !json_codec::body_str(mcontent[..], if preview { "thumbnail" } else { "url" }, ref) || !starts_with(ref[..], "attachment:") ||
            !attachment_path(app_key, sid[..], ref[11..], path) { return false; }
-        if preview { return read_thumbnail(path[..],false,out); }
+        if preview { return read_thumbnail_attachment(app_key, sid[..], ref[11..], false, out); }
+        if kfs_store::using_kfs() { return kfs_store::get_attachment(app_key, sid[..], ref[11..], out); }
         return read_file(path[..], out);
     }
     let mtime = kboot_orm::sqlite_col_int(st, 7);

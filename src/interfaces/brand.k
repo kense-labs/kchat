@@ -18,7 +18,7 @@ const AUTH_BG_W:      i64 = 320;
 const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
-    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558,
+    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 108,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
@@ -27,7 +27,7 @@ const ICON_IDS = [
     909, 910, 911, 912, 913, 914, 915, 916,
     917, 918, 919, 920, 921, 922, 923, 924,
     925, 926, 927, 928, 929, 930, 931, 932,
-    933, 934, 935, 936, 937,
+    933, 934, 935, 936, 937, 938, 939,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -38,6 +38,9 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 208 || id == 905 { return "M15 4L20 9L16 13L17 17L13 13L6 20L11 13L7 9L11 10Z"; }
     if id == 554 { return "M18 8A6 6 0 1 0 6 8V15L3 18H21L18 15ZM10 21H14"; }
     if id == 555 { return "M4 6H20V10H4ZM4 14H20V18H4ZM7 8H7.5M7 16H7.5"; }
+    // ActivityBar feed pulse. Keep this as a vector asset so it remains crisp
+    // at both standard and Retina scale instead of falling back to a text glyph.
+    if id == 108 { return "M2 12H6L9 5L13 19L16 12H22"; }
     if id == 3061 || id == 902 { return "M14 8A4 4 0 1 1 6 8A4 4 0 1 1 14 8ZM2 20C2 12 18 12 18 20ZM17 10H23M20 7V13"; }
     if id == 3065 { return "M5 9L12 16L19 9"; }
     if id == 3066 || id == 3067 { return "M9 5L16 12L9 19"; }
@@ -128,6 +131,9 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 936 { return "M6.2 12A1.2 1.2 0 1 1 3.8 12A1.2 1.2 0 1 1 6.2 12ZM13.2 12A1.2 1.2 0 1 1 10.8 12A1.2 1.2 0 1 1 13.2 12ZM20.2 12A1.2 1.2 0 1 1 17.8 12A1.2 1.2 0 1 1 20.2 12Z"; }
     // 937: Thumbs-up quick reaction
     if id == 937 { return "M7 11V20H4Q3 20 3 19V12Q3 11 4 11ZM7 11L11.2 3.8Q12 2.5 13.4 3.2Q14.5 3.8 14.2 5.4L13.2 9.5H19Q21 9.5 20.6 11.6L19.4 18.2Q19.1 20 17.2 20H7"; }
+    // 938: Repository source badge. 939: X source badge.
+    if id == 938 { return "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM7 7H17V10H7ZM7 12H17V14H7ZM7 16H13V18H7Z"; }
+    if id == 939 { return "M5 4L19 20M19 4L5 20M8 4H5L16 20H19Z"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
@@ -141,7 +147,7 @@ fn glyph(id: i64) -> kgpui::Asset {
 }
 
 fn is_accent_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 104 || id == 105 || id == 227 || id == 925 || (id >= 550 && id <= 558);
+    return id == 102 || id == 103 || id == 104 || id == 105 || id == 108 || id == 227 || id == 925 || (id >= 550 && id <= 558);
 }
 
 fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {

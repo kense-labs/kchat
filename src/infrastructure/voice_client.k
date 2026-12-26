@@ -12,6 +12,7 @@ import time;
 import crypto;
 import hex;
 import http.client;
+import src.infrastructure.http_bridge;
 import src.domain.voice;
 import src.infrastructure.translate_client;
 
@@ -127,7 +128,7 @@ fn transcribe_wav_http(wav: const u8[:], lang_hint: const u8[:], pref_zhipu_key:
 
     var resp = http::Response { .. };
     var herr: u8[>..] = [];
-    if !http::request(req, resp, herr) {
+    if !http_bridge::request(req, resp, herr) {
         let cap = if herr.len > 120 { 120 } else { herr.len };
         if cap > 0 { err_out.append(herr[..cap]); } else { err_out.append("Voice recognition network error"); }
         return false;

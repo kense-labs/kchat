@@ -4,6 +4,8 @@
 
 KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯平台，基于 **KBoot DDD 微服务**、**`kfik` 统一边缘网关**、**`kact` 本地编排** 与 **原生 Metal GPUI 桌面客户端（`kgpui`）** 构建。
 
+附件、头像和通用文件默认写入 KFS 的 S3 兼容对象存储，服务端不会在未明确选择本地模式时静默落盘。
+
 零 Rust / Go / Node 依赖，零 `vendor/` 拷贝，零跨仓相对路径。所有 K 包依赖均在 [`k.kcl`](k.kcl) 中声明并锁定于 [`k.lock`](k.lock)，直接从 GitHub（`kense-labs/*`）拉取。
 
 ## 01　技术架构
@@ -56,7 +58,7 @@ KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯�
 
 用 `k task cli` 构建纯 K 命令行工具，用 `k task install-cli` 安装到 `~/.local/bin`。通过 `kchat schema` 查询命令和 JSON 输入结构。详见 [AI 与命令行使用指南](docs/kchat-cli.md)。
 
-[Redis 缓存、K3s 部署与性能验证](docs/performance.zh-CN.md)
+[Redis 缓存、K3s 部署与性能验证](docs/performance.zh-CN.md) · [KFS 文件存储](docs/kfs-storage.zh-CN.md)
 
 完整测试使用 K 1.0.1-rc.1 的开发构建，需支持 `http::Loopback` 与 `provide`。K 0.9.3 无法解析相关测试。
 

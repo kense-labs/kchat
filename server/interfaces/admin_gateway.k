@@ -880,6 +880,44 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         return;
     }
 
+    if sub == "/plugins/list" {
+        var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
+        let key = if ak.len > 0 { ak[..] } else { types::DEFAULT_APP_KEY };
+        var out: u8[>..] = [];
+        ext_repo::list_plugins_json(db, key, out);
+        http_envelope::ok_json(resp, out[..]);
+        return;
+    }
+
+    if sub == "/plugins/register" && req.method[..] == "POST" {
+        var ak: u8[>..] = []; json_codec::body_str_def(body, "app_key", types::DEFAULT_APP_KEY, ak);
+        var pid: u8[>..] = []; var nm: u8[>..] = []; var ep: u8[>..] = []; var bu: u8[>..] = [];
+        let _ = json_codec::body_str(body, "plugin_id", pid);
+        json_codec::body_str_def(body, "name", pid[..], nm);
+        let _ = json_codec::body_str(body, "endpoint_url", ep);
+        json_codec::body_str_def(body, "bot_user_id", "ktrade-bot", bu);
+        let en = json_codec::body_bool(body, "enabled", true);
+        if !ext_repo::upsert_plugin(db, ak[..], pid[..], nm[..], ep[..], body, en, bu[..]) {
+            http_envelope::err_json(resp, 400, 17001, "invalid plugin_id or endpoint_url");
+            return;
+        }
+        http_envelope::ok_null(resp);
+        return;
+    }
+
+    if sub == "/plugins/toggle" && req.method[..] == "POST" {
+        var ak: u8[>..] = []; json_codec::body_str_def(body, "app_key", types::DEFAULT_APP_KEY, ak);
+        var pid: u8[>..] = []; let _ = json_codec::body_str(body, "plugin_id", pid);
+        let en = json_codec::body_bool(body, "enabled", true);
+        if pid.len == 0 {
+            http_envelope::err_json(resp, 400, 17001, "plugin_id required");
+            return;
+        }
+        let _ = ext_repo::toggle_plugin(db, ak[..], pid[..], en);
+        http_envelope::ok_null(resp);
+        return;
+    }
+
     if ends_with(sub, "/set") || ends_with(sub, "/upload") {
         var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
         if ak.len > 0 { let _ = chat_repo::set_app_config(db, ak[..], sub, body); }

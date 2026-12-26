@@ -3,6 +3,7 @@
 namespace message;
 
 import std;
+import kense_plugin_protocol;
 import src.domain.json_codec;
 import src.domain.i18n_fa;
 
@@ -14,6 +15,8 @@ const MSG_RECALL = "kchat:recall";
 const MSG_ONLINE = "kchat:online";
 const MSG_SYS    = "kchat:sys";
 const MSG_MERGE  = "kchat:merge";
+const MSG_CARD   = "kchat:card";
+const MSG_STREAM = "kchat:stream";
 
 const ACCENT_NEUTRAL: i32 = 0;
 const ACCENT_BLUE:    i32 = 1;
@@ -285,6 +288,16 @@ fn parse_message_preview(msg_type: const u8[:], raw: const u8[:], out: u8[>..]&,
         format_merge_preview(raw, zh, out);
         return;
     }
+    if msg_type == MSG_CARD {
+        var card = kplugin::PluginCardEnvelope { .. };
+        if kplugin::decode_card_envelope(raw, card) && card.title.len > 0 {
+            out.append(tr(zh, "[Trade] ", "[行情卡片] "));
+            out.append(card.title[..]);
+        } else {
+            out.append(tr(zh, "[Trade Card]", "[交易卡片]"));
+        }
+        return;
+    }
     var tmp: u8[>..] = [];
     if msg_type == MSG_IMG {
         if json_codec::body_str(raw, "name", tmp) && tmp.len > 0 {
@@ -309,4 +322,40 @@ fn parse_message_preview(msg_type: const u8[:], raw: const u8[:], out: u8[>..]&,
         return;
     }
     out.append(raw);
+}
+
+// WeChat-aligned contact display name precedence (proved by builtin SMT solver):
+// - Self:    (in_group ? group_nick : none) > nickname > fallback > uid
+// - Contact: remark > (in_group ? group_nick : none) > nickname > fallback > uid
+const NAME_SRC_NONE:       i32 = 0;
+const NAME_SRC_REMARK:     i32 = 1;
+const NAME_SRC_GROUP_NICK: i32 = 2;
+const NAME_SRC_NICKNAME:   i32 = 3;
+const NAME_SRC_FALLBACK:   i32 = 4;
+const NAME_SRC_UID:        i32 = 5;
+
+fn pick_contact_name_source(is_self: bool, in_group: bool, has_remark: bool,
+                            has_group_nick: bool, has_nickname: bool,
+                            has_fallback: bool, has_uid: bool) -> i32
+    ensures range: result >= NAME_SRC_NONE && result <= NAME_SRC_UID
+    ensures self_no_remark: !is_self || result != NAME_SRC_REMARK
+    ensures remark_wins: is_self || !has_remark || result == NAME_SRC_REMARK
+    ensures group_nick_requires_group: in_group || result != NAME_SRC_GROUP_NICK
+    ensures non_empty_when_any: (!has_remark || is_self) && (!in_group || !has_group_nick) && !has_nickname && !has_fallback && !has_uid || result != NAME_SRC_NONE
+{
+    if !is_self && has_remark { return NAME_SRC_REMARK; }
+    if in_group && has_group_nick { return NAME_SRC_GROUP_NICK; }
+    if has_nickname { return NAME_SRC_NICKNAME; }
+    if has_fallback { return NAME_SRC_FALLBACK; }
+    if has_uid { return NAME_SRC_UID; }
+    return NAME_SRC_NONE;
+}
+
+// WeChat profile subtitle rule: show "Nickname: <nick>" beneath bold primary title
+// only when a non-self contact has an explicit remark that differs from their nickname.
+fn show_profile_nickname_sub(is_self: bool, has_remark: bool, has_nickname: bool, remark_eq_nick: bool) -> bool
+    ensures self_hidden: !is_self || !result
+    ensures requires_both: !result || (has_remark && has_nickname && !remark_eq_nick)
+{
+    return !is_self && has_remark && has_nickname && !remark_eq_nick;
 }

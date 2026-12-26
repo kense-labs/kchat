@@ -10,6 +10,7 @@ import ffi;
 import kgpui;
 import kgpui.macos;
 import src.domain.voice;
+import src.domain.translator;
 import src.domain.message;
 import src.interfaces.window_frame;
 
@@ -30,10 +31,10 @@ extern fn sdl_get_rec_devs(count_out: u64) -> u64 = "SDL_GetAudioRecordingDevice
 extern fn sdl_get_dev_name(dev_id: u32) -> u64 = "SDL_GetAudioDeviceName";
 extern fn sdl_open_audio_stream(dev_id: u32, spec: u64, cb: u64, userdata: u64) -> u64 = "SDL_OpenAudioDeviceStream";
 extern fn sdl_resume_stream(stream: u64) -> bool = "SDL_ResumeAudioStreamDevice";
-extern fn sdl_pause_stream(stream: u64) -> bool = "SDL_PauseAudioStreamDevice";
 extern fn sdl_avail_stream(stream: u64) -> i32 = "SDL_GetAudioStreamAvailable";
 extern fn sdl_get_stream_data(stream: u64, buf: u64, len: i32) -> i32 = "SDL_GetAudioStreamData";
 extern fn sdl_destroy_stream(stream: u64) = "SDL_DestroyAudioStream";
+extern fn sdl_cleanup_tls() = "SDL_CleanupTLS";
 extern fn sdl_free(ptr: u64) = "SDL_free";
 
 // macOS CoreGraphics + Objective-C runtime FFI pointers (dynamically resolved, safe on Windows/Linux)
@@ -52,12 +53,14 @@ struct AudioDevice {
 }
 
 root struct Capture {
-    stream:     u64       = 0,
-    pcm:        u8[>..]   = [],
-    started_ms: i64       = 0,
-    got_audio:  bool      = false,
-    meter:      voice::Meter = voice::Meter { .. },
-    temp_buf:   u8[>..]   = [],
+    stream:       u64     = 0,
+    close_thread: u64     = 0,
+    close_slot:   u64     = 0,
+    pcm:          u8[>..] = [],
+    started_ms:   i64     = 0,
+    got_audio:    bool    = false,
+    meter:        voice::Meter = voice::Meter { .. },
+    temp_buf:     u8[>..] = [],
 }
 
 var g_audio_ready: bool = false;
@@ -82,7 +85,7 @@ var g_sf_done: bool = false;
 var g_sf_ok: bool = false;
 var g_sf_text: u8[..2048] = "";
 var g_sf_err: u8[..128] = "";
-var g_sf_wav_path: u8[..256] = "";
+var g_sf_wav_dir: u8[..1024] = "";
 
 fn is_macos_host() -> bool { return host_platform::is_macos(); }
 
@@ -228,9 +231,68 @@ fn poll_mic_permission_result() -> i32 {
 }
 
 // ---- SDL3 Cross-Platform Capture Lifecycle ----
-fn start_capture(cap: Capture&, device_name: const u8[:], now_ms: i64, err_out: u8[>..]&) -> bool {
+// SDL_DestroyAudioStream closes the paired device on any thread. This worker
+// owns just the stream, never Capture or its PCM. Zero publishes completion
+// after the last SDL call and is the worker's last access to the shared slot.
+export raw fn close_capture_worker(slot: u64) {
+    sdl_destroy_stream(ffi::load_u64(slot));
+    sdl_cleanup_tls();
+    ffi::atomic_store_i64(slot, 0);
+}
+
+fn close_capture_stream(cap: Capture&) {
+    let stream = cap.stream;
+    if stream == 0 { return; }
+    cap.stream = 0;
+    let slot = ffi::alloc(8);
+    if slot != 0 {
+        ffi::store_u64(slot, stream);
+        let worker = ffi::thread_spawn_raw(c_fn_ptr(close_capture_worker), slot);
+        if worker != 0 {
+            cap.close_slot = slot;
+            cap.close_thread = worker;
+            return;
+        }
+        ffi::free(slot);
+    }
+    // A failed allocation or spawn must never leave the microphone running.
+    sdl_destroy_stream(stream);
+}
+
+fn release_close_slot(cap: Capture&) {
+    ffi::free(cap.close_slot);
+    cap.close_slot = 0;
+    cap.close_thread = 0;
+}
+
+fn poll_close(cap: Capture&) {
+    if cap.close_thread == 0 || ffi::atomic_load_i64(cap.close_slot) != 0 { return; }
+    ffi::thread_detach_raw(cap.close_thread);
+    release_close_slot(cap);
+}
+
+// Only application teardown waits, before the host shuts down SDL.
+fn shutdown_capture(cap: Capture&) {
     stop_capture(cap);
+    if cap.close_thread == 0 { return; }
+    ffi::thread_join_raw(cap.close_thread);
+    release_close_slot(cap);
+}
+
+fn capture_available(stream: u64, close_thread: u64) -> bool
+    ensures exclusive: !result || (stream == 0 && close_thread == 0)
+    ensures ready_when_idle: stream != 0 || close_thread != 0 || result
+{
+    return stream == 0 && close_thread == 0;
+}
+
+fn start_capture(cap: Capture&, device_name: const u8[:], now_ms: i64, err_out: u8[>..]&, zh: bool = false) -> bool {
     err_out.clear();
+    poll_close(cap);
+    if !capture_available(cap.stream, cap.close_thread) {
+        err_out.append(if zh { "麦克风正忙，请稍后重试" } else { "Microphone busy. Try again shortly." });
+        return false;
+    }
     if !ensure_audio_init() {
         err_out.append("Audio subsystem unavailable");
         return false;
@@ -262,8 +324,7 @@ fn start_capture(cap: Capture&, device_name: const u8[:], now_ms: i64, err_out: 
         cap.stream = stream;
     }
     if !sdl_resume_stream(cap.stream) {
-        sdl_destroy_stream(cap.stream);
-        cap.stream = 0;
+        close_capture_stream(cap);
         err_out.append("Could not start microphone capture");
         return false;
     }
@@ -311,21 +372,13 @@ fn reached_max_duration(cap: const Capture&, now_ms: i64) -> bool {
 
 // Stops capture and freezes the meter, preserving captured PCM in cap.pcm for transcription.
 fn finish_capture(cap: Capture&) {
-    if cap.stream != 0 {
-        let _ = sdl_pause_stream(cap.stream);
-        sdl_destroy_stream(cap.stream);
-        cap.stream = 0;
-    }
+    close_capture_stream(cap);
     voice::meter_freeze(cap.meter);
 }
 
 // Stops capture and discards all transient audio samples immediately.
 fn stop_capture(cap: Capture&) {
-    if cap.stream != 0 {
-        let _ = sdl_pause_stream(cap.stream);
-        sdl_destroy_stream(cap.stream);
-        cap.stream = 0;
-    }
+    close_capture_stream(cap);
     cap.pcm.clear();
     cap.started_ms = 0;
     cap.got_audio = false;
@@ -392,21 +445,14 @@ fn sf_copy_nsstring(ns: u64, dst: u8[..2048]&) {
         let clean = trim(tmp[..]);
         if clean.len > 0 {
             dst.clear();
-            let cap = if clean.len > 2048 { 2048 } else { clean.len };
+            let cap = translator::utf8_safe_cap(clean, 2048);
             dst.append(clean[..cap]);
         }
     }
 }
 
-export raw fn sf_did_hypothesize(_self: u64, _cmd: u64, _task: u64, transcription: u64) {
-    if transcription == 0 { return; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    sf_copy_nsstring(macos::get(transcription, "formattedString"), g_sf_text);
-}
-
-export raw fn sf_did_finish_rec(_self: u64, _cmd: u64, _task: u64, result: u64) {
-    if result == 0 { return; }
+export raw fn sf_did_finish_rec(_self: u64, _cmd: u64, task: u64, result: u64) {
+    if result == 0 || !voice::accepts_speech_event(task, g_sf_task, g_sf_done) { return; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
     let best = macos::get(result, "bestTranscription");
@@ -416,6 +462,7 @@ export raw fn sf_did_finish_rec(_self: u64, _cmd: u64, _task: u64, result: u64) 
 }
 
 export raw fn sf_did_finish_ok(_self: u64, _cmd: u64, task: u64, ok: u8) {
+    if !voice::accepts_speech_event(task, g_sf_task, g_sf_done) { return; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
     g_sf_done = true;
@@ -425,14 +472,15 @@ export raw fn sf_did_finish_ok(_self: u64, _cmd: u64, task: u64, ok: u8) {
         if err != 0 {
             var tmp: u8[>..] = [];
             if ffi::cstr(macos::get(macos::get(err, "localizedDescription"), "UTF8String"), tmp) && tmp.len > 0 {
-                let cap = if tmp.len > 128 { 128 } else { tmp.len };
+                let cap = translator::utf8_safe_cap(tmp[..], 128);
                 g_sf_err.append(tmp[..cap]);
             }
         }
     }
 }
 
-export raw fn sf_was_cancelled(_self: u64, _cmd: u64, _task: u64) {
+export raw fn sf_was_cancelled(_self: u64, _cmd: u64, task: u64) {
+    if !voice::accepts_speech_event(task, g_sf_task, g_sf_done) { return; }
     g_sf_done = true;
     g_sf_ok = false;
 }
@@ -461,7 +509,6 @@ fn ensure_sf_delegate() -> u64 {
     var t_one: u8[>..] = []; t_one.append("v@:@"); t_one.push(0);
     let cls = objc_alloc_class(p_alloc, macos::cls("NSObject"), ffi::slice_ptr(cname[..]), 0);
     if cls == 0 { return 0; }
-    let _ = objc_add_method(p_add, cls, macos::selector("speechRecognitionTask:didHypothesizeTranscription:"), c_fn_ptr(sf_did_hypothesize), ffi::slice_ptr(t_obj[..]));
     let _ = objc_add_method(p_add, cls, macos::selector("speechRecognitionTask:didFinishRecognition:"), c_fn_ptr(sf_did_finish_rec), ffi::slice_ptr(t_obj[..]));
     let _ = objc_add_method(p_add, cls, macos::selector("speechRecognitionTask:didFinishSuccessfully:"), c_fn_ptr(sf_did_finish_ok), ffi::slice_ptr(t_bool[..]));
     let _ = objc_add_method(p_add, cls, macos::selector("speechRecognitionTaskWasCancelled:"), c_fn_ptr(sf_was_cancelled), ffi::slice_ptr(t_one[..]));
@@ -471,25 +518,27 @@ fn ensure_sf_delegate() -> u64 {
     return g_sf_delegate;
 }
 
+fn has_speech_task() -> bool { return g_sf_task != 0; }
+
 fn cancel_macos_speech() {
-    if g_sf_task != 0 {
-        let _ = macos::get(g_sf_task, "cancel");
-        let _ = macos::get(g_sf_task, "release");
-        g_sf_task = 0;
-    }
-    if g_sf_recognizer != 0 {
-        let _ = macos::get(g_sf_recognizer, "release");
-        g_sf_recognizer = 0;
-    }
-    if g_sf_wav_path.len > 0 {
-        let _ = delete_file(g_sf_wav_path[..]);
-        g_sf_wav_path.clear();
-    }
+    // Unbind first, even when Speech synchronously calls back during cancel.
+    let task = g_sf_task;
+    let recognizer = g_sf_recognizer;
+    let pending = task != 0 && !g_sf_done;
+    g_sf_task = 0;
+    g_sf_recognizer = 0;
     g_sf_done = false;
     g_sf_ok = false;
     g_sf_text.clear();
     g_sf_err.clear();
     g_sf_serial = 0;
+    if pending { let _ = macos::get(task, "cancel"); }
+    if task != 0 { let _ = macos::get(task, "release"); }
+    if recognizer != 0 { let _ = macos::get(recognizer, "release"); }
+    if g_sf_wav_dir.len > 0 {
+        let _ = remove_dir_all(g_sf_wav_dir[..]);
+        g_sf_wav_dir.clear();
+    }
 }
 
 // Starts async native macOS SFSpeechRecognizer transcription on a 16kHz WAV payload.
@@ -525,6 +574,11 @@ fn start_macos_speech_wav(wav: const u8[:], ui_lang: i32, serial: i64, err_out: 
         err_out.append("Could not create temporary audio buffer");
         return false;
     }
+    if tdir.len > 1024 {
+        let _ = remove_dir_all(tdir[..]);
+        err_out.append("Temporary audio path too long");
+        return false;
+    }
     let wpath: u8[>..] = str(tdir[..], "/clip.wav");
     if !write_file_atomic(wpath[..], wav) {
         let _ = remove_dir_all(tdir[..]);
@@ -556,7 +610,8 @@ fn start_macos_speech_wav(wav: const u8[:], ui_lang: i32, serial: i64, err_out: 
         err_out.append("Could not create speech recognition request");
         return false;
     }
-    objc_msg_void_u8(macos::system.msg, req, macos::selector("setShouldReportPartialResults:"), 1);
+    // KChat inserts only the final result, never a provisional hypothesis.
+    objc_msg_void_u8(macos::system.msg, req, macos::selector("setShouldReportPartialResults:"), 0);
     let del = ensure_sf_delegate();
     if del == 0 {
         let _ = macos::get(req, "release");
@@ -571,9 +626,7 @@ fn start_macos_speech_wav(wav: const u8[:], ui_lang: i32, serial: i64, err_out: 
     g_sf_text.clear();
     g_sf_err.clear();
     g_sf_serial = serial;
-    let wcap = if wpath.len > 256 { 256 } else { wpath.len };
-    g_sf_wav_path.clear();
-    g_sf_wav_path.append(wpath[..wcap]);
+    g_sf_wav_dir.append(tdir[..]);
 
     let task = objc_msg_u64_u64_u64(macos::system.msg, rec, macos::selector("recognitionTaskWithRequest:delegate:"), req, del);
     let _ = macos::get(req, "release");
@@ -594,8 +647,8 @@ fn poll_macos_speech(serial: i64, out_text: u8[>..]&, err_out: u8[>..]&) -> i32 
     out_text.clear();
     err_out.clear();
     if g_sf_task == 0 || g_sf_serial != serial { return 0; }
-    if g_sf_text.len > 0 { out_text.append(g_sf_text[..]); }
     if !g_sf_done { return 0; }
+    if g_sf_text.len > 0 { out_text.append(g_sf_text[..]); }
     let ok = g_sf_ok;
     if g_sf_err.len > 0 { err_out.append(g_sf_err[..]); }
     cancel_macos_speech();

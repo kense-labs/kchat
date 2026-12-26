@@ -70,6 +70,9 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS local_files (file_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, uploader_id TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL DEFAULT '', content_type TEXT NOT NULL DEFAULT 'application/octet-stream', size_bytes INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS conver_confs (app_key TEXT NOT NULL, user_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, conf_json TEXT NOT NULL DEFAULT '{}', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, target_id, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS user_sessions (app_key TEXT NOT NULL, session_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'macos', label TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL DEFAULT 0, last_active_ms INTEGER NOT NULL DEFAULT 0, expires_time INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, session_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS plugins (app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', endpoint_url TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1, bot_user_id TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, plugin_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS plugin_bindings (app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, channel_id TEXT NOT NULL, channel_type INTEGER NOT NULL DEFAULT 2, enabled INTEGER NOT NULL DEFAULT 1, updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, plugin_id, channel_id, channel_type));");
+    ddl.append("CREATE TABLE IF NOT EXISTS plugin_event_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, event_type TEXT NOT NULL, msg_id TEXT NOT NULL DEFAULT '', sender_id TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', channel_type INTEGER NOT NULL DEFAULT 2, payload_json TEXT NOT NULL DEFAULT '{}', status INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL DEFAULT 0);");
 
     db_dialect::apply_session_pragmas(db);
     let err = exec_ddl(db, ddl[..]);
@@ -93,6 +96,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(app_key, user_id, revoked)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(app_key, token_hash)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_merged_parent ON merged_msgs(app_key, parent_msg_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_plugin_outbox_due ON plugin_event_outbox(status, next_attempt_ms)");
 
     let now = kboot_ddd::now_ms();
 
@@ -162,6 +166,23 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
             let _ = kboot_orm::sqlite_step(sa);
             kboot_orm::sqlite_finalize(sa);
         }
+    }
+
+    // Seed default KTrade Analytics plugin + bot user for 'kchat' workspace (idempotent)
+    let st_pl, epl = kboot_orm::db_prepare(db,
+        "INSERT INTO plugins(app_key, plugin_id, name, endpoint_url, manifest_json, enabled, bot_user_id, updated_time) VALUES('kchat', 'kense.ktrade', 'KTrade Analytics', 'http://127.0.0.1:9010', '{\"pluginId\":\"kense.ktrade\",\"hosts\":[\"kchat\",\"kstudio\"]}', 1, 'ktrade-bot', ?) ON CONFLICT DO NOTHING");
+    if epl.is_ok() {
+        let _ = kboot_orm::sqlite_bind_int(st_pl, 1, now);
+        let _ = kboot_orm::sqlite_step(st_pl);
+        kboot_orm::sqlite_finalize(st_pl);
+    }
+    let st_bot, ebot = kboot_orm::db_prepare(db,
+        "INSERT INTO users(app_key, user_id, nickname, user_portrait, user_type, status, ext_fields, settings, created_time, updated_time) VALUES('kchat', 'ktrade-bot', 'KTrade Analytics', '', 1, 0, '{\"pluginId\":\"kense.ktrade\"}', '{}', ?, ?) ON CONFLICT DO NOTHING");
+    if ebot.is_ok() {
+        let _ = kboot_orm::sqlite_bind_int(st_bot, 1, now);
+        let _ = kboot_orm::sqlite_bind_int(st_bot, 2, now);
+        let _ = kboot_orm::sqlite_step(st_bot);
+        kboot_orm::sqlite_finalize(st_bot);
     }
 
     return kboot_ddd::DomainError { .. };

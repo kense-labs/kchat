@@ -1,9 +1,10 @@
 args {
-    gateway_port = "9000"
+    gateway_port = "80"
     api_port = "9001"
     nav_port = "9002"
     ws_port = "9003"
     admin_port = "9004"
+    broker_port = "9005"
     db_path = "./data/kchat.db"
 }
 
@@ -18,20 +19,26 @@ settings {
 }
 
 local_resource "kchat-server-build" {
-    cmd = "make build-server && ./build/kchat-server init --db ${arg.db_path}"
+    // The server chooses KCHAT_DATABASE_URL when it is present.  Keeping the
+    // database flag out of the command is important because an explicit
+    // SQLite path would override the production PostgreSQL connection.
+    cmd = "test -x ./build/kchat-server"
     deps = ["server_main.k", "server", "k.kcl", "k.lock"]
     labels = ["build", "server"]
 }
 
 local_resource "kchat-client-build" {
-    cmd = "make build-client"
+    // Production server images do not include the desktop build toolchain.
+    // Build the client when make is available, while allowing a server-only
+    // image to pass after the server executable has been staged.
+    cmd = "if command -v make >/dev/null 2>&1 && test -f Makefile; then make build-client; else test -x ./build/kchat-server; fi"
     deps = ["main.k", "src", "assets", "k.kcl", "k.lock"]
     labels = ["build", "client"]
 }
 
 local_resource "kchat-connect" {
     cmd = "test -x ./build/kchat-server"
-    serve_cmd = "exec ./build/kchat-server connect --port ${arg.ws_port} --gateway-port ${arg.gateway_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port}"
+    serve_cmd = "exec ./build/kchat-server connect --port ${arg.ws_port} --gateway-port ${arg.gateway_port} --api-url http://127.0.0.1:${arg.api_port}"
     readiness_url = "http://127.0.0.1:${arg.ws_port}/health"
     resource_deps = ["kchat-server-build"]
     labels = ["kchat", "ws"]
@@ -39,7 +46,7 @@ local_resource "kchat-connect" {
 
 local_resource "kchat-api" {
     cmd = "test -x ./build/kchat-server"
-    serve_cmd = "exec ./build/kchat-server api --port ${arg.api_port} --db ${arg.db_path} --ws-internal http://127.0.0.1:${arg.ws_port}"
+    serve_cmd = "exec ./build/kchat-server api --port ${arg.api_port} --ws-internal http://127.0.0.1:${arg.ws_port}"
     readiness_url = "http://127.0.0.1:${arg.api_port}/health"
     resource_deps = ["kchat-connect"]
     labels = ["kchat", "api"]
@@ -47,7 +54,7 @@ local_resource "kchat-api" {
 
 local_resource "kchat-nav" {
     cmd = "test -x ./build/kchat-server"
-    serve_cmd = "exec ./build/kchat-server nav --port ${arg.nav_port} --gateway-port ${arg.gateway_port} --db ${arg.db_path}"
+    serve_cmd = "exec ./build/kchat-server nav --port ${arg.nav_port} --gateway-port ${arg.gateway_port}"
     readiness_url = "http://127.0.0.1:${arg.nav_port}/health"
     resource_deps = ["kchat-connect"]
     labels = ["kchat", "nav"]
@@ -55,10 +62,18 @@ local_resource "kchat-nav" {
 
 local_resource "kchat-admin" {
     cmd = "test -x ./build/kchat-server"
-    serve_cmd = "exec ./build/kchat-server admin --port ${arg.admin_port} --db ${arg.db_path} --api-url http://127.0.0.1:${arg.api_port} --ws-port ${arg.ws_port}"
+    serve_cmd = "exec ./build/kchat-server admin --port ${arg.admin_port} --api-url http://127.0.0.1:${arg.api_port} --ws-port ${arg.ws_port}"
     readiness_url = "http://127.0.0.1:${arg.admin_port}/health"
     resource_deps = ["kchat-api", "kchat-nav"]
     labels = ["kchat", "admin"]
+}
+
+local_resource "kchat-plugin-broker" {
+    cmd = "test -x ./build/kchat-server"
+    serve_cmd = "exec ./build/kchat-server broker --port ${arg.broker_port} --ws-port ${arg.ws_port}"
+    readiness_url = "http://127.0.0.1:${arg.broker_port}/health"
+    resource_deps = ["kchat-connect", "kchat-api"]
+    labels = ["kchat", "plugins", "broker"]
 }
 
 local_resource "kchat-gateway" {
@@ -66,9 +81,9 @@ local_resource "kchat-gateway" {
     serve_cmd = "exec kfik --config gateway/kchat.acl"
     readiness_url = "http://127.0.0.1:${arg.gateway_port}/health"
     links = [
-        { name = "KChat Gateway (kfik) · 127.0.0.1:9000", url = "http://127.0.0.1:9000/health" },
+        { name = "KChat Gateway (kfik) · 127.0.0.1:80", url = "http://127.0.0.1:80/health" },
     ]
-    resource_deps = ["kchat-connect", "kchat-api", "kchat-nav", "kchat-admin"]
+    resource_deps = ["kchat-connect", "kchat-api", "kchat-nav", "kchat-admin", "kchat-plugin-broker"]
     deps = ["gateway/kchat.acl"]
     labels = ["kchat", "gateway", "kfik"]
 }

@@ -4,6 +4,8 @@
 
 KChat is a 100% self-contained Pure-K (`klang >= 0.8.3`) instant messaging platform built on **KBoot DDD microservices**, the **`kfik` unified edge gateway**, **`kact` local orchestration**, and a **native Metal GPUI desktop client (`kgpui`)**.
 
+Attachments, avatars, and generic files use KFS's S3-compatible object storage by default. The server never silently falls back to local disk.
+
 Zero Rust/Go/Node dependencies, zero `vendor/` copies, and zero cross-repo relative paths. Every K package dependency is declared in [`k.kcl`](k.kcl) and pinned in [`k.lock`](k.lock) from GitHub (`kense-labs/*`).
 
 ## 01 · Technical architecture
@@ -56,7 +58,7 @@ Both backend (`server/`) and desktop client (`src/`) enforce strict inward DDD d
 
 Use `k task cli` to build the pure-K command line client with `kcli` or `k task install-cli` to install it in `~/.local/bin`. Discover commands with `kchat schema`. See the [CLI guide in Chinese](docs/kchat-cli.md).
 
-[Redis caching, K3s deployment and performance tests (Chinese)](docs/performance.zh-CN.md)
+[Redis caching, K3s deployment and performance tests (Chinese)](docs/performance.zh-CN.md) · [KFS file storage (Chinese)](docs/kfs-storage.zh-CN.md)
 
 The full test suite uses a K 1.0.1-rc.1 development build with `http::Loopback` and `provide` support. K 0.9.3 cannot parse these tests.
 

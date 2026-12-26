@@ -36,6 +36,13 @@ struct Desktop {
     voice_model: u8[..64] = "whisper-tiny",
     voice_auto_translate: bool = false,
     screenshot_hide_window: bool = false,
+    activity_enabled: bool = true,
+    activity_show_x: bool = true,
+    activity_show_github: bool = true,
+    activity_notify: bool = false,
+    activity_refresh_minutes: i32 = 15,
+    activity_x_feed_url: u8[..512] = "",
+    activity_github_feed_url: u8[..512] = "https://github.com/kense-labs/kchat/commits/main.atom",
 }
 
 struct OutboxEntry {
@@ -133,8 +140,18 @@ fn home_dir(out: u8[>..]&) -> bool {
     return false;
 }
 
+var g_override_dir: u8[..512] = "";
+
+fn set_override_dir(dir: const u8[:]) {
+    cpy512(g_override_dir, trim(dir));
+}
+
 fn directory() -> u8[>..] {
     var dir: u8[>..] = [];
+    if g_override_dir.len > 0 {
+        dir.append(g_override_dir[..]);
+        return dir;
+    }
     if env("HOME", dir) && trim(dir[..]).len > 0 {
         dir.append("/.config/kchat");
         return dir;
@@ -156,7 +173,7 @@ fn directory() -> u8[>..] {
 fn load(dir: const u8[:], out: Desktop&) -> bool {
     if dir.len == 0 { return false; }
     let path = str(dir,"/desktop.json");
-    if stat_kind(path,false) != 1 || stat_size(path,false) > 4096 { return false; }
+    if stat_kind(path,false) != 1 || stat_size(path,false) > 8192 { return false; }
     var raw: u8[>..] = [];
     if !read_file(path,raw) || json_codec::body_i64(raw[..],"version",0) != 1 { return false; }
     let accent = json_codec::body_i64(raw[..],"accent",-1);
@@ -198,6 +215,12 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let _ = json_codec::body_str(raw[..], "voice_device", vdev);
     var vmod: u8[>..] = [];
     let _ = json_codec::body_str(raw[..], "voice_model", vmod);
+    var ax: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..], "activity_x_feed_url", ax);
+    var ag: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..], "activity_github_feed_url", ag);
+    let ar_raw = json_codec::body_i64(raw[..], "activity_refresh_minutes", 15);
+    let ar: i32 = if ar_raw < 5 { 5 } else if ar_raw > 120 { 120 } else { ar_raw as! i32 };
     out = Desktop {
         dark: dark_v,
         zh: resolved_lang == message::LANG_ZH,
@@ -221,6 +244,11 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         voice_engine: ve,
         voice_auto_translate: json_codec::body_bool(raw[..],"voice_auto_translate",false),
         screenshot_hide_window: json_codec::body_bool(raw[..],"screenshot_hide_window",false),
+        activity_enabled: json_codec::body_bool(raw[..],"activity_enabled",true),
+        activity_show_x: json_codec::body_bool(raw[..],"activity_show_x",true),
+        activity_show_github: json_codec::body_bool(raw[..],"activity_show_github",true),
+        activity_notify: json_codec::body_bool(raw[..],"activity_notify",false),
+        activity_refresh_minutes: ar,
         ..
     };
     out.notify_sound_name.clear();
@@ -231,6 +259,8 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     cpy128(out.zhipu_api_key, zkey[..]);
     cpy128(out.voice_device, vdev[..]);
     cpy64(out.voice_model, if vmod.len > 0 { vmod[..] } else { "whisper-tiny" });
+    cpy512(out.activity_x_feed_url, ax[..]);
+    cpy512(out.activity_github_feed_url, if ag.len > 0 { ag[..] } else { "https://github.com/kense-labs/kchat/commits/main.atom" });
     return true;
 }
 
@@ -269,6 +299,13 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_str(buf, "voice_model", if prefs.voice_model.len > 0 { prefs.voice_model[..] } else { "whisper-tiny" }, true);
     json_codec::jb_bool(buf, "voice_auto_translate", prefs.voice_auto_translate, true);
     json_codec::jb_bool(buf, "screenshot_hide_window", prefs.screenshot_hide_window, true);
+    json_codec::jb_bool(buf, "activity_enabled", prefs.activity_enabled, true);
+    json_codec::jb_bool(buf, "activity_show_x", prefs.activity_show_x, true);
+    json_codec::jb_bool(buf, "activity_show_github", prefs.activity_show_github, true);
+    json_codec::jb_bool(buf, "activity_notify", prefs.activity_notify, true);
+    json_codec::jb_i64(buf, "activity_refresh_minutes", prefs.activity_refresh_minutes, true);
+    json_codec::jb_str(buf, "activity_x_feed_url", prefs.activity_x_feed_url[..], true);
+    json_codec::jb_str(buf, "activity_github_feed_url", prefs.activity_github_feed_url[..], true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }
@@ -375,9 +412,8 @@ fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
     return true;
 }
 
-fn save_drafts(dir: const u8[:], src: const SavedDrafts&) -> bool {
-    if dir.len == 0 || !make_dir_all(dir) { return false; }
-    var buf: u8[>..] = [];
+fn encode_drafts(src: const SavedDrafts&, buf: u8[>..]&) {
+    buf.clear();
     buf.append("{\"version\":1,\"drafts\":[");
     for i in src.drafts.len {
         if i > 0 { buf.push(','); }
@@ -398,6 +434,12 @@ fn save_drafts(dir: const u8[:], src: const SavedDrafts&) -> bool {
         format(buf, src.saved_faces[i]);
     }
     buf.append("]}\n");
+}
+
+fn save_drafts(dir: const u8[:], src: const SavedDrafts&) -> bool {
+    if dir.len == 0 || !make_dir_all(dir) { return false; }
+    var buf: u8[>..] = [];
+    encode_drafts(src, buf);
     return write_file_atomic(str(dir, "/drafts.json"), buf[..]);
 }
 

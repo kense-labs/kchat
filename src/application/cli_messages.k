@@ -227,6 +227,10 @@ fn render_message(dm: const protocol::DownMsgPb&, user: const u8[:], out: u8[>..
         json_codec::jb_str(out, "fileName", msg.file_name[..], true);
         json_codec::jb_i64(out, "fileSize", msg.file_size, true);
     }
+    if msg.msg_type[..] == message::MSG_CARD && dm.msg_content.len > 0 {
+        out.append(",\"card\":");
+        out.append(dm.msg_content[..]);
+    }
     out.push('}');
 }
 

@@ -9,6 +9,7 @@ import net.ws;
 import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
+import kense_plugin_protocol;
 import server.domain.types;
 import server.domain.protocol;
 import server.domain.json_codec;
@@ -378,8 +379,14 @@ fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
         let _, cerr = json::parse(up.msg_content[..], cnodes, cdec);
         valid_json = cerr.len == 0;
     }
-    if !up_ok || !valid_json ||
-       (up.msg_type[..] != types::MSG_TEXT && up.msg_type[..] != types::MSG_IMG && up.msg_type[..] != types::MSG_FILE) {
+    var valid_card = true;
+    if up_ok && up.msg_type[..] == types::MSG_CARD {
+        var card_chk = kplugin::PluginCardEnvelope { .. };
+        valid_card = kplugin::decode_card_envelope(up.msg_content[..], card_chk);
+    }
+    if !up_ok || !valid_json || !valid_card ||
+       (up.msg_type[..] != types::MSG_TEXT && up.msg_type[..] != types::MSG_IMG &&
+        up.msg_type[..] != types::MSG_FILE && up.msg_type[..] != types::MSG_CARD) {
         protocol::encode_publish_ack(pub_req.index, 12004, "", now, 0, 0, up.client_uid[..], ack_pb);
         let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
@@ -447,15 +454,7 @@ fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
     ext_repo::record_stat(db, app_key[..], "msg", ch_type, 1);
     ext_repo::record_connect_log(db, app_key[..], sender_id[..], sess_id[..],
         "connect", "user_pub", pub_req.topic[..], pub_req.target_id[..], 0, "", "");
-    var wh_pay: u8[>..] = [];
-    wh_pay.push('{');
-    json_codec::jb_str(wh_pay, "msg_id", sres.msg_id[..], false);
-    json_codec::jb_str(wh_pay, "sender_id", sender_id[..], true);
-    json_codec::jb_str(wh_pay, "target_id", pub_req.target_id[..], true);
-    json_codec::jb_i64(wh_pay, "channel_type", ch_type, true);
-    json_codec::jb_str(wh_pay, "msg_type", up.msg_type[..], true);
-    wh_pay.push('}');
-    ext_repo::deliver_event_webhook(db, app_key[..], "msg_send", wh_pay[..]);
+    ext_repo::enqueue_matching_plugin_events(db, app_key[..], sres.msg_id[..], sender_id[..], pub_req.target_id[..], ch_type, up.msg_type[..], up.msg_content[..]);
 
     // 1. Ack sender
     protocol::encode_publish_ack(pub_req.index, 0, sres.msg_id[..], sres.msg_time, sres.msg_seq,
@@ -563,7 +562,7 @@ fn qry_hismsgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     if search {
         if category < 0 || category > 3 || term.len > 128 || (!across && ch_type != 1 && ch_type != 2) { return false; }
         if across && (trim(term).len == 0 || category != 0) { return false; }
-        filter.append(" AND msg_type IN ('kchat:text','kchat:img','kchat:file') ");
+        filter.append(" AND msg_type IN ('kchat:text','kchat:img','kchat:file','kchat:card') ");
         if category == 1 { filter.append(" AND msg_type='kchat:img' "); }
         if category == 2 { filter.append(" AND msg_type='kchat:file' "); }
         let body = db_dialect::msg_searchable_body_sql(db);

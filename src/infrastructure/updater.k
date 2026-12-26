@@ -7,13 +7,28 @@
 namespace updater;
 
 import std;
+import ffi;
 import os;
 import sync;
 import time;
 import crypto;
 import hex;
 import http.client;
+import src.infrastructure.http_bridge;
 import src.domain.release_info;
+
+extern ptr fn fn_mobile_dl(fp: u64, up: u64, ul: i32, dp: u64, dl: i32, ap: u64, al: i32, max_b: i32) -> i32;
+
+var g_target_override: u8[..32] = "";
+var g_mobile_dl_fn:    u64      = 0;
+
+fn set_target_override(t: const u8[:]) {
+    release_info::cpy32(g_target_override, t);
+}
+
+fn set_mobile_download_fn(fp: u64) {
+    g_mobile_dl_fn = fp;
+}
 
 struct UpdateApplyResult {
     ok:              bool      = false,
@@ -96,6 +111,10 @@ fn detect_host_target(out: u8[>..]&) -> bool {
         out.append(ov[..]);
         return release_info::expected_archive_suffix(out[..]).len > 0;
     }
+    if g_target_override.len > 0 {
+        out.append(g_target_override[..]);
+        return release_info::expected_archive_suffix(out[..]).len > 0;
+    }
     var hos: u8[>..] = [];
     var harch: u8[>..] = [];
     if !host_os(hos) || !host_arch(harch) { return false; }
@@ -163,7 +182,7 @@ fn http_get_bytes(url: const u8[:], accept: const u8[:], token: const u8[:], max
         }
         var resp = http::Response { .. };
         var herr: u8[>..] = [];
-        if !http::request(req, resp, herr) {
+        if !http_bridge::request(req, resp, herr) {
             err.append("HTTP GET failed: ");
             err.append(herr[..]);
             return false;
@@ -196,7 +215,7 @@ fn http_get_bytes(url: const u8[:], accept: const u8[:], token: const u8[:], max
 
 fn check_latest(out: release_info::ReleaseCheck&, err: u8[>..]&,
                 current_ver_override: const u8[:] = "", api_url_override: const u8[:] = "",
-                token_override: const u8[:] = "") -> bool {
+                token_override: const u8[:] = "", fallback_url_override: const u8[:] = "") -> bool {
     out = release_info::ReleaseCheck { .. };
     err.clear();
     var target: u8[>..] = [];
@@ -217,10 +236,25 @@ fn check_latest(out: release_info::ReleaseCheck&, err: u8[>..]&,
 
     var body: u8[>..] = [];
     if !http_get_bytes(api_url[..], primary_accept, primary_tok, 2097152, 15000, body, err) {
-        // Fallback to direct GitHub Releases only if caller had an explicit token and no KCHAT_UPDATE_URL override
+        if fallback_url_override.len > 0 {
+            var fb_url: u8[>..] = [];
+            normalize_feed_url(fallback_url_override, fb_url);
+            if fb_url.len > 0 && fb_url[..] != api_url[..] {
+                let fb_gh = is_github_url(fb_url[..]);
+                let fb_tok = if fb_gh { tok[..] } else { "" };
+                let fb_acc = if fb_gh { "application/vnd.github+json" } else { "application/json" };
+                var fb_err: u8[>..] = [];
+                body.clear();
+                if http_get_bytes(fb_url[..], fb_acc, fb_tok, 2097152, 15000, body, fb_err) {
+                    err.clear();
+                    return release_info::parse_github_release(body[..], cur_ver[..], target[..], out, err);
+                }
+            }
+        }
+        // Fallback to direct public GitHub Releases if gateway feed failed and no explicit KCHAT_UPDATE_URL override
         var env_u: u8[>..] = [];
         let has_env_u = env("KCHAT_UPDATE_URL", env_u) && trim(env_u[..]).len > 0;
-        if !gh_primary && !has_env_u && tok.len > 0 {
+        if !gh_primary && !has_env_u {
             var fb_err: u8[>..] = [];
             body.clear();
             if http_get_bytes(release_info::DEFAULT_API_URL, "application/vnd.github+json", tok[..], 2097152, 15000, body, fb_err) {
@@ -430,6 +464,123 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
     return download_and_verify_progress(rel, stage_dir, archive_path_out, sha256_out, err, token_override) { dl, tot, bps =>
         let _ = dl; let _ = tot; let _ = bps;
     };
+}
+
+// Android APK streaming updater with zero-bandwidth verified cache reuse and fail-closed SHA-256 verification.
+fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: const u8[:],
+                           apk_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
+                           token_override: const u8[:] = "") -> bool {
+    apk_path_out.clear();
+    sha256_out.clear();
+    err.clear();
+    if rel.asset_name.len == 0 || !release_info::is_android_apk_asset(rel.asset_name[..]) {
+        err.append("release has no Android APK asset");
+        return false;
+    }
+    if !os::make_dir_all(dest_dir) {
+        err.append("failed to create Android update directory");
+        return false;
+    }
+    apk_path_out.append(dest_dir);
+    if dest_dir.len > 0 && dest_dir[dest_dir.len - 1] != '/' { apk_path_out.push('/'); }
+    apk_path_out.append(rel.asset_name[..]);
+
+    var tok: u8[>..] = [];
+    resolve_token(token_override, tok);
+
+    // 1. Fetch & parse SHA256SUMS manifest (fail-closed if present)
+    var expected_sha: u8[>..] = [];
+    let has_chk_url = rel.checksum_api_url.len > 0 || rel.checksum_browser_url.len > 0;
+    if has_chk_url {
+        let chk_use_api = tok.len > 0 && rel.checksum_api_url.len > 0 && is_github_url(rel.checksum_api_url[..]);
+        let chk_url = if chk_use_api { rel.checksum_api_url[..] }
+            else if rel.checksum_browser_url.len > 0 { rel.checksum_browser_url[..] }
+            else { rel.checksum_api_url[..] };
+        let chk_tok = if is_github_url(chk_url) { tok[..] } else { "" };
+        let chk_accept = if chk_use_api { "application/octet-stream" } else { "" };
+        var chk_body: u8[>..] = [];
+        if !http_get_bytes(chk_url, chk_accept, chk_tok, 262144, 15000, chk_body, err) {
+            var e2: u8[>..] = [];
+            e2.append("SHA256SUMS fetch failed: ");
+            e2.append(err[..]);
+            err.clear(); err.append(e2[..]);
+            return false;
+        }
+        if !release_info::lookup_sha256sum(chk_body[..], rel.asset_name[..], expected_sha) {
+            err.append("SHA256SUMS missing entry for ");
+            err.append(rel.asset_name[..]);
+            return false;
+        }
+    }
+
+    // 2. Zero-bandwidth cache hit: reuse previously downloaded APK if SHA-256 already matches
+    if expected_sha.len == 64 {
+        var cached: u8[>..] = [];
+        if read_file(apk_path_out[..], cached) && cached.len >= 64 {
+            compute_sha256_hex(cached[..], sha256_out);
+            if sha256_out[..] == expected_sha[..] {
+                return true;
+            }
+            sha256_out.clear();
+        }
+    }
+
+    // 3. Stream download to disk via Android native HttpURLConnection (TLS 1.3 + progress counter)
+    let use_api = tok.len > 0 && rel.asset_api_url.len > 0 && is_github_url(rel.asset_api_url[..]);
+    let dl_url = if use_api { rel.asset_api_url[..] }
+        else if rel.asset_browser_url.len > 0 { rel.asset_browser_url[..] }
+        else { rel.asset_api_url[..] };
+    let dl_tok = if is_github_url(dl_url) { tok[..] } else { "" };
+    if dl_url.len == 0 {
+        err.append("empty APK download URL");
+        return false;
+    }
+
+    if g_mobile_dl_fn != 0 && starts_with(dl_url, "https://") {
+        var auth_hdr: u8[>..] = [];
+        if dl_tok.len > 0 { auth_hdr.append("Bearer "); auth_hdr.append(dl_tok); }
+        let dl_rc = fn_mobile_dl(
+            g_mobile_dl_fn,
+            ffi::slice_ptr(dl_url), dl_url.len as! i32,
+            ffi::slice_ptr(apk_path_out[..]), apk_path_out.len as! i32,
+            if auth_hdr.len > 0 { ffi::slice_ptr(auth_hdr[..]) } else { 0 }, auth_hdr.len as! i32,
+            67108864
+        );
+        if dl_rc <= 0 {
+            err.append("Android APK download failed");
+            return false;
+        }
+    } else {
+        let dl_accept = if use_api { "application/octet-stream" } else { "" };
+        var apk_mem: u8[>..] = [];
+        let ok_s = http_get_stream_bytes(dl_url, dl_accept, dl_tok, rel.asset_size, 67108864, 90000, apk_mem, err) { dl, tot, bps =>
+            let _ = dl; let _ = tot; let _ = bps;
+        };
+        if !ok_s { return false; }
+        if !os::write_file_atomic(apk_path_out[..], apk_mem[..]) {
+            err.append("failed to write APK file");
+            return false;
+        }
+    }
+
+    // 4. Fail-closed Pure-K SHA-256 verification of the on-disk APK
+    var disk_bytes: u8[>..] = [];
+    if !read_file(apk_path_out[..], disk_bytes) || disk_bytes.len < 64 {
+        let _ = os::delete_file(apk_path_out[..]);
+        err.append("downloaded APK is missing or truncated");
+        return false;
+    }
+    compute_sha256_hex(disk_bytes[..], sha256_out);
+    if expected_sha.len == 64 && sha256_out[..] != expected_sha[..] {
+        let _ = os::delete_file(apk_path_out[..]);
+        err.append("APK SHA-256 mismatch: expected ");
+        err.append(expected_sha[0..12]);
+        err.append(".. got ");
+        err.append(sha256_out[0..12]);
+        err.append("..");
+        return false;
+    }
+    return true;
 }
 
 fn push_arg(argv: u8[>..]&, s: const u8[:]) {

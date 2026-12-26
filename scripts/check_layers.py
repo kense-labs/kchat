@@ -13,8 +13,8 @@ ALLOWED_LAYERS = {
 }
 
 DOMAIN_EXTERNAL_ALLOW = {
-    "server": {"std", "json", "hex", "base64", "crypto", "jwt", "kboot_ddd", "kboot_realtime"},
-    "src": {"std", "json"},
+    "server": {"std", "json", "hex", "base64", "crypto", "jwt", "kboot_ddd", "kboot_realtime", "kense_plugin_protocol", "ktrade_core"},
+    "src": {"std", "json", "kense_plugin_protocol", "ktrade_core"},
 }
 
 FORBIDDEN_BRAND_PATTERNS = [
@@ -66,7 +66,7 @@ def check_branding() -> list[str]:
         p = pathlib.Path(base)
         if p.exists():
             scan_paths.extend(sorted(p.rglob("*.k")))
-    for name in ("main.k", "server_main.k", "pb_test.k", "ui_test.k", "e2e_live.k",
+    for name in ("main.k", "mobile_main.k", "server_main.k", "pb_test.k", "ui_test.k", "mobile_test.k", "e2e_live.k",
                  "k.kcl", "kact.kcl", "Makefile", "README.md", "README.zh-CN.md",
                  "gateway/kchat.acl", "scripts/dev.sh", "docs/tools/architecture.py"):
         p = pathlib.Path(name)

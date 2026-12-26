@@ -6,7 +6,9 @@ namespace api_client;
 import std;
 import json;
 import http.client;
+import src.infrastructure.http_bridge;
 import src.domain.json_codec;
+import src.domain.activity;
 
 struct StrItem {
     val: u8[..256] = "",
@@ -119,6 +121,40 @@ fn cpy512(dst: u8[..512]&, src: const u8[:]) {
     dst.append(src[..n]);
 }
 
+fn parse_activity_body(body: const u8[:], source: const u8[:], out: activity::Item[>..]&) -> bool {
+    out.clear();
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(body, nodes, dec);
+    if perr.len > 0 || !root { return false; }
+    let data = json::member(root, "data");
+    if !data { return false; }
+    let arr = json::member(data, "items");
+    if !arr { return false; }
+    json::each(arr) { elem =>
+        var title: u8[>..] = []; var summary: u8[>..] = [];
+        var published: u8[>..] = []; var url: u8[>..] = []; var author: u8[>..] = [];
+        json_codec::j_str_def(elem, "title", "", title);
+        json_codec::j_str_def(elem, "summary", "", summary);
+        json_codec::j_str_def(elem, "published", "", published);
+        json_codec::j_str_def(elem, "url", "", url);
+        json_codec::j_str_def(elem, "author", "", author);
+        if title.len > 0 { out.push(activity::make_item(source, title[..], summary[..], url[..], published[..], author[..])); }
+    };
+    return out.len > 0;
+}
+
+fn get_activity_feed(c: const ApiClient&, source: const u8[:], out: activity::Item[>..]&, err: u8[>..]&) -> bool {
+    out.clear(); err.clear();
+    if source != "github" && source != "x" { err.append("invalid activity source"); return false; }
+    var path: u8[>..] = []; path.append("/kchat/v1/activity/feed?source="); path.append(source);
+    var body: u8[>..] = [];
+    if !get_envelope(c, path[..], body, err) { return false; }
+    if parse_activity_body(body[..], source, out) { return true; }
+    err.append("activity feed returned no entries");
+    return false;
+}
+
 fn make_str_item(s: const u8[:]) -> StrItem {
     var it = StrItem { .. };
     cpy256(it.val, s);
@@ -176,7 +212,7 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
     }
     var resp = http::Response { .. };
     var herr: u8[>..] = [];
-    if !http::request(req, resp, herr) {
+    if !http_bridge::request(req, resp, herr) {
         err.append("HTTP ");
         err.append(method);
         err.push(' ');

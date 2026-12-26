@@ -7,7 +7,7 @@ import std;
 import json;
 import src.domain.json_codec;
 
-const APP_VERSION     = "0.2.18";
+const APP_VERSION     = "0.2.19";
 const DEFAULT_REPO    = "kense-labs/kchat";
 const DEFAULT_API_URL = "https://api.github.com/repos/kense-labs/kchat/releases/latest";
 const MAX_NOTE_BYTES: i64 = 8192;
@@ -129,10 +129,36 @@ fn parse_semver(raw: const u8[:], out: SemVer&) -> bool {
     return true;
 }
 
+fn compare_semver_core(amaj: i64, amin: i64, apat: i64, bmaj: i64, bmin: i64, bpat: i64) -> i32
+    requires nonneg: amaj >= 0 && amin >= 0 && apat >= 0 && bmaj >= 0 && bmin >= 0 && bpat >= 0
+    ensures ternary: result == -1 || result == 0 || result == 1
+    ensures eq_zero: (amaj == bmaj && amin == bmin && apat == bpat) == (result == 0)
+    ensures maj_lt: !(amaj < bmaj) || result == -1
+    ensures maj_gt: !(amaj > bmaj) || result == 1
+{
+    if amaj != bmaj { return if amaj < bmaj { -1 } else { 1 }; }
+    if amin != bmin { return if amin < bmin { -1 } else { 1 }; }
+    if apat != bpat { return if apat < bpat { -1 } else { 1 }; }
+    return 0;
+}
+
+fn clamp_download_pct(downloaded: i64, total: i64) -> i32
+    requires valid: downloaded >= 0 && total >= 0 && downloaded <= 1073741824 && total <= 1073741824
+    ensures bounded: result >= 0 && result <= 100
+    ensures zero_total: total != 0 || result == 0
+    ensures done_cap: total == 0 || downloaded < total || result == 100
+{
+    if total <= 0 || downloaded <= 0 { return 0; }
+    if downloaded >= total { return 100; }
+    let pct = (downloaded * 100) / total;
+    if pct < 0 { return 0; }
+    if pct > 100 { return 100; }
+    return pct as! i32;
+}
+
 fn compare_semver(a: const SemVer&, b: const SemVer&) -> i32 {
-    if a.major != b.major { return if a.major < b.major { -1 } else { 1 }; }
-    if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 }; }
-    if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 }; }
+    let core = compare_semver_core(a.major, a.minor, a.patch, b.major, b.minor, b.patch);
+    if core != 0 { return core; }
     // Release > prerelease (SemVer 2.0)
     if a.pre.len == 0 && b.pre.len == 0 { return 0; }
     if a.pre.len == 0 && b.pre.len > 0 { return 1; }
@@ -158,12 +184,19 @@ fn normalize_target(os_name: const u8[:], arch_name: const u8[:], out: u8[>..]&)
     if os_name == "macos" || os_name == "darwin" || os_name == "osx" { os_id.append("darwin"); }
     else if os_name == "linux" { os_id.append("linux"); }
     else if os_name == "windows" || os_name == "win32" || os_name == "win" { os_id.append("win32"); }
+    else if os_name == "android" { os_id.append("android"); }
     else { return false; }
 
     var arch_id: u8[..16] = "";
-    if arch_name == "arm64" || arch_name == "aarch64" { arch_id.append("arm64"); }
-    else if arch_name == "x86_64" || arch_name == "amd64" || arch_name == "x64" { arch_id.append("x64"); }
-    else { return false; }
+    if os_id[..] == "android" {
+        if arch_name == "arm64" || arch_name == "aarch64" || arch_name == "arm64-v8a" { arch_id.append("arm64"); }
+        else if arch_name == "universal" || arch_name == "x86_64" || arch_name == "amd64" || arch_name == "x64" || arch_name == "armeabi-v7a" || arch_name == "x86" { arch_id.append("universal"); }
+        else { return false; }
+    } else {
+        if arch_name == "arm64" || arch_name == "aarch64" { arch_id.append("arm64"); }
+        else if arch_name == "x86_64" || arch_name == "amd64" || arch_name == "x64" { arch_id.append("x64"); }
+        else { return false; }
+    }
 
     out.append(os_id[..]);
     out.push('-');
@@ -178,7 +211,18 @@ fn expected_archive_suffix(target: const u8[:]) -> const u8[:] {
     if target == "linux-x64" { return "-linux-x64.tar.gz"; }
     if target == "win32-arm64" { return "-win32-arm64.zip"; }
     if target == "win32-x64" { return "-win32-x64.zip"; }
+    if target == "android-arm64" { return "-android-arm64.apk"; }
+    if target == "android-universal" { return "-android-universal.apk"; }
     return "";
+}
+
+fn fallback_archive_suffix(target: const u8[:]) -> const u8[:] {
+    if target == "android-arm64" { return "-android-universal.apk"; }
+    return "";
+}
+
+fn is_android_apk_asset(name: const u8[:]) -> bool {
+    return ends_with(name, ".apk");
 }
 
 fn strip_v_prefix(tag: const u8[:]) -> const u8[:] {
@@ -242,6 +286,12 @@ fn parse_github_release(body: const u8[:], current_ver: const u8[:], target: con
     if json_codec::j_str(root, "body", notes) { copy_notes(out.notes, trim(notes[..])); }
 
     let assets = json::member(root, "assets");
+    let fb_suffix = fallback_archive_suffix(target);
+    var exact_matched = false;
+    var fb_name: u8[..128] = "";
+    var fb_aurl: u8[..256] = "";
+    var fb_burl: u8[..256] = "";
+    var fb_size: i64 = 0;
     if assets {
         var aname: u8[>..] = [];
         var aurl: u8[>..] = [];
@@ -255,13 +305,25 @@ fn parse_github_release(body: const u8[:], current_ver: const u8[:], target: con
                     cpy256(out.checksum_api_url, aurl[..]);
                     cpy256(out.checksum_browser_url, burl[..]);
                 } else if ends_with(aname[..], suffix) && (starts_with(aname[..], "KChat-") || starts_with(aname[..], "kchat-")) {
+                    exact_matched = true;
                     cpy128(out.asset_name, aname[..]);
                     cpy256(out.asset_api_url, aurl[..]);
                     cpy256(out.asset_browser_url, burl[..]);
                     out.asset_size = json_codec::j_i64(item, "size", 0);
+                } else if !exact_matched && fb_suffix.len > 0 && ends_with(aname[..], fb_suffix) && (starts_with(aname[..], "KChat-") || starts_with(aname[..], "kchat-")) {
+                    cpy128(fb_name, aname[..]);
+                    cpy256(fb_aurl, aurl[..]);
+                    cpy256(fb_burl, burl[..]);
+                    fb_size = json_codec::j_i64(item, "size", 0);
                 }
             }
         };
+    }
+    if !exact_matched && fb_name.len > 0 {
+        out.asset_name = fb_name;
+        out.asset_api_url = fb_aurl;
+        out.asset_browser_url = fb_burl;
+        out.asset_size = fb_size;
     }
 
     out.has_update = is_newer_version(out.current_version[..], out.latest_version[..]) &&
@@ -270,7 +332,9 @@ fn parse_github_release(body: const u8[:], current_ver: const u8[:], target: con
     return true;
 }
 
-fn is_hex_byte(b: u8) -> bool {
+fn is_hex_byte(b: u8) -> bool
+    ensures exact: result == ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F'))
+{
     return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
 }
 

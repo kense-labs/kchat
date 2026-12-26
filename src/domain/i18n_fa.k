@@ -324,6 +324,13 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Preferences" { return "ترجیحات"; }
     if en == "Language & Translation" { return "زبان و ترجمه"; }
     if en == "Voice & Audio" { return "صدا و گفتار"; }
+    if en == "General & Appearance" { return "عمومی و ظاهر"; }
+    if en == "Translation & Voice" { return "ترجمه و صدا"; }
+    if en == "Direction" { return "جهت چینش"; }
+    if en == "Font Size" { return "اندازه قلم"; }
+    if en == "Small" { return "کوچک"; }
+    if en == "Standard" { return "استاندارد"; }
+    if en == "Large" { return "بزرگ"; }
     if en == "Notifications & Privacy" { return "اعلان‌ها و حریم خصوصی"; }
     if en == "Network & Storage" { return "شبکه و حافظه"; }
     if en == "About KChat" { return "درباره KChat"; }

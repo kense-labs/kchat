@@ -80,12 +80,18 @@ fn test_domain_logic() {
     let draft_json = "{\"tag_name\":\"v0.9.0\",\"draft\":true,\"assets\":[]}";
     assert(!release_info::parse_github_release(draft_json, "0.2.0", "darwin-arm64", rel, err));
 
-    // 4. SHA256SUMS parser
+    // 4. SHA256SUMS parser & Android target normalization / progress clamp
     let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  KChat-v0.2.1-linux-x64.tar.gz\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB *KChat-v0.2.1-darwin-arm64.tar.gz\n";
     var hex64: u8[>..] = [];
     assert(release_info::lookup_sha256sum(sums, "KChat-v0.2.1-darwin-arm64.tar.gz", hex64));
     assert(hex64[..] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     assert(!release_info::lookup_sha256sum(sums, "missing.tar.gz", hex64));
+    assert(release_info::clamp_download_pct(0, 1000) == 0);
+    assert(release_info::clamp_download_pct(500, 1000) == 50);
+    assert(release_info::clamp_download_pct(1500, 1000) == 100);
+    var atgt: u8[>..] = [];
+    assert(release_info::normalize_target("android", "arm64-v8a", atgt) && atgt[..] == "android-arm64");
+    assert(release_info::normalize_target("android", "x86_64", atgt) && atgt[..] == "android-universal");
 
     // 5. Install target resolution (.app bundle vs standalone binary)
     var dst: u8[>..] = [];

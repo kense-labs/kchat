@@ -852,7 +852,17 @@ fn exit_overlay(saved: SavedWindow&) {
             macos::notify1(macos::system.msg, saved.native_window, macos::selector("orderOut:"), 0);
             if saved.sdl_window != 0 { let _ = sdl_hide_win(saved.sdl_window); }
         } else {
+            // Restoring the frame and style can leave the app inactive after the
+            // overlay owned the key window. Re-activate it before returning to
+            // the normal event loop, otherwise subsequent clicks are discarded
+            // as unfocused input on macOS.
+            let app = macos::get(macos::cls("NSApplication"), "sharedApplication");
+            if app != 0 {
+                macos::notify0(macos::system.msg, app, macos::selector("activate"));
+                macos::notify1(macos::system.msg, app, macos::selector("activateIgnoringOtherApps:"), 1);
+            }
             macos::notify1(macos::system.msg, saved.native_window, macos::selector("makeKeyAndOrderFront:"), 0);
+            if saved.sdl_window != 0 { let _ = sdl_raise_win(saved.sdl_window); }
         }
         reveal_overlay(saved);
         set_overlay_cursor(false);
