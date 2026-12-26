@@ -440,7 +440,7 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     let has_cloud = voice_client::has_cloud_asr_config(st.zhipu_api_key[..]);
     if !voice::can_start_dictation(has_model, has_cloud, st.voice_engine) {
         st.nav = chat_state::NAV_SETTINGS;
-        st.settings_page = 2;
+        st.settings_page = 7;
         st.settings_scroll_voice = true;
         chat_state::notify_toast(st, theme::tr(st.zh,
             "Download a speech model first to enable voice input",
@@ -463,14 +463,40 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
             return false;
         }
     }
+    // When relying on macOS built-in Speech (no cloud key and no local whisper-cli),
+    // verify Speech Recognition authorization BEFORE recording so the user never loses speech.
+    var wroot: u8[>..] = [];
+    var wcli: u8[>..] = [];
+    let has_whisper = has_model && voice_client::models_root_dir(wroot) && voice_client::find_whisper_cli(wroot[..], wcli);
+    if !has_whisper && !has_cloud && st.voice_engine != voice::ENGINE_ZHIPU {
+        let sp_perm = voice_io::macos_speech_auth_status();
+        if sp_perm == -1 {
+            chat_state::notify_toast(st, theme::tr(st.zh,
+                "Allow KChat Speech Recognition in System Settings → Privacy & Security → Speech Recognition",
+                "请在 系统设置 → 隐私与安全性 → 语音识别 中允许 KChat 使用语音识别"));
+            return false;
+        }
+        if sp_perm == 0 {
+            if voice_io::macos_request_speech_permission() {
+                chat_state::notify_toast(st, theme::tr(st.zh,
+                    "Please allow Speech Recognition access, then click Mic again",
+                    "请在弹出的系统窗口中允许语音识别权限，允许后即可说话"));
+                return false;
+            }
+        }
+    }
     var err: u8[>..] = [];
     if !voice_io::start_capture(vcap, st.voice_device[..], now_ms, err) {
         chat_state::notify_toast(st, if err.len > 0 { err[..] } else { theme::tr(st.zh, "Could not open microphone", "无法打开麦克风") });
         return false;
     }
+    // Capture start timestamp AFTER CoreAudio/SDL3 device open completes (USB/Display mics can take 1-4s to wake).
+    let cap_ready_ms = ws_client::now_ms();
+    vcap.started_ms = cap_ready_ms;
+    voice::meter_start(vcap.meter, cap_ready_ms);
     st.voice_serial += 1;
     st.voice_phase = voice::PHASE_STARTING;
-    st.voice_start_ms = now_ms;
+    st.voice_start_ms = cap_ready_ms;
     st.voice_hold_mode = hold_mode;
     st.voice_send_on_done = false;
     st.voice_levels.clear();
@@ -545,8 +571,8 @@ fn voice_finish_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     }
     voice_cancel_all(st, vcap);
     chat_state::notify_toast(st, theme::tr(st.zh,
-        "Configure Zhipu API Key in Settings → General to enable voice input",
-        "请在「设置 → 通用」填写智谱 API Key（或使用打包版 KChat.app）启用语音输入"));
+        "Configure Zhipu API Key in Settings → Language & Translation to enable voice input",
+        "请在「设置 → 语言与翻译」填写智谱 API Key（或使用打包版 KChat.app）启用语音输入"));
     return true;
 }
 
@@ -1037,9 +1063,6 @@ fn main() {
     var vcap = voice_io::Capture { .. };
     defer voice_cancel_all(st, vcap);
     var voice_asking_mic = false;
-    var voice_mic_down = false;
-    var voice_mic_down_ms: i64 = 0;
-    var voice_mic_was_idle = false;
     var voice_fn_since: i64 = 0;
     var voice_fn_active = false;
     var voice_key_active = false;
@@ -1187,7 +1210,6 @@ fn main() {
                 voice_cancel_all(st, vcap);
                 voice_fn_active = false;
                 voice_key_active = false;
-                voice_mic_down = false;
                 changed = true;
             } else if st.draft_tr_open && st.nav == chat_state::NAV_CHATS && st.modal == chat_state::MODAL_NONE {
                 chat_state::clear_draft_translation(st);
@@ -1419,19 +1441,6 @@ fn main() {
                 } else if !hit_shot_btn && kchat_ui::context_at(st,tree,ev.x,ev.y,ui_dpi) { changed = true; }
                 right_click = true;
             } else if ev.kind == gfx::EVENT_MOUSE_BUTTON && ev.button == gfx::MOUSE_LEFT {
-                if !ev.down && voice_mic_down {
-                    let up_now = ws_client::now_ms();
-                    let held = up_now - voice_mic_down_ms;
-                    voice_mic_down = false;
-                    if voice_mic_was_idle {
-                        suppress_drag_click = true;
-                        if held >= voice::TAP_MS {
-                            if voice_finish_session(st, vcap, net_worker, up_now) { changed = true; }
-                        } else {
-                            st.voice_hold_mode = false;
-                        }
-                    }
-                }
                 if !ev.down && photo_dragging {
                     photo_dragging = false;
                     if photo_drag_moved {
@@ -1540,23 +1549,6 @@ fn main() {
                 if ev.down {
                     left_click_down = true;
                     let click_now = (gfx::time() * 1000.0) as! i64;
-                    if !smoke && st.nav == chat_state::NAV_CHATS && st.has_active_conv && st.modal == chat_state::MODAL_NONE && !st.finding {
-                        for n in tree.nodes {
-                            if n.id == 250 && kchat_ui::inside(n.bounds, ev.x, ev.y) {
-                                voice_mic_down = true;
-                                voice_mic_down_ms = ws_client::now_ms();
-                                voice_mic_was_idle = !voice::is_active_phase(st.voice_phase);
-                                if voice_mic_was_idle {
-                                    active_field = kchat_ui::FLD_COMPOSER;
-                                    if voice_begin_session(st, vcap, voice_asking_mic, true, voice_mic_down_ms) ||
-                                       st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
-                                        changed = true;
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                    }
                     if !smoke {
                         let any_modal_dn = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv);
                         let sh_dn = gfx::key_down("Left Shift") || gfx::key_down("Right Shift");
@@ -2840,7 +2832,7 @@ fn main() {
             // SDL3 audio meter polling, and async cloud/native macOS Speech results.
             if !smoke && st.session.active {
                 let vnow = ws_client::now_ms();
-                if st.nav == chat_state::NAV_SETTINGS && st.settings_page == 2 && !voice_devices_loaded {
+                if st.nav == chat_state::NAV_SETTINGS && st.settings_page == 7 && !voice_devices_loaded {
                     voice_refresh_devices(st);
                     voice_refresh_models(st);
                     voice_devices_loaded = true;
@@ -2891,7 +2883,6 @@ fn main() {
                         voice_cancel_all(st, vcap);
                         voice_fn_active = false;
                         voice_key_active = false;
-                        voice_mic_down = false;
                         changed = true;
                     } else if vreq == 5 {
                         voice_refresh_devices(st);
@@ -2919,7 +2910,6 @@ fn main() {
                         voice_cancel_all(st, vcap);
                         voice_fn_active = false;
                         voice_key_active = false;
-                        voice_mic_down = false;
                         changed = true;
                     }
                 }
@@ -2945,7 +2935,7 @@ fn main() {
                         voice_fn_since = 0;
                         if voice_fn_active {
                             voice_fn_active = false;
-                            if voice::is_short_tap(vnow - st.voice_start_ms) {
+                            if !voice::should_finish_on_release(vnow - st.voice_start_ms, vcap.pcm.len) {
                                 voice_cancel_all(st, vcap);
                                 chat_state::notify_toast(st, theme::tr(st.zh, "Hold to talk, release to transcribe", "按住说话，松开转文字"));
                             } else {
@@ -2967,7 +2957,7 @@ fn main() {
                     let d_held = gfx::key_down("D");
                     if !mod_held || !d_held {
                         voice_key_active = false;
-                        if voice::is_short_tap(vnow - st.voice_start_ms) {
+                        if !voice::should_finish_on_release(vnow - st.voice_start_ms, vcap.pcm.len) {
                             voice_cancel_all(st, vcap);
                             chat_state::notify_toast(st, theme::tr(st.zh, "Hold to talk, release to transcribe", "按住说话，松开转文字"));
                         } else {
@@ -2995,7 +2985,6 @@ fn main() {
                     if voice_io::reached_max_duration(vcap, vnow) {
                         voice_fn_active = false;
                         voice_key_active = false;
-                        voice_mic_down = false;
                         let _ = voice_finish_session(st, vcap, net_worker, vnow);
                         changed = true;
                     }
@@ -3125,7 +3114,9 @@ fn main() {
             }
             if tr.tree_dirty { changed = true; }
             if tr.paint_dirty { host.dirty = true; }
-            if tr.animating { let _ = host.request_animation_frame(); }
+            if tr.animating || voice::is_active_phase(st.voice_phase) || voice_asking_mic || st.voice_dl_idx >= 0 {
+                let _ = host.request_animation_frame();
+            }
             if st.intro_active {
                 let intro_now = ws_client::now_ms();
                 st.intro_now_ms = intro_now;
@@ -3261,9 +3252,9 @@ fn main() {
             }
             host.viewport = kgpui::Rect { 0, 0, last_w, last_h };
             assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
-            if st.settings_scroll_voice && st.nav == chat_state::NAV_SETTINGS && st.settings_page == 2 {
+            if st.settings_scroll_voice && st.nav == chat_state::NAV_SETTINGS && st.settings_page == 7 {
                 st.settings_scroll_voice = false;
-                let _ = kgpui::scroll_handle(582).scroll_to_bottom(tree);
+                let _ = kgpui::scroll_handle(587).scroll_to_bottom(tree);
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
             }
             if !smoke && motion::engine.animating { let _ = host.request_animation_frame(); }
@@ -3871,7 +3862,12 @@ fn main() {
             }
         }
 
+        let presented_frame = host.dirty;
         assert(host.finish_frame(scene, images, 0, fonts));
+        // Enforce tightened macOS traffic lights inside the 60dp ActivityBar after AppKit's first display/layout pass.
+        if !smoke && native_window != 0 && (presented_frame || changed || evs.len > 0) {
+            window_frame::position_buttons(native_window);
+        }
 
         // 5) Offscreen GPU smoke verification (Auth -> Demo Chats -> Contacts -> Workspace -> Settings -> Dark mode)
         if smoke {
@@ -4467,7 +4463,13 @@ fn main() {
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 host.dirty = true;
             } else if smoke_frame == 55 {
-                // Frame 56: Settings 2.0 Network & Storage (RTT ms + outbox count + Downloads button)
+                // Frame 56: Settings 2.0 Network & Storage + Language + Voice + About (all 9 categorized pages)
+                st.settings_page = 6;
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                st.settings_page = 7;
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                st.settings_page = 8;
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 st.settings_page = 5;
                 st.ws_rtt_ms = 14;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
@@ -4591,6 +4593,17 @@ fn main() {
                 assert(sc_dec[roff] == 0xff && sc_dec[roff + 1] == 0x3b && sc_dec[roff + 2] == 0x30);
                 shot.shapes.clear();
                 screenshot::cap.rgba.clear();
+                // Regression: verify portrait corner AA & avatar backdrop suppression prevent colored 1px edge bleed
+                assert(gallery::corner_alpha_aa(0, 0, 12) == 255);
+                assert(gallery::corner_alpha_aa(30, 30, 12) == 0);
+                let mid_aa = gallery::corner_alpha_aa(17, 17, 12);
+                assert(mid_aa > 0 && mid_aa < 255);
+                var test_sc = kgpui::Scene { .. };
+                let av_r = kgpui::Rect { 100.0, 200.0, 46.0, 46.0 };
+                test_sc.draw(host.viewport, av_r, theme::hex(0x2563eb), kgpui::Paint.Fill { 8.0 });
+                test_sc.draw(host.viewport, av_r, theme::hex(0xd4d4d8), kgpui::Paint.Stroke { 8.0, 1.0 });
+                gallery::suppress_avatar_backdrop(test_sc, av_r);
+                assert(test_sc.commands[0].opacity == 0.0 && test_sc.commands[1].opacity == 1.0);
                 // Regression: verify screen_cap::run_argv double-NUL + real macOS capture_display never returns CAP_FAILED
                 if screen_cap::is_macos() {
                     var ok_av: u8[>..] = [];

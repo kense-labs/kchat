@@ -205,7 +205,10 @@ fn draggable(x: i32, y: i32) -> bool {
 // Pure layout calculation for macOS traffic lights inside a fixed-width ActivityBar.
 // Tightens the system button group width (pitch 17pt, centered on rail_w / 2) so all
 // three buttons stay strictly inside a compact 60dp ActivityBar without widening it.
-fn traffic_button_x_pt(index: i64, btn_w_pt: i64, rail_w_pt: i64) -> i64 {
+fn traffic_button_x_pt(index: i64, btn_w_pt: i64, rail_w_pt: i64) -> i64
+    requires valid_traffic_args: index >= 0 && index <= 2 && btn_w_pt >= 10 && btn_w_pt <= 16 && rail_w_pt >= 60
+    ensures fits_inside_rail: result >= 5 && result + btn_w_pt <= rail_w_pt - 5
+{
     return (rail_w_pt / 2) + (index - 1) * 17 - (btn_w_pt / 2);
 }
 
@@ -237,6 +240,8 @@ fn position_buttons(window: u64) {
     if window == 0 || (macos::get(window,"styleMask") & FULL_SCREEN) != 0 { return; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
+    var moved = false;
+    var sv: u64 = 0;
     for i in 3 {
         let button = macos::call(window,"standardWindowButton:",i as u64);
         if button == 0 { continue; }
@@ -248,6 +253,11 @@ fn position_buttons(window: u64) {
         if dx < 0.25 { continue; }
         rect.x = x;
         macos::ax_set_rect(macos::system.msg,button,macos::selector("setFrame:"),rect);
+        if sv == 0 { sv = macos::get(button, "superview"); }
+        moved = true;
+    }
+    if moved && sv != 0 {
+        macos::notify1(macos::system.msg, sv, macos::selector("setNeedsDisplay:"), 1);
     }
 }
 
@@ -789,6 +799,8 @@ fn install(handle: u64) -> u64 {
     macos::notify1(macos::system.msg,window,macos::selector("setStyleMask:"),flags | FULL_CONTENT);
     macos::notify1(macos::system.msg,window,macos::selector("setTitleVisibility:"),1);
     macos::notify1(macos::system.msg,window,macos::selector("setTitlebarAppearsTransparent:"),1);
+    // Flush NSThemeFrame's titlebar layout BEFORE positioning buttons so first displayIfNeeded does not reset them.
+    macos::notify0(macos::system.msg,window,macos::selector("layoutIfNeeded"));
     position_buttons(window);
     return window;
 }
@@ -820,7 +832,7 @@ fn tray_alpha_from_cov(cov: i64) -> i64
 }
 
 // Rasterize KChat's official "K" mark (assets/kchat-flat.svg) as a colorless monochrome
-// macOS menu bar template icon (RGB=0, anti-aliased alpha, transparent background, 16.5pt optical height in 22pt).
+// macOS menu bar template icon (RGB=0, anti-aliased alpha, transparent background, ~14pt optical height in 22pt).
 fn render_macos_tray_k_template(out: u8[>..]&, side: i64)
     requires valid_side: side >= 16 && side <= 128
 {
@@ -836,7 +848,7 @@ fn render_macos_tray_k_template(out: u8[>..]&, side: i64)
     out.clear();
     out.resize(side * side * 4, 0);
     let half: f32 = side * 0.5;
-    let scale: f32 = 74.0 / (side * 16.5 / 22.0);
+    let scale: f32 = 74.0 / (side * 13.8 / 22.0);
     for y in side {
         for x in side {
             var cov: i64 = 0;

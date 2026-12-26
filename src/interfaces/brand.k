@@ -18,7 +18,7 @@ const AUTH_BG_W:      i64 = 320;
 const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
-    160, 170, 550, 551, 552, 553, 554, 555,
+    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
@@ -32,7 +32,8 @@ const ICON_IDS = [
 
 fn path_data(id: i64) -> const u8[:] {
     // Globe (language) & industry-standard 6-tooth gearshape (Settings / API settings)
-    if id == 160 { return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM2 12H22M12 2Q17 12 12 22Q7 12 12 2Z"; }
+    if id == 160 || id == 556 { return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM2 12H22M12 2Q17 12 12 22Q7 12 12 2Z"; }
+    if id == 558 { return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM12 16V11.5M12 8V8.5"; }
     if id == 170 || id == 105 { return "M9.42 5.28Q10.10 4.64 10.30 2.35Q12.00 1.90 13.70 2.35Q13.90 4.64 14.58 5.28Q15.55 5.85 16.53 6.40Q17.42 6.67 19.51 5.70Q20.75 6.95 21.21 8.65Q19.32 9.97 19.11 10.87Q19.10 12.00 19.11 13.13Q19.32 14.03 21.21 15.35Q20.75 17.05 19.51 18.30Q17.42 17.33 16.53 17.60Q15.55 18.15 14.58 18.72Q13.90 19.36 13.70 21.65Q12.00 22.10 10.30 21.65Q10.10 19.36 9.42 18.72Q8.45 18.15 7.47 17.60Q6.58 17.33 4.49 18.30Q3.25 17.05 2.79 15.35Q4.68 14.03 4.89 13.13Q4.90 12.00 4.89 10.87Q4.68 9.97 2.79 8.65Q3.25 6.95 4.49 5.70Q6.58 6.67 7.47 6.40Q8.45 5.85 9.42 5.28ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12Z"; }
     if id == 208 || id == 905 { return "M15 4L20 9L16 13L17 17L13 13L6 20L11 13L7 9L11 10Z"; }
     if id == 554 { return "M18 8A6 6 0 1 0 6 8V15L3 18H21L18 15ZM10 21H14"; }
@@ -60,8 +61,8 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 224 { return "M16 16L22 22M18 10C18 20.7 2 20.7 2 10C2 -0.7 18 -0.7 18 10Z"; }
     if id == 247 { return "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22"; }
     if id == 248 { return "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"; }
-    // 250: Microphone (WeChat / KCode voice dictation)
-    if id == 250 { return "M12 2.5A3.2 3.2 0 0 1 15.2 5.7V11.3A3.2 3.2 0 0 1 8.8 11.3V5.7A3.2 3.2 0 0 1 12 2.5ZM5.5 11.2A6.5 6.5 0 0 0 18.5 11.2M12 17.7V21.5M8.5 21.5H15.5"; }
+    // 250 / 557: Microphone (WeChat / KCode voice dictation & Voice settings)
+    if id == 250 || id == 557 { return "M12 2.5A3.2 3.2 0 0 1 15.2 5.7V11.3A3.2 3.2 0 0 1 8.8 11.3V5.7A3.2 3.2 0 0 1 12 2.5ZM5.5 11.2A6.5 6.5 0 0 0 18.5 11.2M12 17.7V21.5M8.5 21.5H15.5"; }
     if id == 227 { return "M3 12H3.8M11.6 12H12.4M20.2 12H21"; }
     // Menu & action vector icons (901..916)
     // 901: New group (two users)
@@ -140,7 +141,7 @@ fn glyph(id: i64) -> kgpui::Asset {
 }
 
 fn is_accent_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 104 || id == 105 || id == 227 || id == 925 || (id >= 550 && id <= 555);
+    return id == 102 || id == 103 || id == 104 || id == 105 || id == 227 || id == 925 || (id >= 550 && id <= 558);
 }
 
 fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {
@@ -180,7 +181,7 @@ fn load_icons(images: desktop::Images&) -> bool {
                             else if is_menu_icon(id) { 4.2 }
                             else if id == 208 || id == 249 { 4.2 }
                             else if id == 105 || id == 170 { 4.4 }
-                            else if id == 243 || id == 247 || id == 250 || id == 103 || (id >= 550 && id <= 555) { 4.5 }
+                            else if id == 243 || id == 247 || id == 250 || id == 103 || (id >= 550 && id <= 558) { 4.5 }
                             else { 4.8 };
                         if !mask.stroke_svg(path, sw) { return false; }
                     }

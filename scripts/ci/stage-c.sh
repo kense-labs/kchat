@@ -16,17 +16,38 @@ need_emit_from() {
   return 1
 }
 
-K_BIN="${K_BIN:-k}"
+K_BIN="${K_BIN:-}"
+if [ -z "$K_BIN" ]; then
+  if [ -x "$ROOT/../klang/build/k" ]; then
+    K_BIN="$ROOT/../klang/build/k"
+  else
+    K_BIN="$(command -v k || echo k)"
+  fi
+fi
+K_VER_STAMP="$("$K_BIN" --version 2>/dev/null || echo unknown)"
+if [ ! -f "$STAGE/.k_bin_ver" ] || [ "$(cat "$STAGE/.k_bin_ver" 2>/dev/null || true)" != "$K_VER_STAMP" ]; then
+  echo "[stage-c] compiler changed -> $K_VER_STAMP (forcing fresh standalone C emit)"
+  FORCE_STAGE=1
+fi
 emit_if_changed() {
   local entry="$1" out="$2" label="$3"
   local tmp="${out}.tmp"
-  echo "[stage-c] emitting standalone ${label} ..."
+  echo "[stage-c] emitting standalone ${label} with ${K_BIN} (${K_VER_STAMP}) ..."
   "$K_BIN" --locked --offline -o "$tmp" --standalone -O2 "$entry"
   if [ -f "$out" ] && cmp -s "$tmp" "$out"; then
     rm -f "$tmp"
     echo "[stage-c] ${label} unchanged (preserving mtime to skip recompiles)"
   else
     mv -f "$tmp" "$out"
+  fi
+}
+
+verify_win32_runtime() {
+  local cf="$1" label="$2"
+  if ! grep -q 'k_ws_fd_set_add' "$cf" || ! grep -q 'k_win_sspi_ensure_init' "$cf"; then
+    echo "[stage-c] ERROR: ${label} lacks real Win32 Winsock2 (k_net_resolve/connect_ip) or Schannel TLS!" >&2
+    echo "[stage-c]        Active K_BIN=${K_BIN} (${K_VER_STAMP}) appears to be an older runtime with Windows stubs." >&2
+    exit 1
   fi
 }
 
@@ -42,6 +63,10 @@ if need_emit_from "$STAGE/src/kchat_server.c" "$ROOT/server_main.k" "$ROOT/serve
 else
   echo "[stage-c] reusing up-to-date $STAGE/src/kchat_server.c"
 fi
+
+verify_win32_runtime "$STAGE/src/kchat_client.c" "kchat_client.c"
+verify_win32_runtime "$STAGE/src/kchat_server.c" "kchat_server.c"
+printf '%s\n' "$K_VER_STAMP" > "$STAGE/.k_bin_ver"
 
 if [ ! -f "$STAGE/native/k-gfx/CMakeLists.txt" ] || [ ! -d "$STAGE/native/deps/k_sdl-src" ]; then
   KGFX_DIR="$(ls -td "$HOME/.klang/pkg/github.com/kense-labs/k-gfx"/* 2>/dev/null | grep -v '\.lock$' | head -n 1 || true)"
@@ -66,6 +91,11 @@ cp -f "$ROOT/assets/kchat-flat-128.png" "$STAGE/assets/kchat-flat-128.png"
 cp -f "$ROOT/k.kcl" "$STAGE/k.kcl"
 rsync -a "$ROOT/scripts/ci/" "$STAGE/scripts/"
 chmod +x "$STAGE/scripts/"*.sh
+
+if [ "${STAGE_LOCAL_ONLY:-0}" = "1" ]; then
+  echo "[stage-c] OK (local-only)"
+  exit 0
+fi
 
 echo "[stage-c] syncing staged sources & scripts to $REMOTE_HOST:~/kchat-cross/ ..."
 ssh -o BatchMode=yes "$REMOTE_HOST" "mkdir -p ~/kchat-cross/src ~/kchat-cross/native ~/kchat-cross/assets ~/kchat-cross/scripts ~/kchat-cross/dist"

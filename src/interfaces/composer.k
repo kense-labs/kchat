@@ -177,7 +177,7 @@ fn row_end(ui: const kgpui::Elements&, p: kgpui::ParagraphMeasure, width: f32, s
     return p.count,p.count+1;
 }
 
-fn caret(ui: const kgpui::Elements&, p: kgpui::ParagraphMeasure, box: kgpui::Rect, index: i64, dpi: f32) -> kgpui::Rect {
+fn caret(ui: const kgpui::Elements&, p: kgpui::ParagraphMeasure, box: kgpui::Rect, index: i64, dpi: f32, rtl: bool = false) -> kgpui::Rect {
     let pos = if index < 0 || index > p.count { p.count } else { index };
     let h = if p.height > 0 { p.height } else { 18*dpi };
     let rows = if p.count > 0 { p.wrapped_lines(ui.metrics, box.w) } else { 1 };
@@ -186,20 +186,25 @@ fn caret(ui: const kgpui::Elements&, p: kgpui::ParagraphMeasure, box: kgpui::Rec
     while start <= p.count {
         let end,next = row_end(ui,p,box.w,start);
         if pos < next {
-            var x = box.x;
-            for i in start..pos { x += ui.metrics[p.start+i].width; }
+            var adv: f32 = 0.0;
+            for i in start..pos { adv += ui.metrics[p.start+i].width; }
+            var x = if rtl { box.x + box.w - adv - dpi } else { box.x + adv };
+            if x < box.x { x = box.x; }
+            if box.w > dpi && x > box.x + box.w - dpi { x = box.x + box.w - dpi; }
             return kgpui::Rect { x,y,dpi,h };
         }
         start = next;
         y += h;
     }
-    return kgpui::Rect { box.x,y,dpi,h };
+    let fallback_x = if rtl && box.w > dpi { box.x + box.w - dpi } else { box.x };
+    return kgpui::Rect { fallback_x,y,dpi,h };
 }
 
 fn hit(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpui::Tree&, x: f32, y: f32, extend: bool) {
     for i in ui.records.len {
         if ui.records[i].element.id != 241 { continue; }
         let p = ui.records[i].paragraph;
+        let rtl = ui.records[i].element.style.rtl;
         let box = tree.nodes[i].bounds;
         let h = if p.height > 0 { p.height } else { 18.0 };
         let rows = if p.count > 0 { p.wrapped_lines(ui.metrics, box.w) } else { 1 };
@@ -208,13 +213,23 @@ fn hit(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpu
         while start <= p.count {
             let end,next = row_end(ui,p,box.w,start);
             if y < top+h || next > p.count {
-                var left = box.x;
                 var j = start;
-                while j < end {
-                    let w = ui.metrics[p.start+j].width;
-                    if x < left+w/2 { break; }
-                    left += w;
-                    j += 1;
+                if rtl {
+                    var right = box.x + box.w;
+                    while j < end {
+                        let w = ui.metrics[p.start+j].width;
+                        if x > right - w/2 { break; }
+                        right -= w;
+                        j += 1;
+                    }
+                } else {
+                    var left = box.x;
+                    while j < end {
+                        let w = ui.metrics[p.start+j].width;
+                        if x < left+w/2 { break; }
+                        left += w;
+                        j += 1;
+                    }
                 }
                 var at: i64 = 0;
                 for k in j {
@@ -234,10 +249,11 @@ fn move_vertical(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: 
     for i in ui.records.len {
         if ui.records[i].element.id != 241 { continue; }
         let p = ui.records[i].paragraph;
+        let rtl = ui.records[i].element.style.rtl;
         let box = tree.nodes[i].bounds;
         if p.count == 0 { return false; }
         let idx = cluster_index(st);
-        let cur = caret(ui, p, box, idx, dpi);
+        let cur = caret(ui, p, box, idx, dpi, rtl);
         let h = if p.height > 0 { p.height } else { 18*dpi };
         let rows = p.wrapped_lines(ui.metrics, box.w);
         if rows <= 1 { return false; }

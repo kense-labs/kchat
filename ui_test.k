@@ -1202,7 +1202,7 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_SETTINGS));
     assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
     assert(bounds_of(tree,500).w == 1060 && bounds_of(tree,500).h == 740);
-    assert(bounds_of(tree,530).w == 208 && bounds_of(tree,540).h == 40);
+    assert(bounds_of(tree,530).w == 216 && bounds_of(tree,540).h == 34);
     assert(bounds_of(tree,591).w == 660 && bounds_of(tree,5011).w == 46);
     assert(bounds_of(tree,502).w == 218);
     assert(click_node(drv,app,tree,keymap,contexts,router,elements,5011) == kchat_ui::ACT_PORTRAIT);
@@ -1391,7 +1391,7 @@ fn main() {
     chat_state::set128(blk_u.nickname, "Spam Bot");
     st.blocked_users.push(blk_u);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(bounds_of(tree, 544).h == 40 && bounds_of(tree, 545).h == 40);
+    assert(bounds_of(tree, 544).h == 34 && bounds_of(tree, 545).h == 34 && bounds_of(tree, 546).h == 34 && bounds_of(tree, 547).h == 34 && bounds_of(tree, 548).h == 34);
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_UNBLOCK_BASE + 0));
     assert(st.blocked_users.len == 0);
 
@@ -2057,7 +2057,7 @@ fn main() {
         var ust = chat_state::KChatState { .. };
         chat_state::seed_demo_state(ust);
         ust.nav = chat_state::NAV_SETTINGS;
-        ust.settings_page = 5;
+        ust.settings_page = 8;
         var af: i32 = kchat_ui::FLD_NONE;
         var uwsc = ws_client::WsClient { .. };
         assert(kchat_ui::handle_action(ust, uwsc, af, kchat_ui::ACT_CHECK_UPDATE));
@@ -2127,11 +2127,18 @@ fn main() {
         assert(tray_k.len == 44 * 44 * 4);
         assert(tray_k[3] == 0 && tray_k[(44 * 44 - 1) * 4 + 3] == 0);
         var opaque_px: i64 = 0;
+        var min_y: i64 = 44;
+        var max_y: i64 = -1;
         for pi in (44 * 44) {
             assert(tray_k[pi * 4] == 0 && tray_k[pi * 4 + 1] == 0 && tray_k[pi * 4 + 2] == 0);
-            if tray_k[pi * 4 + 3] > 200 { opaque_px += 1; }
+            if tray_k[pi * 4 + 3] > 200 {
+                opaque_px += 1;
+                let py = pi / 44;
+                if py < min_y { min_y = py; }
+                if py > max_y { max_y = py; }
+            }
         }
-        assert(opaque_px > 250 && opaque_px < 900);
+        assert(opaque_px > 180 && opaque_px < 650 && min_y >= 7 && max_y <= 36);
 
         // WeChat-aligned dark photo lightbox: full-viewport stage, zoom/reset/rotate, copy & save toolbar
         var lbst = chat_state::KChatState { .. };
@@ -2357,9 +2364,9 @@ fn main() {
         let b_rdy = bounds_of(utree, 106);
         assert(b_rdy.w == 40 && b_rdy.y + b_rdy.h <= bounds_of(utree, 105).y);
 
-        // Settings -> Network view keeps synchronized Release Notes & live progress bar
+        // Settings -> About KChat keeps synchronized Release Notes & live progress bar
         ust.nav = chat_state::NAV_SETTINGS;
-        ust.settings_page = 5;
+        ust.settings_page = 8;
         ust.update_popover_open = false;
         ust.update_state = chat_state::UPD_DOWNLOADING;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));
@@ -2953,9 +2960,9 @@ fn main() {
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         for n in utree.nodes { assert(n.id != 21700000 + tidx); }
 
-        // Settings -> General saves Zhipu API key cleanly
+        // Settings -> Language & Translation saves Zhipu API key cleanly
         ux.nav = chat_state::NAV_SETTINGS;
-        ux.settings_page = 2;
+        ux.settings_page = 6;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         assert(bounds_of(utree, 5294).w > 120.0 && bounds_of(utree, 5295).w == 64.0);
         dummy_fld = kchat_ui::FLD_ZHIPU_KEY;
@@ -3029,14 +3036,58 @@ fn main() {
         assert(!message::resolve_rtl(message::RTL_AUTO, message::LANG_ZH));
         assert(!message::resolve_rtl(message::RTL_LTR, message::LANG_FA));
         assert(message::resolve_rtl(message::RTL_RTL, message::LANG_EN));
-        assert(message::has_rtl_script("سلام دنیا") && !message::has_rtl_script("Hello KChat"));
+        assert(message::has_rtl_script("سلام دنیا") && message::has_rtl_script("مرحبا") && message::has_rtl_script("שלום"));
+        assert(!message::has_rtl_script("Hello KChat"));
+        // Regression: CJK fullwidth punctuation (U+FF00..U+FFFF: ？，！：（）) must NEVER flip composer/messages to RTL
+        assert(!message::has_rtl_script("你能提高服务器的配置吗？"));
+        assert(!message::has_rtl_script("你好，世界！测试：完成；（OK）"));
+        // Verify Chinese draft with fullwidth ？ stays LTR left-aligned with caret anchored on the left
+        ux.in_composer.clear();
+        ux.in_composer.append("你能提高服务器的配置吗？");
+        ux.draft_cursor = -1;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        var checked_cjk_ltr = false;
+        for ci in uui.records.len {
+            if uui.records[ci].element.id == 241 {
+                checked_cjk_ltr = true;
+                assert(!uui.records[ci].element.style.rtl);
+                assert(uui.records[ci].element.alignment == kgpui::TextAlign.Left);
+                let cbox = utree.nodes[ci].bounds;
+                var ccaret = kgpui::Rect { .. };
+                var cclip = kgpui::Rect { .. };
+                assert(kchat_ui::input_caret_and_clip(uui, utree, ux, kchat_ui::FLD_COMPOSER, 1.0, -1, ccaret, cclip));
+                assert(ccaret.x >= cbox.x && ccaret.x < cbox.x + cbox.w * 0.6);
+                break;
+            }
+        }
+        assert(checked_cjk_ltr);
+        // Verify genuine Persian draft in LTR UI flips to RTL right-aligned AND keeps caret anchored to right-side text
+        ux.in_composer.clear();
+        ux.in_composer.append("سلام دنیا");
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
+        var checked_fa_caret = false;
+        for ci in uui.records.len {
+            if uui.records[ci].element.id == 241 {
+                checked_fa_caret = true;
+                assert(uui.records[ci].element.style.rtl);
+                assert(uui.records[ci].element.alignment == kgpui::TextAlign.Right);
+                let cbox = utree.nodes[ci].bounds;
+                var ccaret = kgpui::Rect { .. };
+                var cclip = kgpui::Rect { .. };
+                assert(kchat_ui::input_caret_and_clip(uui, utree, ux, kchat_ui::FLD_COMPOSER, 1.0, -1, ccaret, cclip));
+                assert(ccaret.x > cbox.x + cbox.w * 0.5 && ccaret.x <= cbox.x + cbox.w);
+                break;
+            }
+        }
+        assert(checked_fa_caret);
+        ux.in_composer.clear();
         assert(translator::detect_target_lang("Hello world", false, message::LANG_FA) == translator::TARGET_FA);
         assert(translator::detect_target_lang("سلام دنیا", false, message::LANG_FA) == translator::TARGET_EN);
         assert(translator::detect_target_lang("سلام دنیا", true, message::LANG_ZH) == translator::TARGET_ZH);
 
-        // Switch language to Persian in Settings -> General (id 526 -> ACT_LANG_FA)
+        // Switch language to Persian in Settings -> Language & Translation (id 526 -> ACT_LANG_FA)
         ux.nav = chat_state::NAV_SETTINGS;
-        ux.settings_page = 2;
+        ux.settings_page = 6;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let fa_set_act = click_node(drv, app, utree, keymap, contexts, router, uui, 526);
         assert(fa_set_act == kchat_ui::ACT_LANG_FA);
@@ -3060,7 +3111,7 @@ fn main() {
 
         // User can override Layout Direction to LTR while keeping Persian UI (id 5276 -> ACT_RTL_LTR)
         ux.nav = chat_state::NAV_SETTINGS;
-        ux.settings_page = 2;
+        ux.settings_page = 6;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let ltr_act = click_node(drv, app, utree, keymap, contexts, router, uui, 5276);
         assert(ltr_act == kchat_ui::ACT_RTL_LTR);
@@ -3072,7 +3123,7 @@ fn main() {
 
         // User can force RTL even in English UI (id 5277 -> ACT_RTL_RTL)
         ux.nav = chat_state::NAV_SETTINGS;
-        ux.settings_page = 2;
+        ux.settings_page = 6;
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_LANG_EN));
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let rtl_act = click_node(drv, app, utree, keymap, contexts, router, uui, 5277);
@@ -3093,6 +3144,10 @@ fn main() {
         assert(mid_rms > 0.2 && mid_rms < 0.8);
         assert(voice::bar_height(0.0) == 3.0 && voice::bar_height(1.0) == 16.0);
         assert(voice::is_short_tap(299) && !voice::is_short_tap(300));
+        assert(!voice::should_finish_on_release(299, 6400));
+        assert(!voice::should_finish_on_release(4000, 0));
+        assert(!voice::should_finish_on_release(4000, 3199));
+        assert(voice::should_finish_on_release(300, 3200));
         assert(voice::resolve_engine(voice::ENGINE_AUTO, true, true) == voice::ENGINE_ZHIPU);
         assert(voice::resolve_engine(voice::ENGINE_AUTO, false, true) == voice::ENGINE_SYSTEM);
         assert(voice::resolve_engine(voice::ENGINE_SYSTEM, true, true) == voice::ENGINE_SYSTEM);
@@ -3198,14 +3253,12 @@ fn main() {
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_VOICE_AUTO_TR) && !ux.voice_auto_translate);
         chat_state::clear_draft_translation(ux);
 
-        // Settings -> General Voice Input section controls (engine, mic device, Aster speech models Download/Use/Remove, auto-translate toggle)
+        // Settings -> Voice & Audio page controls (engine, mic device, Aster speech models Download/Use/Remove)
         ux.nav = chat_state::NAV_SETTINGS;
-        ux.settings_page = 2;
+        ux.settings_page = 7;
         ux.voice_model_installed = [false, true, false];
         ux.voice_model_idx = voice::MODEL_BASE;
         ux.voice_dl_idx = -1;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
-        let _ = kgpui::scroll_handle(582).scroll_to_bottom(utree);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         assert(bounds_of(utree, 52964).w > 120.0 && bounds_of(utree, 52974).w > 120.0);
         assert(bounds_of(utree, 52980).h >= 50.0 && bounds_of(utree, 52990).h >= 50.0 && bounds_of(utree, 53000).h >= 50.0);
@@ -3217,11 +3270,26 @@ fn main() {
         assert(rm_base == kchat_ui::ACT_VOICE_RM_BASE + 1);
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, rm_base) && ux.voice_rm_req_idx == voice::MODEL_BASE);
         ux.voice_rm_req_idx = -1;
-        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 53010) == kchat_ui::ACT_VOICE_AUTO_TR);
         let zeng = click_node(drv, app, utree, keymap, contexts, router, uui, 52967);
         assert(zeng == kchat_ui::ACT_VOICE_ENG_ZHIPU);
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, zeng) && ux.voice_engine == voice::ENGINE_ZHIPU);
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 52974) == kchat_ui::ACT_VOICE_DEV_CYCLE);
+        // Auto-translate voice toggle lives cleanly in Language & Translation (page 6)
+        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_PREF_LANG) && ux.settings_page == 6);
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 53010) == kchat_ui::ACT_VOICE_AUTO_TR);
+        // Verify all 9 categorized Settings pages switch cleanly and sidebar sliding indicator aligns exactly with each nav row
+        ux.reduced_motion = true;
+        for pg in 9 {
+            let nav_act = click_node(drv, app, utree, keymap, contexts, router, uui, 540 + pg);
+            assert(nav_act == kchat_ui::settings_nav_action(pg));
+            assert(kchat_ui::handle_action(ux, wsc, dummy_fld, nav_act) && ux.settings_page == pg);
+            assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+            let row_r = bounds_of(utree, 540 + pg);
+            let pill_r = bounds_of(utree, 5339);
+            assert(row_r.h == 34.0 && pill_r.h == 34.0 && pill_r.y == row_r.y);
+        }
+        ux.reduced_motion = false;
 
         // Pre-send Composer Quick Translation (Cmd/Ctrl+Shift+T): live EN/ZH/FA preview, bilingual toggle, replace & 1-click send
         var dk: u8[>..] = [];

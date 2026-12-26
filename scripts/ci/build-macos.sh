@@ -2,9 +2,15 @@
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-K_BIN="${K_BIN:-k}"
 ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [ -z "${K_BIN:-}" ]; then
+  if [ -x "$ROOT/../klang/build/k" ]; then
+    K_BIN="$ROOT/../klang/build/k"
+  else
+    K_BIN="k"
+  fi
+fi
 STAGE="${KCHAT_STAGE:-$HOME/.cache/kchat-cross-stage}"
 if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
   # shellcheck disable=SC1091
@@ -12,7 +18,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.13}"
+VERSION="${VERSION:-0.2.14}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"

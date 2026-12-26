@@ -354,6 +354,38 @@ fn macos_speech_available() -> bool {
     return st == 0 || st == 3; // NotDetermined or Authorized
 }
 
+// Returns: 1 = authorized, 0 = not determined, -1 = denied/restricted, 2 = unavailable/non-macOS.
+fn macos_speech_auth_status() -> i32 {
+    if !load_macos_speech() { return 2; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    let cls = macos::cls("SFSpeechRecognizer");
+    let st = macos::get(cls, "authorizationStatus");
+    if st == 3 { return 1; }
+    if st == 0 { return 0; }
+    return -1;
+}
+
+fn macos_request_speech_permission() -> bool {
+    if !load_macos_speech() { return false; }
+    let isa = ffi::dlsym(0, "_NSConcreteGlobalBlock");
+    if isa == 0 { return false; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
+    let cls = macos::cls("SFSpeechRecognizer");
+    let blk = init_global_block(g_speech_auth_block_ptr, isa, c_fn_ptr(speech_auth_block_invoke));
+    if blk == 0 { return false; }
+    g_speech_perm_answered = -1;
+    let _ = objc_msg_u64_u64(macos::system.msg, cls, macos::selector("requestAuthorization:"), blk);
+    return true;
+}
+
+fn poll_speech_permission_result() -> i32 {
+    let r = g_speech_perm_answered;
+    if r >= 0 { g_speech_perm_answered = -1; }
+    return r;
+}
+
 fn sf_copy_nsstring(ns: u64, dst: u8[..2048]&) {
     if ns == 0 { return; }
     var tmp: u8[>..] = [];
@@ -369,11 +401,15 @@ fn sf_copy_nsstring(ns: u64, dst: u8[..2048]&) {
 
 export raw fn sf_did_hypothesize(_self: u64, _cmd: u64, _task: u64, transcription: u64) {
     if transcription == 0 { return; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
     sf_copy_nsstring(macos::get(transcription, "formattedString"), g_sf_text);
 }
 
 export raw fn sf_did_finish_rec(_self: u64, _cmd: u64, _task: u64, result: u64) {
     if result == 0 { return; }
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
     let best = macos::get(result, "bestTranscription");
     if best != 0 {
         sf_copy_nsstring(macos::get(best, "formattedString"), g_sf_text);
@@ -381,6 +417,8 @@ export raw fn sf_did_finish_rec(_self: u64, _cmd: u64, _task: u64, result: u64) 
 }
 
 export raw fn sf_did_finish_ok(_self: u64, _cmd: u64, task: u64, ok: u8) {
+    let pool = macos::pool_push(macos::system.push);
+    defer macos::pool_pop(macos::system.pop, pool);
     g_sf_done = true;
     g_sf_ok = ok != 0 && g_sf_text.len > 0;
     if !g_sf_ok && g_sf_err.len == 0 && task != 0 {
@@ -493,6 +531,10 @@ fn start_macos_speech_wav(wav: const u8[:], ui_lang: i32, serial: i64, err_out: 
         let _ = remove_dir_all(tdir[..]);
         err_out.append("macOS Speech Recognizer unavailable for this locale");
         return false;
+    }
+    let mq = macos::get(macos::cls("NSOperationQueue"), "mainQueue");
+    if mq != 0 {
+        let _ = macos::call(rec, "setQueue:", mq);
     }
     let url = macos::call(macos::cls("NSURL"), "fileURLWithPath:", macos::string(wpath[..]));
     let req = macos::call(macos::get(macos::cls("SFSpeechURLRecognitionRequest"), "alloc"), "initWithURL:", url);

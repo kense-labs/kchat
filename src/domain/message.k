@@ -89,17 +89,53 @@ fn single_line_preview(src: const u8[:], out: u8[>..]&, max_bytes: i64)
     }
 }
 
+fn is_rtl_codepoint(cp: u32) -> bool
+    ensures cjk_fullwidth_never_rtl: cp < 0xff00 || cp > 0xffff || !result
+    ensures ascii_never_rtl: cp > 0x7f || !result
+    ensures cjk_ideograph_never_rtl: cp < 0x4e00 || cp > 0x9fff || !result
+    ensures persian_arabic_is_rtl: cp < 0x0600 || cp > 0x06ff || result
+    ensures hebrew_is_rtl: cp < 0x0590 || cp > 0x05ff || result
+{
+    return (cp >= 0x0590 && cp <= 0x05ff) ||
+           (cp >= 0x0600 && cp <= 0x06ff) ||
+           (cp >= 0x0750 && cp <= 0x077f) ||
+           (cp >= 0x08a0 && cp <= 0x08ff) ||
+           (cp >= 0xfb1d && cp <= 0xfdff) ||
+           (cp >= 0xfe70 && cp <= 0xfefc);
+}
+
 // Detects Persian / Arabic / Hebrew script in UTF-8 text for automatic per-message RTL alignment.
+// Decodes full UTF-8 codepoints so CJK fullwidth punctuation (U+FF00..U+FFFF: ？，！：) never triggers RTL.
 fn has_rtl_script(text: const u8[:]) -> bool {
     var i: i64 = 0;
-    while i + 1 < text.len {
-        let b0 = text[i];
-        if b0 >= 0xd7 && b0 <= 0xdb { return true; }
-        if b0 == 0xef && i + 2 < text.len {
-            let b1 = text[i + 1];
-            if b1 >= 0xad && b1 <= 0xbf { return true; }
+    while i < text.len {
+        let b0: u32 = text[i];
+        if b0 < 0x80 {
+            i += 1;
+        } else if (b0 & 0xe0) == 0xc0 && i + 1 < text.len {
+            let b1: u32 = text[i + 1];
+            if (b1 & 0xc0) == 0x80 {
+                let cp: u32 = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+                if is_rtl_codepoint(cp) { return true; }
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if (b0 & 0xf0) == 0xe0 && i + 2 < text.len {
+            let b1: u32 = text[i + 1];
+            let b2: u32 = text[i + 2];
+            if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 {
+                let cp: u32 = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+                if is_rtl_codepoint(cp) { return true; }
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if (b0 & 0xf8) == 0xf0 && i + 3 < text.len {
+            i += 4;
+        } else {
+            i += 1;
         }
-        i += 1;
     }
     return false;
 }

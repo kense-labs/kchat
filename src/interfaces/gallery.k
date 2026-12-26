@@ -28,8 +28,21 @@ root struct Gallery {
     sent: i64 = 0,
 }
 
+// Smooth 1px anti-aliased rounded-corner alpha in half-pixel coordinates.
+fn corner_alpha_aa(dx: i64, dy: i64, radius: i64) -> u8 {
+    if dx <= 0 || dy <= 0 || radius <= 0 { return 255; }
+    let r2 = 2.0 * (radius as f32);
+    let dist = sqrt((dx * dx + dy * dy) as f32);
+    if dist <= r2 - 1.0 { return 255; }
+    if dist >= r2 + 1.0 { return 0; }
+    let cov = ((r2 + 1.0 - dist) * 127.5 + 0.5) as! i64;
+    if cov <= 0 { return 0; }
+    if cov >= 255 { return 255; }
+    return cov as! u8;
+}
+
 // Flatten alpha so neither initials nor the loading label bleed through.
-// Preserve the same six-point corner radius as the underlying chat tile.
+// Preserve smooth anti-aliased corner radius matching the underlying chat tile.
 fn mask(bytes: u8[:], w: i64, h: i64, avatar: bool) {
     let longest = if w > h { w } else { h };
     let short = if w < h { w } else { h };
@@ -44,7 +57,22 @@ fn mask(bytes: u8[:], w: i64, h: i64, avatar: bool) {
             if a < 255 {
                 for c in 3 { bytes[i+c] = ((bytes[i+c]*a+47*(255-a))/255) as! u8; }
             }
-            bytes[i+3] = if dx > 0 && dy > 0 && dx*dx+dy*dy > 4*radius*radius { 0 } else { 255 };
+            bytes[i+3] = corner_alpha_aa(dx, dy, radius);
+        }
+    }
+}
+
+// Suppress the fallback colored monogram tile (Fill & initials Text) once a real portrait
+// texture is loaded, preventing 1px colored border/corner bleed from subpixel or radius mismatch.
+fn suppress_avatar_backdrop(scene: kgpui::Scene&, box: kgpui::Rect) {
+    for k in scene.commands.len {
+        let cr = scene.commands[k].rect;
+        if abs(cr.x - box.x) > 0.5 || abs(cr.y - box.y) > 0.5 ||
+           abs(cr.w - box.w) > 0.5 || abs(cr.h - box.h) > 0.5 { continue; }
+        match scene.commands[k].paint {
+            Fill _ => { scene.commands[k].opacity = 0.0; },
+            Text _ => { scene.commands[k].opacity = 0.0; },
+            _ => {},
         }
     }
 }
@@ -110,6 +138,7 @@ fn draw(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClient&, scen
         if g.entries[i].id[..] != id || g.entries[i].ref[..] != ref { continue; }
         g.entries[i].used = g.frame;
         if g.entries[i].asset.key > 0 {
+            if portrait { suppress_avatar_backdrop(scene, box); }
             let dst = if !portrait && box.w > 4 && box.h > 4 {
                 kgpui::Rect { box.x + 1, box.y + 1, box.w - 2, box.h - 2 }
             } else { box };

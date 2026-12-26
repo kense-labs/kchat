@@ -318,6 +318,23 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Auto-translate voice" { return "ترجمه خودکار گفتار"; }
     if en == "Translate" { return "ترجمه"; }
     if en == "99 languages (incl. ZH / EN / FA)" { return "۹۹ زبان (شامل فارسی / انگلیسی / چینی)"; }
+    // Settings categories & section groups
+    if en == "Profile" { return "پروفایل"; }
+    if en == "Security & Devices" { return "امنیت و دستگاه‌ها"; }
+    if en == "Preferences" { return "ترجیحات"; }
+    if en == "Language & Translation" { return "زبان و ترجمه"; }
+    if en == "Voice & Audio" { return "صدا و گفتار"; }
+    if en == "Notifications & Privacy" { return "اعلان‌ها و حریم خصوصی"; }
+    if en == "Network & Storage" { return "شبکه و حافظه"; }
+    if en == "About KChat" { return "درباره KChat"; }
+    if en == "Reading & Motion" { return "خواندن و انیمیشن"; }
+    if en == "Privacy & Blocked" { return "حریم خصوصی و مسدودها"; }
+    if en == "Local Storage" { return "حافظه محلی"; }
+    if en == "Version & Updates" { return "نسخه و به‌روزرسانی"; }
+    if en == "Feedback" { return "بازخورد"; }
+    if en == "Content" { return "محتوا"; }
+    if en == "Voice input" { return "ورودی صوتی"; }
+    if en == "Translate draft" { return "ترجمه پیش‌نویس"; }
 
     return en;
 }

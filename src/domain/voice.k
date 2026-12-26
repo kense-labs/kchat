@@ -208,6 +208,15 @@ fn is_short_tap(held_ms: i64) -> bool
     return held_ms < TAP_MS;
 }
 
+// Whether a key/button release after capture startup should submit audio for transcription.
+// Uses post-open capture elapsed time and captured PCM bytes so slow USB/Display mics
+// waking up CoreAudio never misclassify a click-to-toggle tap as a completed hold.
+fn should_finish_on_release(capture_elapsed_ms: i64, captured_pcm_bytes: i64) -> bool
+    ensures valid_release: result == (capture_elapsed_ms >= TAP_MS && captured_pcm_bytes >= 3200)
+{
+    return capture_elapsed_ms >= TAP_MS && captured_pcm_bytes >= 3200;
+}
+
 fn is_active_phase(phase: i32) -> bool
     ensures active_def: result == (phase == PHASE_STARTING || phase == PHASE_LISTENING || phase == PHASE_FINALIZING)
 {

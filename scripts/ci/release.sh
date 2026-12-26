@@ -4,7 +4,13 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
-K_BIN="${K_BIN:-k}"
+if [ -z "${K_BIN:-}" ]; then
+  if [ -x "$ROOT/../klang/build/k" ]; then
+    K_BIN="$ROOT/../klang/build/k"
+  else
+    K_BIN="k"
+  fi
+fi
 export K_BIN
 VM_NAME="${KCHAT_LINUX_RUNNER:-krun-arm64}"
 
@@ -141,6 +147,8 @@ if [ "$NEED_VM" = "1" ]; then
   fi
   "$KACT_BIN" vm start "$VM_NAME" --wait >/dev/null
   bash scripts/ci/stage-c.sh
+elif printf '%s' "$TARGETS" | grep -q 'darwin-x64'; then
+  STAGE_LOCAL_ONLY=1 bash scripts/ci/stage-c.sh
 fi
 T_VM_1=$(date +%s)
 
