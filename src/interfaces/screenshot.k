@@ -71,6 +71,7 @@ struct Shape {
 var cap = screen_cap::CaptureResult { .. };
 
 root struct Session {
+    action_error: bool = false,
     active:          bool                      = false,
     saved:           screen_cap::SavedWindow   = screen_cap::SavedWindow { .. },
     screen_asset:    kgpui::Asset              = kgpui::Asset { 0, 0, 0, 0 },
@@ -156,6 +157,7 @@ fn sample_rgb(cap: const screen_cap::CaptureResult&, px: i64, py: i64) -> u8, u8
 fn begin(s: Session&, images: desktop::Images&, hide_window: bool, native_window: u64, sdl_window: u64, zh: bool) -> bool {
     if s.active { return true; }
     s.zh = zh;
+    s.action_error = false;
     s.shapes.clear();
     s.pts.clear();
     s.out_png.clear();
@@ -533,14 +535,16 @@ fn commit_action(s: Session&, kind: i32, faces: const kgpui::TrueTypeFace[:]) ->
     s.editing_text = false;
     s.edit_shape_idx = -1;
     if kind == OUT_CANCEL { return OUT_CANCEL; }
-    if !export_cropped_png(s, faces, s.out_png) { return OUT_CANCEL; }
+    // Leave the selection and annotations intact on I/O failure.
+    s.action_error = true;
+    if !export_cropped_png(s, faces, s.out_png) { return OUT_NONE; }
     if kind == OUT_COPY {
-        let _ = media_io::write_clipboard_png(s.out_png[..]);
+        if !media_io::write_clipboard_png(s.out_png[..]) { return OUT_NONE; }
         return OUT_COPY;
     }
     if kind == OUT_SAVE {
         let fname = str("KChat-Screenshot-", (gfx::time() * 1000.0) as! i64, ".png");
-        let _ = attachments::save_download(fname, s.out_png[..], s.out_path);
+        if !attachments::save_download(fname, s.out_png[..], s.out_path) { return OUT_NONE; }
         return OUT_SAVE;
     }
     if kind == OUT_PIN {
@@ -549,11 +553,11 @@ fn commit_action(s: Session&, kind: i32, faces: const kgpui::TrueTypeFace[:]) ->
         let ly = s.sel_y / sc + cap.screen_y;
         let lw = s.sel_w / sc;
         let lh = s.sel_h / sc;
-        let _ = screen_cap::pin_image_to_screen(s.out_png[..], lx, ly, lw, lh, cap.screen_h);
+        if !screen_cap::pin_image_to_screen(s.out_png[..], lx, ly, lw, lh, cap.screen_h) { return OUT_NONE; }
         return OUT_PIN;
     }
-    // OUT_SEND: copy to clipboard AND return PNG to stage directly in KChat!
-    let _ = media_io::write_clipboard_png(s.out_png[..]);
+    // The caller stages the preview or copies when there is no chat.
+    s.action_error = false;
     return OUT_SEND;
 }
 
@@ -614,6 +618,7 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
                    gfx::key_down("Left Ctrl") || gfx::key_down("Right Ctrl");
 
     // Keyboard shortcuts
+    if s.action_error && gfx::key_pressed("Escape") { s.action_error = false; return OUT_NONE; }
     if gfx::key_pressed("Escape") {
         if s.editing_text {
             s.editing_text = false;
@@ -648,14 +653,14 @@ fn handle_input(s: Session&, evs: const gfx::Event[:], vp: kgpui::Rect, dpi: f32
         // WeChat macOS 4.x: ⌘C before selection also copies cursor pixel HEX color
         let cr, cg, cb = sample_rgb(cap, mx as! i64, my as! i64);
         format_hex_rgb(cr, cg, cb, s.out_hex);
-        let _ = gfx::set_clipboard(s.out_hex[..]);
+        if !gfx::set_clipboard(s.out_hex[..]) { s.action_error = true; return OUT_NONE; }
         return OUT_COLOR;
     }
     // WeChat 'C' key: copy RGB HEX color under cursor while inspecting/selecting
     if !cmd_down && !s.editing_text && gfx::key_pressed("C") {
         let cr, cg, cb = sample_rgb(cap, mx as! i64, my as! i64);
         format_hex_rgb(cr, cg, cb, s.out_hex);
-        let _ = gfx::set_clipboard(s.out_hex[..]);
+        if !gfx::set_clipboard(s.out_hex[..]) { s.action_error = true; return OUT_NONE; }
         return OUT_COLOR;
     }
 
@@ -1261,5 +1266,12 @@ fn paint_overlay(s: Session&, images: desktop::Images&, scene: kgpui::Scene&, vp
                 }
             }
         }
+    }
+    if s.action_error {
+        let box = kgpui::Rect { (vp.w - 340.0 * dpi) * 0.5, 22.0 * dpi, 340.0 * dpi, 36.0 * dpi };
+        scene.draw(vp, box, theme::hex(0x28292e), kgpui::Paint.Fill { 9.0 * dpi });
+        scene.label(vp, box, theme::hex(0xffffff),
+            if s.zh { "操作失败，已保留选区。请重试或按 Esc 关闭提示" } else { "Action failed. Retry or press Esc to dismiss." },
+            12.0 * dpi, false, false, false, 500);
     }
 }

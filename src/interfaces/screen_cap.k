@@ -5,6 +5,7 @@ namespace screen_cap;
 
 import std;
 import os;
+import src.interfaces.host_platform;
 import ffi;
 import kgpui;
 import kgpui.macos;
@@ -135,38 +136,16 @@ var g_hotkey_ref1: u64 = 0;
 var g_hotkey_ref2: u64 = 0;
 var g_carb_unreg: u64 = 0;
 var g_pin_windows: u64[>..] = [];
-var g_sc_perm_block: u64 = 0;
 
-export raw fn sc_perm_block_invoke(_blk: u64, _content: u64, _err: u64) {
-    let _ = _blk;
-    let _ = _content;
-    let _ = _err;
-}
-
-// Triggers BOTH legacy CGRequestScreenCaptureAccess() and macOS 15+/26+/27+ ScreenCaptureKit
-// SCShareableContent authorization sheet so macOS reliably prompts & registers KChat in TCC.
-fn request_macos_screen_permission(p_req: u64) {
-    if p_req != 0 { let _ = cg_preflight(p_req); }
-    if !macos::load_appkit() { return; }
-    let sck = ffi::dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit");
-    if sck == 0 { return; }
-    let isa = window_frame::macos_global_block_isa();
-    if isa == 0 { return; }
-    let pool = macos::pool_push(macos::system.push);
-    defer macos::pool_pop(macos::system.pop, pool);
-    let cls = macos::cls("SCShareableContent");
-    if cls == 0 { return; }
-    if g_sc_perm_block == 0 {
-        g_sc_perm_block = ffi::alloc(48);
-        if g_sc_perm_block == 0 { return; }
-    }
-    ffi::store_u64(g_sc_perm_block + 32, 0);
-    ffi::store_u64(g_sc_perm_block + 40, 32);
-    ffi::store_u64(g_sc_perm_block + 0, isa);
-    ffi::store_u64(g_sc_perm_block + 8, 0x10000000); // BLOCK_IS_GLOBAL
-    ffi::store_u64(g_sc_perm_block + 16, c_fn_ptr(sc_perm_block_invoke));
-    ffi::store_u64(g_sc_perm_block + 24, g_sc_perm_block + 32);
-    let _ = macos::call(cls, "getShareableContentWithCompletionHandler:", g_sc_perm_block);
+// Capture and smoke checks only preflight. Request once, from the user's explicit action.
+fn request_screen_access() -> bool {
+    if !is_macos() { return false; }
+    let cg = ffi::dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
+    if cg == 0 { return false; }
+    let pre = ffi::dlsym(cg, "CGPreflightScreenCaptureAccess");
+    if pre != 0 && cg_preflight(pre) != 0 { return true; }
+    let req = ffi::dlsym(cg, "CGRequestScreenCaptureAccess");
+    return req != 0 && cg_preflight(req) != 0;
 }
 
 export raw "kchat_carbon_hotkey_cb" fn carbon_hotkey_cb(next: u64, event: u64, user_data: u64) -> i32 {
@@ -177,10 +156,7 @@ export raw "kchat_carbon_hotkey_cb" fn carbon_hotkey_cb(next: u64, event: u64, u
     return 0;
 }
 
-fn is_macos() -> bool {
-    var hos: u8[>..] = [];
-    return host_os(hos) && hos[..] == "macos";
-}
+fn is_macos() -> bool { return host_platform::is_macos(); }
 
 fn is_windows() -> bool {
     var hos: u8[>..] = [];
@@ -368,7 +344,6 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
         if cf == 0 || cg == 0 { return false; }
 
         let p_pre = ffi::dlsym(cg, "CGPreflightScreenCaptureAccess");
-        let p_req = ffi::dlsym(cg, "CGRequestScreenCaptureAccess");
         let p_did = ffi::dlsym(cg, "CGMainDisplayID");
         let p_bnds = ffi::dlsym(cg, "CGDisplayBounds");
         let p_dimg = ffi::dlsym(cg, "CGDisplayCreateImage");
@@ -394,12 +369,7 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
             return false;
         }
 
-        // Apple & WeChat best practice: if macOS Screen Recording TCC permission is not granted,
-        // call CGRequestScreenCaptureAccess() and return IMMEDIATELY without blocking the RunLoop
-        // so macOS displays the native system authorization prompt & registers KChat in Privacy Settings,
-        // while KChat shows a clean guidance dialog with a one-click "Open System Settings" button.
         if p_pre != 0 && cg_preflight(p_pre) == 0 {
-            request_macos_screen_permission(p_req);
             out.status = classify_capture_outcome(false, false);
             return false;
         }
@@ -517,12 +487,6 @@ fn capture_display(hide_window: bool, native_window: u64, sdl_window: u64, out: 
 
         if !captured_ok {
             if p_pre != 0 && cg_preflight(p_pre) == 0 {
-                request_macos_screen_permission(p_req);
-                out.status = classify_capture_outcome(false, false);
-            } else {
-                // On macOS 15+/26+/27+, recurring ScreenCaptureKit consent can cause screencapture
-                // to exit non-zero even if preflight returned stale 1: trigger SCShareableContent prompt.
-                request_macos_screen_permission(p_req);
                 out.status = classify_capture_outcome(false, false);
             }
             if hide_window && native_window != 0 && macos::load_appkit() {

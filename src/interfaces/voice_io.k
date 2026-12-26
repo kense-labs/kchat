@@ -5,6 +5,7 @@ namespace voice_io;
 
 import std;
 import os;
+import src.interfaces.host_platform;
 import ffi;
 import kgpui;
 import kgpui.macos;
@@ -83,10 +84,7 @@ var g_sf_text: u8[..2048] = "";
 var g_sf_err: u8[..128] = "";
 var g_sf_wav_path: u8[..256] = "";
 
-fn is_macos_host() -> bool {
-    var hos: u8[>..] = [];
-    return host_os(hos) && hos[..] == "macos";
-}
+fn is_macos_host() -> bool { return host_platform::is_macos(); }
 
 fn ensure_audio_init() -> bool {
     if g_audio_ready { return true; }

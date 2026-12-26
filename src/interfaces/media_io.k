@@ -6,6 +6,7 @@ namespace media_io;
 
 import std;
 import os;
+import src.interfaces.host_platform;
 import ffi;
 import kgpui;
 import kgpui.macos;
@@ -73,8 +74,7 @@ var apple_api = AppleImgApi { .. };
 fn ensure_apple_api() -> bool {
     if apple_api.checked { return apple_api.ready; }
     apple_api.checked = true;
-    var hos: u8[>..] = [];
-    if !host_os(hos) || hos[..] != "macos" { return false; }
+    if !host_platform::is_macos() { return false; }
     let cf = ffi::dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
     let cg = ffi::dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
     let iio = ffi::dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO");

@@ -19,7 +19,8 @@ import src.infrastructure.preferences;
 import src.infrastructure.ws_client;
 
 // Default API endpoints (production cloud vs --dev/KCHAT_DEV loopback)
-const DEFAULT_SERVER_URL: const u8[:] = "http://169.40.32.237:9000";
+const DEFAULT_SERVER_URL: const u8[:] = "http://212.74.39.37";
+const PREVIOUS_SERVER_URL: const u8[:] = "http://169.40.32.237:9000";
 const DEV_SERVER_URL:     const u8[:] = "http://127.0.0.1:9000";
 
 // Navigation sections
@@ -65,6 +66,9 @@ const MODAL_FAVORITES:    i32 = 9;
 const MODAL_MERGED:       i32 = 10;
 const MODAL_REACT_DETAIL: i32 = 11;
 const MODAL_SCREEN_PERM:  i32 = 12;
+const MODAL_MIC_PERM:     i32 = 13;
+const MODAL_SPEECH_PERM:  i32 = 14;
+const MODAL_VOICE_SETUP:  i32 = 15;
 
 // Keep truncated previews valid for the native text renderer.
 fn text_prefix(src: const u8[:], capacity: i64) -> i64 {
@@ -385,7 +389,7 @@ root struct KChatState {
 
     // Auth / form inputs (mirrors editors for headless + native parity)
     dev_mode:        bool       = false,
-    in_server:       u8[..256]  = "http://169.40.32.237:9000",
+    in_server:       u8[..256]  = DEFAULT_SERVER_URL,
     in_org:          u8[..64]   = "100001",
     in_account:      u8[..128]  = "",
     in_password:     u8[..128]  = "",
@@ -524,6 +528,10 @@ root struct KChatState {
     draft_tr_text: u8[..2048] = "",
     draft_tr_err: u8[..128] = "",
     // Voice dictation (WeChat + KCode ergonomics)
+    voice_backend: i32 = voice::ENGINE_AUTO,
+    screen_access_requested: bool = false,
+    voice_cli_ready: bool = false,
+    voice_failed_model: i32 = -1,
     voice_phase: i32 = voice::PHASE_IDLE,
     voice_serial: i64 = 0,
     voice_start_ms: i64 = 0,
@@ -852,6 +860,17 @@ fn validate_confirm_field(st: KChatState&) -> bool {
     return true;
 }
 
+// Preferences used to persist the factory preset even when the user never edited it.
+// Only the login form follows a preset change. Session credentials stay bound to their original server.
+fn apply_saved_gateway(st: KChatState&, saved: const u8[:]) {
+    let url = trim(saved);
+    if url.len == 0 || url == PREVIOUS_SERVER_URL || find(url, "127.0.0.1") >= 0 || find(url, "localhost") >= 0 {
+        set256(st.in_server, DEFAULT_SERVER_URL);
+    } else {
+        set256(st.in_server, url);
+    }
+}
+
 fn validate_server_field(st: KChatState&) -> bool {
     st.err_server.clear();
     let srv = trim(st.in_server[..]);
@@ -887,7 +906,7 @@ fn apply_health_result(st: KChatState&, ok: bool) {
     st.health_check_pending = false;
     if ok {
         st.gateway_online = 1;
-        set128(st.server_status, message::tr(st.zh, "kfik Gateway Online (:9000)", "kfik 网关已连通 (:9000)"));
+        set128(st.server_status, message::tr(st.zh, "kfik Gateway Online", "kfik 网关已连通"));
     } else {
         st.gateway_online = -1;
         set128(st.server_status, message::tr(st.zh, "Gateway unreachable (check server)", "网关未响应，请检查服务器地址"));

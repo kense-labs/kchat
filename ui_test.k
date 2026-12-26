@@ -24,6 +24,7 @@ import src.interfaces.gallery;
 import src.interfaces.text_select;
 import src.interfaces.window_frame;
 import src.interfaces.ui;
+import src.interfaces.host_platform;
 
 fn click_node(drv: kgpui::TestDriver&, app: kgpui::App<i64>&, tree: kgpui::Tree&,
               keymap: kgpui::Keymap&, contexts: kgpui::KeyContexts&, router: kgpui::KeyRouter&,
@@ -683,6 +684,8 @@ fn check_desktop_regressions() {
 }
 
 fn main() {
+    assert(host_platform::is_macos_name("darwin") && host_platform::is_macos_name("macos"));
+    assert(!host_platform::is_macos_name("linux") && !host_platform::is_macos_name("windows"));
     check_desktop_regressions();
     check_chat_lookup();
     check_group_directory();
@@ -710,6 +713,22 @@ fn main() {
     var st = chat_state::KChatState { .. };
     var wsc = ws_client::WsClient { .. };
     var active_field: i32 = kchat_ui::FLD_NONE;
+
+    assert(st.in_server[..] == "http://212.74.39.37" && st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    chat_state::apply_saved_gateway(st, "http://169.40.32.237:9000/custom");
+    assert(st.in_server[..] == "http://169.40.32.237:9000/custom");
+    chat_state::apply_saved_gateway(st, chat_state::PREVIOUS_SERVER_URL);
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    var ws_name: u8[>..] = [];
+    var ws_port: i32 = 0;
+    ws_client::parse_host_port(st.in_server[..], ws_name, ws_port);
+    assert(ws_name[..] == "212.74.39.37" && ws_port == 80);
+    ws_client::parse_host_port("ws://chat.example/kchat/ws", ws_name, ws_port);
+    assert(ws_name[..] == "chat.example" && ws_port == 80);
+    ws_client::parse_host_port(chat_state::DEV_SERVER_URL, ws_name, ws_port);
+    assert(ws_name[..] == "127.0.0.1" && ws_port == 9000);
+    ws_client::parse_host_port("212.74.39.37:80", ws_name, ws_port);
+    assert(ws_name[..] == "212.74.39.37" && ws_port == 80);
 
     // 1) Minimalist MetaMask-only Auth screen: centered Logo (id=7) + primary CTA (id=39)
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
@@ -2074,6 +2093,7 @@ fn main() {
         var uctx = kgpui::KeyContexts { .. };
         var urtr = kgpui::KeyRouter { .. };
         assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, ust, af, 2.0));
+        assert(bounds_of(utree, 529210).w == bounds_of(utree, 529210).h && bounds_of(utree, 529210).w >= 72);
         assert(bounds_of(utree, 525204).w > 0 && bounds_of(utree, 104).h > 0);
         // Real click on ActivityBar update icon (104) must open & toggle UpdatePopover (no collision with ACT_ROW_OPEN)
         let upd_click_act = click_node(udrv, uapp, utree, ukm, uctx, urtr, uui, 104);
@@ -2179,6 +2199,14 @@ fn main() {
         upst.modal = chat_state::MODAL_SCREEN_PERM;
         assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, upst, af, 2.0));
         assert(bounds_of(utree, 29701).w > 0 && bounds_of(utree, 29710).w > 0);
+        upst.screen_access_requested = true;
+        assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, upst, af, 2.0));
+        assert(bounds_of(utree, 29711).w > 0);
+        for i in 3 {
+            upst.modal = chat_state::MODAL_MIC_PERM + (i as! i32);
+            assert(kchat_ui::render_kchat(uui, utree, udrv.state, kgpui::Rect { 0, 0, 1280, 820 }, upst, af, 2.0));
+            assert(bounds_of(utree, 29710).w > 0);
+        }
     }
 
     // 15. Rich message text (@mentions + bold/strike/code/URL + edited) & 60-frame render budget benchmark
@@ -2377,7 +2405,7 @@ fn main() {
     assert(!window_frame::is_valid_url(""));
     assert(!window_frame::is_valid_url("javascript:alert(1)"));
     assert(!window_frame::is_valid_url("ftp://example.com"));
-    assert(window_frame::is_valid_url("http://169.40.32.237:9000/kchat/v1/auth/wallet/connect?id=abc"));
+    assert(window_frame::is_valid_url("http://212.74.39.37/kchat/v1/auth/wallet/connect?id=abc"));
     assert(window_frame::is_valid_url("https://example.com"));
     var hdir_chk: u8[>..] = [];
     assert(preferences::home_dir(hdir_chk) && hdir_chk.len > 0);
@@ -3148,10 +3176,17 @@ fn main() {
         assert(!voice::should_finish_on_release(4000, 0));
         assert(!voice::should_finish_on_release(4000, 3199));
         assert(voice::should_finish_on_release(300, 3200));
-        assert(voice::resolve_engine(voice::ENGINE_AUTO, true, true) == voice::ENGINE_ZHIPU);
-        assert(voice::resolve_engine(voice::ENGINE_AUTO, false, true) == voice::ENGINE_SYSTEM);
-        assert(voice::resolve_engine(voice::ENGINE_SYSTEM, true, true) == voice::ENGINE_SYSTEM);
-        assert(voice::resolve_engine(voice::ENGINE_ZHIPU, false, true) == voice::ENGINE_SYSTEM);
+        for mask in 8 {
+            let cloud = (mask & 1) != 0;
+            let system = (mask & 2) != 0;
+            let local = (mask & 4) != 0;
+            assert(voice::resolve_engine(voice::ENGINE_AUTO, cloud, system, local) ==
+                (if local { voice::ENGINE_LOCAL } else if system { voice::ENGINE_SYSTEM } else { voice::ENGINE_AUTO }));
+            assert(voice::resolve_engine(voice::ENGINE_ZHIPU, cloud, system, local) ==
+                (if cloud { voice::ENGINE_ZHIPU } else { voice::ENGINE_AUTO }));
+            assert(voice::resolve_engine(voice::ENGINE_SYSTEM, cloud, system, local) ==
+                (if system { voice::ENGINE_SYSTEM } else { voice::ENGINE_AUTO }));
+        }
 
         // KCode Meter: 60ms stepping + 0.62 exponential release decay + freeze
         var vm = voice::Meter { .. };
@@ -3180,7 +3215,15 @@ fn main() {
         assert(voice::parse_asr_response("{\"text\":\"  哈喽，今天三点开会  \"}", asr_txt, asr_err) && asr_txt[..] == "哈喽，今天三点开会");
         assert(!voice::parse_asr_response("{\"error\":{\"message\":\"Invalid key\"}}", asr_txt, asr_err) && asr_err[..] == "Invalid key");
 
-        // Aster-aligned speech model manifest & download-first gate contracts
+        assert(!voice::may_record(voice::ENGINE_AUTO, true, 1, 1));
+        assert(!voice::may_record(voice::ENGINE_LOCAL, true, 2, 1));
+        assert(!voice::may_record(voice::ENGINE_ZHIPU, true, 0, 1));
+        assert(!voice::may_record(voice::ENGINE_SYSTEM, true, 1, -1));
+        assert(!voice::may_record(voice::ENGINE_SYSTEM, true, 1, 0));
+        assert(voice::may_record(voice::ENGINE_SYSTEM, true, 1, 1));
+        assert(voice::may_record(voice::ENGINE_LOCAL, true, 1, -1));
+        assert(voice::may_record(voice::ENGINE_LOCAL, false, 2, 2));
+        // Speech model manifest and URLs
         assert(voice::model_size(voice::MODEL_TINY) == 77691713 && voice::model_size(voice::MODEL_BASE) == 147951465 && voice::model_size(voice::MODEL_SMALL) == 190085487);
         assert(voice::model_sha256(voice::MODEL_TINY).len == 64 && voice::model_sha256(voice::MODEL_BASE).len == 64 && voice::model_sha256(voice::MODEL_SMALL).len == 64);
         assert(voice::model_index_by_id("whisper-base") == voice::MODEL_BASE && voice::model_index_by_id("whisper-small-q5") == voice::MODEL_SMALL && voice::model_index_by_id("unknown") == voice::MODEL_TINY);
@@ -3192,13 +3235,6 @@ fn main() {
         var m_mark: u8[>..] = [];
         voice::model_marker(voice::MODEL_TINY, m_mark);
         assert(find(m_mark[..], "ggml-tiny.bin") >= 0 && find(m_mark[..], voice::model_sha256(voice::MODEL_TINY)) == 0);
-        assert(!voice::can_start_dictation(false, false, voice::ENGINE_AUTO));
-        assert(voice::can_start_dictation(true, false, voice::ENGINE_AUTO));
-        assert(voice::can_start_dictation(false, true, voice::ENGINE_AUTO));
-        assert(!voice::can_start_dictation(false, true, voice::ENGINE_SYSTEM));
-        assert(voice::can_start_dictation(true, false, voice::ENGINE_SYSTEM));
-        assert(!voice::can_start_dictation(true, false, voice::ENGINE_ZHIPU));
-        assert(voice::can_start_dictation(false, true, voice::ENGINE_ZHIPU));
 
         // Composer microphone button (250) sits directly to the LEFT of Send (242), transparent at rest;
         // Translate button (251) is HIDDEN when composer is empty and APPEARS once text is typed.
@@ -3262,6 +3298,13 @@ fn main() {
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         assert(bounds_of(utree, 52964).w > 120.0 && bounds_of(utree, 52974).w > 120.0);
         assert(bounds_of(utree, 52980).h >= 50.0 && bounds_of(utree, 52990).h >= 50.0 && bounds_of(utree, 53000).h >= 50.0);
+        if host_platform::is_macos() {
+            assert(click_node(drv, app, utree, keymap, contexts, router, uui, 57629) == kchat_ui::ACT_COPY_WHISPER_INSTALL);
+        }
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 57626) == kchat_ui::ACT_REFRESH_MODELS);
+        ux.voice_cli_ready = true;
+        ux.voice_failed_model = voice::MODEL_TINY;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
         let dl_tiny = click_node(drv, app, utree, keymap, contexts, router, uui, 52988);
         assert(dl_tiny == kchat_ui::ACT_VOICE_DL_BASE);
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, dl_tiny) && ux.voice_dl_req_idx == voice::MODEL_TINY);
@@ -3274,6 +3317,13 @@ fn main() {
         assert(zeng == kchat_ui::ACT_VOICE_ENG_ZHIPU);
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, zeng) && ux.voice_engine == voice::ENGINE_ZHIPU);
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 52974) == kchat_ui::ACT_VOICE_DEV_CYCLE);
+        ux.voice_dl_idx = voice::MODEL_TINY;
+        ux.voice_dl_total = voice::model_size(voice::MODEL_TINY);
+        ux.voice_dl_done = ux.voice_dl_total / 2;
+        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));
+        assert(bounds_of(utree, 52987).w > 0 && bounds_of(utree, 52987).w < bounds_of(utree, 52986).w);
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 52988) == kchat_ui::ACT_VOICE_DL_CANCEL);
+        ux.voice_dl_idx = -1;
         // Auto-translate voice toggle lives cleanly in Language & Translation (page 6)
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_PREF_LANG) && ux.settings_page == 6);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_NONE, 1.0));

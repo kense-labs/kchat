@@ -90,6 +90,8 @@ Run `k task e2e` with local ports 9000–9004 and 10358 free. It starts a dedica
 
 ## Desktop client
 
+The login screen and **Reset default** use `http://212.74.39.37` (plain HTTP on port 80). Saved sessions stay on their original server. Development mode defaults to `http://127.0.0.1:9000`. Set `KCHAT_SERVER_URL` to override the login address.
+
 On macOS, run `make macos-app` to build the local client with its app icon at `build/KChat.app`. Start local services separately with `k task up`, or preview the client offline with `open build/KChat.app --args --demo`.
 
 Under Contacts, search by account and send a request. New friends shows incoming and outgoing requests. Only the recipient can accept. Private names update direct chats. Removing a friend removes the relationship on both sides and preserves chat history.

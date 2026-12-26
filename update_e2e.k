@@ -76,15 +76,15 @@ fn test_domain_logic() {
 
     // 6. Server update feed URL normalization & GitHub host isolation (never leak token to non-GitHub hosts)
     var f_url: u8[>..] = [];
-    updater::normalize_feed_url("http://169.40.32.237:9000/", f_url);
-    assert(f_url[..] == "http://169.40.32.237:9000/kchat/v1/updates/latest");
-    updater::normalize_feed_url("http://169.40.32.237:9000/kchat/v1/updates/latest", f_url);
-    assert(f_url[..] == "http://169.40.32.237:9000/kchat/v1/updates/latest");
+    updater::normalize_feed_url("http://212.74.39.37/", f_url);
+    assert(f_url[..] == "http://212.74.39.37/kchat/v1/updates/latest");
+    updater::normalize_feed_url("http://212.74.39.37/kchat/v1/updates/latest", f_url);
+    assert(f_url[..] == "http://212.74.39.37/kchat/v1/updates/latest");
     updater::normalize_feed_url("https://api.github.com/repos/kense-labs/kchat/releases/latest", f_url);
     assert(f_url[..] == "https://api.github.com/repos/kense-labs/kchat/releases/latest");
     assert(updater::is_github_url("https://api.github.com/repos/kense-labs/kchat/releases/latest"));
     assert(updater::is_github_url("https://objects.githubusercontent.com/foo"));
-    assert(!updater::is_github_url("http://169.40.32.237:9000/kchat/v1/updates/latest"));
+    assert(!updater::is_github_url("http://212.74.39.37/kchat/v1/updates/latest"));
     assert(!updater::is_github_url("https://evil-github.com.attacker.test/x"));
 
     print("update_e2e: [1/3] domain SemVer, 6-arch target, JSON & SHA256SUMS tests PASSED\n");

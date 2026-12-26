@@ -203,7 +203,7 @@ fn is_model_installed(models_root: const u8[:], idx: i32) -> bool {
     if models_root.len == 0 { return false; }
     var fpath: u8[>..] = [];
     model_file_path(models_root, idx, fpath);
-    if !os::file_exists(fpath[..]) { return false; }
+    if stat_size(fpath[..], false) != voice::model_size(idx) { return false; }
     var mpath: u8[>..] = [];
     model_marker_path(models_root, idx, mpath);
     var got: u8[>..] = [];
@@ -370,6 +370,11 @@ fn download_model_progress<OnProgress>(models_root: const u8[:], idx: i32,
         return false;
     }
 
+    if sync::cancel_token_is_canceled(cancel_tok) {
+        let _ = os::delete_file(part_path[..]);
+        err.append("Download cancelled");
+        return false;
+    }
     let _ = os::sync_file(part_path[..]);
     if !os::rename_file(part_path[..], final_path[..]) {
         let _ = os::delete_file(part_path[..]);

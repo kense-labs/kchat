@@ -395,6 +395,8 @@ fn dispatch_os_notification(st: const chat_state::KChatState&, media: const gall
 fn voice_refresh_models(st: chat_state::KChatState&) {
     var root: u8[>..] = [];
     let ok_r = voice_client::models_root_dir(root);
+    var cli: u8[>..] = [];
+    st.voice_cli_ready = voice_client::find_whisper_cli(root[..], cli);
     for i in 3 {
         st.voice_model_installed[i] = ok_r && voice_client::is_model_installed(root[..], i as! i32);
     }
@@ -434,60 +436,38 @@ fn voice_begin_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
         return false;
     }
     if voice::is_active_phase(st.voice_phase) { return false; }
-    // Aster-style download-first gate: require a downloaded speech model (or configured cloud key in Zhipu/Auto mode)
-    if !chat_state::has_any_voice_model(st) { voice_refresh_models(st); }
-    let has_model = chat_state::has_any_voice_model(st);
-    let has_cloud = voice_client::has_cloud_asr_config(st.zhipu_api_key[..]);
-    if !voice::can_start_dictation(has_model, has_cloud, st.voice_engine) {
-        st.nav = chat_state::NAV_SETTINGS;
-        st.settings_page = 7;
-        st.settings_scroll_voice = true;
-        chat_state::notify_toast(st, theme::tr(st.zh,
-            "Download a speech model first to enable voice input",
-            "请先下载语音模型以启用语音输入"));
+    if asking_mic || asking_speech { return false; }
+    voice_refresh_models(st);
+    let local_ready = st.voice_cli_ready && chat_state::selected_voice_model_installed(st);
+    let speech = if st.voice_engine == voice::ENGINE_ZHIPU || (st.voice_engine == voice::ENGINE_AUTO && local_ready) {
+        2
+    } else { voice_io::macos_speech_auth_status() };
+    let backend = voice::resolve_engine(st.voice_engine, voice_client::has_cloud_asr_config(st.zhipu_api_key[..]),
+        speech != 2, local_ready);
+    if backend == voice::ENGINE_AUTO {
+        st.modal = chat_state::MODAL_VOICE_SETUP;
+        return false;
+    }
+    if backend == voice::ENGINE_SYSTEM && speech == -1 {
+        st.modal = chat_state::MODAL_SPEECH_PERM;
         return false;
     }
     let perm = voice_io::macos_mic_permission_status();
-    if perm == -1 {
-        let _ = window_frame::open_privacy_settings("Privacy_Microphone");
-        chat_state::notify_toast(st, theme::tr(st.zh,
-            "Allow KChat microphone access in System Settings → Privacy & Security → Microphone",
-            "请在 系统设置 → 隐私与安全性 → 麦克风 中允许 KChat 访问麦克风"));
+    if perm == 0 {
+        asking_mic = voice_io::macos_request_mic_permission();
+        if !asking_mic { st.modal = chat_state::MODAL_MIC_PERM; }
         return false;
     }
-    if perm == 0 {
-        if voice_io::macos_request_mic_permission() {
-            asking_mic = true;
-            chat_state::notify_toast(st, theme::tr(st.zh,
-                "Please allow Microphone access to start voice input",
-                "请在弹出的系统窗口中允许麦克风权限"));
-            return false;
-        }
+    if perm == 1 && backend == voice::ENGINE_SYSTEM && speech == 0 {
+        asking_speech = voice_io::macos_request_speech_permission();
+        if !asking_speech { st.modal = chat_state::MODAL_SPEECH_PERM; }
+        return false;
     }
-    // When relying on macOS built-in Speech (no cloud key and no local whisper-cli),
-    // verify Speech Recognition authorization BEFORE recording so the user never loses speech.
-    var wroot: u8[>..] = [];
-    var wcli: u8[>..] = [];
-    let has_whisper = has_model && voice_client::models_root_dir(wroot) && voice_client::find_whisper_cli(wroot[..], wcli);
-    if !has_whisper && !has_cloud && st.voice_engine != voice::ENGINE_ZHIPU {
-        let sp_perm = voice_io::macos_speech_auth_status();
-        if sp_perm == -1 {
-            let _ = window_frame::open_privacy_settings("Privacy_SpeechRecognition");
-            chat_state::notify_toast(st, theme::tr(st.zh,
-                "Allow KChat Speech Recognition in System Settings → Privacy & Security → Speech Recognition",
-                "请在 系统设置 → 隐私与安全性 → 语音识别 中允许 KChat 使用语音识别"));
-            return false;
-        }
-        if sp_perm == 0 {
-            if voice_io::macos_request_speech_permission() {
-                asking_speech = true;
-                chat_state::notify_toast(st, theme::tr(st.zh,
-                    "Please allow Speech Recognition access to start voice input",
-                    "请在弹出的系统窗口中允许语音识别权限"));
-                return false;
-            }
-        }
+    if !voice::may_record(backend, voice_io::is_macos_host(), perm, speech) {
+        st.modal = if perm == 1 { chat_state::MODAL_SPEECH_PERM } else { chat_state::MODAL_MIC_PERM };
+        return false;
     }
+    st.voice_backend = backend;
     var err: u8[>..] = [];
     if !voice_io::start_capture(vcap, st.voice_device[..], now_ms, err) {
         chat_state::notify_toast(st, if err.len > 0 { err[..] } else { theme::tr(st.zh, "Could not open microphone", "无法打开麦克风") });
@@ -525,37 +505,21 @@ fn voice_finish_session(st: chat_state::KChatState&, vcap: voice_io::Capture&,
     voice::encode_wav(vcap.pcm[..], voice::SAMPLE_RATE, wav);
     vcap.pcm.clear();
     st.voice_phase = voice::PHASE_FINALIZING;
-    let has_cloud = voice_client::has_cloud_asr_config(st.zhipu_api_key[..]);
-    let has_mac = voice_io::macos_speech_available();
-    let engine = voice::resolve_engine(st.voice_engine, has_cloud, has_mac);
+    let engine = st.voice_backend;
     let lang_hint = if st.lang == message::LANG_ZH { "zh" }
         else if st.lang == message::LANG_FA { "fa" }
         else { "en" };
-    // Prefer verified downloaded local Whisper GGML model when whisper-cli is available
-    if st.voice_engine != voice::ENGINE_ZHIPU && chat_state::has_any_voice_model(st) {
-        var mroot: u8[>..] = [];
-        var cli_probe: u8[>..] = [];
-        if voice_client::models_root_dir(mroot) && voice_client::find_whisper_cli(mroot[..], cli_probe) {
-            let sel = voice::clamp_model_idx(st.voice_model_idx);
-            var mpath: u8[>..] = [];
-            if st.voice_model_installed[sel] {
-                voice_client::model_file_path(mroot[..], sel, mpath);
-            } else {
-                for i in 3 {
-                    if st.voice_model_installed[i] {
-                        voice_client::model_file_path(mroot[..], i as! i32, mpath);
-                        break;
-                    }
-                }
-            }
-            if mpath.len > 0 {
-                if !async_net::request_voice_asr(net_worker, st.voice_serial, wav[..], lang_hint, st.zhipu_api_key[..], mroot[..], mpath[..]) {
-                    voice_cancel_all(st, vcap);
-                    chat_state::notify_toast(st, theme::tr(st.zh, "Voice transcription busy, try again", "语音识别队列繁忙，请重试"));
-                }
-                return true;
-            }
+    if engine == voice::ENGINE_LOCAL {
+        var root: u8[>..] = [];
+        var path: u8[>..] = [];
+        let idx = voice::clamp_model_idx(st.voice_model_idx);
+        if voice_client::models_root_dir(root) && voice_client::is_model_installed(root[..], idx) {
+            voice_client::model_file_path(root[..], idx, path);
+            if async_net::request_voice_asr(net_worker, st.voice_serial, wav[..], lang_hint, "", root[..], path[..]) { return true; }
         }
+        voice_cancel_all(st, vcap);
+        chat_state::notify_toast(st, theme::tr(st.zh, "Check the local model and retry", "请检查本地模型后重试"));
+        return true;
     }
     if engine == voice::ENGINE_ZHIPU {
         if !async_net::request_voice_asr(net_worker, st.voice_serial, wav[..], lang_hint, st.zhipu_api_key[..]) {
@@ -869,10 +833,7 @@ fn main() {
             st.intro_seen = prefs.intro_seen;
             if prefs.notify_sound_name.len > 0 { st.notify_sound_name = prefs.notify_sound_name; }
             if prefs.device_id.len > 0 { st.device_id = prefs.device_id; }
-            if prefs.server_url.len > 0 &&
-               (dev_mode || (find(prefs.server_url[..], "127.0.0.1") < 0 && find(prefs.server_url[..], "localhost") < 0)) {
-                chat_state::set256(st.in_server, prefs.server_url[..]);
-            }
+            chat_state::apply_saved_gateway(st, prefs.server_url[..]);
             if prefs.zhipu_api_key.len > 0 {
                 chat_state::set128(st.zhipu_api_key, prefs.zhipu_api_key[..]);
                 chat_state::set128(st.in_zhipu_key, prefs.zhipu_api_key[..]);
@@ -1068,6 +1029,9 @@ fn main() {
     var voice_asking_mic = false;
     var voice_asking_speech = false;
     var voice_fn_since: i64 = 0;
+    // Consume each physical press once, including denial, Escape and timeout.
+    var voice_fn_consumed = false;
+    var voice_key_consumed = false;
     var voice_fn_active = false;
     var voice_key_active = false;
     var voice_devices_loaded = false;
@@ -1154,12 +1118,14 @@ fn main() {
                 last_w = rdim.x;
                 last_h = rdim.y;
                 if sc_out == screenshot::OUT_SEND && fin_png.len > 0 {
+                    let copied = media_io::write_clipboard_png(fin_png[..]);
                     if st.session.active && st.has_active_conv && st.nav == chat_state::NAV_CHATS && st.modal == chat_state::MODAL_NONE {
                         st.finding = false;
                         active_field = kchat_ui::FLD_COMPOSER;
                         let _ = kchat_ui::paste_image_bytes(st, active_field, fin_png[..]);
                     } else {
-                        chat_state::notify_toast(st, theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板"));
+                        chat_state::notify_toast(st, if copied { theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板") }
+                            else { theme::tr(st.zh, "Could not copy screenshot", "截图未能复制到剪贴板") });
                     }
                 } else if sc_out == screenshot::OUT_COPY {
                     chat_state::notify_toast(st, theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板"));
@@ -1209,6 +1175,8 @@ fn main() {
                 changed = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_INTRO_ENTER);
             }
         }
+        if voice_key_consumed && !gfx::key_down("D") { voice_key_consumed = false; }
+        if voice_fn_consumed && !voice_io::macos_fn_key_down() { voice_fn_consumed = false; voice_fn_since = 0; }
         if !smoke && !st.intro_active && st.preedit.len == 0 && gfx::key_pressed("Escape") {
             if voice::is_active_phase(st.voice_phase) {
                 voice_cancel_all(st, vcap);
@@ -1958,12 +1926,13 @@ fn main() {
                 if ev.scancode == gfx::scancode("K") && st.session.active {
                     if kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_OPEN_CMD) { changed = true; }
                 } else if ev.scancode == gfx::scancode("D") && st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv && st.modal == chat_state::MODAL_NONE && !st.finding {
-                    if !voice_key_active && !voice::is_active_phase(st.voice_phase) {
+                    if !voice_key_consumed && !voice_key_active && !voice::is_active_phase(st.voice_phase) {
+                        voice_key_consumed = true;
                         active_field = kchat_ui::FLD_COMPOSER;
                         if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, true, ws_client::now_ms()) {
                             voice_key_active = true;
                             changed = true;
-                        } else if st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
+                        } else if st.modal != chat_state::MODAL_NONE || st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
                             changed = true;
                         }
                     }
@@ -2156,11 +2125,52 @@ fn main() {
                     }
                     continue;
                 }
+                if !smoke && act == kchat_ui::ACT_RETRY_SCREEN && st.modal == chat_state::MODAL_SCREEN_PERM {
+                    let first = !st.screen_access_requested;
+                    st.screen_access_requested = true;
+                    if !first || screen_cap::request_screen_access() {
+                        kchat_ui::close_picker(st, active_field);
+                        trigger_screenshot = true;
+                    }
+                    changed = true;
+                    continue;
+                }
+                if !smoke && act == kchat_ui::ACT_COPY_WHISPER_INSTALL {
+                    let copied = gfx::set_clipboard("brew install whisper.cpp");
+                    chat_state::notify_toast(st, if copied { theme::tr(st.zh, "Run in Terminal, then recheck", "已复制，请在终端执行后重新检测") }
+                        else { theme::tr(st.zh, "Copy failed", "复制失败") });
+                    changed = true;
+                    continue;
+                }
+                if !smoke && act == kchat_ui::ACT_WHISPER_HELP {
+                    if !window_frame::open_url("https://github.com/ggml-org/whisper.cpp#quick-start") {
+                        chat_state::notify_toast(st, theme::tr(st.zh, "Cannot open installation guide", "无法打开安装指南"));
+                        changed = true;
+                    }
+                    continue;
+                }
+                if !smoke && act == kchat_ui::ACT_REFRESH_MODELS {
+                    voice_refresh_models(st);
+                    chat_state::notify_toast(st, if st.voice_cli_ready { theme::tr(st.zh, "whisper-cli detected", "已检测到 whisper-cli") }
+                        else { theme::tr(st.zh, "Set KCHAT_WHISPER_CLI to the executable path", "未找到引擎，请设置 KCHAT_WHISPER_CLI 可执行文件路径") });
+                    changed = true;
+                    continue;
+                }
                 if !smoke && act == kchat_ui::ACT_OPEN_SCREEN_PERM {
-                    let opened = window_frame::open_screen_capture_settings();
+                    if st.modal == chat_state::MODAL_VOICE_SETUP {
+                        kchat_ui::close_picker(st, active_field);
+                        st.nav = chat_state::NAV_SETTINGS;
+                        st.settings_page = if st.voice_engine == voice::ENGINE_ZHIPU { 6 } else { 7 };
+                        st.settings_scroll_voice = st.settings_page == 7;
+                        changed = true;
+                        continue;
+                    }
+                    let opened = if st.modal == chat_state::MODAL_MIC_PERM { window_frame::open_privacy_settings("Privacy_Microphone") }
+                        else if st.modal == chat_state::MODAL_SPEECH_PERM { window_frame::open_privacy_settings("Privacy_SpeechRecognition") }
+                        else { window_frame::open_screen_capture_settings() };
                     kchat_ui::close_picker(st, active_field);
                     if !opened {
-                        chat_state::notify_toast(st, theme::tr(st.zh, "Open System Settings → Privacy & Security → Screen Recording", "请手动前往「系统设置 → 隐私与安全性 → 录屏与系统录音」开启"));
+                        chat_state::notify_toast(st, theme::tr(st.zh, "Open Privacy & Security in System Settings", "请手动打开「系统设置 → 隐私与安全性」"));
                     }
                     changed = true;
                     continue;
@@ -2849,14 +2859,20 @@ fn main() {
                     var mroot: u8[>..] = [];
                     if st.voice_dl_idx < 0 && voice_client::models_root_dir(mroot) {
                         st.voice_dl_serial += 1;
+                        st.voice_failed_model = -1;
                         st.voice_dl_idx = dl_i;
                         st.voice_dl_done = 0;
                         st.voice_dl_total = voice::model_size(dl_i);
                         st.voice_dl_bps = 0;
                         if !async_net::request_voice_model_download(net_worker, st.voice_dl_serial, mroot[..], dl_i) {
                             st.voice_dl_idx = -1;
+                            st.voice_failed_model = dl_i;
                             chat_state::notify_toast(st, theme::tr(st.zh, "Download queue busy, try again", "下载队列繁忙，请重试"));
                         }
+                        changed = true;
+                    } else if st.voice_dl_idx < 0 {
+                        st.voice_failed_model = dl_i;
+                        chat_state::notify_toast(st, theme::tr(st.zh, "Model folder unavailable", "模型目录不可用，请检查存储权限"));
                         changed = true;
                     }
                 }
@@ -2873,6 +2889,9 @@ fn main() {
                         voice_refresh_models(st);
                         chat_state::notify_toast(st, theme::tr(st.zh, "Speech model removed", "已删除语音模型"));
                         changed = true;
+                    } else {
+                        chat_state::notify_toast(st, theme::tr(st.zh, "Could not remove model", "无法删除模型，请检查存储权限"));
+                        changed = true;
                     }
                 }
                 if st.voice_action_req != 0 {
@@ -2880,7 +2899,7 @@ fn main() {
                     st.voice_action_req = 0;
                     if vreq == 1 {
                         if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, false, vnow) ||
-                           st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 { changed = true; }
+                           st.modal != chat_state::MODAL_NONE || st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 { changed = true; }
                     } else if vreq == 3 {
                         if voice_finish_session(st, vcap, net_worker, vnow) { changed = true; }
                     } else if vreq == 4 {
@@ -2893,31 +2912,19 @@ fn main() {
                         changed = true;
                     }
                 }
-                if voice_asking_mic {
-                    let mres = voice_io::poll_mic_permission_result();
-                    if mres == 1 {
+                // Authorization may outlive a held key or even the original chat.
+                // A fresh gesture is required before opening the microphone.
+                if voice_asking_mic || voice_asking_speech {
+                    let mic = voice_asking_mic;
+                    let status = if mic { voice_io::poll_mic_permission_result() } else { voice_io::poll_speech_permission_result() };
+                    if status >= 0 {
                         voice_asking_mic = false;
-                        if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, false, vnow) || st.toast_text.len > 0 { changed = true; }
-                    } else if mres == 0 {
-                        voice_asking_mic = false;
-                        let _ = window_frame::open_privacy_settings("Privacy_Microphone");
-                        chat_state::notify_toast(st, theme::tr(st.zh,
-                            "Microphone permission denied",
-                            "未获得麦克风权限，请在系统设置中开启"));
-                        changed = true;
-                    }
-                }
-                if voice_asking_speech {
-                    let sres = voice_io::poll_speech_permission_result();
-                    if sres == 3 {
                         voice_asking_speech = false;
-                        if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, false, vnow) || st.toast_text.len > 0 { changed = true; }
-                    } else if sres >= 0 {
-                        voice_asking_speech = false;
-                        let _ = window_frame::open_privacy_settings("Privacy_SpeechRecognition");
-                        chat_state::notify_toast(st, theme::tr(st.zh,
-                            "Speech Recognition permission denied",
-                            "未获得语音识别权限，请在系统设置中开启"));
+                        if (mic && status == 1) || (!mic && status == 3) {
+                            chat_state::notify_toast(st, theme::tr(st.zh, "Access granted. Tap the mic to start.", "已授权，点击麦克风开始语音输入"));
+                        } else if st.modal == chat_state::MODAL_NONE && st.nav == chat_state::NAV_CHATS {
+                            st.modal = if mic { chat_state::MODAL_MIC_PERM } else { chat_state::MODAL_SPEECH_PERM };
+                        }
                         changed = true;
                     }
                 }
@@ -2941,12 +2948,13 @@ fn main() {
                                     gfx::key_down("Left Alt") || gfx::key_down("Right Alt");
                     if fn_now && !other_mod {
                         if voice_fn_since == 0 { voice_fn_since = vnow; }
-                        if !voice_fn_active && !voice::is_active_phase(st.voice_phase) && vnow - voice_fn_since >= 150 {
+                        if !voice_fn_consumed && !voice_fn_active && !voice::is_active_phase(st.voice_phase) && vnow - voice_fn_since >= 150 {
+                            voice_fn_consumed = true;
                             active_field = kchat_ui::FLD_COMPOSER;
                             if voice_begin_session(st, vcap, voice_asking_mic, voice_asking_speech, true, vnow) {
                                 voice_fn_active = true;
                                 changed = true;
-                            } else if st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
+                            } else if st.modal != chat_state::MODAL_NONE || st.nav != chat_state::NAV_CHATS || st.toast_text.len > 0 {
                                 changed = true;
                             }
                         }
@@ -3023,13 +3031,16 @@ fn main() {
                         st.voice_dl_total = 0;
                         st.voice_dl_bps = 0;
                         voice_refresh_models(st);
-                        if vresp.ok {
+                        if vresp.ok && st.voice_model_installed[fin_i] {
                             chat_state::set_voice_model(st, fin_i);
-                            chat_state::notify_toast(st, theme::tr(st.zh, "Speech model ready", "语音模型已就绪"));
-                        } else if vresp.err.len > 0 {
-                            chat_state::notify_toast(st, vresp.err[..]);
+                            chat_state::notify_toast(st, if !st.voice_cli_ready { theme::tr(st.zh, "Model verified. Install whisper-cli to use it.", "模型校验通过，还需安装 whisper-cli") }
+                                else if st.voice_engine != voice::ENGINE_AUTO { theme::tr(st.zh, "Switch to Auto for local input", "模型已安装，切换到自动模式即可使用") }
+                                else { theme::tr(st.zh, "Offline input ready", "离线语音输入已就绪") });
+                        } else if vresp.err[..] == "Download cancelled" {
+                            chat_state::notify_toast(st, theme::tr(st.zh, "Download canceled", "已取消下载"));
                         } else {
-                            chat_state::notify_toast(st, theme::tr(st.zh, "Model download failed", "语音模型下载失败"));
+                            st.voice_failed_model = fin_i;
+                            chat_state::notify_toast(st, if vresp.err.len > 0 { vresp.err[..] } else { theme::tr(st.zh, "Model installation failed", "模型安装失败") });
                         }
                         changed = true;
                     } else if vresp.kind == async_net::RESP_VOICE_ASR && vresp.serial == st.voice_serial && st.voice_phase == voice::PHASE_FINALIZING {
@@ -3091,23 +3102,30 @@ fn main() {
 
         if !smoke && trigger_screenshot && !shot.active {
             trigger_screenshot = false;
+            // The capture overlay takes over the event loop. Never leave a mic recording underneath it.
+            if voice::is_active_phase(st.voice_phase) && st.voice_phase != voice::PHASE_FINALIZING {
+                voice_cancel_all(st, vcap);
+                voice_key_active = false;
+                voice_fn_active = false;
+                changed = true;
+            }
             if screenshot::begin(shot, images, st.screenshot_hide_window, native_window, ime_window, st.zh) {
                 if !shot.active && shot.out_png.len > 0 {
                     // macOS first-run TCC fallback via `/usr/sbin/screencapture -i -x`: stage immediately!
-                    let _ = media_io::write_clipboard_png(shot.out_png[..]);
+                    let copied = media_io::write_clipboard_png(shot.out_png[..]);
                     if st.session.active && st.has_active_conv && st.nav == chat_state::NAV_CHATS && st.modal == chat_state::MODAL_NONE {
                         st.finding = false;
                         active_field = kchat_ui::FLD_COMPOSER;
                         let _ = kchat_ui::paste_image_bytes(st, active_field, shot.out_png[..]);
                     } else {
-                        chat_state::notify_toast(st, theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板"));
+                        chat_state::notify_toast(st, if copied { theme::tr(st.zh, "Screenshot copied to clipboard", "截图已复制到剪贴板") }
+                            else { theme::tr(st.zh, "Could not copy screenshot", "截图未能复制到剪贴板") });
                     }
                     changed = true;
                 } else if shot.active {
                     continue;
                 }
             } else if screenshot::cap.status == screen_cap::CAP_NO_PERMISSION {
-                // System authorization prompt triggered via CGRequestScreenCaptureAccess(); show clear settings modal!
                 st.modal = chat_state::MODAL_SCREEN_PERM;
                 changed = true;
             } else {
@@ -3561,6 +3579,9 @@ fn main() {
                         }
                     }
                     continue;
+                }
+                if n.id == 529210 && settings_clip.w > 0 {
+                    let _ = scene.image_asset(settings_clip, n.bounds, logo, kgpui::Fit.Contain);
                 }
                 if !st.session.active && n.id == 7 {
                     let _ = scene.image_asset(host.viewport, n.bounds, logo, kgpui::Fit.Contain);
@@ -4522,8 +4543,7 @@ fn main() {
                 st.modal = chat_state::MODAL_NONE;
                 st.session.active = false;
                 st.show_server_cfg = true;
-                st.gateway_online = 1;
-                chat_state::set128(st.server_status, theme::tr(st.zh, "kfik Gateway Online (:9000)", "kfik 网关已连通 (:9000)"));
+                chat_state::apply_health_result(st, true);
                 active_field = kchat_ui::FLD_SERVER;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 host.dirty = true;
@@ -4582,7 +4602,20 @@ fn main() {
                 chat_state::set256(st.update_status_msg, "正在下载 KChat v0.2.6…");
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 host.dirty = true;
-            } else if smoke_frame == 65 {
+            } else if smoke_frame == 65 || smoke_frame == 66 {
+                st.update_popover_open = false;
+                st.modal = chat_state::MODAL_NONE;
+                st.nav = chat_state::NAV_SETTINGS;
+                st.settings_page = if smoke_frame == 65 { 8 } else { 7 };
+                st.dark = smoke_frame == 66;
+                st.theme_mode = if st.dark { 1 } else { 2 };
+                st.voice_cli_ready = false;
+                st.voice_dl_idx = voice::MODEL_BASE;
+                st.voice_dl_total = voice::model_size(voice::MODEL_BASE);
+                st.voice_dl_done = st.voice_dl_total / 2;
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                host.dirty = true;
+            } else if smoke_frame == 67 {
                 // Verify WeChat-equivalent screenshot compositor (crop + Rect + Arrow + UTF-8 Text -> PNG -> decode)
                 screenshot::cap.rgba.clear();
                 screenshot::cap.pixel_w = 240;
@@ -4646,7 +4679,7 @@ fn main() {
     }
 
     if smoke {
-        assert(smoke_frame == 65);
-        print("kchat pure-K GPU smoke passed (", gfx::driver(), ", 66 rendered views + RGBA readback)\n");
+        assert(smoke_frame == 67);
+        print("kchat pure-K GPU smoke passed (", gfx::driver(), ", 68 rendered views + RGBA readback)\n");
     }
 }

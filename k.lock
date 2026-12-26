@@ -1,7 +1,7 @@
 KLOCK	1
-project	kchat	.	0.2.15	d74870f87263aa0d4dc68ede621e344851905a91964cbd9e9179e43082577ef2
+project	kchat	.	0.2.16	6eb38dadf3a94bdcdb218f26d2c8e2d9ce83a434a483492cd920208945336f3c
 git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	9c574e178fc53a5c9db0da0478d0c1a82cf4c536	9fc7168197cfc4d5d87d395665b1aa00050be6d8f60bfc38eb1553a7f8b906dd	9c574e178fc53a5c9db0da0478d0c1a82cf4c536
-git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	940a322697700b7f325fabc192c4f8bf05e467c9	8211ab0095824198badf8110d81df86b14a0a8912f5cbb285675098f9f6374f1	main
+git	gfx	https://github.com/kense-labs/k-gfx	0.8.3	3edeb2736899346bb9d468f593c4b0b09c7fe69f	d3a72115ecf9b208ddda1067368794b08cc59c3b365a0ce4cd698659bd7fd9b7	3edeb2736899346bb9d468f593c4b0b09c7fe69f
 git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f38e54dbe7	06c7b08653ed56d9891fd06547e14d293410491e5d23db5e11f1e73537739484	main
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	fd6cc4ade48149ac7c90c40644565f0e8ed1dea4	5d0883cf6ea179fbf90cf0703f1d083715e539495c850b00a78c5e00dc8fc2a4	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	d045b8651fff28010218c74dba079ab8a463c96b	4ed1471c0ab95f88d42230f45ada01c3f7bd05bd8f826cfbf27c3c2fe366c8fb	main
@@ -10,7 +10,7 @@ git	kboot_http	https://github.com/kense-labs/kboot-http	0.5.0	17b7ef42c5bc365423
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	143a4cb17fe83e438db014b08b92bd7fd5b83ca2	4526d55646ae5480eefb5993830e1c10645b9d510da51064e837efb693850245	main
 git	kboot_realtime	https://github.com/kense-labs/kboot-realtime	0.5.0	f3549df3d0f129ee6315030ab19b854b3109e64c	b87328d1f68a4edaf040f2601335e29d1172026a0747a795a1169876049f77eb	main
 edge	0	1	run	9c574e178fc53a5c9db0da0478d0c1a82cf4c536
-edge	0	2	run	main
+edge	0	2	run	3edeb2736899346bb9d468f593c4b0b09c7fe69f
 edge	0	3	run	main
 edge	0	4	run	main
 edge	0	5	run	main
@@ -25,4 +25,4 @@ edge	7	6	run	main
 edge	8	4	run	main
 edge	9	4	run	main
 edge	9	7	run	main
-checksum	940401e04b9cc3aeb44677f574b82d1eb22efbcf2735e51f6d2d96f3619200e3
+checksum	3b680e18e1042972e88f38e0341edcc688dab360b09e48b6be02f1d7ff38a903

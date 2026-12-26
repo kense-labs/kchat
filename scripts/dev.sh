@@ -50,4 +50,21 @@ if [ "$RUN_E2E" -eq 1 ]; then
 fi
 
 make build-client
-KCHAT_DEV=1 KCHAT_SERVER_URL="${KCHAT_SERVER_URL:-http://127.0.0.1:9000}" ./build/kchat --dev ${APP_ARGS[@]+"${APP_ARGS[@]}"}
+client=./build/kchat
+if [ "$(uname -s)" = Darwin ]; then
+    # AVFoundation and Speech check the running bundle's purpose strings.
+    bundle=build/dev/KChat.app
+    contents="$bundle/Contents"
+    mkdir -p "$contents/MacOS" "$contents/Resources/zh-Hans.lproj"
+    if [ ! -x "$contents/MacOS/kchat" ] || [ build/kchat -nt "$contents/MacOS/kchat" ] ||
+       [ assets/Info.plist -nt "$contents/Info.plist" ] || [ assets/zh-Hans.lproj/InfoPlist.strings -nt "$contents/Resources/zh-Hans.lproj/InfoPlist.strings" ]; then
+        cp -f build/kchat "$contents/MacOS/kchat"
+        cp -f assets/Info.plist "$contents/Info.plist"
+        plutil -replace CFBundleIdentifier -string com.kense-labs.kchat.dev "$contents/Info.plist"
+        cp -f assets/KChat-Flat.icns "$contents/Resources/KChat.icns"
+        cp -f assets/zh-Hans.lproj/InfoPlist.strings "$contents/Resources/zh-Hans.lproj/"
+        codesign --force --sign - --entitlements assets/entitlements.plist "$bundle"
+    fi
+    client="$contents/MacOS/kchat"
+fi
+KCHAT_DEV=1 KCHAT_SERVER_URL="${KCHAT_SERVER_URL:-http://127.0.0.1:9000}" "$client" --dev ${APP_ARGS[@]+"${APP_ARGS[@]}"}

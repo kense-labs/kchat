@@ -95,10 +95,22 @@ fn mono_ms() -> i64 {
     return time::monotonic_ns() / 1000000;
 }
 
+// The navigator can fall back to the HTTP gateway URL. Bare legacy hosts use :9000.
+fn gateway_port(explicit_port: i64, plain_url: bool) -> i32
+    ensures valid_port: result >= 1 && result <= 65535
+    ensures explicit: explicit_port < 1 || explicit_port > 65535 || result == explicit_port
+    ensures fallback: (explicit_port >= 1 && explicit_port <= 65535) ||
+        (plain_url && result == 80) || (!plain_url && result == 9000)
+{
+    if explicit_port > 0 && explicit_port <= 65535 { return explicit_port as! i32; }
+    return if plain_url { 80 } else { 9000 };
+}
+
 fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
     host_out.clear();
-    port_out = 9000;
     var s = trim(raw);
+    let plain_url = starts_with(s, "ws://") || starts_with(s, "http://");
+    var explicit_port: i64 = 0;
     if starts_with(s, "ws://") { s = s[5..]; }
     else if starts_with(s, "wss://") { s = s[6..]; }
     else if starts_with(s, "http://") { s = s[7..]; }
@@ -109,12 +121,13 @@ fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
     if col > 0 {
         host_out.append(s[..col]);
         let pv, ok = parse_int(s[col + 1..]);
-        if ok && pv > 0 && pv <= 65535 { port_out = pv as! i32; }
+        if ok { explicit_port = pv; }
     } else if s.len > 0 {
         host_out.append(s);
     } else {
         host_out.append("127.0.0.1");
     }
+    port_out = gateway_port(explicit_port, plain_url);
 }
 
 fn write_ws_frame(sock: i64, opcode: u8, payload: const u8[:], seed: u32&) -> bool {

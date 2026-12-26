@@ -16,6 +16,7 @@ const PHASE_FINALIZING: i32 = 3;
 const ENGINE_AUTO:   i32 = 0;
 const ENGINE_SYSTEM: i32 = 1;
 const ENGINE_ZHIPU:  i32 = 2;
+const ENGINE_LOCAL:  i32 = 3; // Runtime backend only, selected by Auto.
 
 // Pinned multilingual speech models (Aster-style manifest: exact byte size + SHA-256 verification).
 // Supports 99 languages including Chinese (zh), English (en), and Persian (fa).
@@ -100,18 +101,6 @@ fn model_download_url(idx: i32, mirror_base: const u8[:], out: u8[>..]&) {
     }
     out.append(HF_WHISPER_REPO);
     out.append(model_file(idx));
-}
-
-// Aster-style download-first gate: local/auto dictation requires an installed speech model
-// unless cloud ASR (Zhipu/custom) is explicitly configured.
-fn can_start_dictation(has_installed_model: bool, has_cloud_key: bool, engine: i32) -> bool
-    ensures gate_system: engine != ENGINE_SYSTEM || result == has_installed_model
-    ensures gate_zhipu: engine != ENGINE_ZHIPU || result == has_cloud_key
-    ensures gate_auto: engine != ENGINE_AUTO || result == (has_installed_model || has_cloud_key)
-{
-    if engine == ENGINE_SYSTEM { return has_installed_model; }
-    if engine == ENGINE_ZHIPU { return has_cloud_key; }
-    return has_installed_model || has_cloud_key;
 }
 
 const SAMPLE_RATE:   i32 = 16000;
@@ -223,25 +212,32 @@ fn is_active_phase(phase: i32) -> bool
     return phase == PHASE_STARTING || phase == PHASE_LISTENING || phase == PHASE_FINALIZING;
 }
 
-// Resolves effective ASR backend given user preference, macOS Speech availability, and cloud key presence.
-fn resolve_engine(pref: i32, has_zhipu_or_custom: bool, has_macos_speech: bool) -> i32
-    ensures valid_engine: result == ENGINE_AUTO || result == ENGINE_SYSTEM || result == ENGINE_ZHIPU
+// AUTO is also the unavailable sentinel. Only explicit cloud selection permits HTTP.
+fn resolve_engine(pref: i32, cloud: bool, system: bool, local_ready: bool) -> i32
+    ensures bounded: result >= ENGINE_AUTO && result <= ENGINE_LOCAL
+    ensures cloud_consent: (result == ENGINE_ZHIPU) == (pref == ENGINE_ZHIPU && cloud)
+    ensures offline: (result == ENGINE_LOCAL) == (pref == ENGINE_AUTO && local_ready)
+    ensures native: (result == ENGINE_SYSTEM) == (system && (pref == ENGINE_SYSTEM || (pref == ENGINE_AUTO && !local_ready)))
+    ensures missing: result != ENGINE_AUTO || (!(pref == ENGINE_ZHIPU && cloud) && !(pref == ENGINE_AUTO && local_ready) && !(system && (pref == ENGINE_SYSTEM || pref == ENGINE_AUTO)))
 {
-    if pref == ENGINE_SYSTEM {
-        if has_macos_speech { return ENGINE_SYSTEM; }
-        if has_zhipu_or_custom { return ENGINE_ZHIPU; }
-        return ENGINE_AUTO;
-    }
-    if pref == ENGINE_ZHIPU {
-        if has_zhipu_or_custom { return ENGINE_ZHIPU; }
-        if has_macos_speech { return ENGINE_SYSTEM; }
-        return ENGINE_AUTO;
-    }
-    // Auto: prefer Zhipu/custom cloud ASR when API key is configured (3-OS consistent),
-    // otherwise native macOS Speech (zero-config, zero API key).
-    if has_zhipu_or_custom { return ENGINE_ZHIPU; }
-    if has_macos_speech { return ENGINE_SYSTEM; }
+    if pref == ENGINE_ZHIPU && cloud { return ENGINE_ZHIPU; }
+    if pref == ENGINE_AUTO && local_ready { return ENGINE_LOCAL; }
+    if system && (pref == ENGINE_AUTO || pref == ENGINE_SYSTEM) { return ENGINE_SYSTEM; }
     return ENGINE_AUTO;
+}
+
+// Platform status codes: granted 1, undetermined 0, restricted -1, unavailable 2.
+// A non-macOS capture device is opened by SDL without a macOS permission API.
+fn may_record(backend: i32, mac: bool, mic: i32, speech: i32) -> bool
+    ensures usable: !result || backend == ENGINE_SYSTEM || backend == ENGINE_LOCAL || backend == ENGINE_ZHIPU
+    ensures mic_consent: !result || mic == 1 || (!mac && mic == 2)
+    ensures speech_consent: !result || backend != ENGINE_SYSTEM || (mac && speech == 1)
+    ensures ready: result == ((mic == 1 || (!mac && mic == 2)) &&
+        (backend == ENGINE_LOCAL || backend == ENGINE_ZHIPU || (backend == ENGINE_SYSTEM && mac && speech == 1)))
+{
+    if mic != 1 && (mac || mic != 2) { return false; }
+    if backend == ENGINE_SYSTEM { return mac && speech == 1; }
+    return backend == ENGINE_LOCAL || backend == ENGINE_ZHIPU;
 }
 
 // Rolling KCode-style audio level meter (60 ms steps, 0.62 exponential release decay).

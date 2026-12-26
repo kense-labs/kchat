@@ -18,7 +18,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.15}"
+VERSION="${VERSION:-0.2.16}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
@@ -99,6 +99,7 @@ cp -f "$OUT_BIN_DIR/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat"
 cp -f "$OUT_BIN_DIR/kchat-server" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
 cp -f "$ROOT/assets/KChat-Flat.icns" "$APP_STAGE/KChat.app/Contents/Resources/KChat.icns"
 cp -f "$ROOT/assets/Info.plist" "$APP_STAGE/KChat.app/Contents/Info.plist"
+cp -R "$ROOT/assets/zh-Hans.lproj" "$APP_STAGE/KChat.app/Contents/Resources/"
 chmod +x "$APP_STAGE/KChat.app/Contents/MacOS/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
 
 notary_submit() {

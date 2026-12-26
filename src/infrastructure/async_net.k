@@ -750,7 +750,10 @@ thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Cha
                     }
                 }
             }
-            if !done_local {
+            if !done_local && req.model_path.len > 0 {
+                if err_txt.len > 0 { translator::cpy128(resp.err, err_txt[..]); }
+                else { resp.err.append("Local transcription failed. Check whisper-cli and model."); }
+            } else if !done_local {
                 var wav: u8[>..] = [];
                 let read_ok = req.wav_path.len > 0 && read_file(req.wav_path[..], wav);
                 if !read_ok || wav.len <= 44 {
@@ -1112,6 +1115,7 @@ fn poll_translate(w: Worker&, out: TranslateResp&) -> bool {
 fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], lang_hint: const u8[:], api_key: const u8[:],
                      models_dir: const u8[:] = "", model_path: const u8[:] = "") -> bool {
     if !w.started || wav.len <= 44 || w.att_tmp_dir.len == 0 { return false; }
+    if model_path.len > 256 || models_dir.len > 256 { return false; }
     let wpath: u8[>..] = str(w.att_tmp_dir[..], "/voice-", serial, ".wav");
     if !write_file_atomic(wpath[..], wav) { return false; }
     var req = VoiceReq { kind: REQ_VOICE_ASR, serial: serial, .. };
