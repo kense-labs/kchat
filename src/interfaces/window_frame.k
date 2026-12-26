@@ -838,6 +838,15 @@ fn read_clipboard_image(out: u8[>..]&) -> bool {
     return ok && out.len > 8 && (starts_with(out[..], "\x89PNG\r\n\x1a\n") || starts_with(out[..], "\xff\xd8\xff"));
 }
 
+// kgpui's Cocoa input bridge looks up SDL symbols with Darwin's RTLD_DEFAULT.
+// Only open it for an interactive macOS window. Other hosts use SDL text input.
+fn use_macos_ime(offscreen: bool, macos_host: bool) -> bool
+    ensures native_input_only: !result || (macos_host && !offscreen)
+    ensures interactive_mac_input: !macos_host || offscreen || result
+{
+    return macos_host && !offscreen;
+}
+
 fn install(handle: u64) -> u64 {
     if handle == 0 || !macos::load_appkit() { return 0; }
     let window = sdl::cocoa_window();

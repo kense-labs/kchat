@@ -812,7 +812,7 @@ fn main() {
     var images = desktop::Images { .. };
     defer host.close(images);
     var ime_input = macos_ime::Input { .. };
-    let ime_ready = !smoke && ime_input.open(host);
+    let ime_ready = window_frame::use_macos_ime(smoke, screen_cap::is_macos()) && ime_input.open(host);
     defer if ime_ready { ime_input.close(); };
     if !smoke && !ime_ready { gfx::text_input(true); }
     defer if !smoke && !ime_ready { gfx::text_input(false); };

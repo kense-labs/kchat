@@ -681,6 +681,11 @@ fn check_desktop_regressions() {
     assert(fmt_a[..] == "hello");
     // Verify compact 60dp ActivityBar (120px @2x) and tightened macOS traffic-light placement inside it
     assert(bounds_of(tree, 100).w == 120.0);
+    assert(window_frame::use_macos_ime(false, true));
+    assert(!window_frame::use_macos_ime(false, false));
+    assert(!window_frame::use_macos_ime(true, true));
+    assert(!window_frame::use_macos_ime(true, false));
+
     let tl0 = window_frame::traffic_button_x_pt(0, 14, 60);
     let tl1 = window_frame::traffic_button_x_pt(1, 14, 60);
     let tl2 = window_frame::traffic_button_x_pt(2, 14, 60);
