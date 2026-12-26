@@ -112,8 +112,8 @@ Section: net
 Priority: optional
 Architecture: ${DEB_ARCH}
 Maintainer: Kense Labs <dev@kense.ai>
-Depends: libc6 (>= ${GLIBC_MIN})
-Recommends: libsqlite3-0, libx11-6 | libwayland-client0
+Depends: libc6 (>= ${GLIBC_MIN}), libsqlite3-0
+Recommends: libx11-6 | libwayland-client0
 Description: KChat pure-K native desktop client and IM server
  Self-contained pure-K instant messaging desktop client (kgpui/SDL3 GPU)
  and SQLite/PostgreSQL backend server.
@@ -125,7 +125,7 @@ rm -f "$DEB_PATH" "$TAR_PATH"
 
 dpkg-deb --build --root-owner-group "$PKG" "$DEB_PATH" >/dev/null
 dpkg-deb --info "$DEB_PATH" | grep -E "Package:|Version:|Architecture:|Depends:"
-test "$(dpkg-deb --field "$DEB_PATH" Depends)" = "libc6 (>= ${GLIBC_MIN})"
+test "$(dpkg-deb --field "$DEB_PATH" Depends)" = "libc6 (>= ${GLIBC_MIN}), libsqlite3-0"
 
 TAR_STAGE="$OUT/tar-root"
 rm -rf "$TAR_STAGE"

@@ -19,12 +19,14 @@ if [ "$ARCH" = "x64" ]; then
   XWIN_ARCH="x86_64"
   MACHINE="x64"
   EXPECT_FILE="x86-64"
+  SQLITE_SHA3="5f7a30b2c16df8173222e9f2d32713ee894c0b8bc71e378d5880043ed3820a14"
 elif [ "$ARCH" = "arm64" ]; then
   TRIPLE="aarch64-pc-windows-msvc"
   PROC="ARM64"
   XWIN_ARCH="aarch64"
   MACHINE="arm64"
   EXPECT_FILE="Aarch64"
+  SQLITE_SHA3="510a8a4756e5978b0b62d45f82518fc2d7400ad360f9c0ccadc4a9fb7029c68f"
 else
   echo "unsupported Windows arch: $ARCH" >&2
   exit 1
@@ -120,7 +122,32 @@ fi
 [ -n "$PID_SRV" ] && wait "$PID_SRV"
 [ -n "$PID_CLI" ] && wait "$PID_CLI"
 
-for exe in "$OUT/bin/kchat.exe" "$OUT/bin/kchat-server.exe"; do
+# The K runtime loads SQLite when the server starts, even for PostgreSQL.
+# Verify the official archive against https://www.sqlite.org/download.html
+# before extracting anything, including when the build runner has a warm cache.
+SQLITE_ZIP="sqlite-dll-win-${ARCH}-3550000.zip"
+mkdir -p "$STAGE/runtime-cache"
+SQLITE_ARCHIVE="$STAGE/runtime-cache/$SQLITE_ZIP"
+if [ ! -s "$SQLITE_ARCHIVE" ]; then
+  download="$(mktemp "$STAGE/runtime-cache/.sqlite.XXXXXXXX")"
+  trap 'rm -f "$download"' EXIT
+  curl -fsSL --proto '=https' --retry 3 --max-time 120 \
+    "https://www.sqlite.org/2026/$SQLITE_ZIP" -o "$download"
+  test "$(openssl dgst -sha3-256 -r "$download" | cut -d' ' -f1)" = "$SQLITE_SHA3"
+  mv "$download" "$SQLITE_ARCHIVE"
+  trap - EXIT
+else
+  test "$(openssl dgst -sha3-256 -r "$SQLITE_ARCHIVE" | cut -d' ' -f1)" = "$SQLITE_SHA3"
+fi
+unzip -p "$SQLITE_ARCHIVE" sqlite3.dll > "$OUT/bin/sqlite3.dll"
+"$LLVM/llvm-readobj" --coff-exports "$OUT/bin/sqlite3.dll" > "$OUT/sqlite.exports"
+sed -n 's/^ *{ [0-9]*, "\(sqlite3_[a-z0-9_]*\)", (void \*\*).*/\1/p' "$STAGE/src/kchat_server.c" | sort -u > "$OUT/sqlite.required"
+test -s "$OUT/sqlite.required"
+while read -r symbol; do
+  grep -Fqx "  Name: $symbol" "$OUT/sqlite.exports" || { echo "Missing SQLite export $symbol" >&2; exit 1; }
+done < "$OUT/sqlite.required"
+
+for exe in "$OUT/bin/kchat.exe" "$OUT/bin/kchat-server.exe" "$OUT/bin/sqlite3.dll"; do
   file "$exe"
   file "$exe" | grep -q "$EXPECT_FILE"
   IMPORTS="$("$LLVM/llvm-readobj" --coff-imports "$exe" | grep 'Name:' || true)"
@@ -165,6 +192,7 @@ SetCompressor /SOLID lzma
 Section "KChat" SecMain
   SetOutPath "\$INSTDIR"
   File "${OUT}/bin/kchat.exe"
+  File "${OUT}/bin/sqlite3.dll"
   File "${OUT}/bin/kchat-server.exe"
   File "${STAGE}/assets/kchat.ico"
 
@@ -189,6 +217,7 @@ Section "Uninstall"
   RMDir "\$SMPROGRAMS\\KChat"
   Delete "\$INSTDIR\\kchat.exe"
   Delete "\$INSTDIR\\kchat-server.exe"
+  Delete "\$INSTDIR\\sqlite3.dll"
   Delete "\$INSTDIR\\kchat.ico"
   Delete "\$INSTDIR\\Uninstall.exe"
   RMDir "\$INSTDIR"
@@ -202,7 +231,7 @@ LC_ALL=C.UTF-8 makensis -V2 "$OUT/installer.nsi"
 ZIP_STAGE="$OUT/zip-root"
 rm -rf "$ZIP_STAGE"
 mkdir -p "$ZIP_STAGE/KChat-v${VERSION}-win32-${ARCH}"
-cp -f "$OUT/bin/kchat.exe" "$OUT/bin/kchat-server.exe" "$STAGE/assets/kchat.ico" \
+cp -f "$OUT/bin/kchat.exe" "$OUT/bin/kchat-server.exe" "$OUT/bin/sqlite3.dll" "$STAGE/assets/kchat.ico" \
   "$ZIP_STAGE/KChat-v${VERSION}-win32-${ARCH}/"
 (cd "$ZIP_STAGE" && 7z a -tzip -mx=7 "$ZIP_PATH" "KChat-v${VERSION}-win32-${ARCH}" >/dev/null)
 

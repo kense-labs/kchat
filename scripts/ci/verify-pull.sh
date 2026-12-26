@@ -36,6 +36,7 @@ case "$TARGET" in
     ZIP="KChat-v${VERSION}-win32-${ARCH}.zip"
     rsync -az "$REMOTE_HOST:~/kchat-cross/dist/$EXE" "$REMOTE_HOST:~/kchat-cross/dist/$ZIP" "$DIST/"
     unzip -t "$DIST/$ZIP" >/dev/null
+    unzip -Z1 "$DIST/$ZIP" | grep -Fx "KChat-v${VERSION}-win32-${ARCH}/sqlite3.dll"
     if [ -x "$KACT_BIN" ]; then
       echo "[verify-pull] running kact vm verify-win-pe on $EXE ..."
       "$KACT_BIN" vm verify-win-pe "$DIST/$EXE"
