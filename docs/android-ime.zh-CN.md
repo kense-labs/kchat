@@ -55,14 +55,14 @@ K="$PWD/../klang/build/k" scripts/android-network-live.sh
 
 | 入口 | 证明义务 | 编译器证明 | 内置 SMT | 外部函数假设 |
 | --- | ---: | ---: | ---: | ---: |
-| mobile_main.k | 4311 | 3957 | 354 | 114 |
-| mobile_test.k | 3513 | 3134 | 379 | 88 |
-| android_live.k | 1426 | 1175 | 251 | 38 |
-| android_ui_live.k | 664 | 569 | 95 | 38 |
-| e2e_live.k | 5229 | 4943 | 286 | 117 |
+| mobile_main.k | 4389 | 4031 | 358 | 114 |
+| mobile_test.k | 3603 | 3220 | 383 | 88 |
+| android_live.k | 1431 | 1179 | 252 | 38 |
+| android_ui_live.k | 674 | 579 | 95 | 38 |
+| e2e_live.k | 5242 | 4955 | 287 | 117 |
 | server_main.k | 3288 | 3237 | 51 | 93 |
-| main.k | 6951 | 6712 | 239 | 398 |
-| cli_live.k | 1663 | 1444 | 219 | 76 |
+| main.k | 6971 | 6731 | 240 | 398 |
+| cli_live.k | 1669 | 1449 | 220 | 76 |
 | session_live.k | 698 | 634 | 64 | 60 |
 
 以上运行的 counterexamples、vacuous、weak_spec、unknown 和 failed 均为 0。生产代码检查了 `mobile_input::can_reopen` 与 `ordered_forward::valid_count`、`advance`、`expired` 的后置条件。游标推进前置条件还有运行时检查。证明未涵盖外部函数实现、网络活性或 Android 回调顺序。
@@ -191,3 +191,11 @@ Android 7.1 起，支持图片输入的键盘可以把 PNG、JPEG、WebP 或 GIF
 - 设备测试使用专用模拟器、一次性本地会话和测试 APK。PNG 和 JPEG 均检查分享 Intent、单独 UID 读取、剪贴板和相册。横向 JPEG 用不同颜色区分左右两侧，按 90 度逐次检查画面，切换图片后复查初始方向。截图仅在测试进程中获取，通过选择器测试替身返回内容 URI。脚本检查被移除的文件没有发送，并比较发送前与对端下载后的 SHA-256。成功标志为 `photos=passed`、`keyboard_photo=passed` 和 `screenshot=passed`。
 
 - 另在 Android 16 专用模拟器上通过系统截图生成 `Screenshot_KChat_probe.png`。离线预览中从 Bob 会话「＋ → 相册」进入实际系统文件选择器，选中后看见 79 KiB 的附件预览，移除后恢复空输入栏。生成的 AndroidManifest.xml 未申请 READ_MEDIA_IMAGES、READ_EXTERNAL_STORAGE 或 MANAGE_EXTERNAL_STORAGE。该手动路径没有执行发送。
+
+### 群聊提醒和联系人复制
+
+在群聊末尾输入单独的 `@`，可以用备注、群昵称、昵称或 ID 搜索成员。返回保留原符号，点「选择提醒的人」可重新选择。草稿保存被选中的成员 ID 与文字范围。改掉对应文字会移除该范围，普通成员不能发起全群提醒。打开带提醒标记的群时，只在已加载的消息里定位最近一条匹配的提醒，未命中时不继续翻页。
+
+- 内置证明检查 `mobile_mentions::eligible` 的打开条件、`may_choose` 的角色和本人限制、`chat_state::mention_bounds` 的草稿长度与区间边界。字符串内容、磁盘往返、系统通知和剪贴板由测试检查。入口统计见上表。
+- mobile_test.k 覆盖同名选择、成员重排、过期会话、窄屏双向布局、草稿读写、删除、名为 all 的成员和全群提醒。联系人资料只为符合 0x 和 40 位十六进制格式的好友账号提供钱包复制。
+- Android 16 模拟器和本地服务联测通过。探针检查系统通知中的「[有人@我]」、定位、取消、重新打开、空结果与大小写混合查询。另一端只收到一次 `@Android Peer aa 你好`，提及 ID 对应目标成员，会话标记为 2。复制好友 ID 和钱包后的剪贴板摘要与临时数据库的两列分别匹配。

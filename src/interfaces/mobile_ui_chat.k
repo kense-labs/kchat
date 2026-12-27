@@ -990,20 +990,10 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         if !ui.mention_bar_open { fb.accept_hits = false; }
         if ma > 0 {
             mobile_kmob::layer_begin(fb, 0, bar_y - 2, ui.w, 40, ma);
-            var mx: i32 = 12;
-            let all_l = message::tr(zh, "@All", "@所有人");
-            mobile_kmob::rect(fb, mx, bar_y, 68, 30, 15, p.amber_bg);
-            mobile_kmob::text(fb, mx, bar_y, 68, 30, all_l, 12, 600, p.amber, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_PICK_MENTION, -1, mx, bar_y, 68, 32, mobile_kmob::ROLE_BUTTON, "at_all", all_l);
-            mx += 74;
-            for gi_m in st.group_members.len {
-                if mx + 76 > ui.w - 12 { break; }
-                let mn = chat_state::resolve_user_name(st, st.group_members[gi_m].user_id[..], st.group_members[gi_m].nickname[..], true);
-                mobile_kmob::rect(fb, mx, bar_y, 72, 30, 15, p.surface);
-                mobile_kmob::text(fb, mx + 6, bar_y, 60, 30, mn, 12, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-                mobile_kmob::add_hit(fb, mobile_theme::ACT_PICK_MENTION, gi_m as! i32, mx, bar_y, 72, 32, mobile_kmob::ROLE_BUTTON, "at_mem", mn);
-                mx += 78;
-            }
+            let label = message::tr(zh,"Choose a member","选择提醒的人");
+            mobile_kmob::rect(fb,12,bar_y,ui.w-24,36,10,p.surface);
+            mobile_kmob::text(fb,16,bar_y,ui.w-32,36,label,14,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_MENTIONS,0,12,bar_y,ui.w-24,38,mobile_kmob::ROLE_BUTTON,"at_open",label);
             mobile_kmob::layer_end(fb);
         }
         fb.accept_hits = saved_hm;

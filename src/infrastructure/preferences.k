@@ -68,7 +68,15 @@ struct DraftEntry {
     preview: u8[..256] = "",
 }
 
+struct SavedMention {
+    group_id: u8[..128] = "",
+    user_id: u8[..128] = "",
+    start: i64 = 0,
+    end: i64 = 0,
+}
+
 root struct SavedDrafts {
+    mentions: SavedMention[>..] = [],
     // Mobile stores pending text and its cleared composer in one atomic file.
     queued: OutboxEntry[>..] = [],
     drafts: DraftEntry[>..] = [],
@@ -387,6 +395,7 @@ fn encode_outbox_items(items: const OutboxEntry[:], buf: u8[>..]&) {
 }
 
 fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
+    out.mentions.clear();
     out.drafts.clear();
     out.queued.clear();
     out.recent_faces.clear();
@@ -415,6 +424,20 @@ fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
             let n = if tmp.len > 2048 { 2048 } else { tmp.len };
             item.text.append(tmp[..n]);
             if item.target.len > 0 && item.text.len > 0 && out.drafts.len < 64 { out.drafts.push(item); }
+        };
+    }
+    let mentions = json::member(root,"mentions");
+    if mentions {
+        json::each(mentions) { elem =>
+            var row = SavedMention { .. };
+            var tmp: u8[>..] = [];
+            json_codec::j_str_def(elem,"groupId","",tmp);
+            if tmp.len <= 128 { cpy128(row.group_id,tmp[..]); }
+            json_codec::j_str_def(elem,"userId","",tmp);
+            if tmp.len <= 128 { cpy128(row.user_id,tmp[..]); }
+            row.start = json_codec::j_i64(elem,"start",-1);
+            row.end = json_codec::j_i64(elem,"end",-1);
+            if row.user_id.len > 0 && row.group_id.len > 0 && out.mentions.len < 4096 { out.mentions.push(row); }
         };
     }
     let rarr = json::member(root, "recent_faces");
@@ -449,6 +472,17 @@ fn encode_drafts(src: const SavedDrafts&, buf: u8[>..]&) {
             json_codec::jb_str(buf, "preview", d.preview[..], true);
         }
         json_codec::jb_str(buf, "text", d.text[..], true);
+        buf.push('}');
+    }
+    buf.append("],\"mentions\":[");
+    for i in src.mentions.len {
+        if i > 0 { buf.push(','); }
+        let row = src.mentions[i];
+        buf.push('{');
+        json_codec::jb_str(buf,"groupId",row.group_id[..],false);
+        json_codec::jb_str(buf,"userId",row.user_id[..],true);
+        json_codec::jb_i64(buf,"start",row.start,true);
+        json_codec::jb_i64(buf,"end",row.end,true);
         buf.push('}');
     }
     buf.append("],\"recent_faces\":[");

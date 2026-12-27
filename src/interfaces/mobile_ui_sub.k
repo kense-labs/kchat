@@ -10,6 +10,7 @@ import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.chat_state;
+import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_devices;
@@ -496,7 +497,20 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
     my_y += 20;
     let on = chat_state::is_user_online(st, uid);
     mobile_kmob::text(fb, tx_x, my_y, tx_w, 18, if on { message::tr(zh, "● Online", "● 在线") } else { message::tr(zh, "● Offline", "● 离线") }, 12, 500, if on { p.green } else { p.faint }, al, true, rtl, true);
-    y += card_h + 10;
+    y += card_h;
+    let wallet = is_friend && mobile_mentions::is_wallet(st.friends[fi].account[..]);
+    let cw = if wallet { ui.w/2 } else { ui.w };
+    mobile_kmob::rect(fb,0,y,ui.w,48,0,p.surface);
+    let copy_id = message::tr(zh,"Copy ID","复制 ID");
+    mobile_kmob::text(fb,0,y,cw,48,copy_id,14,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+    mobile_kmob::add_hit(fb,mobile_theme::ACT_COPY_PEER_ID,0,0,y,cw,48,mobile_kmob::ROLE_BUTTON,"peer_id",copy_id);
+    if wallet {
+        let copy_wallet = message::tr(zh,"Copy wallet address","复制钱包地址");
+        mobile_kmob::line(fb,cw,y+14,cw,y+34,8,p.divider);
+        mobile_kmob::text(fb,cw,y,cw,48,copy_wallet,14,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_COPY_PEER_WALLET,0,cw,y,cw,48,mobile_kmob::ROLE_BUTTON,"peer_wallet",copy_wallet);
+    }
+    y += 58;
 
     // WeChat "设置备注" (Set Remark) Inline Row for Contacts
     if is_friend {
@@ -1479,4 +1493,70 @@ fn render_feedback(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palett
     else { format(status,2000-value.len); status.append(message::tr(zh," bytes left"," 字节可用")); }
     mobile_kmob::text(fb,16,y+h,ui.w-32,40,status[..],13,400,if over || ui.feedback.failed { p.danger } else { p.muted },al,true,rtl,true);
     mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y+h,ui.w-32,40,"feedback_status",status[..]);
+}
+
+fn render_mentions(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                   st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let rtl = st.rtl;
+    let al = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
+    mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,p.bg);
+    let head = mobile_theme::draw_nav_header(fb,p,ui,message::tr(st.zh,"Mention someone","选择提醒的人"),rtl);
+    let field = ui.focused_field == mobile_theme::MFLD_MENTION;
+    var text: u8[>..] = [];
+    text.append(ui.picker.query[..]);
+    if field { text.append(ui.ime_composing[..]); }
+    let term = trim(text[..]);
+    let hint = message::tr(st.zh,"Search by name or ID","搜索昵称、备注或 ID");
+    mobile_kmob::rect(fb,12,head+8,ui.w-24,40,10,p.surface);
+    mobile_theme::draw_search_icon(fb,if rtl { ui.w-32 } else { 32 },head+28,p.muted);
+    mobile_kmob::text(fb,54,head+8,ui.w-108,40,if text.len == 0 { hint } else { text[..] },15,400,
+        if text.len == 0 { p.faint } else { p.strong },al,true,rtl,true);
+    mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,mobile_theme::MFLD_MENTION,if rtl { 58 } else { 12 },head+4,
+        ui.w-70,48,mobile_kmob::ROLE_TEXT_INPUT,"at_search",text[..]);
+    if text.len > 0 {
+        let x = if rtl { 10 } else { ui.w-58 };
+        mobile_kmob::text(fb,x,head+4,48,48,"×",21,500,p.muted,mobile_kmob::ALIGN_CENTER,true,false,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_MENTION_CLEAR,0,x,head+4,48,48,mobile_kmob::ROLE_BUTTON,"at_clear",message::tr(st.zh,"Clear","清空"));
+    }
+    let top = head+56;
+    let bottom = mobile_nav::keyboard_top(ui.h,ui.safe_bottom,ui.kb_height);
+    if bottom <= top { return; }
+    let old_top = fb.hit_top;
+    let old_bottom = fb.hit_bottom;
+    fb.hit_top = top;
+    fb.hit_bottom = bottom;
+    mobile_kmob::clip_push(fb,0,top,ui.w,bottom-top);
+    var y = top-ui.list_scroll_y;
+    let all = message::tr(st.zh,"Everyone","所有人");
+    if mobile_mentions::may_choose(true,st.group_role,false,false) && chat_state::matches_ci(all,term) {
+        mobile_kmob::rect(fb,0,y,ui.w,56,0,p.surface);
+        mobile_kmob::text(fb,16,y,ui.w-32,56,str("@ ",all)[..],16,500,p.link,al,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_PICK_MENTION,-1,0,y,ui.w,56,mobile_kmob::ROLE_BUTTON,"at_all",all);
+        y += 56;
+    }
+    for i in ui.picker.rows.len {
+        if !mobile_mentions::matches(ui.picker.rows[i],term) { continue; }
+        if y+64 > top && y < bottom {
+            let row = ui.picker.rows[i];
+            let x: i32 = if rtl { 16 } else { 70 };
+            mobile_kmob::rect(fb,0,y,ui.w,64,0,p.surface);
+            mobile_theme::draw_avatar(fb,p,st,ui,if rtl { ui.w-56 } else { 16 },y+12,40,row.uid[..],row.name[..],false);
+            mobile_kmob::text(fb,x,y+8,ui.w-86,26,row.name[..],16,500,p.strong,al,true,rtl,true);
+            mobile_kmob::text(fb,x,y+34,ui.w-86,20,row.uid[..],12,400,p.muted,al,true,false,true);
+            mobile_kmob::line(fb,x,y+63,x+ui.w-86,y+63,6,p.divider);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_PICK_MENTION,i as! i32,0,y,ui.w,64,mobile_kmob::ROLE_BUTTON,"at_mem",row.name[..]);
+        }
+        y += 64;
+    }
+    if y == top-ui.list_scroll_y {
+        let empty = message::tr(st.zh,"No matching members","没有匹配的群成员");
+        mobile_kmob::text(fb,12,top,ui.w-24,72,empty,14,400,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,12,top,ui.w-24,72,"at_empty",empty);
+    }
+    let excess = y+ui.list_scroll_y-bottom;
+    ui.list_scroll_max = if excess > 0 { excess } else { 0 };
+    ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max);
+    mobile_kmob::clip_pop(fb);
+    fb.hit_top = old_top;
+    fb.hit_bottom = old_bottom;
 }

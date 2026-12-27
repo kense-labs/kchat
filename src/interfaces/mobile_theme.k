@@ -15,6 +15,7 @@ import src.application.mobile_media;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.chat_state;
+import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_devices;
@@ -86,6 +87,11 @@ const ACT_CASHTAG: i32 = 229;
 const ACT_RESTORE_FAILED: i32 = 230;
 const ACT_VIEWER_ROTATE: i32 = 231;
 const ACT_VIEWER_COPY: i32 = 232;
+const ACT_MENTIONS: i32 = 233;
+const ACT_MENTION_CLEAR: i32 = 234;
+const ACT_COPY_PEER_ID: i32 = 235;
+const ACT_COPY_PEER_WALLET: i32 = 236;
+const MFLD_MENTION: i32 = 18;
 const ACT_REFRESH_DEVICES: i32 = 226;
 const PORTRAIT_PREVIEW: i32 = 207;
 const ACT_REMOVE_ATTACHMENT: i32 = 214;
@@ -329,6 +335,8 @@ root struct MobileUiState {
     lang_sheet_open:    bool                 = false,
     update_sheet_open:  bool                 = false,
     quick_menu_open:    bool                 = false,
+    picker: mobile_mentions::Picker = mobile_mentions::Picker { .. },
+    mention_jump: i32 = 0,
     mention_bar_open:   bool                 = false,
     multi_select_mode:  bool                 = false,
     forward_each: bool = false,

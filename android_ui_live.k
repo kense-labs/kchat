@@ -265,6 +265,8 @@ fn main() {
     assert(api_client::create_group(user_api,"Portrait Group",members[..],group,err));
     payload.clear();
     message::build_text_payload("Portrait test",false,"","",false,payload);
+    payload.pop();
+    payload.append(str(",\"mention_ids\":[\"",user.user_id[..],"\"]}")[..]);
     assert(ws_client::publish(ws,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,"apk-group"));
     assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-group",ev) && ev.code == 0);
     var tablet = ws_client::WsClient { .. };
@@ -286,13 +288,39 @@ fn main() {
     var updated = api_client::GroupItem { .. };
     let started = ws_client::mono_ms();
     var events: ws_client::WsEvent[>..] = [];
+    var got_mention = false;
     while ws_client::mono_ms()-started < 120000 {
         sleep_ms(500);
         let _ = ws_client::poll(ws,30,events);
+        for incoming in events {
+            if incoming.kind != ws_client::EV_INCOMING_MSG || incoming.down_msg.channel_type != 2 ||
+               incoming.down_msg.sender_id[..] != user.user_id[..] || incoming.down_msg.msg_type[..] != message::MSG_TEXT { continue; }
+            let raw = incoming.down_msg.msg_content[..];
+            assert(!got_mention && find(raw,str("\"mention_ids\":[\"",peer.user_id[..],"\"]")[..]) >= 0);
+            assert(!json_codec::body_bool(raw,"mention_all",false));
+            var body: u8[>..] = [];
+            message::parse_message_preview(message::MSG_TEXT,raw,body);
+            assert(body[..] == "@Android Peer aa 你好");
+            got_mention = true;
+            write_stdout("android_ui_live: received one direct mention with exact member and body\n");
+        }
         assert(api_client::get_user_info(peer_api,user.user_id[..],profile,err));
         assert(api_client::get_group_info(peer_api,group.group_id[..],updated,err));
         if updated.group_portrait.len > 0 && starts_with(profile.avatar[..],"portrait:") { break; }
     }
+    assert(got_mention);
+    q.clear();
+    protocol::enc_qry_convers(100,q);
+    assert(ws_client::query(ws,"mention-list","qry_convers","",q[..]));
+    assert(wait_for(ws,ws_client::EV_QUERY_ACK,"mention-list",ev) && ev.code == 0);
+    var conversations: protocol::ConversationPb[>..] = [];
+    protocol::decode_conversations_list(ws_client::reply_data(ws,ev),conversations);
+    var flagged = false;
+    for row in conversations {
+        if row.channel_type == 2 && row.target_id[..] == group.group_id[..] && row.mention_type == 2 { flagged = true; }
+    }
+    assert(flagged);
+    write_stdout("android_ui_live: direct mention flag verified on peer\n");
     assert(updated.group_name[..] == "Portrait Group" && updated.group_portrait[..] != profile.avatar[..]);
     check_portrait(ws,user.user_id[..],profile.avatar[..],102);
     check_portrait(ws,group.group_id[..],updated.group_portrait[..],128);

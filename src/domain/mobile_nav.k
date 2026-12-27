@@ -30,7 +30,8 @@ const SCREEN_MEMBERS: i32 = 19;
 const SCREEN_DOCUMENT:        i32 = 20;
 const SCREEN_FEEDBACK:        i32 = 21;
 const SCREEN_TRADE:           i32 = 22;
-const SCREEN_MAX_ID:          i32 = 22;
+const SCREEN_MENTIONS:        i32 = 23;
+const SCREEN_MAX_ID:          i32 = 23;
 
 // Hold-to-Talk voice gesture zones (WeChat physical drag-to-cancel / drag-to-transcribe)
 const VOICE_HOLD_IDLE:   i32 = 0;

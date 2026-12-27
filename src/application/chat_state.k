@@ -1552,7 +1552,20 @@ fn sync_user_settings_push(st: KChatState&) {
     let _ = api_client::set_user_settings(c, payload[..], err);
 }
 
+fn mention_bounds(start: i64, end: i64, size: i64) -> bool
+    ensures exact: result == (start >= 0 && start < end && end <= size && size <= 2048 && end-start >= 2 && end-start <= 129)
+{
+    if start < 0 || start >= end || end > size || size > 2048 { return false; }
+    return end-start >= 2 && end-start <= 129;
+}
+
+fn valid_mention_span(text: const u8[:], start: i64, end: i64) -> bool {
+    if !mention_bounds(start,end,text.len) || text[start] != '@' { return false; }
+    return end == text.len || text[end] == ' ' || text[end] == '\n' || text[end] == '\t';
+}
+
 fn export_drafts(st: const KChatState&, out: preferences::SavedDrafts&) {
+    out.mentions.clear();
     out.drafts.clear();
     out.queued.clear();
     out.recent_faces.clear();
@@ -1572,6 +1585,15 @@ fn export_drafts(st: const KChatState&, out: preferences::SavedDrafts&) {
         e.text.append(d.text[..n]);
         out.drafts.push(e);
     }
+    for m in st.mentions {
+        for d in out.drafts {
+            if d.channel != 2 || d.edit_id.len != 0 || d.target[..] != m.group_id[..] { continue; }
+            if valid_mention_span(d.text[..],m.start,m.end) {
+                out.mentions.push(preferences::SavedMention { group_id:m.group_id, user_id:m.user_id, start:m.start, end:m.end });
+            }
+            break;
+        }
+    }
     for f in st.recent_faces { out.recent_faces.push(f); }
     for f in st.saved_faces { out.saved_faces.push(f); }
 }
@@ -1584,6 +1606,21 @@ fn import_drafts(st: KChatState&, src: const preferences::SavedDrafts&) {
         set128(item.target, d.target[..]);
         item.text.append(d.text[..]);
         st.drafts.push(item);
+    }
+    st.mentions.clear();
+    for m in src.mentions {
+        if m.user_id.len == 0 || m.user_id[..] == st.session.user_id[..] { continue; }
+        for d in st.drafts {
+            if d.channel != 2 || d.target[..] != m.group_id[..] || d.edit_id.len != 0 { continue; }
+            if valid_mention_span(d.text[..],m.start,m.end) {
+                var overlaps = false;
+                for prior in st.mentions {
+                    if prior.group_id[..] == m.group_id[..] && prior.start < m.end && m.start < prior.end { overlaps = true; break; }
+                }
+                if !overlaps { st.mentions.push(Mention { start:m.start, group_id:m.group_id, user_id:m.user_id, end:m.end }); }
+            }
+            break;
+        }
     }
     st.recent_faces.clear();
     for f in src.recent_faces { st.recent_faces.push(f); }
@@ -3454,6 +3491,28 @@ fn cancel_text_edit(st: KChatState&) {
     st.drafts_dirty = true;
 }
 
+// A selected member named "all" must not become a group broadcast.
+fn broadcast_token(st: const KChatState&, token: const u8[:]) -> bool {
+    if st.active_ch_type != 2 || (st.group_role != 1 && st.group_role != 2) || token.len == 0 { return false; }
+    let text = st.in_composer[..];
+    var start: i64 = 0;
+    while start < text.len {
+        let offset = find(text[start..],token);
+        if offset < 0 { break; }
+        let at = start+offset;
+        let end = at+token.len;
+        if end == text.len || text[end] == ' ' || text[end] == '\t' || text[end] == '\n' || text[end] == '\r' {
+            var selected = false;
+            for m in st.mentions {
+                if m.group_id[..] == st.active_target[..] && at >= m.start && at < m.end { selected = true; break; }
+            }
+            if !selected { return true; }
+        }
+        start = end;
+    }
+    return false;
+}
+
 fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !st.session.active || !st.has_active_conv { return false; }
     if st.active_ch_type == 2 && st.group_silent && st.group_role == 0 {
@@ -3466,7 +3525,7 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if with_files && draft_attachment_busy(st) { return false; }
 
     var payload: u8[>..] = [];
-    let mention_all = st.active_ch_type == 2 && (has_mention_token(txt, "@所有人") || has_mention_token(txt, "@all"));
+    let mention_all = broadcast_token(st,"@所有人") || broadcast_token(st,"@all") || broadcast_token(st,"@All");
     if st.has_editing {
         var original: i64 = -1;
         for i in st.messages.len {
@@ -3489,7 +3548,7 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
         var ids: u8[>..] = [];
         for i in st.mentions.len {
             let item = st.mentions[i];
-            if item.group_id[..] != st.active_target[..] || item.end > st.in_composer.len { continue; }
+            if item.group_id[..] != st.active_target[..] || !valid_mention_span(st.in_composer[..],item.start,item.end) { continue; }
             var duplicate = false;
             for j in i {
                 if st.mentions[j].group_id[..] == item.group_id[..] && st.mentions[j].user_id[..] == item.user_id[..] {
@@ -5960,6 +6019,7 @@ fn build_draft_send_text(st: const KChatState&, out: u8[>..]&) -> bool {
 fn replace_draft_with_translation(st: KChatState&) -> bool {
     var next: u8[>..] = [];
     if !build_draft_send_text(st, next) { return false; }
+    trim_mentions(st,0);
     st.in_composer.clear();
     let cap = text_prefix(next[..], 2048);
     if cap > 0 { st.in_composer.append(next[..cap]); }

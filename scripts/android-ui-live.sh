@@ -78,6 +78,9 @@ done
 if adb -e shell pidof com.kense_labs.kchat >/dev/null; then exit 1; fi
 adb -e reverse --no-rebind tcp:9000 tcp:9000
 mapped=1
+if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
+    adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
+fi
 adb -e shell am instrument -w -r -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
 probe_pid=$!
 for ((n=0; n<150; n++)); do
@@ -135,6 +138,15 @@ grep -q 'INSTRUMENTATION_RESULT: symbols=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: delivery=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM messages WHERE instr(msg_content,'delivery-failure aa 你好') > 0;")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: mentions=passed' "$log"
+for field in user_id login_account; do
+    label=peer_id_digest
+    if [[ "$field" == login_account ]]; then label=peer_wallet_digest; fi
+    value=$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT $field FROM users WHERE nickname='Android Peer';")
+    [[ -n "$value" ]]
+    expected_digest=$(printf '%s' "$value" | shasum -a 256 | cut -d' ' -f1)
+    grep -q "INSTRUMENTATION_RESULT: $label=$expected_digest" "$log"
+done
 grep -q 'INSTRUMENTATION_RESULT: contacts=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: devices=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM device_test_failures;")" == "1" ]]

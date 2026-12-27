@@ -10,6 +10,7 @@ import src.application.mobile_session;
 import src.application.ordered_forward;
 import src.infrastructure.async_net;
 import src.infrastructure.draft_writer;
+import src.infrastructure.preferences;
 import src.domain.message;
 import src.domain.chat_links;
 import src.domain.link_preview;
@@ -24,6 +25,7 @@ import src.domain.release_info;
 import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
+import src.application.mobile_mentions;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.trade_analysis;
@@ -2079,7 +2081,91 @@ fn test_message_links() {
     for hz in fb.hits { assert(hz.action != mobile_theme::ACT_OPEN_LINK); }
 }
 
+fn test_mention_picker() {
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.active_ch_type = 2;
+    st.has_active_conv = true;
+    st.active_target.append("group");
+    st.group_role = 0;
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_MENTIONS);
+    st.in_composer.append("hello@");
+    assert(!mobile_mentions::begin(ui.picker,st,4));
+    st.in_composer.clear();
+    st.in_composer.append("请 @");
+    st.group_members.push(api_client::UserItem { user_id:"me",nickname:"Myself",.. });
+    st.group_members.push(api_client::UserItem { user_id:"first",nickname:"Name",display_name:"同名",.. });
+    st.group_members.push(api_client::UserItem { user_id:"second",nickname:"Nick",display_name:"同名",.. });
+    st.group_members.push(api_client::UserItem { user_id:"third",nickname:"all",.. });
+    assert(mobile_mentions::begin(ui.picker,st,4) && ui.picker.rows.len == 3);
+    assert(mobile_mentions::matches(ui.picker.rows[1],"同名") && mobile_mentions::matches(ui.picker.rows[1],"NICK"));
+    assert(!mobile_mentions::matches(ui.picker.rows[0],"second"));
+    assert(!mobile_mentions::choose(ui.picker,st,4,-1) && !mobile_mentions::choose(ui.picker,st,5,0));
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    ui.picker.query.append("SECOND");
+    for side in 2 {
+        st.rtl = side == 1;
+        ui.kb_height = 270;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var found = false;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_PICK_MENTION {
+                assert(!found && h.arg_i == 1 && h.y+h.h <= 298 && h.h == 64);
+                found = true;
+            }
+        }
+        assert(found);
+    }
+    let saved = st.group_members[1];
+    st.group_members[1] = st.group_members[2];
+    st.group_members[2] = saved;
+    assert(mobile_mentions::choose(ui.picker,st,4,1));
+    assert(st.in_composer[..] == "请 @同名 " && st.mentions.len == 1 && st.mentions[0].user_id[..] == "second");
+    assert(!mobile_mentions::choose(ui.picker,st,4,1));
+    var root: u8[>..] = [];
+    assert(os::create_temp_dir("mention-test",root));
+    defer { let _ = os::remove_dir_all(root[..]); }
+    var snapshot = preferences::SavedDrafts { .. };
+    chat_state::export_drafts(st,snapshot);
+    assert(snapshot.mentions.len == 1 && preferences::save_drafts(root[..],snapshot));
+    assert(preferences::load_drafts(root[..],snapshot));
+    st.mentions.clear();
+    chat_state::import_drafts(st,snapshot);
+    chat_state::restore_draft(st);
+    assert(st.mentions.len == 1 && st.mentions[0].user_id[..] == "second");
+    var ws = ws_client::WsClient { .. };
+    assert(chat_state::send_composer(st,ws));
+    assert(st.outbox.len == 1 && chat_state::mentions_kind(st.outbox[0].msg_content[..],"second") == 2);
+    assert(!chat_state::mentions_user(st.outbox[0].msg_content[..],"first"));
+    assert(st.mentions.len == 0);
+    st.in_composer.append("@");
+    st.group_role = 2;
+    assert(mobile_mentions::begin(ui.picker,st,4));
+    assert(mobile_mentions::choose(ui.picker,st,4,2));
+    assert(st.in_composer[..] == "@all " && !chat_state::broadcast_token(st,"@all"));
+    assert(chat_state::replace_draft(st,2,3,"x") && st.mentions.len == 0);
+    st.in_composer.clear();
+    st.in_composer.append("@");
+    assert(mobile_mentions::begin(ui.picker,st,4));
+    assert(mobile_mentions::choose(ui.picker,st,4,-1));
+    assert(chat_state::send_composer(st,ws));
+    assert(chat_state::mentions_kind(st.outbox[1].msg_content[..],"second") == 1);
+    st.messages[0].is_send = false;
+    st.messages[0].msg_id.append("incoming");
+    st.session.user_id.clear();
+    st.session.user_id.append("second");
+    assert(mobile_mentions::latest(st,true) == 0);
+    st.messages[0].is_recalled = true;
+    assert(mobile_mentions::latest(st,true) < 0);
+    assert(mobile_mentions::is_wallet("0x0123456789abcdef0123456789ABCDEF01234567"));
+    assert(!mobile_mentions::is_wallet("me") && !mobile_mentions::is_wallet("0x0123456789abcdef0123456789ABCDEF0123456z"));
+}
+
 fn main() {
+    test_mention_picker();
     test_message_links();
     test_mobile_store();
     test_mobile_logout();
