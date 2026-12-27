@@ -30,7 +30,8 @@ run_model() {
         # throw EOFException when rereading its single-worker trace file.
         if [ "$model" = KChatGroup ]; then workers=3; fi
     fi
-    "$JAVA_BIN" -XX:+UseParallelGC -cp "$jar" tlc2.TLC ${mode:+"$mode"} -workers "$workers" \
+    # TLC extracts standard modules here. Concurrent projects must not remove each other’s copies.
+    "$JAVA_BIN" -Djava.io.tmpdir="$work" -XX:+UseParallelGC -cp "$jar" tlc2.TLC ${mode:+"$mode"} -workers "$workers" \
         -metadir "$work/states-$model-$fault" -config "$cfg" "$model" >"$output" 2>&1 || rc=$?
     if ! grep -Eq '^[0-9]+ states generated, [0-9]+ distinct states found, 0 states left on queue\.$' "$output"; then
         tail -n 60 "$output" >&2
