@@ -739,10 +739,37 @@ fn manage_mobile_member(action: i32, index: i32) {
     if !g_st.demo { g_st.async_group_sync_target = gid; }
 }
 
+fn portrait_context(pick: const mobile_media::Selection&) -> bool {
+    let screen = mobile_nav::nav_current(g_ui.nav);
+    return mobile_media::portrait_allowed(pick.avatar && !g_st.demo && g_st.session.active &&
+        pick.owner.len > 0 && pick.owner[..] == g_st.session.user_id[..],pick.group,
+        screen == mobile_nav::SCREEN_PROFILE_CARD && (g_ui.profile_uid.len == 0 || g_ui.profile_uid[..] == pick.owner[..]),
+        screen == mobile_nav::SCREEN_GROUP_INFO && g_st.active_ch_type == 2 && pick.target.len > 0 &&
+        pick.target[..] == g_st.active_target[..],g_st.group_role);
+}
+
+fn clear_portrait_preview() {
+    if g_ui.portrait_bytes.len > 0 { mobile_host::evict_image(mobile_theme::PORTRAIT_PREVIEW); }
+    g_ui.portrait_bytes.clear();
+    if g_ui.portrait.seq == 0 { g_ui.portrait = mobile_media::Selection { .. }; }
+}
+
 fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR {
+        let pick = g_ui.portrait;
+        let ok = !g_in_bg && pick.seq == 0 && pick.group == (a == mobile_theme::ACT_PICK_GROUP_AVATAR) &&
+            portrait_context(pick) && async_net::request_att_portrait(g_net,g_st.session.server_url[..],
+                g_st.session.app_key[..],g_st.session.authorization[..],pick.target[..],g_st.session.nickname[..],
+                pick.group,g_ui.portrait_bytes[..]);
+        if ok { g_ui.portrait.seq = g_net.att_up_seq; }
+        clear_portrait_preview();
+        chat_state::notify_toast(g_st,if ok { message::tr(g_st.zh,"Uploading avatar…","正在上传头像…") }
+            else { message::tr(g_st.zh,"Cannot update avatar","无法更新头像") });
+        return;
+    }
     if a == mobile_theme::ACT_TRADE_SHARE {
         if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_TRADE ||
            !mobile_trade::can_share(g_ui.chart,g_st,g_wsc.connected) { return; }
@@ -831,7 +858,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
     if action == mobile_theme::ACT_NONE { return; }
 
-    if action == mobile_theme::ACT_DISMISS_CONFIRM { g_ui.confirm_action = 0; return; }
+    if action == mobile_theme::ACT_DISMISS_CONFIRM { clear_portrait_preview(); g_ui.confirm_action = 0; return; }
     if action == mobile_theme::ACT_CONFIRM { confirm_mobile_action(); return; }
     if g_ui.confirm_action != 0 { return; }
     if action == mobile_theme::ACT_MEMBER_MUTE { manage_mobile_member(action,arg_i); return; }
@@ -2073,12 +2100,19 @@ fn dispatch_action(action: i32, arg_i: i32) {
         }
         return;
     }
-    if action == mobile_theme::ACT_PICK_MY_AVATAR {
-        g_st.choosing_avatar = true;
-        let req_id = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
-        g_ui.media_selection = mobile_media::begin(g_st,req_id,true);
-        mobile_host::request_permission(mobile_host::PERM_PHOTOS);
-        mobile_host::pick_media(req_id, mobile_host::MEDIA_PHOTO);
+    if action == mobile_theme::ACT_PICK_MY_AVATAR || action == mobile_theme::ACT_PICK_GROUP_AVATAR {
+        if g_ui.portrait.seq != 0 || g_ui.media_selection.id != 0 { return; }
+        var pick = mobile_media::begin(g_st,g_ui.next_media_req_id,true);
+        pick.group = action == mobile_theme::ACT_PICK_GROUP_AVATAR;
+        if !pick.group { pick.target = pick.owner; }
+        if !portrait_context(pick) {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Cannot update avatar","无法更新头像"));
+            return;
+        }
+        focus_field(mobile_theme::MFLD_NONE);
+        g_ui.next_media_req_id += 1;
+        g_ui.media_selection = pick;
+        mobile_host::pick_media(pick.id,mobile_host::MEDIA_PORTRAIT);
         return;
     }
 
@@ -2176,6 +2210,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_LOGOUT {
         g_ui.media_selection = mobile_media::Selection { .. };
+        clear_portrait_preview();
+        g_ui.portrait = mobile_media::Selection { .. };
         g_ui.voice_uploads.clear();
         g_ui.feedback = mobile_feedback::Form { .. };
         g_ui.chat_measures.clear();
@@ -2205,7 +2241,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
 
 fn try_request_mobile_portrait(id: const u8[:], ref: const u8[:]) -> bool {
     if id.len == 0 || !starts_with(ref, "portrait:") || ref.len != 41 { return false; }
-    if mobile_nav::lru_find(g_ui.img_lru, id) >= 0 { return false; }
+    let cached = mobile_nav::lru_find(g_ui.img_lru,ref);
+    if cached >= 0 && (g_ui.img_lru.slots[cached].ready || g_ui.img_lru.slots[cached].retry_ms > ws_client::mono_ms()) { return false; }
     if !g_wsc.connected || media_queue::available(g_st.media_requests[..], id, ref) < 0 { return false; }
     g_portrait_serial += 1;
     let tag = str("media:", g_portrait_serial);
@@ -2231,7 +2268,7 @@ fn pump_mobile_portraits() {
             let w, h = thumbnail::dimensions(slice);
             if w > 0 && w == h && w <= 144 && 4 + w * h * 4 <= slice.len {
                 var evicted: i32 = 0;
-                let img_id = mobile_nav::lru_insert(g_ui.img_lru, req.id[..], true, evicted);
+                let img_id = mobile_nav::lru_insert(g_ui.img_lru, req.ref[..], true, evicted);
                 if evicted > 0 { mobile_host::evict_image(evicted); }
                 if img_id > 0 && mobile_host::upload_image_rgba(img_id, w as! i32, h as! i32, slice[4..4 + w * h * 4]) {
                     uploaded = true;
@@ -2241,7 +2278,8 @@ fn pump_mobile_portraits() {
         }
         if !uploaded && req.id.len > 0 {
             var ev2: i32 = 0;
-            let _ = mobile_nav::lru_insert(g_ui.img_lru, req.id[..], false, ev2);
+            let slot = mobile_nav::lru_touch_or_alloc(g_ui.img_lru,req.ref[..],ev2);
+            if slot >= 0 { g_ui.img_lru.slots[slot].retry_ms = now + 30000; }
             if ev2 > 0 { mobile_host::evict_image(ev2); }
         }
         g_st.media_requests[idx] = media_queue::Request { .. };
@@ -3039,12 +3077,24 @@ fn pump_runtime() {
             } else {
                 chat_state::notify_toast(g_st, message::tr(g_st.zh, "Upload failed", "上传失败"));
             }
-        } else if aresp.kind == async_net::RESP_ATT_PORTRAIT && aresp.ok && aresp.file_ref.len > 0 {
-            chat_state::set512(g_st.session.avatar, aresp.file_ref[..]);
-            var err: u8[>..] = [];
-            let _ = api_client::update_profile(chat_state::make_api(g_st), g_st.session.nickname[..], g_st.session.avatar[..], err);
-            save_mobile_session_if_changed();
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Avatar updated", "头像已更新"));
+        } else if aresp.kind == async_net::RESP_ATT_PORTRAIT {
+            let pending = g_ui.portrait;
+            if mobile_media::portrait_reply(pending.seq,aresp.seq,g_st.session.active && pending.owner[..] == g_st.session.user_id[..],
+                pending.target[..] == aresp.target[..],pending.group == aresp.group_avatar) {
+                g_ui.portrait = mobile_media::Selection { .. };
+                if aresp.ok && starts_with(aresp.file_ref[..],"portrait:") && aresp.file_ref.len == 41 {
+                    if pending.group {
+                        let gi = chat_state::group_index(g_st,pending.target[..]);
+                        if gi >= 0 { chat_state::set512(g_st.groups[gi].group_portrait,aresp.file_ref[..]); }
+                        else { g_st.async_groups_pending = true; }
+                    } else {
+                        chat_state::set512(g_st.session.avatar,aresp.file_ref[..]);
+                        chat_state::set512(g_st.in_avatar,aresp.file_ref[..]);
+                        save_mobile_session_if_changed();
+                    }
+                    chat_state::notify_toast(g_st,message::tr(g_st.zh,"Avatar updated","头像已更新"));
+                } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Avatar upload failed","头像上传失败")); }
+            }
         }
     }
 
@@ -3533,7 +3583,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
 }
 
 export fn kmobile_back_pressed() -> i32 {
-    if g_ui.confirm_action != 0 { g_ui.confirm_action = 0; return 1; }
+    if g_ui.confirm_action != 0 { clear_portrait_preview(); g_ui.confirm_action = 0; return 1; }
     if g_ui.update_sheet_open { g_ui.update_sheet_open = false; return 1; }
     if g_ui.msg_menu_idx >= 0 { g_ui.msg_menu_idx = -1; return 1; }
     if g_ui.lang_sheet_open { g_ui.lang_sheet_open = false; return 1; }
@@ -3601,17 +3651,30 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
     var path: u8[>..] = [];
     copy_c_utf8(utf8_ptr,len,raw);
     mobile_input::decode_ime(raw[..],path);
+    if pick.avatar {
+        if !portrait_context(pick) || g_ui.confirm_action != 0 || g_ui.portrait.seq != 0 { return 0; }
+        // A profile edit must never reset a concurrent chat attachment download.
+        var raster: u8[>..] = [];
+        var dir: u8[>..] = [];
+        var name: u8[>..] = [];
+        chat_state::split_file_path(path[..],dir,name);
+        if status == 1 && name[..] == "portrait.rgba" && attachments::read_local(dir[..],name[..],raster) {
+            let w,h = thumbnail::dimensions(raster[..]);
+            if w > 0 { thumbnail::build(raster[4..],w,h,true,g_ui.portrait_bytes); }
+        }
+        let pw,ph = thumbnail::dimensions(g_ui.portrait_bytes[..]);
+        if pw == 0 || !mobile_host::upload_image_rgba(mobile_theme::PORTRAIT_PREVIEW,pw as! i32,ph as! i32,g_ui.portrait_bytes[4..]) {
+            clear_portrait_preview();
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Cannot preview avatar","无法预览头像"));
+            return 0;
+        }
+        g_ui.portrait = pick;
+        g_ui.confirm_action = if pick.group { mobile_theme::ACT_PICK_GROUP_AVATAR } else { mobile_theme::ACT_PICK_MY_AVATAR };
+        return 1;
+    }
     if status != 1 || !chat_state::stage_file_path(g_st,path[..]) {
         chat_state::notify_toast(g_st,message::tr(g_st.zh,"Unreadable, empty, name too long or over 8 MiB","无法读取、空文件、名称过长或超过 8 MiB"));
         return 0;
-    }
-    if pick.avatar {
-        let ok = !g_st.demo && async_net::request_att_portrait(g_net,g_st.session.server_url[..],g_st.session.app_key[..],
-            g_st.session.authorization[..],g_st.session.user_id[..],g_st.session.nickname[..],false,g_st.attachment_bytes[..]);
-        chat_state::clear_attachment(g_st);
-        if !ok { return 0; }
-        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Uploading avatar…","正在上传头像…"));
-        return 1;
     }
     if !chat_state::queue_attachment(g_st) { chat_state::clear_attachment(g_st); return 0; }
     g_ui.voice_mode = false;

@@ -66,6 +66,7 @@ grep -q 'android_ui_live: PASS' "$dir/peer.log"
 grep -q 'INSTRUMENTATION_RESULT: trade_chart=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: draft_files=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
 expected="hello aa 你好"
 for ((n=0; n<100; n++)); do expected+="测试"; done
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]

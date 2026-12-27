@@ -13,6 +13,7 @@ import src.domain.protocol;
 import src.domain.message;
 import src.domain.json_codec;
 import src.domain.voice;
+import src.domain.thumbnail;
 
 fn safe_length(n: i64) -> bool
     ensures exact: result == (n >= 1 && n <= 64)
@@ -34,6 +35,20 @@ fn wait_for(ws: ws_client::WsClient&, kind: i32, tag: const u8[:], out: ws_clien
         sleep_ms(15);
     }
     return false;
+}
+
+fn check_portrait(ws: ws_client::WsClient&, id: const u8[:], ref: const u8[:], green: u8) {
+    var ev = ws_client::WsEvent { .. };
+    assert(ref.len == 41 && starts_with(ref,"portrait:"));
+    assert(ws_client::query(ws,"avatar","qry_portrait",id,ref));
+    assert(wait_for(ws,ws_client::EV_QUERY_ACK,"avatar",ev) && ev.code == 0);
+    let data = ws_client::reply_data(ws,ev);
+    let w,h = thumbnail::dimensions(data);
+    assert(w == 144 && h == 144);
+    for i in (w*h) {
+        let off = 4+i*4;
+        assert(data[off] == 255 && data[off+1] == green && data[off+2] == 0 && data[off+3] == 255);
+    }
 }
 
 fn main() {
@@ -188,5 +203,28 @@ fn main() {
         reply.source_badge[..] == "DEMO FIXTURE" && reply.recipe.indicator_count == 4 &&
         reply.metric_count == 4 && reply.action_count == 2 && starts_with(reply.summary[..],"EMA 9/21:"));
     write_stdout("android_ui_live: chart recipe, indicators, backtest and source verified\n");
+    var members: api_client::StrItem[>..] = [];
+    members.push(api_client::make_str_item(peer.user_id[..]));
+    var group = api_client::GroupItem { .. };
+    assert(api_client::create_group(user_api,"Portrait Group",members[..],group,err));
+    payload.clear();
+    message::build_text_payload("Portrait test",false,"","",false,payload);
+    assert(ws_client::publish(ws,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,"apk-group"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-group",ev) && ev.code == 0);
+    var profile = api_client::UserItem { .. };
+    var updated = api_client::GroupItem { .. };
+    let started = ws_client::mono_ms();
+    var events: ws_client::WsEvent[>..] = [];
+    while ws_client::mono_ms()-started < 120000 {
+        sleep_ms(500);
+        let _ = ws_client::poll(ws,30,events);
+        assert(api_client::get_user_info(peer_api,user.user_id[..],profile,err));
+        assert(api_client::get_group_info(peer_api,group.group_id[..],updated,err));
+        if updated.group_portrait.len > 0 && starts_with(profile.avatar[..],"portrait:") { break; }
+    }
+    assert(updated.group_name[..] == "Portrait Group" && updated.group_portrait[..] != profile.avatar[..]);
+    check_portrait(ws,user.user_id[..],profile.avatar[..],102);
+    check_portrait(ws,group.group_id[..],updated.group_portrait[..],128);
+    write_stdout("android_ui_live: peer verified both portrait crops and unchanged group name\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

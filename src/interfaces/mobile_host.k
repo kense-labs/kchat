@@ -18,6 +18,7 @@ const PERM_NOTIFICATIONS: i32 = 4;
 const MEDIA_PHOTO:  i32 = 1;
 const MEDIA_CAMERA: i32 = 2;
 const MEDIA_FILE:   i32 = 3;
+const MEDIA_PORTRAIT: i32 = 4;
 
 extern ptr fn fn_void(fp: u64);
 extern ptr fn fn_i32_void(fp: u64, a0: i32);

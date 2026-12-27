@@ -411,7 +411,9 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         mobile_kmob::text(fb, 16, y, 120, 84, message::tr(zh, "Avatar", "头像"), 16, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
         mobile_theme::draw_avatar(fb, p, st, ui, ui.w - 94, y + 12, 60, st.session.user_id[..], my_name, false);
         mobile_theme::draw_chevron_small(fb, ui.w - 20, y + 42, p.faint, false);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_PICK_MY_AVATAR, 0, 0, y, ui.w, 84, mobile_kmob::ROLE_BUTTON, "prof_av", "Avatar");
+        if ui.portrait.seq == 0 {
+            mobile_kmob::add_hit(fb, mobile_theme::ACT_PICK_MY_AVATAR, 0, 0, y, ui.w, 84, mobile_kmob::ROLE_BUTTON, "prof_av", "Avatar");
+        }
         mobile_kmob::line(fb, 16, y + 83, ui.w, y + 83, 6, p.divider);
         y += 84;
 
@@ -589,6 +591,15 @@ fn render_chat_info_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme
         mobile_kmob::add_hit(fb,mobile_theme::ACT_MEMBERS,0,0,y,ui.w,50,mobile_kmob::ROLE_BUTTON,"members",members_label[..]);
         y += 58;
         if chat_state::can_announce(st) {
+            let avatar_label = message::tr(zh,"Group avatar","群头像");
+            mobile_kmob::rect(fb,0,y,ui.w,64,0,p.surface);
+            mobile_kmob::text(fb,16,y,ui.w-104,64,avatar_label,15,400,p.strong,if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,rtl,true);
+            mobile_theme::draw_group_avatar(fb,p,st,ui,if rtl { 38 } else { ui.w-86 },y+8,48,st.active_target[..],ui.group_title[..]);
+            mobile_theme::draw_chevron_small(fb,if rtl { 18 } else { ui.w-18 },y+32,p.faint,rtl);
+            if ui.portrait.seq == 0 {
+                mobile_kmob::add_hit(fb,mobile_theme::ACT_PICK_GROUP_AVATAR,0,0,y,ui.w,64,mobile_kmob::ROLE_BUTTON,"group_avatar",avatar_label);
+            }
+            y += 72;
             mobile_kmob::rect(fb,0,y,ui.w,108,0,p.surface);
             mobile_kmob::text(fb,16,y,90,54,message::tr(zh,"Name","群聊名称"),15,400,p.strong,mobile_kmob::ALIGN_LEFT,true,rtl,true);
             mobile_kmob::text(fb,108,y,ui.w-180,54,ui.group_title[..],14,400,p.muted,mobile_kmob::ALIGN_RIGHT,true,rtl,true);
@@ -1125,7 +1136,10 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
                        st: const chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
     let zh = st.zh;
     let a = ui.confirm_action;
-    let label = if a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { message::tr(zh,"Send","发送") }
+    let portrait = a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR;
+    let label = if a == mobile_theme::ACT_PICK_GROUP_AVATAR { message::tr(zh,"Set group avatar","设为群头像") }
+        else if a == mobile_theme::ACT_PICK_MY_AVATAR { message::tr(zh,"Set avatar","设为头像") }
+        else if a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { message::tr(zh,"Send","发送") }
         else if a == mobile_theme::ACT_MSG_RECALL { message::tr(zh,"Recall message","撤回消息") }
         else if a == mobile_theme::ACT_MULTI_DELETE { message::tr(zh,"Delete selected messages","删除所选消息") }
         else if a == mobile_theme::ACT_GRP_CLEAR_HIST { message::tr(zh,"Clear chat history","清空聊天记录") }
@@ -1139,12 +1153,14 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         else { message::tr(zh,"Delete message","删除消息") };
     let cancel = message::tr(zh,"Cancel","取消");
     let y = ui.h - ui.safe_bottom - 122;
-    let extra: i32 = if ui.confirm_name.len > 0 { 44 } else { 0 };
+    let extra: i32 = if portrait { 136 } else if ui.confirm_name.len > 0 { 44 } else { 0 };
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, mobile_kmob::rgba(0x000000, 100));
     mobile_kmob::add_hit(fb, mobile_theme::ACT_DISMISS_CONFIRM, 0, 0, 0, ui.w, ui.h);
     mobile_kmob::rect_asym(fb, 0, y-extra, ui.w, ui.h-y+extra, 16,16,0,0,p.surface);
-    if extra > 0 { mobile_kmob::text(fb,16,y-extra,ui.w-32,extra,ui.confirm_name[..],14,500,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true); }
-    mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
+    if portrait {
+        mobile_kmob::image(fb,(ui.w-112)/2,y-120,112,112,12,mobile_theme::PORTRAIT_PREVIEW);
+    } else if extra > 0 { mobile_kmob::text(fb,16,y-extra,ui.w-32,extra,ui.confirm_name[..],14,500,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true); }
+    mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if portrait || a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_CONFIRM, 0, 0, y, ui.w, 58, mobile_kmob::ROLE_BUTTON, "confirm", label);
     mobile_kmob::rect(fb, 0, y + 58, ui.w, 8, 0, p.bg);
     mobile_kmob::text(fb, 0, y + 66, ui.w, 56, cancel, 16, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);

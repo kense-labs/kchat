@@ -76,6 +76,8 @@ const ACT_TRADE_RUN: i32 = 221;
 const ACT_TRADE_STUDIO: i32 = 222;
 const ACT_TRADE_SHARE: i32 = 223;
 const ACT_TRADE_COPY: i32 = 224;
+const ACT_PICK_GROUP_AVATAR: i32 = 225;
+const PORTRAIT_PREVIEW: i32 = 207;
 const ACT_REMOVE_ATTACHMENT: i32 = 214;
 const ACT_NEXT_ATTACHMENT: i32 = 215;
 const ACT_OPEN_FEEDBACK: i32 = 212;
@@ -373,6 +375,8 @@ root struct MobileUiState {
     deep_link:          u8[..256]            = "",
     next_media_req_id:  i32                  = 1,
     chart: mobile_trade::Chart = mobile_trade::Chart { .. },
+    portrait: mobile_media::Selection = mobile_media::Selection { .. },
+    portrait_bytes: u8[>..] = [],
     media_selection: mobile_media::Selection = mobile_media::Selection { .. },
     attachment_ordinal: i64 = 0,
     voice_uploads: i64[>..] = [],
@@ -843,13 +847,13 @@ fn draw_plus_tile_icon(fb: mobile_kmob::FrameBuilder&, idx: i32, cx: i32, cy: i3
 fn draw_group_avatar(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const chat_state::KChatState&,
                      ui: const MobileUiState&, x: i32, y: i32, sz: i32, gid: const u8[:], label: const u8[:]) {
     let rad: i32 = if sz >= 56 { 10 } else if sz >= 44 { 8 } else { 6 };
-    let slot_i = mobile_nav::lru_find(ui.img_lru, gid);
+    let gi = chat_state::group_index(st, gid);
+    let slot_i = if gi >= 0 { mobile_nav::lru_find(ui.img_lru, st.groups[gi].group_portrait[..]) } else { -1 };
     if slot_i >= 0 && ui.img_lru.slots[slot_i].ready && ui.img_lru.slots[slot_i].image_id > 0 {
         mobile_kmob::image(fb, x, y, sz, sz, rad, ui.img_lru.slots[slot_i].image_id, mobile_kmob::FIT_COVER);
         return;
     }
     mobile_kmob::rect(fb, x, y, sz, sz, rad, p.group_frame);
-    let gi = chat_state::group_index(st, gid);
     let pad_i: i32 = 2;
     let gap_i: i32 = 2;
     if gi >= 0 && st.groups[gi].faces.len >= 2 {
@@ -862,7 +866,7 @@ fn draw_group_avatar(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: cons
             let face = st.groups[gi].faces[fi];
             let cx = x + pad_i + (fi % cols) * (cell + gap_i);
             let cy = y + pad_i + (fi / cols) * (cell + gap_i);
-            let fslot = mobile_nav::lru_find(ui.img_lru, face.uid[..]);
+            let fslot = mobile_nav::lru_find(ui.img_lru, if face.uid[..] == st.session.user_id[..] { st.session.avatar[..] } else { face.photo[..] });
             if fslot >= 0 && ui.img_lru.slots[fslot].ready && ui.img_lru.slots[fslot].image_id > 0 {
                 mobile_kmob::image(fb, cx, cy, cell, cell, 3, ui.img_lru.slots[fslot].image_id, mobile_kmob::FIT_COVER);
             } else {
@@ -889,6 +893,17 @@ fn draw_group_avatar(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: cons
     }
 }
 
+fn user_portrait_slot(st: const chat_state::KChatState&, ui: const MobileUiState&, uid: const u8[:]) -> i64 {
+    if uid.len == 0 || ui.img_lru.count == 0 { return -1; }
+    if uid == st.session.user_id[..] { return mobile_nav::lru_find(ui.img_lru,st.session.avatar[..]); }
+    let i = chat_state::friend_index(st,uid);
+    if i >= 0 && st.friends[i].avatar.len > 0 { return mobile_nav::lru_find(ui.img_lru,st.friends[i].avatar[..]); }
+    for u in st.group_members {
+        if u.user_id[..] == uid { return mobile_nav::lru_find(ui.img_lru,u.avatar[..]); }
+    }
+    return -1;
+}
+
 fn draw_avatar(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const chat_state::KChatState&,
                ui: const MobileUiState&, x: i32, y: i32, sz: i32, key: const u8[:], label: const u8[:],
                is_group: bool = false) {
@@ -897,7 +912,7 @@ fn draw_avatar(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const chat
         return;
     }
     let rad: i32 = if sz >= 56 { 10 } else if sz >= 44 { 8 } else { 6 };
-    let slot_i = mobile_nav::lru_find(ui.img_lru, key);
+    let slot_i = user_portrait_slot(st,ui,key);
     if slot_i >= 0 && ui.img_lru.slots[slot_i].ready && ui.img_lru.slots[slot_i].image_id > 0 {
         mobile_kmob::image(fb, x, y, sz, sz, rad, ui.img_lru.slots[slot_i].image_id, mobile_kmob::FIT_COVER);
         return;

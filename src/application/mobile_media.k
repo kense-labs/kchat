@@ -8,6 +8,22 @@ struct Selection {
     target: u8[..128] = "",
     channel: i32 = 0,
     avatar: bool = false,
+    group: bool = false,
+    seq: i64 = 0,
+}
+
+fn portrait_allowed(same_account: bool, group: bool, own_page: bool, same_group: bool, role: i32) -> bool
+    ensures personal: group || result == (same_account && own_page)
+    ensures managed: !group || result == (same_account && same_group && (role == 1 || role == 2))
+{
+    if group { return same_account && same_group && role >= 1 && role <= 2; }
+    return same_account && own_page;
+}
+
+fn portrait_reply(pending: i64, reply: i64, same_account: bool, same_target: bool, same_kind: bool) -> bool
+    ensures exact: result == (pending > 0 && pending == reply && same_account && same_target && same_kind)
+{
+    return pending > 0 && pending == reply && same_account && same_target && same_kind;
 }
 
 fn accepts(pending: i32, reply: i32, same_account: bool, avatar: bool, same_chat: bool) -> bool
