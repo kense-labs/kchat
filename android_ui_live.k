@@ -400,11 +400,43 @@ fn main() {
     assert(wait_for(other_ws,ws_client::EV_PUBLISH_ACK,"alternate-message",ev) && ev.code == 0);
     write_stdout("android_ui_live: first session retired and alternate account received its own message\n");
     var restored = api_client::AuthResult { .. };
+    assert(api_client::block_user(peer_api,user.user_id[..],err));
     switch_account(api,"returnChallenge",now,"apk-login",restored);
     assert(restored.user_id[..] == user.user_id[..]);
     assert(!api_client::list_sessions(alt_api,sessions,err));
     let restored_api = api_client::make_client(origin,"kchat",restored.authorization[..]);
     assert(api_client::list_sessions(restored_api,sessions,err) && sessions.len == 1 && sessions[0].is_current);
     write_stdout("android_ui_live: verified both revocations and original account login\n");
+    var dir: u8[>..] = [];
+    assert(env("KCHAT_SWITCH_DIR",dir) && dir.len > 0);
+    let ready = str(dir[..],"/retryReady");
+    let begin = ws_client::mono_ms();
+    while !file_exists(ready[..]) && ws_client::mono_ms()-begin < 65000 { sleep_ms(200); }
+    assert(file_exists(ready[..]));
+    assert(api_client::unblock_user(peer_api,user.user_id[..],err));
+    for stage in 2 {
+        payload.clear();
+        message::build_text_payload(if stage == 0 { "Retry allowed" } else { "Delivered once" },false,"","",false,payload);
+        let marker = str("delivery-",stage);
+        assert(ws_client::publish(other_ws,"p_msg",user.user_id[..],message::MSG_TEXT,payload[..],3,marker[..]));
+        assert(wait_for(other_ws,ws_client::EV_PUBLISH_ACK,marker[..],ev) && ev.code == 0);
+        if stage == 1 { break; }
+        let retry_start = ws_client::mono_ms();
+        while ws_client::mono_ms()-retry_start < 30000 {
+            sleep_ms(500);
+            q.clear();
+            protocol::enc_qry_hismsgs(user.user_id[..],1,0,20,q);
+            assert(ws_client::query(other_ws,"delivery-history","qry_hismsgs","",q[..]));
+            assert(wait_for(other_ws,ws_client::EV_QUERY_ACK,"delivery-history",ev) && ev.code == 0);
+            hist.clear();
+            protocol::decode_down_msgs_list(ws_client::reply_data(other_ws,ev),hist);
+            if hist.len > 0 && hist[0].sender_id[..] == user.user_id[..] { break; }
+        }
+        assert(hist.len >= 2 && hist[0].sender_id[..] == user.user_id[..] && hist[1].client_uid[..] == "delivery-0");
+        var text: u8[>..] = [];
+        message::parse_message_preview(hist[0].msg_type[..],hist[0].msg_content[..],text);
+        assert(text[..] == "delivery-failure aa 你好");
+    }
+    write_stdout("android_ui_live: verified rejection, draft protection and retry\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

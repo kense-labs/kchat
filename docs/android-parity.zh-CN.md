@@ -7,6 +7,7 @@
 | 操作 | 证据 | 范围 |
 | --- | --- | --- |
 | 输入与发送 | KMobile EditorProbe 的 input 及 KChat android_ui_live.k | 组合输入、重复字母、旧连接迟到回调、实际软键盘边界、对端正文 |
+| 发送失败和待发送 | EditorProbe 的 delivery、android_ui_live.k、android_live.k 和 mobile_test.k | 离线消息冷启动恢复、重连后关闭旧操作、拒收与取消、保护已有草稿、恢复文字、确认重发及数据库条数核对 |
 | 编辑与逐条转发 | scripts/android-ui-live.sh 和 android_ui_live.k | 发送后编辑、取消、按时间线转发、对端历史顺序 |
 | 断线恢复 | scripts/android-network-live.sh | 模拟器原生网络探针、离线队列、恢复后的投递次数、草稿和已读状态 |
 | 附件与头像 | scripts/android-ui-live.sh | 系统选择器测试替身、文件下载、个人和群头像裁剪与像素校验 |
@@ -28,4 +29,3 @@
 | --- | --- | --- |
 | 图片查看 | 桌面可旋转与复制。Android 有保存和分享，但分享固定使用 PNG 名称与类型 | 横竖图、JPEG 与 PNG、旋转后重置、复制粘贴及分享接收方读取 |
 | 截图 | 桌面有截图入口与隐藏窗口选项，移动端尚未核对等效路径 | 系统截图导入、预览、取消和发送，验证权限与隐私边界 |
-| 发送失败和待发送 | 桌面 SendFailedRow 对 rejected 和 uncertain 都显示状态与重试，拒绝的文本可恢复草稿。Android 只对 rejected 显示重试，点击立即重发 | 分别制造服务端拒绝和离线排队，检查长按或点状态可选择操作。保留已有草稿、引用、正在编辑的消息和附件。恢复草稿不自动发送，重试不产生重复投递 |

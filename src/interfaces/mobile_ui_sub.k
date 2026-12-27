@@ -1199,6 +1199,35 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     let zh = st.zh;
     let a = ui.confirm_action;
     let portrait = a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR;
+    if a == mobile_theme::ACT_RETRY_MSG {
+        let restore = ui.delivery.can_restore;
+        let title = if ui.delivery.rejected { message::tr(zh,"Send failed","发送失败") }
+            else { message::tr(zh,"Pending · retries on reconnect","待发送，连接恢复后自动发送") };
+        let retry = if !ui.delivery.rejected && !st.ws_connected { message::tr(zh,"Reconnect now","立即重连") }
+            else { message::tr(zh,"Resend","重新发送") };
+        let y = ui.h-ui.safe_bottom-120-(if restore { 56 } else { 0 });
+        mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,mobile_kmob::rgba(0x000000,100));
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_DISMISS_CONFIRM,0,0,0,ui.w,ui.h);
+        mobile_kmob::rect_asym(fb,0,y-74,ui.w,ui.h-y+74,16,16,0,0,p.surface);
+        mobile_kmob::text(fb,12,y-68,ui.w-24,32,title,15,600,p.strong,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        mobile_kmob::text(fb,16,y-36,ui.w-32,28,ui.delivery.preview[..],13,400,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y-36,ui.w-32,28,"msg_failed_text",ui.delivery.preview[..]);
+        mobile_kmob::rect(fb,0,y,ui.w,1,0,p.divider);
+        mobile_kmob::text(fb,0,y,ui.w,56,retry,16,600,p.link,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_CONFIRM,0,0,y,ui.w,56,mobile_kmob::ROLE_BUTTON,"confirm",retry);
+        if restore {
+            let recover = message::tr(zh,"Restore as draft","恢复草稿");
+            mobile_kmob::rect(fb,0,y+56,ui.w,1,0,p.divider);
+            mobile_kmob::text(fb,0,y+56,ui.w,56,recover,16,500,p.strong,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_RESTORE_FAILED,0,0,y+56,ui.w,56,mobile_kmob::ROLE_BUTTON,"recover",recover);
+        }
+        let cy = ui.h-ui.safe_bottom-56;
+        let cancel = message::tr(zh,"Cancel","取消");
+        mobile_kmob::rect(fb,0,cy-8,ui.w,8,0,p.bg);
+        mobile_kmob::text(fb,0,cy,ui.w,56,cancel,16,500,p.strong,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_DISMISS_CONFIRM,0,0,cy,ui.w,56,mobile_kmob::ROLE_BUTTON,"cancel",cancel);
+        return;
+    }
     let label = if a == mobile_theme::ACT_LOGOUT { message::tr(zh,"Log out","退出登录") }
         else if a == mobile_theme::ACT_CONV_DELETE { message::tr(zh,"Delete chat","删除会话") }
         else if a == mobile_theme::ACT_CONFIRM_CONTACT && ui.contact_change.kind == async_net::REQ_FRIEND_CANCEL { message::tr(zh,"Withdraw request","撤回好友申请") }

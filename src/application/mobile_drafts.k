@@ -1,6 +1,7 @@
 namespace mobile_drafts;
 
 import std;
+import src.domain.message;
 import src.application.chat_state;
 import src.infrastructure.draft_writer;
 import src.infrastructure.preferences;
@@ -44,7 +45,20 @@ fn start(store: Store&, writer: draft_writer::Writer&, st: chat_state::KChatStat
     if preferences::load_drafts(dir[..], saved) {
         chat_state::import_drafts(st, saved);
         st.outbox.clear();
-        for item in saved.queued { st.outbox.push(item); }
+        for item in saved.queued {
+            if item.client_uid.len == 0 || item.target_id.len == 0 || item.msg_type[..] != message::MSG_TEXT ||
+               (item.channel != 1 && item.channel != 2) { continue; }
+            var known = false;
+            for m in st.messages {
+                if m.is_send && m.client_uid[..] == item.client_uid[..] { known = true; break; }
+            }
+            if known { continue; }
+            st.outbox.push(item);
+            // Give a cold-start retry a row for both positive and negative acknowledgements.
+            var row = chat_state::ChatMessage { conv_target: item.target_id, channel_type: item.channel,
+                client_uid: item.client_uid, msg_time: item.created_ms, uncertain: true, is_send: true, .. };
+            chat_state::record_outgoing(st,row,item.target_id[..],item.channel,item.msg_type[..],item.msg_content[..]);
+        }
     }
     st.drafts_dirty = false;
     st.outbox_dirty = false;

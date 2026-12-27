@@ -16,6 +16,7 @@ import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.mobile_media;
 import src.application.mobile_trade;
+import src.application.mobile_delivery;
 import kense_plugin_protocol;
 import src.application.chat_state;
 import src.interfaces.mobile_kmob;
@@ -553,7 +554,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let name_extra: i32 = if !m.is_send && st.active_ch_type == 2 { 18 } else { 0 };
         var tags = kplugin::CashtagList { .. };
         let tag_extra = if ui.multi_select_mode { 0 } else { mobile_trade::tag_height(mobile_trade::cashtags(m,tags)) };
-        row_hs[idx] = bub_hs[idx] + name_extra + react_extra + tag_extra + (if m.is_edited { 18 } else { 0 }) + 14 + time_extra;
+        let status_h: i32 = if !ui.multi_select_mode && mobile_delivery::visible(m) { 48 } else { 0 };
+        row_hs[idx] = status_h + bub_hs[idx] + name_extra + react_extra + tag_extra + (if m.is_edited { 18 } else { 0 }) + 14 + time_extra;
         total_h += row_hs[idx];
     }
 
@@ -714,7 +716,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 by += 18;
             }
 
-            let tap_act = if ui.multi_select_mode { mobile_theme::ACT_MSG_MULTI_TOGGLE } else { mobile_theme::ACT_DISMISS_KB };
+            let tap_act = if ui.multi_select_mode { mobile_theme::ACT_MSG_MULTI_TOGGLE }
+                else if mobile_delivery::visible(m) { mobile_theme::ACT_RETRY_MSG } else { mobile_theme::ACT_DISMISS_KB };
 
             if m.msg_type[..] == message::MSG_IMG {
                 let slot_i = mobile_nav::lru_find(ui.img_lru, m.msg_id[..]);
@@ -860,14 +863,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                     }
                 }
 
-                // Outside status indicator: discrete read check OR red '!' retry button
                 if m.is_send {
-                    if m.rejected {
-                        let ex = if align_right { bx - 22 } else { bx + bw + 6 };
-                        mobile_kmob::rect(fb, ex, by + bub_h / 2 - 9, 18, 18, 9, p.danger);
-                        mobile_kmob::text(fb, ex, by + bub_h / 2 - 9, 18, 18, "!", 11, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
-                        mobile_kmob::add_hit(fb, mobile_theme::ACT_RETRY_MSG, mi, ex - 6, by + bub_h / 2 - 14, 30, 28, mobile_kmob::ROLE_BUTTON, "msg_retry", "Retry");
-                    } else if st.active_ch_type == 2 && m.msg_id.len > 0 && !ui.multi_select_mode {
+                    if st.active_ch_type == 2 && m.msg_id.len > 0 && !ui.multi_select_mode {
                         let rx = if align_right { bx - 44 } else { bx + bw };
                         let label = if m.is_read { message::tr(zh,"Read","已读") } else { message::tr(zh,"Info","详情") };
                         mobile_kmob::text(fb, rx, by + bub_h - 20, 42, 18, label, 11, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
@@ -896,6 +893,15 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 mobile_kmob::rect(fb,x+2,y+6,cell-4,36,10,p.primary_bg);
                 mobile_kmob::text(fb,x+6,y+6,cell-12,36,label[..],12,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,false,true);
                 mobile_kmob::add_hit(fb,mobile_theme::ACT_CASHTAG,mi,x,y,cell,48,mobile_kmob::ROLE_BUTTON,"msg_symbol",label[..],mobile_theme::ACT_MSG_ACTION_MENU,slot);
+            }
+            if !ui.multi_select_mode && mobile_delivery::visible(m) {
+                let sx = if align_right { bx+bw-112 } else { bx };
+                let sy = tag_y + mobile_trade::tag_height(count);
+                let status = if m.rejected { message::tr(zh,"Send failed","发送失败") } else { message::tr(zh,"Pending","待发送") };
+                let color = if m.rejected { p.danger } else { p.muted };
+                mobile_kmob::rect(fb,sx,sy+6,112,36,18,p.surface);
+                mobile_kmob::text(fb,sx,sy+6,112,36,status,14,600,color,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+                mobile_kmob::add_hit(fb,mobile_theme::ACT_RETRY_MSG,mi,sx,sy,112,48,mobile_kmob::ROLE_BUTTON,"msg_retry",status);
             }
             // Bubble Reactions Pills below bubble (matching Desktop `👍 1` style!)
             let rcnt = chat_state::count_reactions(st, m.msg_id[..]);

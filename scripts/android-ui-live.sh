@@ -100,6 +100,13 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
             sleep 0.5
         done
     done
+    while kill -0 "$probe_pid" 2>/dev/null; do
+        if grep -q '^INSTRUMENTATION_STATUS: stage=retry ready' "$log"; then
+            touch "$test_dir/retryReady"
+            break
+        fi
+        sleep 0.25
+    done
 ) &
 relay_pid=$!
 KCHAT_LOCAL_CHALLENGE="$id" KCHAT_SWITCH_DIR="$test_dir" ./build/android_ui_live >"$dir/peer.log" 2>&1
@@ -118,6 +125,8 @@ grep -q 'INSTRUMENTATION_RESULT: draft_files=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: symbols=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: delivery=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM messages WHERE instr(msg_content,'delivery-failure aa 你好') > 0;")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: contacts=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: devices=passed' "$log"

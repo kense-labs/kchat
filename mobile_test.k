@@ -25,6 +25,7 @@ import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
 import src.application.mobile_trade;
+import src.application.mobile_delivery;
 import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
@@ -1762,6 +1763,59 @@ fn test_mobile_store() {
     chat_state::restore_draft(next);
     assert(next.has_editing && next.editing_msg_id[..] == "original" && next.in_composer[..] == "修改内容");
     assert(next.outbox.len == 1 && next.outbox[0].client_uid[..] == uid[..]);
+    assert(next.messages.len == 1 && next.messages[0].text[..] == "中文输入");
+    let queued = mobile_delivery::select(next,0,7);
+    assert(!queued.can_restore && queued.uid[..] == uid[..] && mobile_delivery::resolve(next,queued,7) == 0);
+    assert(!mobile_delivery::restore(next,queued,7,false));
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for stage in 2 {
+        ui.confirm_action = 0;
+        next.rtl = stage == 1;
+        let _ = mobile_ui::render_frame(fb,next,ui,data);
+        var status = false;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_RETRY_MSG && h.h == 48 && h.w == 112 {
+                assert(h.x >= 0 && h.x+h.w <= 320 && h.y >= 0 && h.y+h.h <= 568);
+                status = true;
+            }
+        }
+        assert(status);
+        ui.delivery = mobile_delivery::select(next,0,7);
+        ui.confirm_action = mobile_theme::ACT_RETRY_MSG;
+        let _ = mobile_ui::render_frame(fb,next,ui,data);
+        var restore = false;
+        var retry = false;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_RESTORE_FAILED { restore = true; }
+            if h.action == mobile_theme::ACT_CONFIRM { retry = true; }
+        }
+        assert(retry && restore == (stage == 1));
+        if stage == 0 {
+            let ack = ws_client::WsEvent { kind: ws_client::EV_PUBLISH_ACK, code:12005, client_uid:uid, .. };
+            chat_state::handle_ws_event(next,ws,ack);
+            assert(next.outbox.len == 0 && mobile_delivery::resolve(next,queued,7) < 0);
+        }
+    }
+    let failed = ui.delivery;
+    assert(mobile_delivery::resolve(next,failed,8) < 0);
+    assert(!mobile_delivery::restore(next,failed,7,false) && next.in_composer[..] == "修改内容");
+    next.in_composer.clear();
+    assert(!mobile_delivery::restore(next,failed,7,false));
+    next.has_editing = false;
+    next.has_reply = true;
+    assert(!mobile_delivery::restore(next,failed,7,false));
+    next.has_reply = false;
+    assert(!mobile_delivery::restore(next,failed,7,true));
+    assert(!mobile_delivery::vacant(true,false,false,false,1,false));
+    assert(mobile_delivery::restore(next,failed,7,false) && next.in_composer[..] == "中文输入");
+    assert(!mobile_delivery::restore(next,failed,7,false));
+    next.demo = true;
+    assert(chat_state::retry_message(next,ws,0) && !chat_state::retry_message(next,ws,0));
+    assert(mobile_delivery::resolve(next,failed,7) < 0 && next.messages.len == 1);
+    next.demo = false;
     assert(mobile_drafts::close(store,writer,next,1400));
     var other = chat_state::KChatState { .. };
     other.session = st.session;

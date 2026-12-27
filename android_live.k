@@ -8,6 +8,7 @@ import src.infrastructure.api_client;
 import src.infrastructure.ws_client;
 import src.application.chat_state;
 import src.application.mobile_session;
+import src.application.mobile_delivery;
 import src.domain.mobile_nav;
 import src.domain.translator;
 import src.domain.link_preview;
@@ -62,6 +63,9 @@ fn main() {
     st.in_composer.append(body);
     assert(chat_state::send_composer(st,ws));
     assert(st.outbox.len == 1 && st.in_composer.len == 0);
+    let queued = mobile_delivery::select(st,0,1);
+    assert(queued.uid[..] == st.outbox[0].client_uid[..] && mobile_delivery::resolve(st,queued,1) == 0);
+    assert(!mobile_delivery::restore(st,queued,1,false));
     st.in_composer.append("next draft");
     assert(chat_state::open_draft_translation(st));
     var pending: u8[>..] = [];
@@ -76,6 +80,7 @@ fn main() {
     assert(!chat_state::apply_draft_translation_result(st,translator::parse_draft_seq(pending[..]),true,"stale",""));
     assert(st.draft_tr_text.len == 0 && st.draft_tr_source[..] == st.in_composer[..]);
     assert(st.messages.len == 1 && st.messages[0].msg_id.len > 0 && st.messages[0].text[..] == body);
+    assert(mobile_delivery::resolve(st,queued,1) < 0 && !chat_state::retry_message(st,ws,0));
     let delivered = st.messages[0].msg_id;
     ws_client::disconnect(ws);
     assert(chat_state::pump_ws(st,ws,0));

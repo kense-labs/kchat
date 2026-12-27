@@ -28,6 +28,7 @@ import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
 import src.application.mobile_trade;
+import src.application.mobile_delivery;
 import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
@@ -47,6 +48,7 @@ import src.interfaces.mobile_ui;
 // Global mobile runtime state (keep scalar g_booted at global slot 0 before root structs!)
 var g_booted:       bool                        = false;
 var g_pressed_link: u8[>..] = [];
+var g_pressed_delivery: mobile_delivery::Selection = mobile_delivery::Selection { .. };
 var g_pressed_symbol_mid: u8[..128] = "";
 var g_net_started:  bool                        = false;
 var g_in_bg:        bool                        = false;
@@ -838,7 +840,38 @@ fn logout_mobile() {
     else if !queued { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Signed out locally only","仅已退出本机，服务端未确认")); }
 }
 
+fn open_delivery(index: i32) {
+    if g_in_bg || g_ui.multi_select_mode || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
+    let pick = mobile_delivery::select(g_st,index,g_net.auth_seq);
+    if pick.uid.len == 0 { return; }
+    g_ui.delivery = pick;
+    g_ui.plus_sheet_open = false;
+    g_ui.emoji_sheet_open = false;
+    focus_field(mobile_theme::MFLD_NONE);
+    g_ui.confirm_action = mobile_theme::ACT_RETRY_MSG;
+    mobile_host::haptic(1);
+}
+
+fn finish_delivery(restore: bool) {
+    let pick = g_ui.delivery;
+    g_ui.delivery = mobile_delivery::Selection { .. };
+    g_ui.confirm_action = 0;
+    if g_in_bg || g_ui.multi_select_mode || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
+    let i = mobile_delivery::resolve(g_st,pick,g_net.auth_seq);
+    if i < 0 { return; }
+    if restore {
+        if mobile_delivery::restore(g_st,pick,g_net.auth_seq,g_ui.ime_composing.len > 0) {
+            focus_field(mobile_theme::MFLD_COMPOSER);
+        }
+    } else if !pick.rejected && !g_wsc.connected && !g_st.demo {
+        let _ = mobile_session::retry_now(g_st,g_wsc);
+    } else {
+        let _ = chat_state::retry_message(g_st,g_wsc,i);
+    }
+}
+
 fn dismiss_mobile_confirmation() {
+    g_ui.delivery = mobile_delivery::Selection { .. };
     g_ui.logout_generation = -1;
     mobile_contacts::discard(g_ui.contact_change);
     clear_portrait_preview();
@@ -851,6 +884,7 @@ fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_RETRY_MSG { finish_delivery(false); return; }
     if a == mobile_theme::ACT_LOGOUT {
         let same_login = g_ui.logout_generation >= 0 && g_ui.logout_generation == g_net.auth_seq;
         g_ui.logout_generation = -1;
@@ -985,6 +1019,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
 
     if action == mobile_theme::ACT_DISMISS_CONFIRM { dismiss_mobile_confirmation(); return; }
     if action == mobile_theme::ACT_CONFIRM { confirm_mobile_action(); return; }
+    if action == mobile_theme::ACT_RESTORE_FAILED && g_ui.confirm_action == mobile_theme::ACT_RETRY_MSG { finish_delivery(true); return; }
     if g_ui.confirm_action != 0 { return; }
     if action == mobile_theme::ACT_MEMBER_MUTE { manage_mobile_member(action,arg_i); return; }
     let manage = action == mobile_theme::ACT_KICK || action == mobile_theme::ACT_ADMIN || action == mobile_theme::ACT_TRANSFER;
@@ -1587,6 +1622,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_MSG_ACTION_MENU {
         if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
+            if g_st.messages[arg_i].msg_id.len == 0 { open_delivery(arg_i); return; }
             g_ui.msg_menu_idx = arg_i;
             g_ui.msg_menu_id = g_st.messages[arg_i].msg_id;
             g_ui.plus_sheet_open = false; g_ui.emoji_sheet_open = false;
@@ -1807,13 +1843,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         }
         return;
     }
-    if action == mobile_theme::ACT_RETRY_MSG {
-        if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
-            let _ = chat_state::retry_message(g_st, g_wsc, arg_i);
-            mobile_host::haptic(1);
-        }
-        return;
-    }
+    if action == mobile_theme::ACT_RETRY_MSG { open_delivery(arg_i); return; }
     if action == mobile_theme::ACT_ABOUT {
         g_ui.update_sheet_open = true;
         mobile_host::haptic(1);
@@ -2744,6 +2774,9 @@ fn update_mobile_visibility() {
 }
 
 fn pump_runtime() {
+    if g_ui.confirm_action == mobile_theme::ACT_RETRY_MSG &&
+       (g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT ||
+        mobile_delivery::resolve(g_st,g_ui.delivery,g_net.auth_seq) < 0) { dismiss_mobile_confirmation(); }
     if g_ui.contact_change.owner.len > 0 && !mobile_contacts::current(g_ui.contact_change,g_st) {
         if g_ui.confirm_action == mobile_theme::ACT_CONFIRM_CONTACT { dismiss_mobile_confirmation(); }
         g_ui.contact_change = mobile_contacts::Change { .. };
@@ -3344,8 +3377,10 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         g_ui.scroll_vel = 0;
         g_pressed_link.clear();
         g_pressed_symbol_mid.clear();
+        g_pressed_delivery = mobile_delivery::Selection { .. };
         var hz0 = mobile_kmob::HitZone { .. };
         if mobile_kmob::hit_test(g_fb, x, y, hz0) {
+            if hz0.action == mobile_theme::ACT_RETRY_MSG { g_pressed_delivery = mobile_delivery::select(g_st,hz0.arg_i,g_net.auth_seq); }
             if hz0.action == mobile_theme::ACT_OPEN_LINK { let _ = resolve_chat_link(hz0,g_pressed_link); }
             if hz0.action == mobile_theme::ACT_CASHTAG &&
                mobile_trade::resolve_tag(g_st,hz0.arg_i,hz0.link_start,g_ui.multi_select_mode,g_pressed_link) {
@@ -3552,6 +3587,16 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.scroll_vel = 0;
             var hz = mobile_kmob::HitZone { .. };
             if mobile_kmob::hit_test(g_fb, x, y, hz) {
+                if hz.action == mobile_theme::ACT_RETRY_MSG || down_action == mobile_theme::ACT_RETRY_MSG {
+                    if hz.action == down_action && hz.arg_i == down_index && mobile_delivery::resolve(g_st,g_pressed_delivery,g_net.auth_seq) == hz.arg_i {
+                        open_delivery(hz.arg_i);
+                    }
+                    g_pressed_delivery = mobile_delivery::Selection { .. };
+                    return g_ui.tap_counter;
+                }
+                if (down_action == mobile_theme::ACT_CONFIRM || down_action == mobile_theme::ACT_RESTORE_FAILED ||
+                    hz.action == mobile_theme::ACT_CONFIRM || hz.action == mobile_theme::ACT_RESTORE_FAILED) &&
+                    down_action != hz.action { return g_ui.tap_counter; }
                 let row_button = hz.action == mobile_theme::ACT_CONV_DELETE || hz.action == mobile_theme::ACT_CONV_PIN ||
                     hz.action == mobile_theme::ACT_CONV_MUTE || hz.action == mobile_theme::ACT_CONV_UNREAD;
                 if row_button && (hz.action != down_action || hz.arg_i != down_index || g_ui.swipe_conv_idx != hz.arg_i ||
