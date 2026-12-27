@@ -2389,13 +2389,13 @@ fn restore_draft(st: KChatState&) {
     }
 }
 
-fn request_history(st: KChatState&, wsc: ws_client::WsClient&, older: bool) -> bool {
+fn request_history(st: KChatState&, wsc: ws_client::WsClient&, older: bool, preview: bool = false) -> bool {
     if !st.has_active_conv || !wsc.connected { return false; }
     if older && (st.context_open || st.history_busy || st.history_before <= 0) { return false; }
     var q: u8[>..] = [];
     protocol::enc_qry_hismsgs(st.active_target[..], st.active_ch_type, 0, HISTORY_PAGE, q,
         if older { st.history_before } else { 0 });
-    let tag = str(if older { "older:" } else { "recent:" }, st.view_epoch);
+    let tag = str(if older && preview { "unread:" } else if older { "older:" } else { "recent:" }, st.view_epoch);
     st.history_busy = ws_client::query(wsc, tag[..], "qry_hismsgs", "", q[..]);
     return st.history_busy;
 }
@@ -2848,7 +2848,7 @@ fn resume_reads(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     return true;
 }
 
-fn accept_history(st: KChatState&, wsc: ws_client::WsClient&, data: const u8[:], older: bool) {
+fn accept_history(st: KChatState&, wsc: ws_client::WsClient&, data: const u8[:], older: bool, preview: bool = false) {
     var dms: protocol::DownMsgPb[>..] = [];
     protocol::decode_down_msgs_list(data, dms);
     var page: ChatMessage[>..] = [];
@@ -2865,7 +2865,7 @@ fn accept_history(st: KChatState&, wsc: ws_client::WsClient&, data: const u8[:],
         if !cm.is_send && !cm.is_read && !cm.is_recalled && !older && !viewing_latest(st) { st.read_pending = true; }
         // Loading a previous page explicitly reveals that page, independently
         // of any new messages waiting below the viewport.
-        let visible_page = if older { st.window_focused && st.nav == NAV_CHATS && !st.finding && st.modal == MODAL_NONE } else { viewing_latest(st) };
+        let visible_page = if older { !preview && st.window_focused && st.nav == NAV_CHATS && !st.finding && st.modal == MODAL_NONE } else { viewing_latest(st) };
         if !cm.is_send && !cm.is_read && !cm.is_recalled && visible_page {
             var item: u8[>..] = [];
             protocol::put_bytes(item, 1, cm.msg_id[..]);
@@ -3833,6 +3833,7 @@ fn finish_clear(st: KChatState&, success: bool) {
         st.history_busy = false;
         st.history_before = 0;
         st.history_watermark = 0;
+        st.unread_divider_count = 0;
         st.top_msg_id.clear();
         st.top_msg_text.clear();
         st.message_menu.clear();
@@ -4172,12 +4173,13 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
     }
     if tag == "clean_his" { finish_clear(st, code == 0); return; }
     let recent = tag == str("recent:", st.view_epoch);
-    let older = tag == str("older:", st.view_epoch);
+    let preview = tag == str("unread:", st.view_epoch);
+    let older = preview || tag == str("older:", st.view_epoch);
     if recent || older {
         if !st.has_active_conv || !st.history_busy { return; }
         st.history_busy = false;
         if code != 0 { stop_mention_seek(st,false); st.seek_id.clear(); notify_toast(st, message::tr(st.zh, "History unavailable", "历史消息加载失败")); return; }
-        accept_history(st, wsc, data, older);
+        accept_history(st, wsc, data, older, preview);
         if st.seek_id.len > 0 { continue_location(st,wsc); }
         return;
     }

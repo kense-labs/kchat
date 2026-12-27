@@ -167,6 +167,7 @@ grep -q 'INSTRUMENTATION_RESULT: delivery=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM conversations WHERE channel_type=2 AND mention_type=0 AND user_id=(SELECT sender_id FROM messages WHERE instr(msg_content,'Newer message 104')>0 LIMIT 1);")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: mention_history=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: unread_boundary=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: reading_position=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: mentions=passed' "$log"
 for field in user_id login_account; do

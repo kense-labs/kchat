@@ -19,6 +19,7 @@ import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import kense_plugin_protocol;
 import src.application.chat_state;
+import src.application.mobile_unread;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
@@ -291,6 +292,7 @@ fn remember_position(st: chat_state::KChatState&, ui: const mobile_theme::Mobile
 }
 
 fn enter_conversation(st: chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    mobile_unread::begin(ui.unread,st);
     ui.scroll_vel = 0;
     ui.chat_scroll_y = 0;
     ui.jump_id.clear();
@@ -444,6 +446,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
 
     // Bottom-relative scrolling. Even a system row takes 30dp, so this
     // suffix covers the viewport plus overscan without truncating older pages.
+    let divider = mobile_unread::resolve(ui.unread,st);
+    var earlier = true;
     let seek = ui.jump_id.len > 0;
     let restore = !seek && ui.restoring_row;
     let wanted = if restore { ui.reading_id[..] } else { ui.jump_id[..] };
@@ -506,7 +510,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             show_time[idx] = true;
             prev_ts = m.msg_time;
         }
-        let time_extra: i32 = if show_time[idx] { 34 } else { 0 };
+        let time_extra: i32 = (if show_time[idx] { 34 } else { 0 }) + (if mi == divider { 28 } else { 0 });
         if m.is_recalled || m.msg_type[..] == message::MSG_SYS {
             row_hs[idx] = 30 + time_extra;
             total_h += row_hs[idx];
@@ -623,6 +627,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             if st.messages[vis_idx[idx]].msg_id[..] == wanted {
                 ui.chat_scroll_y = if restore {
                     mobile_nav::restored_offset(below,row_hs[idx],ui.reading_top,list_h,ui.chat_scroll_max)
+                } else if seek && vis_idx[idx] == divider && ui.unread.visited {
+                    mobile_nav::restored_offset(below,row_hs[idx],8,list_h,ui.chat_scroll_max)
                 } else { below + row_hs[idx] / 2 - list_h / 2 };
                 break;
             }
@@ -694,6 +700,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let mi = vis_idx[idx];
         let m = st.messages[mi];
         let rh = row_hs[idx];
+        if mi == divider { earlier = cy + (if show_time[idx] { 34 } else { 0 }) + 14 < list_y; }
         if list_h > 0 && cy + rh > list_y && cy < list_y + list_h {
             if ui.reading_id.len == 0 && m.msg_id.len > 0 {
                 ui.reading_id = m.msg_id;
@@ -716,6 +723,19 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 }
                 mobile_kmob::text(fb, 24, ycur + 7, ui.w - 48, 20, d_full[..], 12, 400, p.faint, mobile_kmob::ALIGN_CENTER, true, rtl, true);
                 ycur += 34;
+            }
+            if mi == divider {
+                let label = message::tr(zh,"New messages","以下为新消息");
+                let mid = ui.w / 2;
+                if ui.w > 180 {
+                    mobile_kmob::line(fb,24,ycur+14,mid-55,ycur+14,7,p.divider);
+                    mobile_kmob::line(fb,mid+55,ycur+14,ui.w-24,ycur+14,7,p.divider);
+                }
+                mobile_kmob::text(fb,12,ycur,ui.w-24,28,label,12,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+                if fb.accept_hits && ycur >= list_y && ycur+28 <= list_y+list_h {
+                    mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,12,ycur,ui.w-24,28,"chat_unread_divider",label);
+                }
+                ycur += 28;
             }
 
             if m.is_recalled || m.msg_type[..] == message::MSG_SYS {
@@ -980,6 +1000,16 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     fb.hit_top = 0;
     fb.hit_bottom = fb.h;
 
+    if ui.unread.count > 0 && !ui.unread.visited && (earlier || ui.unread.seeking) && list_h >= 132 &&
+       !st.finding && !st.context_open && st.located.len == 0 && st.mention_seek.kind == 0 && !ui.multi_select_mode &&
+       (divider >= 0 || ui.unread.seeking || (!st.history_busy && st.history_before > 1 && st.history_before > ui.unread.floor_seq)) {
+        let label = if ui.unread.seeking { message::tr(zh,"Loading · Cancel","加载中 · 取消") }
+            else { message::tr(zh,"First unread ↑","首条未读 ↑") };
+        let x = if rtl { 10 } else { ui.w-142 };
+        mobile_kmob::rect(fb,x,list_y+6,132,38,19,p.surface);
+        mobile_kmob::text(fb,x,list_y+6,132,38,label,13,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_FIRST_UNREAD,0,x,list_y+3,132,44,mobile_kmob::ROLE_BUTTON,"chat_first_unread",label);
+    }
     let unseen = chat_state::pending_count(st);
     if st.mention_seek.kind > 0 && list_h >= 60 {
         let more = st.mention_seek.pages == 0 && st.mention_seek.tag.len == 0;

@@ -264,6 +264,10 @@ fn main() {
     var group = api_client::GroupItem { .. };
     assert(api_client::create_group(user_api,"Portrait Group",members[..],group,err));
     payload.clear();
+    message::build_text_payload("First incoming before mention",false,"","",false,payload);
+    assert(ws_client::publish(ws,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,"apk-first-unread"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-first-unread",ev) && ev.code == 0);
+    payload.clear();
     message::build_text_payload("Portrait test",false,"","",false,payload);
     payload.pop();
     payload.append(str(",\"mention_ids\":[\"",user.user_id[..],"\"]}")[..]);

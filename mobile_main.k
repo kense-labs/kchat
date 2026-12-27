@@ -27,8 +27,11 @@ import src.infrastructure.async_net;
 import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
+import src.application.mobile_unread;
 import src.application.mobile_mentions;
 import src.application.mobile_editor;
+import src.application.mobile_dictation;
+import src.domain.voice;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.trade_analysis;
@@ -388,6 +391,7 @@ fn boot_mobile(demo: bool) {
 }
 
 var g_editor = mobile_editor::Session { .. };
+var g_dictation = mobile_dictation::Pending { .. };
 
 fn focus_field(fld: i32) {
     if fld != g_ui.focused_field {
@@ -629,12 +633,15 @@ fn basename_of(path: const u8[:]) -> const u8[:] {
 fn stop_voice_recording_and_finish(zone: i32) {
     let _ = mobile_host::audio_record_stop();
     g_ui.voice_recording = false;
+    defer {
+        if g_ui.voice_rec_path.len > 0 { let _ = os::delete_file(g_ui.voice_rec_path[..]); }
+        g_ui.voice_rec_path.clear();
+    }
     g_ui.voice_hold_zone = mobile_nav::VOICE_HOLD_IDLE;
     g_voice_hold_active = false;
     g_ui.voice_level = 0;
     mobile_host::haptic(1);
     if zone == mobile_nav::VOICE_HOLD_CANCEL {
-        if g_ui.voice_rec_path.len > 0 { let _ = os::delete_file(g_ui.voice_rec_path[..]); }
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice cancelled", "已取消发送"));
         return;
     }
@@ -643,9 +650,13 @@ fn stop_voice_recording_and_finish(zone: i32) {
     if zone == mobile_nav::VOICE_HOLD_ASR {
         if has_audio && !g_st.demo {
             let lhint = if g_st.lang == message::LANG_EN { "en" } else if g_st.lang == message::LANG_FA { "fa" } else { "zh" };
-            g_st.voice_serial = ws_client::now_ms();
-            let _ = async_net::request_voice_asr(g_net, g_st.voice_serial, vbytes[..], lhint, g_st.zhipu_api_key[..], "", "");
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Transcribing voice…", "正在语音转文字…"));
+            if mobile_dictation::begin(g_dictation,g_st,g_net.auth_seq,ws_client::mono_ms()) &&
+               async_net::request_voice_asr(g_net,g_st.voice_serial,vbytes[..],lhint,g_st.zhipu_api_key[..],"","") {
+                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Transcribing voice…", "正在语音转文字…"));
+            } else {
+                mobile_dictation::cancel(g_dictation,g_st);
+                chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not start transcription","无法启动语音转文字"));
+            }
         } else {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice-to-text requires online host", "语音转文字需在在线宿主使用"));
         }
@@ -829,6 +840,8 @@ fn logout_mobile() {
         return;
     }
     let saved = mobile_drafts::close(g_store,g_writer,g_st,ws_client::mono_ms());
+    if g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
+    mobile_dictation::cancel(g_dictation,g_st);
     async_net::retire_account(g_net);
     let queued = demo || async_net::request_logout(g_net,g_st.session.server_url[..],g_st.session.app_key[..],g_st.session.authorization[..]);
     g_ui.media_selection = mobile_media::Selection { .. };
@@ -852,6 +865,7 @@ fn logout_mobile() {
     mobile_trade::reset_account(g_ui.chart,g_st);
     g_ui.forward_source = chat_state::ChatMessage { .. };
     g_ui.restoring_row = false;
+    g_ui.unread = mobile_unread::Boundary { .. };
     g_ui.reading_id.clear();
     g_ui.chat_tail_id.clear();
     g_ui.chat_tail_target.clear();
@@ -1072,6 +1086,12 @@ fn forward_mobile(target: const u8[:], channel: i32) -> bool {
 fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
     if action == mobile_theme::ACT_NONE { return; }
+    if action == mobile_theme::ACT_FIRST_UNREAD && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT {
+        g_ui.scroll_vel = 0;
+        mobile_unread::toggle(g_ui.unread);
+        return;
+    }
+    g_ui.unread.seeking = false;
     if action == mobile_theme::ACT_MORE_MENTIONS {
         if g_st.mention_seek.kind > 0 && g_st.mention_seek.tag.len == 0 { g_st.mention_seek.pages = 4; }
         return;
@@ -1243,7 +1263,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             g_ui.plus_sheet_open = false;
             g_ui.emoji_sheet_open = false;
             focus_field(mobile_theme::MFLD_NONE);
-        }
+        } else { focus_field(mobile_theme::MFLD_COMPOSER); }
         return;
     }
     if action == mobile_theme::ACT_COPY_PEER_ID || action == mobile_theme::ACT_COPY_PEER_WALLET {
@@ -1629,6 +1649,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_VOICE_REC_TOGGLE {
+        // A failed hold (e.g. while asking for permission) must never fall
+        // through to tap-to-record on finger-up.
+        if g_ui.voice_mode || g_in_bg || !g_st.has_active_conv || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
         if !g_ui.voice_recording {
             let base = if g_ui.sandbox_dir.len > 0 { g_ui.sandbox_dir[..] } else { "/tmp" };
             let rec_p = str(base, "/kchat_voice_", ws_client::now_ms(), ".m4a");
@@ -2864,7 +2887,7 @@ fn update_mobile_visibility() {
         g_ui.lang_sheet_open || g_ui.voice_recording || g_ui.intro_active || g_ui.multi_select_mode ||
         g_ui.motion.edge_drag_active || g_ui.motion.edge_drag_settling;
     mobile_session::update_visibility(g_st,mobile_nav::nav_current(g_ui.nav),g_in_bg,covered,
-        g_ui.chat_scroll_y,g_ui.jump_id.len > 0 || g_st.mention_seek.kind > 0);
+        g_ui.chat_scroll_y,g_ui.jump_id.len > 0 || g_ui.unread.seeking || g_st.mention_seek.kind > 0);
 }
 
 fn pump_runtime() {
@@ -3374,13 +3397,20 @@ fn pump_runtime() {
     // 4. Drain voice ASR transcripts
     var vr_resp = async_net::VoiceResp { .. };
     while async_net::poll_voice(g_net, vr_resp) {
-        if vr_resp.kind == async_net::RESP_VOICE_ASR && vr_resp.ok && vr_resp.text.len > 0 &&
-           g_st.session.active && g_st.voice_serial > 0 && vr_resp.serial == g_st.voice_serial {
-            g_st.voice_serial = 0;
-            composer_append(vr_resp.text[..]);
-            if g_st.voice_auto_translate { let _ = chat_state::open_draft_translation(g_st, 0); }
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice transcribed", "语音已转文字"));
+        if vr_resp.kind != async_net::RESP_VOICE_ASR || !voice::pending_transcript(vr_resp.serial,g_st.voice_serial,g_st.voice_phase) { continue; }
+        let visible = !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && !g_ui.multi_select_mode;
+        if !vr_resp.ok {
+            mobile_dictation::cancel(g_dictation,g_st);
+            if visible { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Transcription failed","语音转文字失败")); }
+        } else if mobile_dictation::finish(g_dictation,g_st,g_net.auth_seq,vr_resp.serial,vr_resp.text[..],
+                   visible,g_ui.ime_composing.len > 0 || g_editor.active,ws_client::mono_ms()) {
+            g_ui.mention_bar_open = false;
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Voice transcribed","语音已转文字"));
         }
+    }
+    if g_st.voice_phase == voice::PHASE_FINALIZING && voice::recognition_expired(g_st.voice_finalizing_ms,ws_client::mono_ms()) {
+        mobile_dictation::cancel(g_dictation,g_st);
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Transcription timed out","语音转文字超时"));
     }
 
     // 6. WebSocket pump, reconnect & OS notifications
@@ -3390,6 +3420,9 @@ fn pump_runtime() {
             g_ui.searched_count = -1;
         }
         tick_mobile_search();
+        if !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT {
+            mobile_unread::tick(g_ui.unread,g_st,g_wsc,g_ui.jump_id);
+        }
         let _ = chat_state::tick_reconnect(g_st, g_wsc);
         g_ui.redial_busy = g_wsc.dial_thread >= 0 || g_wsc.handshaken;
         let _ = chat_state::tick_typing(g_st);
@@ -3409,7 +3442,7 @@ fn pump_runtime() {
             g_st.notify_event_pending = false;
         }
         if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && g_wsc.connected &&
-           g_st.located.len == 0 && g_st.mention_seek.kind == 0 && !g_st.history_busy && g_st.history_before > 0 && g_ui.chat_scroll_max > 0 &&
+           g_st.located.len == 0 && g_st.mention_seek.kind == 0 && !g_ui.unread.seeking && !g_st.history_busy && g_st.history_before > 0 && g_ui.chat_scroll_max > 0 &&
            g_ui.chat_scroll_y >= g_ui.chat_scroll_max - 16 {
             let _ = chat_state::request_history(g_st, g_wsc, true);
         }
@@ -3612,6 +3645,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.pressed_action = mobile_theme::ACT_NONE;
             g_ui.pressed_arg = -1;
             if screen == mobile_nav::SCREEN_CHAT {
+                g_ui.unread.seeking = false;
                 if g_st.mention_seek.kind > 0 { chat_state::stop_mention_seek(g_st,false); }
                 g_ui.chat_scroll_y = mobile_nav::clamp_scroll(g_ui.chat_scroll_y + dy, g_ui.chat_scroll_max);
             } else if screen == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS {
@@ -3934,6 +3968,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
         if g_st.wallet_pending { g_st.wallet_next_poll = 0; }
         return 1;
     }
+    if (ev == 2 || ev == 4) && g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
     if ev == 2 { g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
     if ev == 3 { mobile_nav::lru_clear(g_ui.img_lru); return 1; }
     if ev == 4 {
@@ -3974,7 +4009,10 @@ fn pop_mobile_screen() -> i32 {
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }
     if cur == mobile_nav::SCREEN_CHAT {
+        if g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
+        mobile_dictation::cancel(g_dictation,g_st);
         mobile_ui_chat::remember_position(g_st,g_ui);
+        g_ui.unread = mobile_unread::Boundary { .. };
         chat_state::stop_mention_seek(g_st,false);
         g_ui.mention_bar_open = false;
         let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true);
@@ -4074,16 +4112,8 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     }
     if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id > 0 {
         mobile_host::pick_media(req_id, mobile_host::MEDIA_CAMERA);
-    } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 2 && !g_ui.voice_recording {
-        let base = if g_ui.sandbox_dir.len > 0 { g_ui.sandbox_dir[..] } else { "/tmp" };
-        let rec_p = str(base, "/kchat_voice_", ws_client::now_ms(), ".m4a");
-        chat_state::set256(g_ui.voice_rec_path, rec_p[..]);
-        if mobile_host::audio_record_start(g_ui.voice_rec_path[..], 60) {
-            g_ui.voice_recording = true;
-            g_ui.voice_rec_ms = ws_client::now_ms();
-            mobile_host::haptic(2);
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Recording… tap again to send", "正在录音… 再次点击发送"));
-        }
+    } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 2 {
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Microphone ready · tap to record","麦克风已授权，请点击录音"));
     } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 3 {
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone ready · hold to talk", "麦克风已授权，请按住说话"));
     }

@@ -15,6 +15,7 @@ import src.application.mobile_media;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.chat_state;
+import src.application.mobile_unread;
 import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
@@ -91,6 +92,7 @@ const ACT_MENTIONS: i32 = 233;
 const ACT_MENTION_CLEAR: i32 = 234;
 const ACT_COPY_PEER_ID: i32 = 235;
 const ACT_COPY_PEER_WALLET: i32 = 236;
+const ACT_FIRST_UNREAD: i32 = 238;
 const ACT_MORE_MENTIONS: i32 = 237;
 const MFLD_MENTION: i32 = 18;
 const ACT_REFRESH_DEVICES: i32 = 226;
@@ -304,6 +306,7 @@ root struct MobileUiState {
     conv_scroll_y:      i32                  = 0,
     conv_scroll_max:    i32                  = 0,
     chat_scroll_y:      i32                  = 0,
+    unread: mobile_unread::Boundary = mobile_unread::Boundary { .. },
     reading_id: u8[..128] = "",
     reading_top: i32 = 0,
     restoring_row: bool = false,

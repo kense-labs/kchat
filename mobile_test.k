@@ -26,6 +26,8 @@ import src.domain.release_info;
 import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
+import src.application.mobile_unread;
+import src.application.mobile_dictation;
 import src.application.mobile_mentions;
 import src.application.mobile_editor;
 import src.application.mobile_trade;
@@ -2139,6 +2141,117 @@ fn add_seek_row(out: u8[>..]&, seq: i64, target: const u8[:], sender: const u8[:
     protocol::put_bytes(out,1,row[..]);
 }
 
+fn test_mobile_dictation() {
+    var st = chat_state::KChatState { has_active_conv:true,active_target:"group",active_ch_type:2,.. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.nav = chat_state::NAV_CHATS;
+    st.in_composer.append("Hello");
+    var p = mobile_dictation::Pending { .. };
+    assert(mobile_dictation::begin(p,st,4,100));
+    let first = st.voice_serial;
+    assert(mobile_dictation::begin(p,st,4,101));
+    let second = st.voice_serial;
+    assert(first != second && !mobile_dictation::finish(p,st,4,first,"stale",true,false,120));
+    assert(mobile_dictation::finish(p,st,4,second,"world",true,false,122));
+    assert(!mobile_dictation::finish(p,st,4,second,"world",true,false,123));
+    assert(st.in_composer[..] == "Hello world" && p.original.len == 0 && st.drafts_dirty);
+    for i in 9 {
+        var copy = chat_state::KChatState { has_active_conv:true,active_target:"group",active_ch_type:2,.. };
+        copy.session.active = true;
+        copy.session.user_id.append("me");
+        copy.nav = chat_state::NAV_CHATS;
+        copy.in_composer.append("Hello world");
+        assert(mobile_dictation::begin(p,copy,4,500));
+        if i == 0 { copy.view_epoch += 1; }
+        if i == 1 { copy.active_target.clear(); copy.active_target.append("elsewhere"); }
+        if i == 2 { copy.editing_msg_id.append("edit"); }
+        if i == 3 { copy.draft_cursor = 2; }
+        if i == 4 { copy.in_composer.append("!"); }
+        let text = if i == 4 { "Hello world!" } else { "Hello world" };
+        assert(!mobile_dictation::finish(p,copy,if i == 5 { 5 } else { 4 },copy.voice_serial,
+            "late",i != 6,i == 7,if i == 8 { 60500 } else { 600 }));
+        assert(copy.in_composer[..] == text && p.original.len == 0);
+    }
+    assert(st.in_composer[..] == "Hello world");
+    st.in_composer.append("!");
+    st.draft_cursor = 6;
+    st.draft_anchor = 11;
+    assert(mobile_dictation::begin(p,st,4,1000));
+    assert(mobile_dictation::finish(p,st,4,st.voice_serial,"你好",true,false,1010));
+    assert(st.in_composer[..] == "Hello 你好!");
+}
+
+fn test_unread_boundary() {
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.nav = chat_state::NAV_CHATS;
+    st.window_focused = true;
+    st.conversations.push(chat_state::ConversationItem { target_id:"group",channel_type:2,latest_id:"row111",unread_count:2,read_seq:4,.. });
+    chat_state::select_conversation(st,ws,"group",2);
+    var ui = mobile_theme::MobileUiState { w:393,h:852,scale:3,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    mobile_ui_chat::enter_conversation(st,ui);
+    assert(ui.unread.count == 2 && ui.unread.floor_seq == 4 && st.conversations[0].unread_count == 0);
+    var wire: u8[>..] = [];
+    for i in 50 { add_seek_row(wire,111-i,"group","me","{}"); }
+    st.history_busy = true;
+    chat_state::handle_query_ack(st,ws,str("recent:",st.view_epoch),0,wire[..]);
+    assert(st.history_before == 62 && mobile_unread::resolve(ui.unread,st) < 0);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var chip = false;
+    for h in fb.hits { if h.action == mobile_theme::ACT_FIRST_UNREAD { chip = true; } }
+    assert(chip && find(frame[..],"chat_unread_divider") < 0);
+    mobile_unread::toggle(ui.unread);
+    assert(ui.unread.seeking);
+    mobile_unread::toggle(ui.unread);
+    assert(!ui.unread.seeking);
+    st.messages.push(chat_state::ChatMessage { conv_target:"group",channel_type:2,msg_id:"later",msg_type:"kchat:text",msg_seq:112,.. });
+    st.messages.push(chat_state::ChatMessage { conv_target:"other",channel_type:2,msg_id:"foreign",msg_seq:113,.. });
+    wire.clear();
+    for i in 50 { add_seek_row(wire,61-i,"group",if i == 0 { "peer" } else { "me" },"{}"); }
+    st.history_busy = true;
+    chat_state::handle_query_ack(st,ws,"unread:old",0,wire[..]);
+    assert(st.history_busy && st.history_before == 62);
+    chat_state::handle_query_ack(st,ws,str("unread:",st.view_epoch),0,wire[..]);
+    assert(!st.messages[0].is_read && st.history_before == 12 && mobile_unread::resolve(ui.unread,st) < 0);
+    wire.clear();
+    add_seek_row(wire,11,"group","me","{}");
+    add_seek_row(wire,10,"group","peer","{}",true);
+    add_seek_row(wire,9,"group","peer","{}");
+    add_seek_row(wire,4,"group","peer","{}");
+    st.history_busy = true;
+    chat_state::handle_query_ack(st,ws,str("unread:",st.view_epoch),0,wire[..]);
+    assert(mobile_unread::resolve(ui.unread,st) == 1 && ui.unread.first[..] == "row9");
+    assert(!st.messages[1].is_read && !st.messages[4+49].is_read);
+    st.mention_seek.kind = 2;
+    assert(mobile_unread::resolve(ui.unread,st) < 0);
+    chat_state::stop_mention_seek(st,false);
+    mobile_unread::toggle(ui.unread);
+    mobile_unread::tick(ui.unread,st,ws,ui.jump_id);
+    assert(ui.jump_id[..] == "row9" && ui.unread.visited && !ui.unread.seeking);
+    st.rtl = true;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.chat_scroll_y > 0 && find(frame[..],"chat_unread_divider") >= 0);
+    st.messages[1].is_recalled = true;
+    assert(mobile_unread::resolve(ui.unread,st) == 53 && ui.unread.first[..] == "row61");
+    st.messages[53].msg_type.clear();
+    st.messages[53].msg_type.append(message::MSG_SYS);
+    assert(mobile_unread::resolve(ui.unread,st) == 104);
+    assert(!mobile_unread::incoming(false,false,false,false,4,4,false));
+    assert(!mobile_unread::incoming(false,false,false,true,7,4,false));
+    assert(mobile_unread::may_page(50,4,100,1));
+    assert(!mobile_unread::may_page(50,4,50,1) && !mobile_unread::may_page(50,4,100,0));
+    assert(!mobile_unread::may_page(50,60,100,4));
+    chat_state::select_conversation(st,ws,"other",2);
+    mobile_ui_chat::enter_conversation(st,ui);
+    assert(ui.unread.count == 0 && mobile_unread::resolve(ui.unread,st) < 0);
+}
+
 fn test_mention_history() {
     var st = chat_state::KChatState { .. };
     var ws = ws_client::WsClient { .. };
@@ -2337,6 +2450,8 @@ fn test_mention_picker() {
 fn main() {
     test_inline_editor();
     test_mention_picker();
+    test_mobile_dictation();
+    test_unread_boundary();
     test_mention_history();
     test_message_links();
     test_mobile_store();
