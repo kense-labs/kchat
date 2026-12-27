@@ -30,6 +30,20 @@ fn draw_toggle_pill(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
 // 1. Global Unified Search (Contacts + Groups + Server Message History)
 // =========================================================================
 
+fn draw_message_hit(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                    st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&,
+                    m: const chat_state::ChatMessage&, y: i32, action: i32, index: i32) {
+    if y + 62 <= fb.hit_top || y >= fb.hit_bottom { return; }
+    let sn = chat_state::resolve_user_name(st, m.sender_id[..], m.sender_name[..], m.channel_type == 2);
+    let title = if m.channel_type == 2 { chat_state::resolve_conv_title(st, m.conv_target[..], 2, sn) } else { sn };
+    mobile_kmob::rect(fb, 0, y, ui.w, 62, 0, p.surface);
+    mobile_theme::draw_avatar(fb, p, st, ui, 16, y + 11, 40, m.sender_id[..], sn, false);
+    mobile_kmob::text(fb, 68, y + 10, ui.w - 84, 20, title, 14, 600, p.strong, mobile_kmob::ALIGN_LEFT, true, st.rtl, true);
+    mobile_kmob::text(fb, 68, y + 32, ui.w - 84, 20, m.text[..], 13, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, st.rtl, true);
+    mobile_kmob::line(fb, 68, y + 61, ui.w, y + 61, 6, p.divider);
+    mobile_kmob::add_hit(fb, action, index, 0, y, ui.w, 62, mobile_kmob::ROLE_BUTTON, "sr_msg", m.text[..]);
+}
+
 fn render_search_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
                         st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
     let zh = st.zh;
@@ -48,28 +62,42 @@ fn render_search_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
     qdisp.append(st.in_search[..]);
     if ui.focused_field == mobile_theme::MFLD_SEARCH && ui.ime_composing.len > 0 { qdisp.append(ui.ime_composing[..]); }
     let has_q = qdisp.len > 0;
-    let qtxt = if has_q { qdisp[..] } else { message::tr(zh, "Search contacts, groups or messages", "搜索联系人、群聊或聊天记录") };
+    let qtxt = if has_q { qdisp[..] } else if ui.history_search { message::tr(zh, "Search this chat", "查找聊天记录") } else { message::tr(zh, "Search contacts, groups or messages", "搜索联系人、群聊或聊天记录") };
     mobile_kmob::text(fb, box_x + 34, hy + 8, box_w - 42, 36, qtxt, 14, 400, if has_q { p.strong } else { p.faint }, if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_SEARCH, box_x, hy + 6, box_w, 40, mobile_kmob::ROLE_TEXT_INPUT, "gsearch_in", qtxt);
 
     let cx_x = if rtl { 8 } else { ui.w - 60 };
     let clbl = message::tr(zh, "Cancel", "取消");
     mobile_kmob::text(fb, cx_x, hy + 8, 52, 36, clbl, 15, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, cx_x, hy, 56, 52, mobile_kmob::ROLE_BUTTON, "gsearch_cancel", clbl);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_SEARCH_CANCEL, 0, cx_x, hy, 56, 52, mobile_kmob::ROLE_BUTTON, "gsearch_cancel", clbl);
 
     let y0 = hy + 52;
-    let view_h = ui.h - y0 - ui.safe_bottom;
+    let bottom = mobile_nav::keyboard_top(ui.h, ui.safe_bottom, ui.kb_height);
+    let view_h = if bottom > y0 { bottom - y0 } else { 0 };
+    fb.hit_top = y0;
+    fb.hit_bottom = y0 + view_h;
     mobile_kmob::clip_push(fb, 0, y0, ui.w, view_h, 0);
     var y = y0 + 10 - ui.list_scroll_y;
-    let q = st.in_search[..];
+    let q = trim(st.in_search[..]);
+    if ui.search_key[..] != q {
+        chat_state::set128(ui.search_key, q);
+        ui.searched_count = -1;
+        ui.list_scroll_y = 0;
+        ui.scroll_vel = 0;
+        y = y0 + 10;
+    }
 
-    if q.len == 0 {
+    if q.len == 0 && ui.history_search {
+        mobile_kmob::text(fb, 16, y + 46, ui.w - 32, 24, message::tr(zh, "Search messages in this chat", "输入关键词，查找本聊天中的消息"), 14, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    } else if q.len == 0 {
         mobile_kmob::text(fb, 24, y + 48, ui.w - 48, 22, message::tr(zh, "Search across KChat", "搜索指定内容"), 13, 500, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         mobile_kmob::text(fb, 24, y + 78, ui.w - 48, 22, message::tr(zh, "Contacts  ·  Groups  ·  Chat History", "联系人  ·  群聊  ·  聊天记录"), 14, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     } else {
         var found: i32 = 0;
+        if !ui.history_search {
         // Matching Contacts (WeChat best practice: search by remark, nickname, account, or ID)
         for i in st.friends.len {
+            if found >= 6 { break; }
             let f = st.friends[i];
             let nm = chat_state::resolve_user_name(st, f.user_id[..], f.nickname[..], false);
             if chat_state::matches_ci(nm, q) || chat_state::matches_ci(f.nickname[..], q) ||
@@ -90,6 +118,7 @@ fn render_search_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
         }
         // Matching Groups
         for i in st.groups.len {
+            if found >= 12 { break; }
             let g = st.groups[i];
             let gn = if g.group_name.len > 0 { g.group_name[..] } else { g.group_id[..] };
             if chat_state::matches_ci(gn, q) || chat_state::matches_ci(g.group_id[..], q) {
@@ -101,25 +130,74 @@ fn render_search_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
                 y += 56; found += 1;
             }
         }
-        // Local + Server Message Hits
-        for i in st.messages.len {
-            if found >= 30 { break; }
-            let m = st.messages[i];
-            let sn = chat_state::resolve_user_name(st, m.sender_id[..], m.sender_name[..], m.channel_type == 2);
-            if chat_state::matches_ci(m.text[..], q) || chat_state::matches_ci(sn, q) {
-                mobile_kmob::rect(fb, 0, y, ui.w, 62, 0, p.surface);
-                mobile_theme::draw_avatar(fb, p, st, ui, 16, y + 11, 40, m.sender_id[..], sn, false);
-                mobile_kmob::text(fb, 68, y + 10, ui.w - 84, 20, sn, 14, 600, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                mobile_kmob::text(fb, 68, y + 32, ui.w - 84, 20, m.text[..], 13, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                mobile_kmob::line(fb, 68, y + 61, ui.w, y + 61, 6, p.divider);
-                mobile_kmob::add_hit(fb, mobile_theme::ACT_SEARCH_OPEN_HIT, i as! i32, 0, y, ui.w, 62, mobile_kmob::ROLE_BUTTON, "sr_msg", m.text[..]);
-                y += 62; found += 1;
+        }
+        // Do not scan the entire timeline on each animation frame.
+        if ui.searched_count != st.messages.len {
+            ui.local_hits.clear();
+            ui.searched_count = st.messages.len;
+            for pos in st.messages.len {
+                let i = st.messages.len - pos - 1;
+                let m = st.messages[i];
+                if m.is_recalled || m.msg_id.len == 0 || (ui.history_search && !chat_state::in_current_chat(st,m)) { continue; }
+                if chat_state::matches_ci(m.text[..], q) || chat_state::matches_ci(m.file_name[..], q) ||
+                   chat_state::matches_ci(m.sender_name[..], q) {
+                    ui.local_hits.push(i as! i32);
+                    if !ui.history_search && ui.local_hits.len >= 64 { break; }
+                }
             }
         }
-        if found == 0 {
-            mobile_kmob::text(fb, 24, y + 48, ui.w - 48, 24, message::tr(zh, "No matching results", "未找到相关内容"), 15, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        // Draw only the rows which intersect the visible search viewport.
+        let count = ui.local_hits.len as! i32;
+        var first: i32 = if y < y0 { (y0 - y) / 62 } else { 0 };
+        while first < count && y + first * 62 < y0 + view_h {
+            let i = ui.local_hits[first];
+            if i >= 0 && i < st.messages.len && !st.messages[i].is_recalled {
+                draw_message_hit(fb,p,st,ui,st.messages[i],y+first*62,mobile_theme::ACT_SEARCH_OPEN_HIT,i);
+            }
+            first += 1;
+        }
+        y += count * 62;
+        found += count;
+        let current = if ui.history_search { q == trim(st.find_query[..]) } else { chat_state::lookup_current(st) };
+        if current && ui.history_search {
+            for i in st.search_hits.len {
+                draw_message_hit(fb,p,st,ui,st.search_hits[i],y,mobile_theme::ACT_SEARCH_REMOTE,i as! i32);
+                y += 62;
+                found += 1;
+            }
+        } else if current {
+            for i in st.lookup_hits.len {
+                let m = st.lookup_hits[i];
+                var duplicate = false;
+                for j in ui.local_hits {
+                    if j >= 0 && j < st.messages.len && st.messages[j].msg_id[..] == m.msg_id[..] { duplicate = true; break; }
+                }
+                if duplicate { continue; }
+                draw_message_hit(fb,p,st,ui,m,y,mobile_theme::ACT_SEARCH_REMOTE,i as! i32);
+                y += 62;
+                found += 1;
+            }
+        }
+        let busy = !st.demo && (!current || (if ui.history_search { st.search_due > 0 || st.history_busy } else { st.lookup_due > 0 }));
+        let failed = !st.demo && current && (if ui.history_search { st.search_error } else { st.lookup_error });
+        let more = ui.history_search && !st.demo && current && chat_state::search_cursor(st) > 0;
+        if busy || failed || more || found == 0 {
+            let label = if busy { message::tr(zh,"Searching…","搜索中…") }
+                else if failed { message::tr(zh,"Retry search","搜索失败，点击重试") }
+                else if more { message::tr(zh,"Earlier messages","查看更多聊天记录") }
+                else { message::tr(zh,"No matching results","未找到相关内容") };
+            mobile_kmob::text(fb,12,y,ui.w-24,50,label,14,500,if failed || more { p.link } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            if !busy && (failed || more) {
+                mobile_kmob::add_hit(fb,mobile_theme::ACT_SEARCH_MORE,0,0,y,ui.w,50,mobile_kmob::ROLE_BUTTON,"search_more",label);
+            }
+            y += 50;
         }
     }
+    let length = y + ui.list_scroll_y - y0 + 10;
+    ui.list_scroll_max = if length > view_h { length - view_h } else { 0 };
+    ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
+    fb.hit_top = 0;
+    fb.hit_bottom = fb.h;
     mobile_kmob::clip_pop(fb);
 }
 

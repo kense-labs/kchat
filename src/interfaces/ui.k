@@ -2759,17 +2759,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         }
     }
     if action >= ACT_MSG_EDIT_BASE && action < ACT_MSG_EDIT_BASE + st.messages.len {
-        let m = st.messages[action - ACT_MSG_EDIT_BASE];
-        if !m.is_send || m.msg_type[..] != message::MSG_TEXT || m.is_recalled || m.msg_id.len == 0 { return false; }
-        if st.has_reply || st.has_editing || st.in_composer.len > 0 || chat_state::draft_attachment_count(st) > 0 {
-            chat_state::notify_toast(st, theme::tr(st.zh, "Finish your draft first", "请先处理当前草稿"));
-            return true;
-        }
-        st.has_editing = true;
-        st.editing_msg_id = m.msg_id;
-        chat_state::reset_cursor(st);
-        st.in_composer = m.text;
-        active_field = FLD_COMPOSER;
+        if chat_state::begin_text_edit(st, action - ACT_MSG_EDIT_BASE) { active_field = FLD_COMPOSER; }
         return true;
     }
     if action >= ACT_MSG_REPLY_BASE && action < ACT_MSG_REPLY_BASE + st.messages.len {

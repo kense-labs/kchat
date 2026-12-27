@@ -1,6 +1,9 @@
 // Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 18 Screens + Gestures + RTL).
 
 import std;
+import os;
+import src.application.mobile_drafts;
+import src.infrastructure.draft_writer;
 import src.domain.message;
 import src.domain.emoji_catalog;
 import src.domain.activity;
@@ -226,8 +229,8 @@ fn test_chat_layout_and_gestures() {
     var bubbles: i32 = 0;
     var editor_h: i32 = 0;
     for hz in fb.hits {
-        if hz.action == mobile_theme::ACT_DISMISS_KB { list_bottom = hz.y + hz.h; }
-        if hz.action == mobile_theme::ACT_MSG_ACTION_MENU {
+        if hz.action == mobile_theme::ACT_DISMISS_KB && hz.long_action == 0 { list_bottom = hz.y + hz.h; }
+        if hz.long_action == mobile_theme::ACT_MSG_ACTION_MENU {
             assert(hz.y >= 128 && hz.y + hz.h <= list_bottom);
             bubbles += 1;
         }
@@ -242,7 +245,7 @@ fn test_chat_layout_and_gestures() {
     let _ = mobile_ui::render_frame(fb, st, ui, frame);
     var reached_first = false;
     for hz in fb.hits {
-        if hz.action == mobile_theme::ACT_MSG_ACTION_MENU && hz.arg_i == 2 { reached_first = true; }
+        if hz.long_action == mobile_theme::ACT_MSG_ACTION_MENU && hz.arg_i == 2 { reached_first = true; }
     }
     assert(reached_first);
     st.in_composer.clear();
@@ -899,7 +902,131 @@ fn test_activity_feed_wechat_ui_and_i18n() {
     assert(hex_g[..] == "R");
 }
 
+fn test_mobile_store() {
+    var root: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-mobile", root));
+    defer { let _ = os::remove_dir_all(root[..]); }
+    var store = mobile_drafts::Store { .. };
+    var writer = draft_writer::Writer { .. };
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.session.user_id.append("one");
+    st.session.server_url.append("https://example.test");
+    st.has_active_conv = true;
+    st.active_ch_type = 1;
+    st.active_target.append("peer");
+    assert(mobile_drafts::start(store,writer,st,root[..]));
+    st.in_composer.append("中文输入");
+    assert(mobile_drafts::pump(store,writer,st,1000));
+    assert(mobile_drafts::pump(store,writer,st,1349));
+    assert(store.dirty && !writer.busy);
+    assert(mobile_drafts::pump(store,writer,st,1350));
+    assert(!store.dirty);
+    var ws = ws_client::WsClient { .. };
+    assert(chat_state::send_composer(st,ws));
+    assert(st.outbox.len == 1 && st.in_composer.len == 0);
+    let uid = st.outbox[0].client_uid;
+    assert(mobile_drafts::pump(store,writer,st,1351));
+    assert(!store.dirty && !st.outbox_dirty);
+    st.in_composer.append("修改内容");
+    st.has_editing = true;
+    st.editing_msg_id.append("original");
+    assert(mobile_drafts::close(store,writer,st,1352));
+    var next = chat_state::KChatState { .. };
+    next.session = st.session;
+    next.has_active_conv = true;
+    next.active_ch_type = 1;
+    next.active_target.append("peer");
+    assert(mobile_drafts::start(store,writer,next,root[..]));
+    chat_state::restore_draft(next);
+    assert(next.has_editing && next.editing_msg_id[..] == "original" && next.in_composer[..] == "修改内容");
+    assert(next.outbox.len == 1 && next.outbox[0].client_uid[..] == uid[..]);
+    assert(mobile_drafts::close(store,writer,next,1400));
+    var other = chat_state::KChatState { .. };
+    other.session = st.session;
+    other.session.user_id.append("2");
+    assert(mobile_drafts::start(store,writer,other,root[..]));
+    assert(other.drafts.len == 0 && other.outbox.len == 0);
+    assert(mobile_drafts::close(store,writer,other,1500));
+}
+
+fn test_mobile_history() {
+    var st = chat_state::KChatState { .. };
+    st.demo = true;
+    st.session.active = true;
+    st.nav = chat_state::NAV_CHATS;
+    st.has_active_conv = true;
+    st.active_target.append("peer");
+    st.active_ch_type = 2;
+    var m = chat_state::ChatMessage { conv_target: "peer", channel_type: 2, is_send: true, .. };
+    m.msg_type.append(message::MSG_TEXT);
+    m.text.append("Find Me");
+    for i in 90 {
+        m.msg_id.clear();
+        m.msg_id.append(str("id",i));
+        st.messages.push(m);
+    }
+    m.channel_type = 1;
+    m.msg_id.append("other");
+    st.messages.push(m);
+    st.in_composer.append("未发送");
+    assert(!chat_state::begin_text_edit(st,0));
+    assert(st.in_composer[..] == "未发送");
+    st.in_composer.clear();
+    assert(!chat_state::begin_text_edit(st,90));
+    assert(chat_state::begin_text_edit(st,0));
+    st.in_composer.append(" edited");
+    var ws = ws_client::WsClient { .. };
+    assert(chat_state::send_composer(st,ws));
+    assert(st.messages[0].is_edited && !st.has_editing && st.messages.len == 91);
+    var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_SEARCH);
+    ui.history_search = true;
+    ui.kb_height = 300;
+    st.in_search.append("find");
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.local_hits.len == 90 && ui.local_hits[0] == 89 && ui.list_scroll_max > 0);
+    var found = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_SEARCH_OPEN_HIT {
+            assert(hz.y >= 52 && hz.y+hz.h <= 552);
+            found = true;
+        }
+    }
+    assert(found);
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    ui.kb_height = 0;
+    st.located.append("id2");
+    ui.jump_id = st.located;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.chat_scroll_y > 0 && ui.jump_id.len == 0);
+    var latest = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_SEARCH_LATEST { latest = true; }
+    }
+    assert(latest);
+    ui.msg_menu_idx = 2;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var editable = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_MSG_EDIT && hz.arg_i == 2 { editable = true; }
+    }
+    assert(editable);
+    st.messages[2].is_recalled = true;
+    assert(!chat_state::begin_text_edit(st,2));
+    st.messages[3].is_send = false;
+    assert(!chat_state::begin_text_edit(st,3));
+    var long_text: u8[>..] = [];
+    for i in 80 { long_text.append("中文"); }
+    long_text.append("Needle");
+    assert(chat_state::matches_ci(long_text[..],"needle"));
+}
+
 fn main() {
+    test_mobile_store();
+    test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
     test_mobile_reconnect();

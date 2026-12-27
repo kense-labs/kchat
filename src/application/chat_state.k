@@ -1292,6 +1292,16 @@ fn resolve_conv_title(st: const KChatState&, target_id: const u8[:], ch_type: i3
 fn matches_ci(value: const u8[:], query: const u8[:]) -> bool {
     if query.len == 0 { return true; }
     if query.len > value.len { return false; }
+    if find(value, query) >= 0 { return true; }
+    if value.len > 128 {
+        var full: u8[>..] = [];
+        var term: u8[>..] = [];
+        full.append(value);
+        term.append(query);
+        to_lower(full[..]);
+        to_lower(term[..]);
+        return find(full[..], term[..]) >= 0;
+    }
     var hay: u8[..128] = "";
     var ndl: u8[..128] = "";
     set128(hay, value);
@@ -1531,32 +1541,23 @@ fn sync_user_settings_push(st: KChatState&) {
 
 fn export_drafts(st: const KChatState&, out: preferences::SavedDrafts&) {
     out.drafts.clear();
+    out.queued.clear();
     out.recent_faces.clear();
     out.saved_faces.clear();
+    if st.has_active_conv && st.in_composer.len > 0 {
+        out.drafts.push(preferences::DraftEntry {
+            target: st.active_target, channel: st.active_ch_type, text: st.in_composer,
+            edit_id: st.editing_msg_id, reply_id: st.reply_msg_id, preview: st.reply_preview, ..
+        });
+    }
     for d in st.drafts {
         if d.target.len == 0 || d.text.len == 0 { continue; }
-        var e = preferences::DraftEntry { channel: d.channel, .. };
+        if st.has_active_conv && d.channel == st.active_ch_type && d.target[..] == st.active_target[..] { continue; }
+        var e = preferences::DraftEntry { channel: d.channel, edit_id: d.edit_id, reply_id: d.reply_id, preview: d.preview, .. };
         preferences::cpy128(e.target, d.target[..]);
         let n = if d.text.len > 2048 { 2048 } else { d.text.len };
         e.text.append(d.text[..n]);
         out.drafts.push(e);
-    }
-    if st.has_active_conv && st.in_composer.len > 0 {
-        var found = false;
-        for i in out.drafts.len {
-            if out.drafts[i].target[..] == st.active_target[..] && out.drafts[i].channel == st.active_ch_type {
-                out.drafts[i].text.clear();
-                out.drafts[i].text.append(st.in_composer[..]);
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            var e = preferences::DraftEntry { channel: st.active_ch_type, .. };
-            preferences::cpy128(e.target, st.active_target[..]);
-            e.text.append(st.in_composer[..]);
-            out.drafts.push(e);
-        }
     }
     for f in st.recent_faces { out.recent_faces.push(f); }
     for f in st.saved_faces { out.saved_faces.push(f); }
@@ -1565,7 +1566,8 @@ fn export_drafts(st: const KChatState&, out: preferences::SavedDrafts&) {
 fn import_drafts(st: KChatState&, src: const preferences::SavedDrafts&) {
     st.drafts.clear();
     for d in src.drafts {
-        var item = Draft { channel: d.channel, .. };
+        var item = Draft { channel: d.channel, reply_id: d.reply_id, preview: d.preview,
+                           replying: d.reply_id.len > 0, edit_id: d.edit_id, .. };
         set128(item.target, d.target[..]);
         item.text.append(d.text[..]);
         st.drafts.push(item);
@@ -3333,6 +3335,44 @@ fn has_mention_token(txt: const u8[:], tok: const u8[:]) -> bool {
         pos = after;
     }
     return false;
+}
+
+fn edit_allowed(mine: bool, recalled: bool, confirmed: bool, text: bool) -> bool
+    ensures eligible: result == (mine && !recalled && confirmed && text)
+{
+    return mine && !recalled && confirmed && text;
+}
+
+fn can_edit_text(m: const ChatMessage&) -> bool {
+    return edit_allowed(m.is_send, m.is_recalled, m.msg_id.len > 0, m.msg_type[..] == message::MSG_TEXT);
+}
+
+fn begin_text_edit(st: KChatState&, index: i64) -> bool {
+    if index < 0 || index >= st.messages.len || !in_current_chat(st, st.messages[index]) ||
+       !can_edit_text(st.messages[index]) { return false; }
+    if st.has_reply || st.has_editing || st.in_composer.len > 0 || st.pending_edit.len > 0 ||
+       draft_attachment_count(st) > 0 {
+        notify_toast(st, message::tr(st.zh, "Finish your draft first", "请先处理当前草稿"));
+        return false;
+    }
+    clear_draft_translation(st);
+    reset_cursor(st);
+    st.has_editing = true;
+    st.editing_msg_id = st.messages[index].msg_id;
+    st.in_composer = st.messages[index].text;
+    st.drafts_dirty = true;
+    return true;
+}
+
+fn cancel_text_edit(st: KChatState&) {
+    if !st.has_editing || st.pending_edit[..] == st.editing_msg_id[..] { return; }
+    st.has_editing = false;
+    st.editing_msg_id.clear();
+    st.in_composer.clear();
+    clear_draft_translation(st);
+    trim_mentions(st, 0);
+    reset_cursor(st);
+    st.drafts_dirty = true;
 }
 
 fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {

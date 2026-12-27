@@ -194,7 +194,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
 
     // Smooth spring-morphed contextual bar & tray height (zero jump when opening/closing trays or bars!)
     let anim_ready = ui.motion.last_tick_ms > 0;
-    let rep_p: i32 = if anim_ready { ui.motion.reply_p } else if st.has_reply { 1000 } else { 0 };
+    let rep_p: i32 = if anim_ready { ui.motion.reply_p } else if st.has_reply || st.has_editing { 1000 } else { 0 };
     let dtr_p: i32 = if anim_ready { ui.motion.draft_tr_p } else if st.draft_tr_open { 1000 } else { 0 };
     let men_p: i32 = if anim_ready { ui.motion.mention_p } else if ui.mention_bar_open && st.active_ch_type == 2 { 1000 } else { 0 };
     let target_tray_h: i32 = if ui.multi_select_mode { 0 }
@@ -276,14 +276,22 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
 
     // Bottom-relative scrolling. Even a system row takes 30dp, so this
     // suffix covers the viewport plus overscan without truncating older pages.
-    let row_limit = mobile_nav::chat_row_limit(ui.chat_scroll_y, list_h);
+    let seek = ui.jump_id.len > 0;
+    let row_limit = mobile_nav::chat_row_limit(ui.chat_scroll_y, if list_h > 0 { list_h } else { 0 });
     var vis_idx: i32[>..] = [];
     var vis_cnt: i32 = 0;
     let msg_cnt: i32 = st.messages.len as! i32;
     var scan_i: i32 = msg_cnt - 1;
-    while scan_i >= 0 && vis_cnt < row_limit {
+    var looking = seek;
+    var remaining = row_limit;
+    while scan_i >= 0 && (vis_cnt < remaining || looking) {
         let m = st.messages[scan_i];
         if m.channel_type == st.active_ch_type && m.conv_target[..] == st.active_target[..] {
+            if st.context_gap && !m.context_only { scan_i -= 1; continue; }
+            if looking && m.msg_id[..] == ui.jump_id[..] {
+                looking = false;
+                remaining = vis_cnt + row_limit;
+            }
             vis_idx.push(scan_i);
             vis_cnt += 1;
         }
@@ -384,6 +392,18 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     if top_skel_h > 0 { total_h += top_skel_h; }
 
     ui.chat_scroll_max = if total_h > list_h { total_h - list_h } else { 0 };
+    if seek && !looking && list_h > 0 {
+        var below: i32 = 8;
+        for pos in span {
+            let idx = span - 1 - pos;
+            if st.messages[vis_idx[idx]].msg_id[..] == ui.jump_id[..] {
+                ui.chat_scroll_y = below + row_hs[idx] / 2 - list_h / 2;
+                break;
+            }
+            below += row_hs[idx];
+        }
+        ui.jump_id.clear();
+    }
     ui.chat_scroll_y = mobile_nav::clamp_scroll(ui.chat_scroll_y, ui.chat_scroll_max);
 
     fb.hit_top = list_y;
@@ -445,6 +465,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let m = st.messages[mi];
         let rh = row_hs[idx];
         if list_h > 0 && cy + rh > list_y && cy < list_y + list_h {
+            if st.located.len > 0 && st.located[..] == m.msg_id[..] {
+                mobile_kmob::rect(fb, 0, cy, ui.w, rh, 0, p.tonal);
+            }
             var ycur = cy;
             if show_time[idx] {
                 var d_full: u8[>..] = [];
@@ -503,7 +526,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 by += 18;
             }
 
-            let tap_act = if ui.multi_select_mode { mobile_theme::ACT_MSG_MULTI_TOGGLE } else { mobile_theme::ACT_MSG_ACTION_MENU };
+            let tap_act = if ui.multi_select_mode { mobile_theme::ACT_MSG_MULTI_TOGGLE } else { mobile_theme::ACT_DISMISS_KB };
 
             if m.msg_type[..] == message::MSG_IMG {
                 let slot_i = mobile_nav::lru_find(ui.img_lru, m.msg_id[..]);
@@ -663,6 +686,14 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     fb.hit_top = 0;
     fb.hit_bottom = fb.h;
 
+    if st.located.len > 0 && list_h >= 60 {
+        let label = message::tr(zh, "Latest ↓", "回到最新 ↓");
+        let x = if rtl { 10 } else { ui.w - 114 };
+        mobile_kmob::rect(fb, x, lay.composer_y - 46, 104, 38, 19, p.surface);
+        mobile_kmob::text(fb, x, lay.composer_y - 46, 104, 38, label, 13, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_SEARCH_LATEST, 0, x, lay.composer_y - 48, 104, 44, mobile_kmob::ROLE_BUTTON, "chat_latest", label);
+    }
+
     // 3. Multi-Select Bottom Bar OR WeChat 4-Slot Composer + Pre-Send Translation Bar
     mobile_kmob::rect(fb, 0, lay.composer_y, ui.w, lay.composer_h + lay.bottom_pad, 0, p.bar);
     mobile_kmob::line(fb, 0, lay.composer_y, ui.w, lay.composer_y, 6, p.divider);
@@ -750,11 +781,13 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     if rep_h > 0 {
         let ra = mobile_motion::scale_alpha_u8(255, mobile_motion::ease_smooth(rep_p));
         let saved_hr = fb.accept_hits;
-        if !st.has_reply { fb.accept_hits = false; }
+        if !st.has_reply && !st.has_editing { fb.accept_hits = false; }
         if ra > 0 {
             mobile_kmob::layer_begin(fb, 0, bar_y - 2, ui.w, 32, ra);
             mobile_kmob::rect(fb, 12, bar_y, ui.w - 24, 26, 6, p.tonal);
-            mobile_kmob::text(fb, 20, bar_y, ui.w - 64, 26, str(message::tr(zh, "Reply: ", "引用："), st.reply_preview[..])[..], 12, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+            let hint: u8[>..] = if st.has_editing { message::tr(zh, "Editing message", "正在编辑消息") }
+                else { str(message::tr(zh, "Reply: ", "引用："), st.reply_preview[..]) };
+            mobile_kmob::text(fb, 20, bar_y, ui.w - 64, 26, hint[..], 12, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, rtl, true);
             mobile_kmob::text(fb, ui.w - 38, bar_y, 26, 26, "×", 16, 500, p.muted, mobile_kmob::ALIGN_CENTER, true, false, true);
             mobile_kmob::add_hit(fb, mobile_theme::ACT_CANCEL_REPLY, 0, ui.w - 42, bar_y - 2, 34, 30, mobile_kmob::ROLE_BUTTON, "cancel_reply", "Cancel");
             mobile_kmob::layer_end(fb);
@@ -814,7 +847,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // Slot 4: Circle-Plus '⊕' <-> KChat Blue "发送" Button (Elastic scale + cross-fade morph!)
     let sp_btn: i32 = if anim_ready { ui.motion.send_btn_p } else if has_draft { 1000 } else { 0 };
     if has_draft || sp_btn > 500 {
-        let s_lbl = message::tr(zh, "Send", "发送");
+        let s_lbl = if st.has_editing && st.pending_edit.len > 0 { message::tr(zh, "Saving", "保存中") }
+            else if st.has_editing { message::tr(zh, "Save", "保存") } else { message::tr(zh, "Send", "发送") };
         let se = mobile_motion::ease_ios_decel(sp_btn);
         let ssc = 820 + (180 * se) / 1000;
         let sa_b = mobile_motion::scale_alpha_u8(255, se);
@@ -1020,8 +1054,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         }
         mobile_kmob::line(fb, 16, sy + 64, ui.w - 16, sy + 64, 6, p.divider);
 
-        // 2x4 Grid: Copy / Forward / Reply / Translate / Favorite / Multi-Select / Delete / Recall
-        let albls: const u8[:][8] = [
+        let editable = chat_state::can_edit_text(m);
+        let albls: const u8[:][9] = [
             message::tr(zh, "Copy", "复制"),
             message::tr(zh, "Forward", "转发"),
             message::tr(zh, "Quote", "引用"),
@@ -1029,9 +1063,10 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             message::tr(zh, "Favorite", "收藏"),
             message::tr(zh, "Select", "多选"),
             message::tr(zh, "Delete", "删除"),
-            message::tr(zh, "Recall", "撤回")
+            message::tr(zh, "Recall", "撤回"),
+            message::tr(zh, "Edit", "编辑")
         ];
-        let aacts: i32[8] = [
+        let aacts: i32[9] = [
             mobile_theme::ACT_MSG_COPY,
             mobile_theme::ACT_MSG_FORWARD,
             mobile_theme::ACT_MSG_REPLY,
@@ -1039,16 +1074,19 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             mobile_theme::ACT_MSG_FAVORITE,
             mobile_theme::ACT_MSG_MULTI_START,
             mobile_theme::ACT_MSG_DELETE,
-            mobile_theme::ACT_MSG_RECALL
+            mobile_theme::ACT_MSG_RECALL,
+            mobile_theme::ACT_MSG_EDIT
         ];
-        let cnt_a: i32 = if m.is_send { 8 } else { 7 };
-        let gw4 = (ui.w - 24) / 4;
-        for ai in cnt_a {
-            let col_i: i32 = ai % 4;
-            let row_i: i32 = ai / 4;
+        let cnt_a: i32 = if editable { 9 } else if m.is_send { 8 } else { 7 };
+        let cols: i32 = if editable { 5 } else { 4 };
+        let gw4 = (ui.w - 24) / cols;
+        for pos in cnt_a {
+            let ai: i32 = if editable && pos == 1 { 8 } else if editable && pos > 1 { pos - 1 } else { pos };
+            let col_i: i32 = pos % cols;
+            let row_i: i32 = pos / cols;
             let ax = 12 + col_i * gw4;
             let ay = sy + 76 + row_i * 54;
-            let is_red = ai >= 6;
+            let is_red = ai == 6 || ai == 7;
             mobile_kmob::rect(fb, ax + 4, ay, gw4 - 8, 44, 10, if is_red { p.danger_bg } else { p.tonal });
             mobile_kmob::text(fb, ax + 4, ay, gw4 - 8, 44, albls[ai], 14, 500, if is_red { p.danger } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
             mobile_kmob::add_hit(fb, aacts[ai], menu_i, ax, ay, gw4, 48, mobile_kmob::ROLE_BUTTON, "msg_act", albls[ai]);

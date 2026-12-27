@@ -62,9 +62,14 @@ struct DraftEntry {
     target: u8[..128] = "",
     channel: i32 = 1,
     text: u8[..2048] = "",
+    edit_id: u8[..128] = "",
+    reply_id: u8[..128] = "",
+    preview: u8[..256] = "",
 }
 
 root struct SavedDrafts {
+    // Mobile stores pending text and its cleared composer in one atomic file.
+    queued: OutboxEntry[>..] = [],
     drafts: DraftEntry[>..] = [],
     recent_faces: i64[>..] = [],
     saved_faces: i64[>..] = [],
@@ -333,8 +338,13 @@ fn load_outbox(dir: const u8[:], out: SavedOutbox&) -> bool {
     var dec: u8[>..] = [];
     let root, perr = json::parse(raw[..], nodes, dec);
     if perr.len > 0 || !root { return false; }
+    decode_outbox(root, out.items);
+    return true;
+}
+
+fn decode_outbox(root: json::Node?, items: OutboxEntry[>..]&) {
     let arr = json::member(root, "items");
-    if !arr { return true; }
+    if !arr { return; }
     json::each(arr) { elem =>
         var it = OutboxEntry { .. };
         var tmp: u8[>..] = [];
@@ -346,43 +356,48 @@ fn load_outbox(dir: const u8[:], out: SavedOutbox&) -> bool {
         let n = if tmp.len > 4096 { 4096 } else { tmp.len };
         it.msg_content.append(tmp[..n]);
         it.created_ms = json_codec::j_i64(elem, "created_ms", 0);
-        if it.client_uid.len > 0 && it.target_id.len > 0 && out.items.len < 64 { out.items.push(it); }
+        if it.client_uid.len > 0 && it.target_id.len > 0 && items.len < 64 { items.push(it); }
     };
-    return true;
 }
 
 fn save_outbox(dir: const u8[:], src: const SavedOutbox&) -> bool {
     if dir.len == 0 || !make_dir_all(dir) { return false; }
     var buf: u8[>..] = [];
     buf.append("{\"version\":1,\"items\":[");
-    for i in src.items.len {
-        if i > 0 { buf.push(','); }
-        buf.push('{');
-        json_codec::jb_str(buf, "client_uid", src.items[i].client_uid[..], false);
-        json_codec::jb_str(buf, "target_id", src.items[i].target_id[..], true);
-        json_codec::jb_i64(buf, "channel", src.items[i].channel, true);
-        json_codec::jb_str(buf, "msg_type", src.items[i].msg_type[..], true);
-        json_codec::jb_str(buf, "msg_content", src.items[i].msg_content[..], true);
-        json_codec::jb_i64(buf, "created_ms", src.items[i].created_ms, true);
-        buf.push('}');
-    }
+    encode_outbox_items(src.items[..], buf);
     buf.append("]}\n");
     return write_file_atomic(str(dir, "/outbox.json"), buf[..]);
 }
 
+fn encode_outbox_items(items: const OutboxEntry[:], buf: u8[>..]&) {
+    for i in items.len {
+        if i > 0 { buf.push(','); }
+        buf.push('{');
+        json_codec::jb_str(buf, "client_uid", items[i].client_uid[..], false);
+        json_codec::jb_str(buf, "target_id", items[i].target_id[..], true);
+        json_codec::jb_i64(buf, "channel", items[i].channel, true);
+        json_codec::jb_str(buf, "msg_type", items[i].msg_type[..], true);
+        json_codec::jb_str(buf, "msg_content", items[i].msg_content[..], true);
+        json_codec::jb_i64(buf, "created_ms", items[i].created_ms, true);
+        buf.push('}');
+    }
+}
+
 fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
     out.drafts.clear();
+    out.queued.clear();
     out.recent_faces.clear();
     out.saved_faces.clear();
     if dir.len == 0 { return false; }
     let path = str(dir, "/drafts.json");
-    if stat_kind(path, false) != 1 || stat_size(path, false) > 65536 { return false; }
+    if stat_kind(path, false) != 1 || stat_size(path, false) > 4194304 { return false; }
     var raw: u8[>..] = [];
     if !read_file(path, raw) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(raw[..], nodes, dec);
     if perr.len > 0 || !root { return false; }
+    decode_outbox(root, out.queued);
     let darr = json::member(root, "drafts");
     if darr {
         json::each(darr) { elem =>
@@ -390,6 +405,9 @@ fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
             var tmp: u8[>..] = [];
             json_codec::j_str_def(elem, "target", "", tmp); cpy128(item.target, tmp[..]);
             item.channel = json_codec::j_i64(elem, "channel", 1) as! i32;
+            json_codec::j_str_def(elem, "edit_id", "", tmp); cpy128(item.edit_id, tmp[..]);
+            json_codec::j_str_def(elem, "reply_id", "", tmp); cpy128(item.reply_id, tmp[..]);
+            json_codec::j_str_def(elem, "preview", "", tmp); cpy256(item.preview, tmp[..]);
             json_codec::j_str_def(elem, "text", "", tmp);
             let n = if tmp.len > 2048 { 2048 } else { tmp.len };
             item.text.append(tmp[..n]);
@@ -421,7 +439,13 @@ fn encode_drafts(src: const SavedDrafts&, buf: u8[>..]&) {
         buf.push('{');
         json_codec::jb_str(buf, "target", src.drafts[i].target[..], false);
         json_codec::jb_i64(buf, "channel", src.drafts[i].channel, true);
-        json_codec::jb_str(buf, "text", src.drafts[i].text[..], true);
+        let d = src.drafts[i];
+        if d.edit_id.len > 0 { json_codec::jb_str(buf, "edit_id", d.edit_id[..], true); }
+        if d.reply_id.len > 0 {
+            json_codec::jb_str(buf, "reply_id", d.reply_id[..], true);
+            json_codec::jb_str(buf, "preview", d.preview[..], true);
+        }
+        json_codec::jb_str(buf, "text", d.text[..], true);
         buf.push('}');
     }
     buf.append("],\"recent_faces\":[");
@@ -433,6 +457,10 @@ fn encode_drafts(src: const SavedDrafts&, buf: u8[>..]&) {
     for i in src.saved_faces.len {
         if i > 0 { buf.push(','); }
         format(buf, src.saved_faces[i]);
+    }
+    if src.queued.len > 0 {
+        buf.append("],\"items\":[");
+        encode_outbox_items(src.queued[..], buf);
     }
     buf.append("]}\n");
 }

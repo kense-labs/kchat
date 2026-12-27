@@ -50,6 +50,11 @@ const ACT_TOGGLE_DRAFT_TR:   i32 = 55;
 const ACT_SEND_DRAFT_TR:     i32 = 56;
 const ACT_DRAFT_TR_TARGET:   i32 = 57; // arg_i = translator::TARGET_*
 const ACT_MSG_ACTION_MENU:   i32 = 60; // arg_i = msg index
+const ACT_MSG_EDIT: i32 = 176;
+const ACT_SEARCH_REMOTE: i32 = 177;
+const ACT_SEARCH_MORE: i32 = 178;
+const ACT_SEARCH_CANCEL: i32 = 179;
+const ACT_SEARCH_LATEST: i32 = 180;
 const ACT_MSG_COPY:          i32 = 61;
 const ACT_MSG_REPLY:         i32 = 62;
 const ACT_MSG_TRANSLATE:     i32 = 63;
@@ -250,6 +255,12 @@ root struct MobileUiState {
     profile_name:       u8[..128]            = "",
     profile_wallet:     u8[..128]            = "",
     greet_text:         u8[..128]            = "",
+    search_key: u8[..128] = "",
+    local_hits: i32[>..] = [],
+    searched_count: i64 = -1,
+    history_search: bool = false,
+    jump_id: u8[..128] = "",
+    msg_menu_id: u8[..128] = "",
     msg_menu_idx:       i32                  = -1,
     msg_menu_y:         i32                  = 240,
     viewer_msg_idx:     i32                  = -1,

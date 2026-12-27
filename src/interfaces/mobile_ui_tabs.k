@@ -197,12 +197,14 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                 // Preview line with red [草稿] / amber [有人@我] prefix + right mute bell
                 let dr_i = find_draft_for(st, c.target_id[..], c.channel_type);
                 let prev_w = if c.is_mute { tw - 26 } else { tw - 8 };
-                if dr_i >= 0 {
+                let current_draft = st.has_active_conv && c.channel_type == st.active_ch_type &&
+                    c.target_id[..] == st.active_target[..] && st.in_composer.len > 0;
+                if current_draft || dr_i >= 0 {
                     let dr_tag = message::tr(zh, "[Draft] ", "[草稿] ");
                     var dw: i32 = 0; var dh: i32 = 0;
                     mobile_host::measure_text(dr_tag, 13, 500, 80, dw, dh);
                     mobile_kmob::text(fb, tx, ry + 41, dw + 4, 19, dr_tag, 13, 500, p.danger, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                    mobile_kmob::text(fb, tx + dw + 2, ry + 41, prev_w - dw - 2, 19, st.drafts[dr_i].text[..], 13, 400, p.muted, al, true, rtl, true);
+                    mobile_kmob::text(fb, tx + dw + 2, ry + 41, prev_w - dw - 2, 19, if current_draft { st.in_composer[..] } else { st.drafts[dr_i].text[..] }, 13, 400, p.muted, al, true, rtl, true);
                 } else if c.mentioned {
                     let mt_tag = message::tr(zh, "[@You] ", "[有人@我] ");
                     var mw: i32 = 0; var mh: i32 = 0;
