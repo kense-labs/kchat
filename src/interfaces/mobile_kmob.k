@@ -248,7 +248,7 @@ fn text(fb: FrameBuilder&, x: i32, y: i32, w: i32, h: i32, s: const u8[:], font_
     push_op(fb, OP_TEXT, x, y, w, h, 0, font_pt * 10, color, 0, packed, off, len);
 }
 
-fn add_sem(fb: FrameBuilder&, role: i32, x: i32, y: i32, w: i32, h: i32, id_s: const u8[:], label: const u8[:]) {
+fn add_sem(fb: FrameBuilder&, role: i32, x: i32, y: i32, w: i32, h: i32, id_s: const u8[:], label: const u8[:], edit_limit: i32 = 0) {
     if fb.sem_cnt >= 250 { return; }
     var ioff: i32 = 0; var ilen: i32 = 0;
     var loff: i32 = 0; var llen: i32 = 0;
@@ -260,19 +260,19 @@ fn add_sem(fb: FrameBuilder&, role: i32, x: i32, y: i32, w: i32, h: i32, id_s: c
     push_i32(fb.sems_raw, (w & 65535) | ((h & 65535) << 16));
     push_i32(fb.sems_raw, (ioff & 65535) | ((ilen & 65535) << 16));
     push_i32(fb.sems_raw, (loff & 65535) | ((llen & 65535) << 16));
-    push_i32(fb.sems_raw, 0);
+    push_i32(fb.sems_raw, if role == ROLE_TEXT_INPUT && llen == label.len { edit_limit } else { 0 });
     fb.sem_cnt += 1;
 }
 
 fn add_hit(fb: FrameBuilder&, action: i32, arg_i: i32, x: i32, y: i32, w: i32, h: i32,
-           role: i32 = ROLE_BUTTON, id_s: const u8[:] = "", label: const u8[:] = "", long_action: i32 = 0, link_start: i64 = -1) {
+           role: i32 = ROLE_BUTTON, id_s: const u8[:] = "", label: const u8[:] = "", long_action: i32 = 0, link_start: i64 = -1, edit_limit: i32 = 0) {
     if !fb.accept_hits { return; }
     let top = if y < fb.hit_top { fb.hit_top } else { y };
     let bottom = if y + h > fb.hit_bottom { fb.hit_bottom } else { y + h };
     if bottom <= top || w <= 0 { return; }
     fb.hits.push(HitZone { action: action, arg_i: arg_i, x: x, y: top, w: w, h: bottom - top, long_action: long_action, link_start: link_start });
     if id_s.len > 0 || label.len > 0 {
-        add_sem(fb, role, x, top, w, bottom - top, id_s, label);
+        add_sem(fb, role, x, top, w, bottom - top, id_s, label, edit_limit);
     }
 }
 

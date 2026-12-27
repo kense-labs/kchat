@@ -28,6 +28,7 @@ import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
 import src.application.mobile_mentions;
+import src.application.mobile_editor;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.trade_analysis;
@@ -386,8 +387,11 @@ fn boot_mobile(demo: bool) {
     g_last_contacts_sub = g_st.contacts_tab;
 }
 
+var g_editor = mobile_editor::Session { .. };
+
 fn focus_field(fld: i32) {
     if fld != g_ui.focused_field {
+        g_editor.active = false;
         g_ui.restart_input = true;
         if g_ui.focused_field == mobile_theme::MFLD_COMPOSER && g_ui.ime_composing.len > 0 {
             composer_append(g_ui.ime_composing[..]);
@@ -427,9 +431,7 @@ fn close_mentions(selected: bool) {
 }
 
 fn composer_append(txt: const u8[:]) {
-    let n = g_st.in_composer.len;
-    let count = chat_state::text_prefix(txt,2048-n);
-    if count > 0 { let _ = chat_state::replace_draft(g_st,n,n,txt[..count]); }
+    let _ = mobile_editor::insert(g_st,txt);
     g_ui.mention_bar_open = false;
 }
 
@@ -487,8 +489,9 @@ fn backspace_focused() {
     if g_ui.ime_composing.len > 0 { pop_utf8_fixed256(g_ui.ime_composing); return; }
     let f = g_ui.focused_field;
     if f == mobile_theme::MFLD_COMPOSER {
-        pop_utf8_fixed2048(g_st.in_composer);
-        composer_deleted();
+        if !mobile_editor::erase(g_st,false) { return; }
+        g_st.drafts_dirty = true;
+        g_ui.mention_bar_open = false;
         if g_st.in_composer.len == 0 { g_ui.mention_bar_open = false; chat_state::clear_draft_translation(g_st); }
         else if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st, g_ui.now_ms); }
     } else if f == mobile_theme::MFLD_SERVER_URL { pop_utf8_fixed256(g_st.in_server); }
@@ -605,6 +608,7 @@ fn trigger_send_composer() {
     }
     let editing = g_st.has_editing;
     if chat_state::send_composer(g_st, g_wsc) {
+        g_editor.active = false;
         g_ui.restart_input = true;
         if editing { mobile_host::haptic(1); return; }
         if g_st.located.len > 0 { latest_mobile_messages(); }
@@ -1507,7 +1511,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
             close_emoji_picker();
             return;
         }
-        if !emoji_catalog::fits_composer(g_st.in_composer.len, glyph.len) {
+        let left,right = chat_state::draft_range(g_st);
+        if !emoji_catalog::fits_composer(g_st.in_composer.len-(right-left), glyph.len) {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Message too long", "消息过长"));
             return;
         }
@@ -1525,10 +1530,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
             close_emoji_picker();
         } else {
             g_st.drafts_dirty = true;
-            let n = emoji_catalog::suffix_bytes(g_st.in_composer[..]);
-            if n > 0 { for i in n { g_st.in_composer.pop(); } }
-            else { pop_utf8_fixed2048(g_st.in_composer); }
-            composer_deleted();
+            let _ = mobile_editor::erase(g_st,true);
+            g_ui.mention_bar_open = false;
             if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st,g_ui.now_ms); }
         }
         return;
@@ -3811,6 +3814,25 @@ fn allow_ime_photo(chat: bool, focused: bool, active: bool, busy: bool, editing:
 }
 
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if kind >= 10 && kind <= 12 {
+        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || g_ui.focused_field != mobile_theme::MFLD_COMPOSER ||
+           g_ui.multi_select_mode || g_ui.confirm_action != 0 || g_ui.msg_menu_idx >= 0 || len < 0 || len > 8192 { return 0; }
+        var raw: u8[>..] = [];
+        copy_c_utf8(utf8_ptr,len,raw);
+        var data: u8[>..] = [];
+        mobile_input::decode_ime(raw[..],data);
+        if kind == 10 { return mobile_editor::begin(g_editor,g_st,g_net.auth_seq,g_ui.ime_composing,data[..]); }
+        let old = g_st.in_composer.len;
+        if !mobile_editor::apply(g_editor,g_st,g_net.auth_seq,data[..],kind == 12) { return 0; }
+        if kind == 11 {
+            g_ui.mention_bar_open = false;
+            if g_st.in_composer.len == old+1 && mobile_mentions::marker(g_st) { open_mentions(); }
+            if g_st.in_composer.len == 0 { chat_state::clear_draft_translation(g_st); }
+            else if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st,g_ui.now_ms); }
+            if !g_st.demo { chat_state::send_typing(g_st,g_wsc); }
+        }
+        return 1;
+    }
     // 8 advertises rich input only on the chat composer. 9 reserves an import
     // for the current account and conversation before Android reads the URI.
     if kind == 8 || kind == 9 {
@@ -3843,6 +3865,7 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
             if g_ui.focused_field == mobile_theme::MFLD_FEEDBACK && g_ui.feedback.seq == 0 &&
                mobile_input::reopen_suffix(g_ui.feedback.draft,g_ui.ime_composing,s[..]) { return 1; }
             if g_ui.focused_field == mobile_theme::MFLD_COMPOSER &&
+               chat_state::cursor_at(g_st) == g_st.in_composer.len && g_st.draft_anchor < 0 &&
                mobile_input::reopen_suffix(g_st.in_composer, g_ui.ime_composing, s[..]) { composer_deleted(); return 1; }
             return 0;
         }

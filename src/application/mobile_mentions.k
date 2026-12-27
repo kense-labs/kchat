@@ -36,7 +36,7 @@ fn may_choose(all: bool, role: i32, known: bool, own: bool) -> bool
 }
 
 fn marker(st: const chat_state::KChatState&) -> bool {
-    let n = st.in_composer.len;
+    let n = chat_state::cursor_at(st);
     if n == 0 || st.in_composer[n-1] != '@' { return false; }
     if n == 1 { return true; }
     let b = st.in_composer[n-2];
@@ -58,7 +58,7 @@ fn begin(p: Picker&, st: const chat_state::KChatState&, generation: i64) -> bool
     if !eligible(st.session.active,st.active_ch_type == 2,st.has_editing,st.has_active_conv,st.in_composer.len,marker(st)) { return false; }
     p.owner = st.session.user_id;
     p.group = st.active_target;
-    p.start = st.in_composer.len-1;
+    p.start = chat_state::cursor_at(st)-1;
     p.generation = generation;
     for u in st.group_members {
         if !may_choose(false,0,u.user_id.len > 0,u.user_id[..] == p.owner[..]) { continue; }
@@ -80,10 +80,10 @@ fn matches(row: const Candidate&, term: const u8[:]) -> bool {
 fn choose(p: const Picker&, st: chat_state::KChatState&, generation: i64, index: i64) -> bool {
     if !st.session.active || !st.has_active_conv || st.active_ch_type != 2 || st.has_editing || p.start < 0 ||
        p.generation != generation || p.owner[..] != st.session.user_id[..] || p.group[..] != st.active_target[..] ||
-       p.start != st.in_composer.len-1 || !marker(st) { return false; }
+       p.start != chat_state::cursor_at(st)-1 || !marker(st) { return false; }
     if index == -1 {
         if !may_choose(true,st.group_role,false,false) { return false; }
-        if !chat_state::replace_draft(st,p.start,st.in_composer.len,if st.zh { "@所有人 " } else { "@all " }) { return false; }
+        if !chat_state::replace_draft(st,p.start,p.start+1,if st.zh { "@所有人 " } else { "@all " }) { return false; }
     } else {
         if index < 0 || index >= p.rows.len { return false; }
         let uid = p.rows[index].uid;
@@ -93,7 +93,6 @@ fn choose(p: const Picker&, st: chat_state::KChatState&, generation: i64, index:
             if st.group_members[i].user_id[..] == uid[..] { member = i; break; }
         }
         if member < 0 { return false; }
-        chat_state::reset_cursor(st);
         if !chat_state::insert_mention(st,member,p.start) { return false; }
     }
     st.drafts_dirty = true;

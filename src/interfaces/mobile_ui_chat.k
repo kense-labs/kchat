@@ -294,24 +294,29 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // The editor is a real multiline control. Measure the committed draft and
     // the current IME preedit before computing the dock layout so the dock and
     // message list move together instead of clipping the second line.
+    var draft_text: u8[>..] = [];
+    let left,right = chat_state::draft_range(st);
+    let preedit = ui.focused_field == mobile_theme::MFLD_COMPOSER && ui.ime_composing.len > 0;
+    let split = if preedit { left } else { chat_state::cursor_at(st) };
+    draft_text.append(st.in_composer[..split]);
+    if preedit { draft_text.append(ui.ime_composing[..]); }
     var draft_shown: u8[>..] = [];
-    draft_shown.append(st.in_composer[..]);
-    if ui.focused_field == mobile_theme::MFLD_COMPOSER && ui.ime_composing.len > 0 {
-        draft_shown.append(ui.ime_composing[..]);
-    }
+    draft_shown.append(draft_text[..]);
+    if ui.focused_field == mobile_theme::MFLD_COMPOSER || ui.emoji_sheet_open { draft_shown.append("▏"); }
+    let tail = if preedit { right } else { split };
+    draft_text.append(st.in_composer[tail..]);
+    draft_shown.append(st.in_composer[tail..]);
+    let draft_len = draft_text.len;
     let files = chat_state::draft_attachment_count(st);
     let busy = files > 0 && chat_state::draft_attachment_busy(st);
-    let has_draft = draft_shown.len > 0 || files > 0;
+    let has_draft = draft_len > 0 || files > 0;
     let send_w: i32 = if has_draft { 56 } else { 32 };
     let slot4_x = ui.w - 10 - send_w;
     let em_cx = slot4_x - 22;
     let inp_x: i32 = 46;
     let inp_w = em_cx - 20 - inp_x;
-    let text_pad: i32 = if draft_shown.len > 0 { 34 } else { 10 };
+    let text_pad: i32 = if draft_len > 0 { 34 } else { 10 };
     let text_max_w = if inp_w - 10 - text_pad > 32 { inp_w - 10 - text_pad } else { 32 };
-    // Shape the end caret with the text, keeping it out of the saved and accessible draft.
-    let draft_len = draft_shown.len;
-    if ui.focused_field == mobile_theme::MFLD_COMPOSER || ui.emoji_sheet_open { draft_shown.append("▏"); }
     var measured_input_h: i32 = 0;
     if draft_shown.len > 0 && !ui.voice_mode {
         var measured_w: i32 = 0;
@@ -1102,7 +1107,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     } else {
         mobile_kmob::rect(fb, inp_x, bar_y, inp_w, input_h, 8, p.surface);
         let tr_pad = text_pad;
-        let d_txt = draft_shown[..draft_len];
+        let d_txt = draft_text[..];
         if draft_shown.len > 0 {
             let d_rtl = rtl || message::has_rtl_script(d_txt);
             let inner_h = input_h - 8;
@@ -1117,7 +1122,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             mobile_theme::draw_translate_icon(fb, tr_cx, bar_y + input_h / 2, if st.draft_tr_open { p.primary_fg } else { p.muted });
             mobile_kmob::add_hit(fb, mobile_theme::ACT_TOGGLE_DRAFT_TR, 0, tr_cx - 16, bar_y, 32, input_h, mobile_kmob::ROLE_BUTTON, "comp_tr", "Translate");
         }
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_COMPOSER, inp_x, bar_y, inp_w - tr_pad, input_h, mobile_kmob::ROLE_TEXT_INPUT, "comp_input", d_txt);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_COMPOSER, inp_x, bar_y, inp_w - tr_pad, input_h, mobile_kmob::ROLE_TEXT_INPUT, "comp_input", d_txt, 0, -1, 2048);
     }
 
     // Slot 3: Emoji Smiley

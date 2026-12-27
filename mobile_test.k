@@ -27,6 +27,7 @@ import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
 import src.application.mobile_mentions;
+import src.application.mobile_editor;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.trade_analysis;
@@ -2165,6 +2166,47 @@ fn test_mention_history() {
     assert(!st.jump_pending && st.mention_seek.kind == 0 && st.active_target[..] == "next");
 }
 
+fn test_inline_editor() {
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.active_ch_type = 2;
+    st.has_active_conv = true;
+    st.active_target.append("room");
+    st.in_composer.append("A🚀:B");
+    var composing: u8[..256] = "";
+    var editor = mobile_editor::Session { .. };
+    assert(mobile_editor::begin(editor,st,12,composing,"other") == 0);
+    assert(mobile_editor::begin(editor,st,12,composing,"A🚀:B") == 1);
+    assert(!mobile_editor::apply(editor,st,12,"1:2:5:7:A🚀:Bbad",false));
+    assert(!mobile_editor::apply(editor,st,12,"1:1:5:7:A🚀:Xbad",false));
+    assert(!mobile_editor::apply(editor,st,13,"1:1:5:7:A🚀:Bbad",false));
+    assert(!mobile_editor::apply(editor,st,12,"1:1:5:7:",false));
+    assert(!mobile_editor::apply(editor,st,12,"1:7:1:7:A🚀:B",false));
+    assert(mobile_editor::apply(editor,st,12,"1:1:5:7:A🚀:B你好",false));
+    assert(st.in_composer[..] == "A你好:B" && st.drafts_dirty && st.draft_cursor == 7);
+    assert(!mobile_editor::apply(editor,st,12,"1:1:5:7:A🚀:B你好",false));
+    assert(mobile_editor::apply(editor,st,12,"1:7:1:9:A你好:B",true));
+    assert(mobile_editor::insert(st,"👩‍💻") && st.in_composer[..] == "A👩‍💻:B");
+    assert(mobile_editor::erase(st,true) && st.in_composer[..] == "A:B");
+    composing.append("中");
+    assert(mobile_editor::begin(editor,st,12,composing,"A中:B") == 2 && composing.len == 0);
+    assert(!mobile_editor::apply(editor,st,12,"1:4:4:6:A中:Bx",false));
+    assert(mobile_editor::apply(editor,st,12,"2:4:4:6:A中:B@",false));
+    st.group_members.push(api_client::UserItem { user_id:"peer",nickname:"Bob",.. });
+    var picker = mobile_mentions::Picker { .. };
+    assert(mobile_mentions::begin(picker,st,12) && mobile_mentions::choose(picker,st,12,0));
+    assert(st.in_composer[..] == "A中@Bob :B" && st.mentions.len == 1 && st.mentions[0].start == 4);
+    assert(mobile_editor::apply(editor,st,12,"2:0:1:11:A中@Bob :Bhey",false));
+    assert(st.mentions.len == 1 && st.mentions[0].start == 6 && st.mentions[0].end == 10);
+    assert(mobile_editor::apply(editor,st,12,"2:7:10:13:hey中@Bob :BSue",false));
+    assert(st.mentions.len == 0 && st.in_composer[..] == "hey中@Sue :B");
+    st.view_epoch += 1;
+    assert(!mobile_editor::apply(editor,st,12,"2:0:0:13:hey中@Sue :Bq",false));
+    assert(!mobile_editor::valid_change(2048,2,5,4) && mobile_editor::valid_change(2048,2,6,4));
+    assert(mobile_editor::next_serial(2147483647) == 1);
+}
+
 fn test_mention_picker() {
     var st = chat_state::KChatState { .. };
     st.session.active = true;
@@ -2249,6 +2291,7 @@ fn test_mention_picker() {
 }
 
 fn main() {
+    test_inline_editor();
     test_mention_picker();
     test_mention_history();
     test_message_links();
