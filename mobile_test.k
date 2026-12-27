@@ -1,6 +1,7 @@
 // Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 21 Screens + Gestures + RTL).
 
 import std;
+import kense_plugin_protocol;
 import os;
 import src.application.mobile_media;
 import src.application.draft_transfer;
@@ -23,6 +24,8 @@ import src.domain.release_info;
 import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
+import src.application.mobile_trade;
+import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.infrastructure.http_bridge;
@@ -126,6 +129,61 @@ fn test_emoji_catalog_search() {
     let en_n = emoji_catalog::search("FIRE", hits, 50);
     assert(en_n >= 1);
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
+}
+
+fn test_trade_chart() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    var ui = mobile_theme::MobileUiState { w:320, h:568, scale:2, .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    assert(mobile_trade::open_chart(ui.chart,st,-1));
+    assert(ui.chart.bars.len == 240 && ui.chart.volume.len == 24 && st.trade_last_price.len > 0);
+    assert(mobile_trade::can_share(ui.chart,st,false));
+    assert(!mobile_trade::shareable(true,true,true,false,false,false));
+    assert(!mobile_trade::shareable(true,true,true,true,false,true));
+    assert(!mobile_trade::shareable(true,false,true,true,false,false));
+    mobile_trade::viewport(ui.chart,-7,96);
+    assert(ui.chart.first == 0);
+    mobile_trade::viewport(ui.chart,299,24);
+    assert(ui.chart.first == 216 && ui.chart.count == 24);
+    mobile_trade::viewport(ui.chart,0,500);
+    assert(ui.chart.first == 216);
+    st.trade_ind_macd = true;
+    st.trade_ind_vpvr = true;
+    mobile_trade::backtest(ui.chart,st);
+    assert(starts_with(st.trade_backtest_sum[..],"EMA 9/21:"));
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TRADE);
+    for side in 2 {
+        st.rtl = side == 1;
+        ui.list_scroll_y = if side == 0 { 0 } else { 9999 };
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        verify_kmob_frame(data[..],false);
+        assert(fb.op_cnt > 150 && fb.op_cnt < 4090);
+        var share = false;
+        for h in fb.hits {
+            assert(h.x >= 0 && h.x+h.w <= 320 && h.y >= 0 && h.y+h.h <= 568);
+            if h.action == mobile_theme::ACT_TRADE_SHARE { share = true; }
+            if h.action == mobile_theme::ACT_TRADE_RUN { assert(side == 1); }
+        }
+        assert(share);
+    }
+    var wire: u8[>..] = [];
+    var card = kplugin::PluginCardEnvelope { .. };
+    assert(trade_analysis::build_share_card(st,12345,wire));
+    assert(mobile_trade::decode(wire[..],card) && card.recipe.indicator_count == 4);
+    var msg = chat_state::ChatMessage { conv_target: st.active_target, channel_type: st.active_ch_type, msg_id:"trade", .. };
+    msg.msg_type.append(message::MSG_CARD);
+    msg.raw_content.append(wire[..]);
+    st.messages.push(msg);
+    st.trade_ind_macd = false;
+    assert(mobile_trade::open_chart(ui.chart,st,st.messages.len-1) && st.trade_ind_macd);
+    st.messages[st.messages.len-1].is_recalled = true;
+    assert(!mobile_trade::open_chart(ui.chart,st,st.messages.len-1));
+    assert(!mobile_trade::decode("{\"v\":1,\"pluginId\":\"kense.ktrade\",\"cardType\":\"trade.chart\"}",card));
+    assert(!mobile_trade::decode("invalid",card));
+    chat_state::set128(st.active_target,"different");
+    assert(!mobile_trade::can_share(ui.chart,st,true));
 }
 
 fn test_attachment_draft() {
@@ -720,7 +778,8 @@ fn test_all_mobile_screens_and_rtl() {
 
     // 3. All Secondary Sub-Screens (Search, Add Friend, Create Group, Profile, Chat Info,
     //    Group Info, Forward, Merged, Favorites, Sessions, QR Card, Blocked, Settings Detail, Viewer)
-    let subs: i32[17] = [
+    let subs: i32[18] = [
+        mobile_nav::SCREEN_TRADE,
         mobile_nav::SCREEN_FEEDBACK,
         mobile_nav::SCREEN_DOCUMENT,
         mobile_nav::SCREEN_SEARCH, mobile_nav::SCREEN_ADD_FRIEND, mobile_nav::SCREEN_CREATE_GRP,
@@ -1615,6 +1674,7 @@ fn main() {
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_trade_chart();
     test_attachment_draft();
     test_feedback();
     test_document_actions();

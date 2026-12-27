@@ -19,6 +19,7 @@ import src.application.chat_state;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
+import src.interfaces.mobile_ui_trade;
 
 fn find_translation(st: const chat_state::KChatState&, mid: const u8[:]) -> i64 {
     for i in st.translations.len {
@@ -753,6 +754,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 if !ui.multi_select_mode {
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_FILE_MSG, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_file", fnm, mobile_theme::ACT_MSG_ACTION_MENU);
                 }
+            } else if m.msg_type[..] == message::MSG_CARD {
+                mobile_ui_trade::bubble(fb,p,ui,m,mi,bx,by,bw,zh,rtl);
             } else if m.msg_type[..] == message::MSG_MERGE {
                 mobile_kmob::rect(fb, bx, by, bw, bub_h, 10, p.surface, p.divider, 1);
                 let mtitle = if m.text.len > 0 { m.text[..] } else { message::tr(zh, "Chat History", "聊天记录") };
@@ -1137,26 +1140,26 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         mobile_kmob::line(fb, 0, py, ui.w, py, 6, p.divider);
         if pa > 0 {
             mobile_kmob::layer_begin(fb, 0, py, ui.w, 236 + ui.safe_bottom, pa);
-            let pitems: const u8[:][7] = [
+            let pitems: const u8[:][8] = [
                 message::tr(zh, "Album", "相册"),
                 message::tr(zh, "Camera", "拍摄"),
                 message::tr(zh, "File", "文件"),
                 message::tr(zh, "Voice", "语音输入"),
                 message::tr(zh, "Translate", "实时翻译"),
                 message::tr(zh, "Favorites", "我的收藏"),
-                message::tr(zh, "Search", "查聊天记录")
+                message::tr(zh, "Search", "查聊天记录"), "KTrade"
             ];
-            let pacts: i32[7] = [
+            let pacts: i32[8] = [
                 mobile_theme::ACT_PICK_PHOTO,
                 mobile_theme::ACT_PICK_CAMERA,
                 mobile_theme::ACT_PICK_FILE,
                 mobile_theme::ACT_VOICE_REC_TOGGLE,
                 mobile_theme::ACT_TOGGLE_DRAFT_TR,
                 mobile_theme::ACT_OPEN_FAVORITES,
-                mobile_theme::ACT_OPEN_SEARCH
+                mobile_theme::ACT_OPEN_SEARCH, mobile_theme::ACT_OPEN_TRADE
             ];
             let col_w = (ui.w - 32) / 4;
-            for pi in 7 {
+            for pi in 8 {
                 let col_i: i32 = (pi as! i32) % 4;
                 let row_i: i32 = (pi as! i32) / 4;
                 let cx = 16 + col_i * col_w + col_w / 2;
@@ -1164,7 +1167,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 mobile_kmob::rect(fb, cx - 28, ty_tile, 56, 56, 14, p.surface);
                 mobile_theme::draw_plus_tile_icon(fb, pi as! i32, cx, ty_tile + 28, p.strong);
                 mobile_kmob::text(fb, cx - col_w / 2, ty_tile + 62, col_w, 18, pitems[pi], 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-                mobile_kmob::add_hit(fb, pacts[pi], 0, cx - 32, ty_tile - 4, 64, 88, mobile_kmob::ROLE_BUTTON, "plus_act", pitems[pi]);
+                mobile_kmob::add_hit(fb, pacts[pi], if pi == 7 { -1 } else { 0 }, cx - 32, ty_tile - 4, 64, 88, mobile_kmob::ROLE_BUTTON, "plus_act", pitems[pi]);
             }
             mobile_kmob::layer_end(fb);
         }

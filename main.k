@@ -46,6 +46,7 @@ import ktrade_core;
 import ktrade_render;
 import kense_plugin_protocol;
 import src.interfaces.trade_surface;
+import src.application.trade_analysis;
 
 // Auto-update cadence: 5 min periodic check (server caches GitHub metadata for 60s),
 // immediate re-check on window focus / tray resume if >= 60s since last check, 60s error retry.
@@ -3752,7 +3753,7 @@ fn main() {
         if st.trade_share_req && st.has_active_conv {
             st.trade_share_req = false;
             var card_wire: u8[>..] = [];
-            if trade_surface::build_share_card(st, ws_client::now_ms(), card_wire) {
+            if trade_analysis::build_share_card(st, ws_client::now_ms(), card_wire) {
                 let ok_s = chat_state::publish_message(st, wsc, st.active_target[..], st.active_ch_type, message::MSG_CARD, card_wire[..]);
                 chat_state::notify_toast(st, if ok_s { theme::tr(st.zh, "Shared KTrade card to chat", "已发送行情卡片到聊天") } else { theme::tr(st.zh, "Failed to share card", "发送卡片失败") });
                 changed = true;

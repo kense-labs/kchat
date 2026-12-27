@@ -12,6 +12,7 @@ import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.mobile_media;
+import src.application.mobile_trade;
 import src.application.chat_state;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
@@ -66,6 +67,15 @@ const ACT_TRANSLATION_BILINGUAL: i32 = 202;
 const ACT_MENTION_ONLY: i32 = 203;
 const ACT_FEED_SETTING: i32 = 204;
 const ACT_DOCUMENT_RETRY: i32 = 210;
+const ACT_OPEN_TRADE: i32 = 216;
+const ACT_TRADE_SYMBOL: i32 = 217;
+const ACT_TRADE_TIME: i32 = 218;
+const ACT_TRADE_INDICATOR: i32 = 219;
+const ACT_TRADE_VIEW: i32 = 220;
+const ACT_TRADE_RUN: i32 = 221;
+const ACT_TRADE_STUDIO: i32 = 222;
+const ACT_TRADE_SHARE: i32 = 223;
+const ACT_TRADE_COPY: i32 = 224;
 const ACT_REMOVE_ATTACHMENT: i32 = 214;
 const ACT_NEXT_ATTACHMENT: i32 = 215;
 const ACT_OPEN_FEEDBACK: i32 = 212;
@@ -362,6 +372,7 @@ root struct MobileUiState {
     sandbox_dir:        u8[..256]            = "",
     deep_link:          u8[..256]            = "",
     next_media_req_id:  i32                  = 1,
+    chart: mobile_trade::Chart = mobile_trade::Chart { .. },
     media_selection: mobile_media::Selection = mobile_media::Selection { .. },
     attachment_ordinal: i64 = 0,
     voice_uploads: i64[>..] = [],
@@ -813,6 +824,13 @@ fn draw_plus_tile_icon(fb: mobile_kmob::FrameBuilder&, idx: i32, cx: i32, cy: i3
         draw_translate_icon(fb, cx, cy, col);
     } else if idx == 5 {
         draw_star_icon(fb, cx, cy, col);
+    } else if idx == 7 {
+        mobile_kmob::line(fb,cx-8,cy-4,cx-8,cy+10,13,col);
+        mobile_kmob::rect(fb,cx-10,cy,5,7,1,col);
+        mobile_kmob::line(fb,cx,cy-10,cx,cy+6,13,col);
+        mobile_kmob::rect(fb,cx-2,cy-6,5,9,1,col);
+        mobile_kmob::line(fb,cx+8,cy-8,cx+8,cy+9,13,col);
+        mobile_kmob::rect(fb,cx+6,cy-4,5,10,1,col);
     } else {
         draw_search_icon(fb, cx, cy, col);
     }

@@ -27,6 +27,8 @@ import src.infrastructure.async_net;
 import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
+import src.application.mobile_trade;
+import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_drafts;
@@ -741,6 +743,19 @@ fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_TRADE_SHARE {
+        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_TRADE ||
+           !mobile_trade::can_share(g_ui.chart,g_st,g_wsc.connected) { return; }
+        var wire: u8[>..] = [];
+        if trade_analysis::build_share_card(g_st,ws_client::now_ms(),wire) && wire.len <= 4096 &&
+           chat_state::publish_message(g_st,g_wsc,g_ui.chart.target[..],g_ui.chart.channel,message::MSG_CARD,wire[..]) {
+            let _ = mobile_nav::nav_pop(g_ui.nav);
+            g_ui.list_scroll_y = 0;
+            g_ui.chat_scroll_y = 0;
+            if g_st.located.len > 0 { latest_mobile_messages(); }
+        } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not send card","卡片发送失败")); }
+        return;
+    }
     if a == mobile_theme::ACT_FWD_PICK_TARGET {
         if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_FORWARD_PICK { return; }
         let target = g_ui.confirm_target;
@@ -1540,6 +1555,56 @@ fn dispatch_action(action: i32, arg_i: i32) {
             let m = g_st.messages[arg_i];
             chat_state::open_merged_card(g_st, g_wsc, m.msg_id[..], m.text[..]);
             let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_MERGED_VIEW);
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_OPEN_TRADE {
+        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
+        if !mobile_trade::open_chart(g_ui.chart,g_st,arg_i) {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Chart unavailable","无法打开图表"));
+            return;
+        }
+        focus_field(mobile_theme::MFLD_NONE);
+        g_ui.plus_sheet_open = false;
+        g_ui.list_scroll_y = 0;
+        let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_TRADE);
+        return;
+    }
+    if action >= mobile_theme::ACT_TRADE_SYMBOL && action <= mobile_theme::ACT_TRADE_COPY {
+        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_TRADE || g_ui.chart.bars.len != 240 { return; }
+        if action == mobile_theme::ACT_TRADE_SYMBOL || action == mobile_theme::ACT_TRADE_TIME {
+            if arg_i < 0 || arg_i >= 4 { return; }
+            if action == mobile_theme::ACT_TRADE_SYMBOL {
+                chat_state::open_trade_symbol(g_st,mobile_trade::SYMBOLS[arg_i],g_st.trade_tf[..],false);
+            } else { chat_state::open_trade_symbol(g_st,g_st.trade_symbol[..],mobile_trade::FRAMES[arg_i],false); }
+            mobile_trade::refresh(g_ui.chart,g_st);
+        } else if action == mobile_theme::ACT_TRADE_INDICATOR {
+            if arg_i == 0 { g_st.trade_ind_ema = !g_st.trade_ind_ema; }
+            if arg_i == 1 { g_st.trade_ind_rsi = !g_st.trade_ind_rsi; }
+            if arg_i == 2 { g_st.trade_ind_macd = !g_st.trade_ind_macd; }
+            if arg_i == 3 { g_st.trade_ind_vpvr = !g_st.trade_ind_vpvr; }
+        } else if action == mobile_theme::ACT_TRADE_VIEW {
+            let count = g_ui.chart.count;
+            let next = if count == 96 { 24 } else { count*2 };
+            if arg_i == 1 { mobile_trade::viewport(g_ui.chart,g_ui.chart.first+count-next,next); }
+            else if arg_i == 0 { mobile_trade::viewport(g_ui.chart,g_ui.chart.first-count/2,count); }
+            else if arg_i == 2 { mobile_trade::viewport(g_ui.chart,g_ui.chart.first+count/2,count); }
+        } else if action == mobile_theme::ACT_TRADE_RUN {
+            mobile_trade::backtest(g_ui.chart,g_st);
+        } else if action == mobile_theme::ACT_TRADE_STUDIO || action == mobile_theme::ACT_TRADE_COPY {
+            var link: u8[>..] = [];
+            mobile_trade::link(g_st,link);
+            if action == mobile_theme::ACT_TRADE_COPY || !mobile_host::open_url(link[..]) {
+                mobile_host::set_clipboard(link[..]);
+                chat_state::notify_toast(g_st,message::tr(g_st.zh,"KStudio link copied","已复制 KStudio 链接"));
+            }
+        } else if action == mobile_theme::ACT_TRADE_SHARE {
+            if !mobile_trade::can_share(g_ui.chart,g_st,g_wsc.connected) {
+                chat_state::notify_toast(g_st,message::tr(g_st.zh,"Cannot send to this chat now","暂时无法发送到当前会话"));
+                return;
+            }
+            g_ui.confirm_name = if g_st.active_title.len > 0 { g_st.active_title } else { g_ui.chart.target };
+            g_ui.confirm_action = action;
         }
         return;
     }
@@ -3488,6 +3553,7 @@ export fn kmobile_back_pressed() -> i32 {
 
 fn pop_mobile_screen() -> i32 {
     let cur = mobile_nav::nav_current(g_ui.nav);
+    if cur == mobile_nav::SCREEN_TRADE { g_ui.list_scroll_y = 0; }
     if cur == mobile_nav::SCREEN_FEEDBACK { g_ui.list_scroll_y = 0; }
     if cur == mobile_nav::SCREEN_DOCUMENT { mobile_document::close(g_ui.document); }
     if cur == mobile_nav::SCREEN_FORWARD_PICK { g_st.recipients.clear(); }
