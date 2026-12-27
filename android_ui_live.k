@@ -51,6 +51,23 @@ fn check_portrait(ws: ws_client::WsClient&, id: const u8[:], ref: const u8[:], g
     }
 }
 
+fn check_chat_list(ws: ws_client::WsClient&, peer: const u8[:], group: const u8[:], visible: bool) {
+    var q: u8[>..] = [];
+    var ev = ws_client::WsEvent { .. };
+    protocol::enc_qry_convers(100,q);
+    assert(ws_client::query(ws,"chat-list","qry_convers","",q[..]));
+    assert(wait_for(ws,ws_client::EV_QUERY_ACK,"chat-list",ev) && ev.code == 0);
+    var rows: protocol::ConversationPb[>..] = [];
+    protocol::decode_conversations_list(ws_client::reply_data(ws,ev),rows);
+    var found_peer = false;
+    var found_group = false;
+    for row in rows {
+        if row.channel_type == 1 && row.target_id[..] == peer { found_peer = true; }
+        if row.channel_type == 2 && row.target_id[..] == group { found_group = true; }
+    }
+    assert(found_group && found_peer == visible);
+}
+
 fn main() {
     let origin = "http://127.0.0.1:9000";
     var id: u8[>..] = [];
@@ -226,6 +243,21 @@ fn main() {
     message::build_text_payload("Portrait test",false,"","",false,payload);
     assert(ws_client::publish(ws,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,"apk-group"));
     assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-group",ev) && ev.code == 0);
+    var tablet = ws_client::WsClient { .. };
+    defer ws_client::disconnect(tablet);
+    assert(ws_client::connect(tablet,origin,"kchat",extra.kchat_token[..],"apk-tablet",err));
+    assert(wait_for(tablet,ws_client::EV_CONNECTED,"",ev));
+    check_chat_list(tablet,peer.user_id[..],group.group_id[..],true);
+    // The isolated database rejects this update. Existing clients use the unversioned request.
+    protocol::enc_conver_action(group.group_id[..],2,false,false,q);
+    assert(ws_client::query(tablet,"rejected","del_convers","",q[..]));
+    assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"rejected",ev) && ev.code != 0);
+    check_chat_list(tablet,peer.user_id[..],group.group_id[..],true);
+    // A stale revision must not remove a chat with newer messages.
+    protocol::enc_remove_chat(peer.user_id[..],1,"outdated-message",0,q);
+    assert(ws_client::query(tablet,"obsolete","del_convers","",q[..]));
+    assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"obsolete",ev) && ev.code != 0);
+    check_chat_list(tablet,peer.user_id[..],group.group_id[..],true);
     var profile = api_client::UserItem { .. };
     var updated = api_client::GroupItem { .. };
     let started = ws_client::mono_ms();
@@ -241,6 +273,37 @@ fn main() {
     check_portrait(ws,user.user_id[..],profile.avatar[..],102);
     check_portrait(ws,group.group_id[..],updated.group_portrait[..],128);
     write_stdout("android_ui_live: peer verified both portrait crops and unchanged group name\n");
+    let sync_start = ws_client::mono_ms();
+    var synced = false;
+    while !synced && ws_client::mono_ms()-sync_start < 65000 {
+        let _ = ws_client::poll(tablet,50,events);
+        for event in events {
+            if event.kind != ws_client::EV_CONV_SYNC { continue; }
+            let data = ws_client::reply_data(tablet,event);
+            var kind: u8[>..] = [];
+            var tid: u8[>..] = [];
+            let _ = json_codec::body_str(data,"kind",kind);
+            let _ = json_codec::body_str(data,"target_id",tid);
+            if kind[..] == "del_convers" && tid[..] == peer.user_id[..] && json_codec::body_i64(data,"channel_type",0) == 1 {
+                synced = true;
+            }
+        }
+        sleep_ms(40);
+    }
+    assert(synced);
+    check_chat_list(tablet,peer.user_id[..],group.group_id[..],false);
+    protocol::enc_qry_hismsgs(peer.user_id[..],1,0,20,q);
+    assert(ws_client::query(tablet,"kept-history","qry_hismsgs","",q[..]));
+    assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"kept-history",ev) && ev.code == 0);
+    protocol::decode_down_msgs_list(ws_client::reply_data(tablet,ev),hist);
+    assert(hist.len == 12 && hist[0].msg_type[..] == message::MSG_CARD);
+    write_stdout("android_ui_live: second device confirmed removal, group and 12 history entries retained\n");
+    sleep_ms(2500);
+    payload.clear();
+    message::build_text_payload("Back after removal",false,"","",false,payload);
+    assert(ws_client::publish(ws,"p_msg",user.user_id[..],message::MSG_TEXT,payload[..],3,"restore-row"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"restore-row",ev) && ev.code == 0);
+    check_chat_list(tablet,peer.user_id[..],group.group_id[..],true);
     var single_seen = false;
     let devices_start = ws_client::mono_ms();
     while ws_client::mono_ms()-devices_start < 90000 {

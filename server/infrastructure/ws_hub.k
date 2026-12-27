@@ -1066,6 +1066,7 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
         }
     } else if topic == "clear_unread" || topic == "del_convers" || topic == "top_convers" || topic == "mark_unread" {
         // ConversationsReq / ClearUnreadReq: repeated Conversation conversations = 1
+        var removed = false;
         var pos: i64 = 0;
         while pos < q.data.len {
             var fnm: i32 = 0; var wt: i32 = 0;
@@ -1074,15 +1075,27 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
                 let csl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var tid: u8[>..] = []; var ctype: i32 = 1; var is_top: i32 = 0; var utag: i32 = 0;
+                    var expected: u8[>..] = [];
+                    var expected_time: i64 = 0;
                     var cp: i64 = 0;
                     while cp < csl.len {
                         var cf: i32 = 0; var cw: i32 = 0;
-                        if !protocol::read_tag(csl, cp, cf, cw) { break; }
-                        if cf == 2 && cw == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(csl, cp); if sok { tid.append(s); } }
-                        else if cf == 3 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { ctype = v as! i32; } }
+                        if !protocol::read_tag(csl, cp, cf, cw) { tid.clear(); break; }
+                        if cf == 2 && cw == protocol::WIRE_LEN { let s, sok = protocol::read_len_slice(csl, cp); if !sok { tid.clear(); break; } tid.append(s); }
+                        else if cf == 3 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if !vok || v > 2147483647 { tid.clear(); break; } ctype = v as! i32; }
                         else if cf == 9 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { is_top = v as! i32; } }
                         else if cf == 17 && cw == protocol::WIRE_VARINT { let v, vok = protocol::read_varint(csl, cp); if vok { utag = v as! i32; } }
-                        else { if !protocol::skip_field(csl, cp, cw) { break; } }
+                        else if topic == "del_convers" && cf == 100 {
+                            if cw != protocol::WIRE_LEN { tid.clear(); break; }
+                            let mid, valid = protocol::read_len_slice(csl,cp);
+                            if !valid || mid.len == 0 { tid.clear(); break; }
+                            expected.append(mid);
+                        } else if topic == "del_convers" && cf == 101 {
+                            if cw != protocol::WIRE_VARINT { tid.clear(); break; }
+                            let v, valid = protocol::read_varint(csl,cp);
+                            if !valid || v == 0 || v > 9223372036854775807 { tid.clear(); break; }
+                            expected_time = v as! i64;
+                        } else { if !protocol::skip_field(csl, cp, cw) { tid.clear(); break; } }
                     }
                     if tid.len > 0 {
                         if topic == "clear_unread" {
@@ -1094,13 +1107,10 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
                                 push_conv_sync(hub, app_key[..], user_id[..], hub.conns[idx].session_id[..], tid[..], ctype, "clear_unread", 0);
                             }
                         } else if topic == "del_convers" {
-                            let st, e = kboot_orm::db_prepare(db, "UPDATE conversations SET is_delete = 1, unread_count = 0, unread_tag = 0, mention_type = 0, updated_time = ? WHERE app_key = ? AND user_id = ? AND target_id = ? AND channel_type = ?");
-                            if e.is_ok() {
-                                let _ = kboot_orm::sqlite_bind_int(st, 1, now); let _ = kboot_orm::sqlite_bind_text(st, 2, app_key[..]);
-                                let _ = kboot_orm::sqlite_bind_text(st, 3, user_id[..]); let _ = kboot_orm::sqlite_bind_text(st, 4, tid[..]);
-                                let _ = kboot_orm::sqlite_bind_int(st, 5, ctype); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
-                                push_conv_sync(hub, app_key[..], user_id[..], hub.conns[idx].session_id[..], tid[..], ctype, "del_convers", 1);
-                            }
+                            if chat_repo::hide_conversation(db,app_key[..],user_id[..],tid[..],ctype,expected[..],expected_time,now) {
+                                removed = true;
+                                push_conv_sync(hub,app_key[..],user_id[..],hub.conns[idx].session_id[..],tid[..],ctype,"del_convers",1);
+                            } else { result_code = 12001; }
                         } else if topic == "top_convers" {
                             let st, e = kboot_orm::db_prepare(db, "UPDATE conversations SET is_top = ?, top_updated_time = ?, updated_time = ? WHERE app_key = ? AND user_id = ? AND target_id = ? AND channel_type = ?");
                             if e.is_ok() {
@@ -1124,6 +1134,10 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
                     }
                 }
             } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
+        }
+        if topic == "del_convers" {
+            if !removed { result_code = 12001; }
+            if result_code == 0 { protocol::put_bool(resp_data,1,true); }
         }
     } else if topic == "undisturb_convers" {
         var pos: i64 = 0;

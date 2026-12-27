@@ -72,8 +72,12 @@ check: layers
 	$(K) check --locked --offline mobile_test.k
 
 test: layers
-	@set -e; for entry in cli_test.k cli_*_test.k perf_state_test.k server_perf_test.k perf_render_test.k; do \
+	@set -e; for entry in cli_test.k cli_*_test.k server_perf_test.k perf_render_test.k; do \
 	  $(K) --locked --offline --debug "$$entry"; done
+	# The full chat state initializer exceeds TinyCC's expression stack.
+	@mkdir -p build
+	$(K) build --locked --offline --debug perf_state_test.k -o build/perf_state_test
+	./build/perf_state_test
 	$(K) test --build --locked --offline --debug --timeout 120 async_net_test.k
 	$(K) test --build --locked --offline --debug --timeout 30 draft_writer_test.k
 	$(K) --locked --offline --debug pb_test.k

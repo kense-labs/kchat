@@ -264,6 +264,72 @@ fn test_attachment_draft() {
     assert(mobile_media::consume_voice(ui.voice_uploads,12) && !mobile_media::consume_voice(ui.voice_uploads,12));
 }
 
+fn test_chat_removal() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    var ws = ws_client::WsClient { .. };
+    st.conversations.clear();
+    let peer = chat_state::ConversationItem { target_id:"row", channel_type:1, title:"Peer", latest_id:"m1", sort_time:5, .. };
+    let group = chat_state::ConversationItem { target_id:"row", channel_type:2, title:"Group", latest_id:"m1", sort_time:5, .. };
+    st.conversations.push(peer);
+    st.conversations.push(group);
+    let item = chat_state::removal_snapshot(st,0);
+    assert(chat_state::removal_index(st,item) == 0);
+    assert(chat_state::removal_index(st,chat_state::removal_snapshot(st,-1)) == -1);
+    assert(!chat_state::removal_allowed(true,true,false,1,3));
+    assert(!chat_state::removal_allowed(true,true,true,0,3));
+    assert(!chat_state::removal_allowed(true,true,true,2,129));
+    assert(!chat_state::removal_expired(10,15009) && chat_state::removal_expired(10,15010));
+    assert(!chat_state::removal_expired(10,9));
+    st.conversations[0] = group;
+    st.conversations[1] = peer;
+    assert(chat_state::removal_index(st,item) == 1);
+    st.conversations[1].sort_time = 6;
+    assert(!chat_state::request_removal(st,ws,item) && st.conversations.len == 2);
+    st.conversations[1] = peer;
+    st.demo = false;
+    assert(!chat_state::request_removal(st,ws,item) && st.conversations.len == 2);
+    st.removal = item;
+    st.removal.tag.append("remove_chat:2");
+    chat_state::handle_query_ack(st,ws,"remove_chat:1",0,"\x08\x01");
+    assert(st.removal.target.len > 0 && st.conversations.len == 2);
+    chat_state::handle_query_ack(st,ws,"remove_chat:2",12001,"");
+    assert(st.removal.target.len == 0 && st.conversations.len == 2);
+    st.removal = item;
+    st.removal.tag.append("remove_chat:3");
+    chat_state::handle_query_ack(st,ws,"remove_chat:3",0,"");
+    assert(st.removal.target.len == 0 && st.conversations.len == 2);
+    st.removal = item;
+    st.removal.tag.append("remove_chat:4");
+    st.conversations[1].latest_id.clear();
+    st.conversations[1].latest_id.append("m2");
+    chat_state::handle_query_ack(st,ws,"remove_chat:4",0,"\x08\x01");
+    assert(st.conversations.len == 2 && st.conversations[1].latest_id[..] == "m2");
+    st.conversations[1] = peer;
+    st.removal = item;
+    st.removal.owner.clear();
+    chat_state::finish_removal(st,0,true);
+    assert(st.conversations.len == 2);
+    st.removal = item;
+    st.removal.tag.append("remove_chat:5");
+    let lost = ws_client::WsEvent { kind:ws_client::EV_DISCONNECTED, .. };
+    chat_state::handle_ws_event(st,ws,lost);
+    assert(st.removal.target.len == 0 && st.conversations.len == 2);
+    chat_state::handle_query_ack(st,ws,"remove_chat:5",0,"\x08\x01");
+    assert(st.conversations.len == 2);
+    let before = st.messages.len;
+    st.drafts.push(chat_state::Draft { target:"row", channel:1, .. });
+    let drafts = st.drafts.len;
+    st.removal = item;
+    st.removal.tag.append("remove_chat:6");
+    chat_state::handle_query_ack(st,ws,"remove_chat:6",0,"\x08\x01");
+    assert(st.conversations.len == 1 && st.conversations[0].channel_type == 2);
+    assert(st.messages.len == before && st.drafts.len == drafts);
+    st.demo = true;
+    let last = chat_state::removal_snapshot(st,0);
+    assert(chat_state::request_removal(st,ws,last) && st.conversations.len == 0);
+}
+
 fn test_devices() {
     var st = chat_state::KChatState { .. };
     chat_state::seed_demo_state(st);
@@ -1775,6 +1841,7 @@ fn main() {
     test_emoji_catalog_search();
     test_trade_chart();
     test_attachment_draft();
+    test_chat_removal();
     test_devices();
     test_feedback();
     test_document_actions();

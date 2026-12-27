@@ -298,6 +298,7 @@ root struct MobileUiState {
     list_scroll_y:      i32                  = 0,
     list_scroll_max:    i32                  = 0,
     scroll_vel:         i32                  = 0,
+    swipe_row: chat_state::Removal = chat_state::Removal { .. },
     swipe_conv_idx:     i32                  = -1,
     swipe_offset:       i32                  = 0,
     search_open:        bool                 = false,

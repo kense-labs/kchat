@@ -11,6 +11,7 @@
 | 断线恢复 | scripts/android-network-live.sh | 模拟器原生网络探针、离线队列、恢复后的投递次数、草稿和已读状态 |
 | 附件与头像 | scripts/android-ui-live.sh | 系统选择器测试替身、文件下载、个人和群头像裁剪与像素校验 |
 | 行情图分享 | EditorProbe 的 trade 及 android_ui_live.k | 模拟行情、内置回测、分享卡片和 KStudio 链接，不含外部程序执行 |
+| 左滑删除会话 | EditorProbe 的 chat_removal、android_ui_live.k 和 mobile_test.k | 取消与确认、列表重排、离线失败、另一个登录设备的通知与列表、历史保留和新消息恢复。写入时的版本检查需配套服务端 |
 | 登录设备 | EditorProbe 的 devices 结果和 android_ui_live.k | 识别 Android、取消、服务端拒绝、刷新、单台与批量下线，核对保留的会话 |
 
 复现命令和 K 内置证明范围见 [Android 测试记录](android-ime.zh-CN.md)。
@@ -21,7 +22,6 @@
 
 | 操作 | 当前差异 | 验收场景 |
 | --- | --- | --- |
-| 删除会话 | 桌面 ACT_ROW_DELETE 提交 del_convers，Android ACT_CONV_DELETE 只移除本地行 | 左滑、取消、列表重排、确认、离线失败、重新同步和另一设备列表，区分删除会话与清空历史 |
 | 撤回好友申请 | 桌面 ACT_CANCEL_REQ_BASE 调用 cancel_friend_apply，Android 新朋友页未区分发送方向，decide_request 拒绝处理发出的申请 | 两账号分别查看发出和收到的申请，撤回后核对双方列表和角标 |
 | 删除好友与黑名单 | Android ACT_PROFILE_DEL_FR 和 ACT_PROFILE_BLOCK 忽略接口失败 | 二次确认、失败后保留资料、重试、解除屏蔽与多端一致性 |
 | 退出登录 | 桌面 ACT_LOGOUT 先确认，Android 直接退出 | 返回或取消保留登录，确认后保存草稿并隔离下一个账号 |

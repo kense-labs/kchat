@@ -779,6 +779,34 @@ fn encode_group_pb_by_id(db: const kboot_orm::Db&, app_key: const u8[:], group_i
 
 // ---- Conversation & Message operations ----
 
+fn valid_removal(target_size: i64, channel: i32, latest_size: i64, sort_time: i64) -> bool
+    ensures exact: result == (target_size >= 1 && target_size <= 128 && (channel == 1 || channel == 2) &&
+        latest_size >= 0 && latest_size <= 128 && sort_time >= 0 && (latest_size == 0 || sort_time == 0))
+{
+    if target_size <= 0 || target_size > 128 || channel < 1 || channel > 2 { return false; }
+    return latest_size >= 0 && latest_size <= 128 && sort_time >= 0 && (latest_size == 0 || sort_time == 0);
+}
+
+// Hide the list entry only. History belongs to the separate clear-history operation.
+// An Android confirmation is tied to the message visible when the row was swiped.
+fn hide_conversation(db: const kboot_orm::Db&, app: const u8[:], uid: const u8[:], target: const u8[:],
+                     channel: i32, latest: const u8[:], sort_time: i64, now: i64) -> bool {
+    if !valid_removal(target.len,channel,latest.len,sort_time) { return false; }
+    let st, err = kboot_orm::db_prepare(db,
+        "UPDATE conversations SET is_delete=1, unread_count=0, unread_tag=0, mention_type=0, updated_time=? WHERE app_key=? AND user_id=? AND target_id=? AND channel_type=? AND (?='' OR latest_msg_id=?) AND (?=0 OR sort_time=?) RETURNING target_id");
+    if !err.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_int(st,1,now) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,2,app) != kboot_orm::SQLITE_OK || kboot_orm::sqlite_bind_text(st,3,uid) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,4,target) != kboot_orm::SQLITE_OK || kboot_orm::sqlite_bind_int(st,5,channel) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,6,latest) != kboot_orm::SQLITE_OK || kboot_orm::sqlite_bind_text(st,7,latest) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st,8,sort_time) != kboot_orm::SQLITE_OK || kboot_orm::sqlite_bind_int(st,9,sort_time) != kboot_orm::SQLITE_OK { return false; }
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+    var rc = kboot_orm::sqlite_step(st);
+    while rc == kboot_orm::SQLITE_ROW { rc = kboot_orm::sqlite_step(st); }
+    return rc == kboot_orm::SQLITE_DONE;
+}
+
 fn upsert_conversation(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                        target_id: const u8[:], channel_type: i32, sub_channel: const u8[:],
                        msg_id: const u8[:], msg_seq: i64, sort_time: i64, inc_unread: bool, mention_type: i32 = 0) {

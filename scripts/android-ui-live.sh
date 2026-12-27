@@ -39,6 +39,11 @@ kact wait --port "$port" --timeout 120
 test -s "$test_dir/kchat.db"
 # Fail exactly one single-device update in the disposable test database.
 sqlite3 -bail -cmd '.timeout 5000' "$test_dir/kchat.db" <<'SQL'
+CREATE TRIGGER reject_group_removal BEFORE UPDATE OF is_delete ON conversations
+WHEN NEW.channel_type = 2 AND NEW.is_delete = 1
+BEGIN
+    SELECT RAISE(ABORT, 'simulated list update failure');
+END;
 CREATE TABLE device_test_failures (attempt INTEGER PRIMARY KEY);
 CREATE TRIGGER reject_first_signout BEFORE UPDATE OF revoked ON user_sessions
 WHEN NEW.revoked = 1 AND OLD.device_id IN ('apk-laptop','apk-tablet')
@@ -80,6 +85,7 @@ grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: devices=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM device_test_failures;")" == "1" ]]
+grep -q 'INSTRUMENTATION_RESULT: chat_removal=passed' "$log"
 expected="hello aa 你好"
 for ((n=0; n<100; n++)); do expected+="测试"; done
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]

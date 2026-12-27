@@ -755,10 +755,24 @@ fn clear_portrait_preview() {
     if g_ui.portrait.seq == 0 { g_ui.portrait = mobile_media::Selection { .. }; }
 }
 
+fn dismiss_mobile_confirmation() {
+    clear_portrait_preview();
+    mobile_devices::cancel(g_ui.devices);
+    if g_ui.confirm_action == mobile_theme::ACT_CONV_DELETE { g_ui.swipe_row = chat_state::Removal { .. }; }
+    g_ui.confirm_action = 0;
+}
+
 fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_CONV_DELETE {
+        if !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS {
+            let _ = chat_state::request_removal(g_st,g_wsc,g_ui.swipe_row);
+        }
+        g_ui.swipe_row = chat_state::Removal { .. };
+        return;
+    }
     if a == mobile_theme::ACT_REVOKE_SESSION {
         if !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_SESSIONS {
             mobile_devices::request(g_ui.devices,g_st,g_net,true);
@@ -866,7 +880,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
     if action == mobile_theme::ACT_NONE { return; }
 
-    if action == mobile_theme::ACT_DISMISS_CONFIRM { clear_portrait_preview(); mobile_devices::cancel(g_ui.devices); g_ui.confirm_action = 0; return; }
+    if action == mobile_theme::ACT_DISMISS_CONFIRM { dismiss_mobile_confirmation(); return; }
     if action == mobile_theme::ACT_CONFIRM { confirm_mobile_action(); return; }
     if g_ui.confirm_action != 0 { return; }
     if action == mobile_theme::ACT_MEMBER_MUTE { manage_mobile_member(action,arg_i); return; }
@@ -1212,11 +1226,17 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0;
         return;
     }
-    if action == mobile_theme::ACT_CONV_DELETE && arg_i >= 0 && arg_i < (g_st.conversations.len as! i32) {
-        var k: i64 = arg_i;
-        while k + 1 < g_st.conversations.len { g_st.conversations[k] = g_st.conversations[k + 1]; k += 1; }
-        g_st.conversations.pop();
-        g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0;
+    if action == mobile_theme::ACT_CONV_DELETE {
+        g_ui.swipe_conv_idx = -1;
+        g_ui.swipe_offset = 0;
+        if g_st.removal.target.len > 0 {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Removing chat…","正在删除会话…"));
+            return;
+        }
+        if arg_i < 0 || chat_state::removal_index(g_st,g_ui.swipe_row) != arg_i { return; }
+        let row = g_st.conversations[arg_i];
+        g_ui.confirm_name = if row.title.len > 0 { row.title } else { row.target_id };
+        g_ui.confirm_action = action;
         return;
     }
 
@@ -2610,6 +2630,12 @@ fn tick_mobile_motion() {
     if g_ui.motion.toast_p == 0 && !live_toast { g_ui.motion.toast_cached.clear(); }
 
     // 9. Step Conversation Swipe-Left spring reveal
+    if g_ui.swipe_conv_idx >= 0 && chat_state::removal_index(g_st,g_ui.swipe_row) != g_ui.swipe_conv_idx {
+        g_ui.swipe_conv_idx = -1;
+        g_ui.swipe_offset = 0;
+        g_ui.motion.swipe_cached_idx = -1;
+        g_ui.motion.swipe_x_cur = 0;
+    }
     if g_ui.swipe_conv_idx >= 0 { g_ui.motion.swipe_cached_idx = g_ui.swipe_conv_idx; }
     let sw_target: i32 = if g_ui.swipe_conv_idx >= 0 { g_ui.swipe_offset } else { 0 };
     if g_ui.touch_active && g_ui.swipe_conv_idx >= 0 && g_ui.touch_moved_far {
@@ -3224,6 +3250,9 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         var hz0 = mobile_kmob::HitZone { .. };
         if mobile_kmob::hit_test(g_fb, x, y, hz0) {
             if hz0.action == mobile_theme::ACT_OPEN_LINK { let _ = resolve_chat_link(hz0,g_pressed_link); }
+            if hz0.action == mobile_theme::ACT_OPEN_CONV {
+                g_ui.swipe_row = chat_state::removal_snapshot(g_st,hz0.arg_i);
+            }
             g_ui.pressed_action = hz0.action;
             g_ui.pressed_arg = hz0.arg_i;
             if (hz0.action == mobile_theme::ACT_LOGIN_METAMASK || hz0.action == mobile_theme::ACT_INTRO_ENTER) && hz0.w > 0 && hz0.h > 0 {
@@ -3336,6 +3365,11 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             // Horizontal swipe-left reveal on Chats conversation rows
             if screen == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS &&
                dx_tot > dy_tot * 2 && g_ui.pressed_action == mobile_theme::ACT_OPEN_CONV {
+                if chat_state::removal_index(g_st,g_ui.swipe_row) != g_ui.pressed_arg {
+                    g_ui.swipe_conv_idx = -1;
+                    g_ui.swipe_offset = 0;
+                    return g_ui.tap_counter;
+                }
                 g_ui.swipe_conv_idx = g_ui.pressed_arg;
                 g_ui.swipe_offset = mobile_nav::clamp_swipe_reveal(g_ui.swipe_offset - dx, 240);
                 return g_ui.tap_counter;
@@ -3407,6 +3441,8 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.pressed_arg = -1;
             return g_ui.tap_counter;
         }
+        let down_action = g_ui.pressed_action;
+        let down_index = g_ui.pressed_arg;
         g_ui.pressed_action = mobile_theme::ACT_NONE;
         g_ui.pressed_arg = -1;
         let elapsed = (now - g_ui.touch_down_ms) as! i32;
@@ -3415,6 +3451,14 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.scroll_vel = 0;
             var hz = mobile_kmob::HitZone { .. };
             if mobile_kmob::hit_test(g_fb, x, y, hz) {
+                let row_button = hz.action == mobile_theme::ACT_CONV_DELETE || hz.action == mobile_theme::ACT_CONV_PIN ||
+                    hz.action == mobile_theme::ACT_CONV_MUTE || hz.action == mobile_theme::ACT_CONV_UNREAD;
+                if row_button && (hz.action != down_action || hz.arg_i != down_index || g_ui.swipe_conv_idx != hz.arg_i ||
+                   chat_state::removal_index(g_st,g_ui.swipe_row) != hz.arg_i) {
+                    g_ui.swipe_conv_idx = -1;
+                    g_ui.swipe_offset = 0;
+                    return g_ui.tap_counter;
+                }
                 if gest == mobile_nav::GESTURE_LONG_PRESS && hz.long_action != 0 {
                     dispatch_action(hz.long_action, hz.arg_i);
                 } else if hz.action == mobile_theme::ACT_OPEN_LINK {
@@ -3602,7 +3646,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
 }
 
 export fn kmobile_back_pressed() -> i32 {
-    if g_ui.confirm_action != 0 { clear_portrait_preview(); mobile_devices::cancel(g_ui.devices); g_ui.confirm_action = 0; return 1; }
+    if g_ui.confirm_action != 0 { dismiss_mobile_confirmation(); return 1; }
     if g_ui.update_sheet_open { g_ui.update_sheet_open = false; return 1; }
     if g_ui.msg_menu_idx >= 0 { g_ui.msg_menu_idx = -1; return 1; }
     if g_ui.lang_sheet_open { g_ui.lang_sheet_open = false; return 1; }

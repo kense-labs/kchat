@@ -1169,7 +1169,8 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     let zh = st.zh;
     let a = ui.confirm_action;
     let portrait = a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR;
-    let label = if a == mobile_theme::ACT_REVOKE_SESSION && ui.devices.others { message::tr(zh,"Sign out all other devices","下线其他全部设备") }
+    let label = if a == mobile_theme::ACT_CONV_DELETE { message::tr(zh,"Delete chat","删除会话") }
+        else if a == mobile_theme::ACT_REVOKE_SESSION && ui.devices.others { message::tr(zh,"Sign out all other devices","下线其他全部设备") }
         else if a == mobile_theme::ACT_REVOKE_SESSION { message::tr(zh,"Sign out this device","下线该设备") }
         else if a == mobile_theme::ACT_PICK_GROUP_AVATAR { message::tr(zh,"Set group avatar","设为群头像") }
         else if a == mobile_theme::ACT_PICK_MY_AVATAR { message::tr(zh,"Set avatar","设为头像") }
@@ -1187,12 +1188,17 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         else { message::tr(zh,"Delete message","删除消息") };
     let cancel = message::tr(zh,"Cancel","取消");
     let y = ui.h - ui.safe_bottom - 122;
-    let extra: i32 = if portrait { 136 } else if ui.confirm_name.len > 0 { 44 } else { 0 };
+    let extra: i32 = if portrait { 136 } else if a == mobile_theme::ACT_CONV_DELETE { 80 } else if ui.confirm_name.len > 0 { 44 } else { 0 };
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, mobile_kmob::rgba(0x000000, 100));
     mobile_kmob::add_hit(fb, mobile_theme::ACT_DISMISS_CONFIRM, 0, 0, 0, ui.w, ui.h);
     mobile_kmob::rect_asym(fb, 0, y-extra, ui.w, ui.h-y+extra, 16,16,0,0,p.surface);
     if portrait {
         mobile_kmob::image(fb,(ui.w-112)/2,y-120,112,112,12,mobile_theme::PORTRAIT_PREVIEW);
+    } else if a == mobile_theme::ACT_CONV_DELETE {
+        mobile_kmob::text(fb,16,y-extra+4,ui.w-32,38,ui.confirm_name[..],16,600,p.strong,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        let note = message::tr(zh,"Keep messages and drafts","仅从会话列表移除，保留聊天记录和草稿");
+        mobile_kmob::text(fb,10,y-38,ui.w-20,32,note,13,400,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_NONE,0,16,y-extra+4,ui.w-32,38,mobile_kmob::ROLE_LABEL,"remove_name",ui.confirm_name[..]);
     } else if extra > 0 { mobile_kmob::text(fb,16,y-extra,ui.w-32,extra,ui.confirm_name[..],14,500,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true); }
     mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if portrait || a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_CONFIRM, 0, 0, y, ui.w, 58, mobile_kmob::ROLE_BUTTON, "confirm", label);

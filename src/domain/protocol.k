@@ -838,6 +838,17 @@ fn enc_conver_action(target_id: const u8[:], ch_type: i32, has_top: bool, is_top
     put_bytes(out, 1, c[..]);
 }
 
+// Optional revision fields are ignored by earlier gateways.
+fn enc_remove_chat(target: const u8[:], channel: i32, latest: const u8[:], sort_time: i64, out: u8[>..]&) {
+    var item: u8[>..] = [];
+    put_bytes(item,2,target);
+    put_i32_always(item,3,channel);
+    if latest.len > 0 { put_bytes(item,100,latest); }
+    else if sort_time > 0 { put_i64(item,101,sort_time); }
+    out.clear();
+    put_bytes(out,1,item[..]);
+}
+
 fn enc_mark_unread(target_id: const u8[:], ch_type: i32, out: u8[>..]&) {
     out.clear();
     var item: u8[>..] = [];

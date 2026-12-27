@@ -149,6 +149,16 @@ struct ConversationItem {
     is_mute:      bool      = false,
 }
 
+struct Removal {
+    owner: u8[..128] = "",
+    target: u8[..128] = "",
+    channel: i32 = 0,
+    latest: u8[..128] = "",
+    sort_time: i64 = 0,
+    tag: u8[..128] = "",
+    started: i64 = 0,
+}
+
 struct TypingEntry {
     target:      u8[..128] = "",
     channel:     i32       = 1,
@@ -519,6 +529,8 @@ root struct KChatState {
     saved_server: u8[..256] = "",
     saved_org: u8[..64] = "",
     clear_target: u8[..128] = "",
+    removal: Removal = Removal { .. },
+    removal_seq: i64 = 0,
     clear_channel: i32 = 0,
     history_busy: bool = false,
     history_before: i64 = 0,
@@ -1971,6 +1983,7 @@ fn request_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 }
 
 fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
+    st.removal = Removal { .. };
     if st.session.active && !st.demo && st.session.authorization.len > 0 {
         let c = make_api(st);
         var lerr: u8[>..] = [];
@@ -3528,6 +3541,85 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     return ok;
 }
 
+fn removal_allowed(active: bool, same: bool, idle: bool, channel: i32, size: i64) -> bool
+    ensures exact: result == (active && same && idle && (channel == 1 || channel == 2) && size > 0 && size <= 128)
+{
+    return active && same && idle && (channel == 1 || channel == 2) && size > 0 && size <= 128;
+}
+
+fn removal_expired(start: i64, now: i64) -> bool
+    ensures exact: result == (start >= 0 && now >= start && now - start >= 15000)
+{
+    return start >= 0 && now >= start && now - start >= 15000;
+}
+
+fn removal_confirmed(code: i32, committed: bool, same_owner: bool, unchanged: bool) -> bool
+    ensures exact: result == (code == 0 && committed && same_owner && unchanged)
+{
+    return code == 0 && committed && same_owner && unchanged;
+}
+
+fn removal_snapshot(st: const KChatState&, index: i64) -> Removal {
+    if index < 0 || index >= st.conversations.len { return Removal { .. }; }
+    let c = st.conversations[index];
+    return Removal { owner:st.session.user_id, target:c.target_id, channel:c.channel_type,
+        latest:c.latest_id, sort_time:c.sort_time, .. };
+}
+
+fn removal_index(st: const KChatState&, item: const Removal&) -> i64 {
+    if !st.session.active || item.owner.len == 0 || st.session.user_id[..] != item.owner[..] { return -1; }
+    for i in st.conversations.len {
+        let c = st.conversations[i];
+        if c.target_id[..] == item.target[..] && c.channel_type == item.channel &&
+           c.latest_id[..] == item.latest[..] && c.sort_time == item.sort_time { return i; }
+    }
+    return -1;
+}
+
+// Hiding a chat does not erase messages, outbox items, or unsent drafts.
+fn finish_removal(st: KChatState&, code: i32, committed: bool) {
+    let item = st.removal;
+    st.removal = Removal { .. };
+    let i = removal_index(st,item);
+    let same = st.session.active && item.owner.len > 0 && item.owner[..] == st.session.user_id[..];
+    if !same { return; }
+    if !removal_confirmed(code,committed,same,i >= 0) {
+        notify_toast(st,message::tr(st.zh,"Removal unconfirmed. Check the chat list.","未能确认删除，请核对会话列表"));
+        return;
+    }
+    for j in i+1..st.conversations.len { st.conversations[j-1] = st.conversations[j]; }
+    st.conversations.pop();
+    notify_toast(st,message::tr(st.zh,"Chat removed","已删除会话"));
+}
+
+fn request_removal(st: KChatState&, wsc: ws_client::WsClient&, item: const Removal&) -> bool {
+    if !removal_allowed(st.session.active,removal_index(st,item) >= 0,st.removal.target.len == 0,item.channel,item.target.len) {
+        notify_toast(st,message::tr(st.zh,"Chat changed. Try again.","会话已变化，请重新操作"));
+        return false;
+    }
+    if st.demo {
+        st.removal = item;
+        finish_removal(st,0,true);
+        return true;
+    }
+    if !st.ws_connected || !wsc.connected || st.removal_seq == 9223372036854775807 {
+        notify_toast(st,message::tr(st.zh,"Offline. Try again when connected.","连接已断开，请重连后再试"));
+        return false;
+    }
+    st.removal_seq += 1;
+    let tag = str("remove_chat:",st.removal_seq);
+    var q: u8[>..] = [];
+    protocol::enc_remove_chat(item.target[..],item.channel,item.latest[..],item.sort_time,q);
+    if !ws_client::query(wsc,tag,"del_convers","",q[..]) {
+        notify_toast(st,message::tr(st.zh,"Could not remove chat","删除会话失败"));
+        return false;
+    }
+    st.removal = item;
+    set128(st.removal.tag,tag);
+    st.removal.started = ws_client::mono_ms();
+    return true;
+}
+
 fn finish_clear(st: KChatState&, success: bool) {
     if st.clear_target.len == 0 { return; }
     let tid = st.clear_target;
@@ -3861,6 +3953,15 @@ fn toggle_conv_mute(st: KChatState&, wsc: ws_client::WsClient&, target_id: const
 // ---- WS Event Ingestion ----
 
 fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:], code: i32, data: const u8[:]) {
+    if starts_with(tag,"remove_chat:") {
+        if st.removal.tag[..] != tag || st.removal.target.len == 0 { return; }
+        // Older servers return an empty response even on a failed write. Reconcile from the list.
+        finish_removal(st,code,data == "\x08\x01");
+        var q: u8[>..] = [];
+        protocol::enc_qry_convers(100,q);
+        let _ = ws_client::query(wsc,"qry_convers","qry_convers","",q[..]);
+        return;
+    }
     if starts_with(tag,"lookup:") { accept_lookup(st,tag,code,data); return; }
     if starts_with(tag,"search:") { accept_search(st,tag,code,data); return; }
     if starts_with(tag,"media:") {
@@ -4091,6 +4192,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
             load_conversation_details(st, wsc, st.active_target[..], st.active_ch_type);
         }
     } else if ev.kind == ws_client::EV_DISCONNECTED {
+        if st.removal.target.len > 0 { finish_removal(st,1,false); }
         st.media_requests.clear();
         st.media_bytes.clear();
         if st.draft_upload_id != 0 { fail_draft_upload(st); }
@@ -4569,6 +4671,13 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
 fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool {
     st.media_only = false;
     if !st.session.active || st.demo { return false; }
+    if st.removal.target.len > 0 && removal_expired(st.removal.started,ws_client::mono_ms()) {
+        finish_removal(st,1,false);
+        var q: u8[>..] = [];
+        protocol::enc_qry_convers(100,q);
+        let _ = ws_client::query(wsc,"qry_convers","qry_convers","",q[..]);
+        return true;
+    }
     if st.ws_connected && !wsc.connected {
         let lost = ws_client::WsEvent { kind: ws_client::EV_DISCONNECTED, reason: "offline", .. };
         handle_ws_event(st, wsc, lost);
