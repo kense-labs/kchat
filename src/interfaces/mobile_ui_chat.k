@@ -11,7 +11,7 @@ import std;
 import src.domain.message;
 import src.domain.emoji_catalog;
 import src.domain.translator;
-import src.domain.link_preview;
+import src.domain.chat_links;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.chat_state;
@@ -26,20 +26,26 @@ fn find_translation(st: const chat_state::KChatState&, mid: const u8[:]) -> i64 
     return -1;
 }
 
-fn first_url_in(s: const u8[:], out: u8[>..]&) -> bool {
-    out.clear();
-    var p = find(s, "https://");
-    if p < 0 { p = find(s, "http://"); }
-    if p < 0 { return false; }
-    var end = p;
-    while end < s.len {
-        let c = s[end];
-        if c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '"' || c == '<' || c == '>' { break; }
-        end += 1;
-    }
-    if end <= p + 8 { return false; }
-    out.append(s[p..end]);
-    return true;
+struct TextRun {
+    start: i64 = 0,
+    end: i64 = 0,
+    height: i32 = 0,
+    link: bool = false,
+}
+
+fn add_text_run(ui: mobile_theme::MobileUiState&, runs: TextRun[>..]&, mi: i32, disp: const u8[:],
+                start: i64, end: i64, link: bool, pt: i32, width: i32, mw: i32&, mh: i32&) {
+    if end <= start { return; }
+    let text = trim(disp[start..end]);
+    if text.len == 0 { return; }
+    var w: i32 = 0;
+    var h: i32 = 0;
+    let icon: i32 = if link { 18 } else { 0 };
+    measure_message(ui, (mi % 64 + ((start % 64) as! i32)) % 64, text, pt, width - icon, w, h);
+    if link && h < 28 { h = 28; }
+    if w + icon > mw { mw = w + icon; }
+    mh += h;
+    runs.push(TextRun { start: start, end: end, height: h, link: link });
 }
 
 fn is_audio_file(name: const u8[:]) -> bool {
@@ -319,9 +325,13 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     show_time.resize(span, false);
     var total_h: i32 = 16;
     var prev_ts: i64 = -1;
-    var url_tmp: u8[>..] = [];
+    var runs: TextRun[>..] = [];
+    var run_base: i64[>..] = [];
+    var previews: i64[>..] = [];
+    previews.resize(span,-1);
 
     for idx in span {
+        run_base.push(runs.len);
         let mi = vis_idx[idx];
         let m = st.messages[mi];
         if idx == 0 || (m.msg_time > 0 && prev_ts > 0 && (m.msg_time - prev_ts) >= 300000) {
@@ -357,7 +367,32 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 else if m.file_name.len > 0 { m.file_name[..] }
                 else { "[Message]" };
             var mw: i32 = 0; var mh: i32 = 0;
-            measure_message(ui, mi, disp, body_pt, max_bub_w - 24, mw, mh);
+            var a: i64 = 0;
+            var b: i64 = 0;
+            var cursor: i64 = 0;
+            if m.msg_type[..] == message::MSG_TEXT && m.text.len > 0 {
+                while chat_links::next_link(disp,cursor,a,b) {
+                    if cursor == 0 { previews[idx] = chat_state::find_link_preview(st, disp[a..b]); }
+                    add_text_run(ui,runs,mi,disp,cursor,a,false,body_pt,max_bub_w-24,mw,mh);
+                    // Keep closing punctuation visually attached, but outside the URL passed to Android.
+                    var visual_end = b;
+                    while visual_end < disp.len {
+                        let c = disp[visual_end];
+                        if c == '.' || c == ',' || c == '!' || c == '?' || c == ')' || c == ';' || c == 39 {
+                            visual_end += 1;
+                        } else if c >= 128 && chat_links::delimiter(disp,visual_end) {
+                            visual_end += 3;
+                        } else { break; }
+                    }
+                    add_text_run(ui,runs,mi,disp,a,visual_end,true,body_pt,max_bub_w-24,mw,mh);
+                    cursor = visual_end;
+                }
+            }
+            if cursor == 0 {
+                measure_message(ui, mi, disp, body_pt, max_bub_w - 24, mw, mh);
+            } else {
+                add_text_run(ui,runs,mi,disp,cursor,disp.len,false,body_pt,max_bub_w-24,mw,mh);
+            }
             var bw = mw + 24;
             if bw < 48 { bw = 48; }
             if bw > max_bub_w { bw = max_bub_w; }
@@ -371,8 +406,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 bh += th2 + 30;
                 if tw2 + 24 > bw { bw = if tw2 + 24 > max_bub_w { max_bub_w } else { tw2 + 24 }; }
             }
-            if first_url_in(disp, url_tmp) {
-                let lpi = chat_state::find_link_preview(st, url_tmp[..]);
+            if previews[idx] >= 0 {
+                let lpi = previews[idx];
                 if lpi >= 0 && st.link_previews[lpi].title.len > 0 {
                     bh += 62;
                     if bw < 216 { bw = if 216 > max_bub_w { max_bub_w } else { 216 }; }
@@ -386,6 +421,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         total_h += row_hs[idx];
     }
 
+    run_base.push(runs.len);
     let loading_initial = (span == 0) && (st.history_busy || (!st.demo && !st.ws_connected));
     let loading_older = (span > 0) && st.history_busy;
     let top_skel_h: i32 = if loading_older { 132 } else if span > 0 && st.history_before > 0 { 36 } else { 0 };
@@ -607,10 +643,38 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 let msg_rtl = rtl || message::has_rtl_script(disp);
                 let ti = find_translation(st, m.msg_id[..]);
                 let has_tr = ti >= 0 && st.translations[ti].translated.len > 0;
-                let preview_idx = if first_url_in(disp, url_tmp) { chat_state::find_link_preview(st, url_tmp[..]) } else { -1 };
+                let preview_idx = previews[idx];
                 let has_lp = preview_idx >= 0 && st.link_previews[preview_idx].title.len > 0;
                 let txt_vcenter = (m.reply_preview.len == 0 && !has_tr && !has_lp && bub_h == av_sz);
-                mobile_kmob::text(fb, bx + 12, if txt_vcenter { by } else { ty }, bw - 24, if txt_vcenter { bub_h } else { bub_h - (ty - by) - 6 }, disp, body_pt, 400, bcol, if msg_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, false, msg_rtl, txt_vcenter);
+                if !ui.multi_select_mode {
+                    mobile_kmob::add_hit(fb, tap_act, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_bub", disp, mobile_theme::ACT_MSG_ACTION_MENU);
+                }
+                var first_link: i64 = -1;
+                if run_base[idx] == run_base[idx+1] {
+                    mobile_kmob::text(fb, bx + 12, if txt_vcenter { by } else { ty }, bw - 24, if txt_vcenter { bub_h } else { bub_h - (ty - by) - 6 }, disp, body_pt, 400, bcol, if msg_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, false, msg_rtl, txt_vcenter);
+                } else {
+                    var line_y = ty;
+                    for ri in run_base[idx]..run_base[idx+1] {
+                        let run = runs[ri];
+                        let part = trim(disp[run.start..run.end]);
+                        let icon: i32 = if run.link { 18 } else { 0 };
+                        let ink = if run.link && !m.is_send { p.link } else { bcol };
+                        if run.link {
+                            if first_link < 0 { first_link = run.start; }
+                            mobile_kmob::text(fb,bx+10,line_y,18,run.height,"↗",14,600,ink,mobile_kmob::ALIGN_LEFT,true,false,true);
+                            if !ui.multi_select_mode {
+                                let single = run_base[idx+1] == run_base[idx]+1 && !has_lp && !has_tr && m.reply_preview.len == 0;
+                                mobile_kmob::add_hit(fb,mobile_theme::ACT_OPEN_LINK,mi,bx,if single { by } else { line_y },bw,
+                                    if single { bub_h } else { run.height },mobile_kmob::ROLE_BUTTON,"msg_link",part,
+                                    mobile_theme::ACT_MSG_ACTION_MENU,run.start);
+                            }
+                        }
+                        let right = !run.link && msg_rtl;
+                        mobile_kmob::text(fb,bx+12+icon,line_y,bw-24-icon,run.height,part,body_pt,400,ink,
+                            if right { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },false,right,true);
+                        line_y += run.height;
+                    }
+                }
 
                 // Inline Translation Block (matching Desktop "由免费翻译引擎提供支持")
                 if has_tr {
@@ -627,19 +691,15 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                     mobile_kmob::text(fb, bx + 12, tr_y + th2 + 4, bw - 24, 14, message::tr(zh, "Translated", "由免费翻译引擎提供支持"), 10, 400, sub_c, mobile_kmob::ALIGN_LEFT, true, rtl, true);
                 }
 
-                if !ui.multi_select_mode {
-                    mobile_kmob::add_hit(fb, tap_act, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_bub", disp, mobile_theme::ACT_MSG_ACTION_MENU);
-                }
                 // Inline Link Preview Card inside bubble bottom
                 if has_lp {
-                    let lpi = chat_state::find_link_preview(st, url_tmp[..]);
-                    let lp = st.link_previews[lpi];
+                    let lp = st.link_previews[preview_idx];
                     let lpy = by + bub_h - 56;
                     mobile_kmob::rect(fb, bx + 10, lpy, bw - 20, 48, 8, if m.is_send { mobile_kmob::rgba(0xffffff, 34) } else { p.tonal });
                     mobile_kmob::text(fb, bx + 18, lpy + 6, bw - 36, 18, lp.title[..], 12, 600, bcol, mobile_kmob::ALIGN_LEFT, true, false, true);
                     mobile_kmob::text(fb, bx + 18, lpy + 26, bw - 36, 16, lp.domain[..], 11, 400, if m.is_send { mobile_kmob::rgba(0xffffff, 184) } else { p.muted }, mobile_kmob::ALIGN_LEFT, true, false, true);
                     if !ui.multi_select_mode {
-                        mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_LINK, mi, bx + 10, lpy, bw - 20, 48, mobile_kmob::ROLE_BUTTON, "msg_link", lp.title[..]);
+                        mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_LINK, mi, bx + 10, lpy, bw - 20, 48, mobile_kmob::ROLE_BUTTON, "msg_link_preview", lp.title[..], mobile_theme::ACT_MSG_ACTION_MENU, first_link);
                     }
                 }
 

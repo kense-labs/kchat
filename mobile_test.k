@@ -5,6 +5,7 @@ import os;
 import src.application.mobile_drafts;
 import src.infrastructure.draft_writer;
 import src.domain.message;
+import src.domain.chat_links;
 import src.domain.emoji_catalog;
 import src.domain.activity;
 import src.domain.translator;
@@ -1031,7 +1032,68 @@ fn test_mobile_history() {
     assert(chat_state::matches_ci(long_text[..],"needle"));
 }
 
+fn test_message_links() {
+    let url = "https://github.com/kense-labs/kbrowser";
+    let mixed = "先看 http://example.org/a(b)?q=1&n=2#top，然后看 https://example.com/test。";
+    var a: i64 = 0;
+    var b: i64 = 0;
+    var target: u8[>..] = [];
+    assert(chat_links::next_link(mixed,0,a,b));
+    assert(mixed[a..b] == "http://example.org/a(b)?q=1&n=2#top");
+    let next = b;
+    assert(chat_links::next_link(mixed,next,a,b));
+    assert(mixed[a..b] == "https://example.com/test");
+    assert(!chat_links::at_offset(mixed,0,target));
+    assert(!chat_links::at_offset("javascript:alert(1)",0,target));
+    assert(!chat_links::at_offset("https://bad@example.com",0,target));
+    assert(chat_links::at_offset("https://example.com/a(b)).",0,target));
+    assert(target[..] == "https://example.com/a(b)");
+    var st = chat_state::KChatState { .. };
+    st.demo = true;
+    st.session.active = true;
+    st.has_active_conv = true;
+    st.active_target.append("peer");
+    st.active_ch_type = 1;
+    var m = chat_state::ChatMessage { conv_target: "peer", msg_id: "one", .. };
+    m.msg_type.append(message::MSG_TEXT);
+    m.text.append(url);
+    st.messages.push(m);
+    m.is_send = true;
+    m.msg_id.append("two");
+    m.text.clear();
+    m.text.append(mixed);
+    st.messages.push(m);
+    var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, .. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var links = 0;
+    for hz in fb.hits {
+        if hz.action != mobile_theme::ACT_OPEN_LINK { continue; }
+        var top = mobile_kmob::HitZone { .. };
+        assert(mobile_kmob::hit_test(fb,hz.x+hz.w/2,hz.y+hz.h/2,top));
+        assert(top.action == mobile_theme::ACT_OPEN_LINK && top.long_action == mobile_theme::ACT_MSG_ACTION_MENU);
+        assert(chat_links::at_offset(st.messages[top.arg_i].text[..],top.link_start,target));
+        if links == 0 { assert(target[..] == url); }
+        if links == 1 { assert(target[..] == "http://example.org/a(b)?q=1&n=2#top"); }
+        if links == 2 { assert(target[..] == "https://example.com/test"); }
+        links += 1;
+    }
+    assert(links == 3);
+    ui.multi_select_mode = true;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    for hz in fb.hits { assert(hz.action != mobile_theme::ACT_OPEN_LINK); }
+    ui.multi_select_mode = false;
+    st.messages[0].is_recalled = true;
+    st.messages[1].text.clear();
+    st.messages[1].text.append("ordinary text");
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    for hz in fb.hits { assert(hz.action != mobile_theme::ACT_OPEN_LINK); }
+}
+
 fn main() {
+    test_message_links();
     test_mobile_store();
     test_mobile_history();
     test_nav_and_new_contracts();

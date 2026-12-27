@@ -6,6 +6,7 @@ import std;
 import ffi;
 import os;
 import src.domain.message;
+import src.domain.chat_links;
 import src.domain.thumbnail;
 import src.domain.media_queue;
 import src.domain.emoji_catalog;
@@ -35,6 +36,7 @@ import src.interfaces.mobile_ui;
 
 // Global mobile runtime state (keep scalar g_booted at global slot 0 before root structs!)
 var g_booted:       bool                        = false;
+var g_pressed_link: u8[>..] = [];
 var g_net_started:  bool                        = false;
 var g_in_bg:        bool                        = false;
 var g_brands_uploaded: bool                     = false;
@@ -1175,17 +1177,6 @@ fn dispatch_action(action: i32, arg_i: i32) {
             let m = g_st.messages[arg_i];
             chat_state::open_merged_card(g_st, g_wsc, m.msg_id[..], m.text[..]);
             let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_MERGED_VIEW);
-        }
-        return;
-    }
-    if action == mobile_theme::ACT_OPEN_LINK {
-        if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
-            var url: u8[>..] = [];
-            if mobile_ui_chat::first_url_in(g_st.messages[arg_i].text[..], url) && url.len > 0 {
-                let _ = mobile_host::open_url(url[..]);
-            } else {
-                let _ = mobile_host::open_url(g_st.messages[arg_i].text[..]);
-            }
         }
         return;
     }
@@ -2541,6 +2532,15 @@ export fn kact_mobile_tick(frame_no: i32, ts_ms: i32) -> i32 {
     return g_ui.frame_no;
 }
 
+fn resolve_chat_link(hz: const mobile_kmob::HitZone&, out: u8[>..]&) -> bool {
+    out.clear();
+    if hz.action != mobile_theme::ACT_OPEN_LINK || g_ui.multi_select_mode ||
+       hz.arg_i < 0 || hz.arg_i >= g_st.messages.len { return false; }
+    let m = g_st.messages[hz.arg_i];
+    if m.is_recalled || m.msg_type[..] != message::MSG_TEXT || !chat_state::in_current_chat(g_st,m) { return false; }
+    return chat_links::at_offset(m.text[..],hz.link_start,out);
+}
+
 export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
     let _ = pid;
     let now = ws_client::mono_ms();
@@ -2551,8 +2551,10 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         g_ui.touch_moved_far = false;
         g_ui.touch_down_ms = now;
         g_ui.scroll_vel = 0;
+        g_pressed_link.clear();
         var hz0 = mobile_kmob::HitZone { .. };
         if mobile_kmob::hit_test(g_fb, x, y, hz0) {
+            if hz0.action == mobile_theme::ACT_OPEN_LINK { let _ = resolve_chat_link(hz0,g_pressed_link); }
             g_ui.pressed_action = hz0.action;
             g_ui.pressed_arg = hz0.arg_i;
             if (hz0.action == mobile_theme::ACT_LOGIN_METAMASK || hz0.action == mobile_theme::ACT_INTRO_ENTER) && hz0.w > 0 && hz0.h > 0 {
@@ -2737,6 +2739,12 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             if mobile_kmob::hit_test(g_fb, x, y, hz) {
                 if gest == mobile_nav::GESTURE_LONG_PRESS && hz.long_action != 0 {
                     dispatch_action(hz.long_action, hz.arg_i);
+                } else if hz.action == mobile_theme::ACT_OPEN_LINK {
+                    var url: u8[>..] = [];
+                    if resolve_chat_link(hz,url) && url[..] == g_pressed_link[..] && !mobile_host::open_url(url[..]) {
+                        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot open link", "无法打开链接"));
+                    }
+                    g_pressed_link.clear();
                 } else {
                     dispatch_action(hz.action, hz.arg_i);
                 }

@@ -60,6 +60,7 @@ struct HitZone {
     w:           i32 = 0,
     h:           i32 = 0,
     long_action: i32 = 0,
+    link_start: i64 = -1,
 }
 
 root struct FrameBuilder {
@@ -261,12 +262,12 @@ fn add_sem(fb: FrameBuilder&, role: i32, x: i32, y: i32, w: i32, h: i32, id_s: c
 }
 
 fn add_hit(fb: FrameBuilder&, action: i32, arg_i: i32, x: i32, y: i32, w: i32, h: i32,
-           role: i32 = ROLE_BUTTON, id_s: const u8[:] = "", label: const u8[:] = "", long_action: i32 = 0) {
+           role: i32 = ROLE_BUTTON, id_s: const u8[:] = "", label: const u8[:] = "", long_action: i32 = 0, link_start: i64 = -1) {
     if !fb.accept_hits { return; }
     let top = if y < fb.hit_top { fb.hit_top } else { y };
     let bottom = if y + h > fb.hit_bottom { fb.hit_bottom } else { y + h };
     if bottom <= top || w <= 0 { return; }
-    fb.hits.push(HitZone { action: action, arg_i: arg_i, x: x, y: top, w: w, h: bottom - top, long_action: long_action });
+    fb.hits.push(HitZone { action: action, arg_i: arg_i, x: x, y: top, w: w, h: bottom - top, long_action: long_action, link_start: link_start });
     if id_s.len > 0 || label.len > 0 {
         add_sem(fb, role, x, top, w, bottom - top, id_s, label);
     }
