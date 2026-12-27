@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+HOME="${HOME:-/root}"
+export HOME
 ARCH="${1:?usage: build-windows.sh <arm64|x64>}"
-STAGE="${KCHAT_STAGE:-$HOME/kchat-cross}"
+STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; else printf '%s' "$HOME/kchat-cross"; fi)}"
 LLVM="${LLVM_BIN:-/usr/lib/llvm-20/bin}"
 XWIN="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.19}"
+VERSION="${VERSION:-0.2.20}"
 OUT="$STAGE/win32-$ARCH"
 DIST="$STAGE/dist"
 

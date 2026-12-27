@@ -8,17 +8,67 @@ import src.infrastructure.api_client;
 import src.domain.json_codec;
 
 const LIMIT: i64 = 8388608;
+const WINDOWS_DEVICE_NAMES = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
 struct Entry {
     name: u8[..256] = "",
     directory: bool = false,
 }
 
+fn ascii_lower(b: u8) -> u8
+    ensures upper_to_lower: b < 'A' || b > 'Z' || result == b + 32
+    ensures other_bytes_stable: b >= 'A' && b <= 'Z' || result == b
+{
+    if b >= 'A' && b <= 'Z' { return b + 32; }
+    return b;
+}
+
+fn ascii_equal_fold(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len { if ascii_lower(a[i]) != ascii_lower(b[i]) { return false; } }
+    return true;
+}
+
 fn valid_name(name: const u8[:]) -> bool {
     if name.len == 0 || name.len > 255 || name[0] == '.' { return false; }
+    if name[name.len - 1] == ' ' || name[name.len - 1] == '.' { return false; }
+    let first_dot = find(name, ".");
+    let stem = if first_dot > 0 && first_dot < name.len { name[..first_dot] } else { name };
+    for device in WINDOWS_DEVICE_NAMES {
+        if ascii_equal_fold(stem, device) { return false; }
+    }
     for b in name {
-        if b < 32 || b == '/' || b == 92 || b == ':' || b == 127 { return false; }
+        if b < 32 || b == '/' || b == 92 || b == ':' || b == 127 ||
+           b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return false; }
     }
     return true;
+}
+
+fn has_extension(name: const u8[:], ext: const u8[:]) -> bool
+    ensures empty_extension_rejected: ext.len > 0 || !result
+{
+    if ext.len == 0 || name.len <= ext.len { return false; }
+    let dot = rfind(name, ".");
+    if dot < 0 || dot + 1 + ext.len != name.len { return false; }
+    for i in ext.len {
+        let at = dot + 1 + i;
+        if at < 0 || at >= name.len || ascii_lower(name[at]) != ascii_lower(ext[i]) { return false; }
+    }
+    return true;
+}
+
+fn is_audio_file(name: const u8[:]) -> bool {
+    return has_extension(name, "m4a") || has_extension(name, "wav") || has_extension(name, "mp3") ||
+           has_extension(name, "ogg") || has_extension(name, "flac") || has_extension(name, "aac") ||
+           has_extension(name, "opus");
+}
+
+fn is_video_file(name: const u8[:]) -> bool {
+    return has_extension(name, "mp4") || has_extension(name, "mov") || has_extension(name, "mkv") ||
+           has_extension(name, "webm") || has_extension(name, "avi") || has_extension(name, "m4v");
+}
+
+fn is_playable_file(name: const u8[:]) -> bool {
+    return is_audio_file(name) || is_video_file(name);
 }
 
 var g_sandbox_dir: u8[..512] = "";

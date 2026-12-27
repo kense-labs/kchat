@@ -555,6 +555,8 @@ root struct KChatState {
     draft_publish_body: u8[..4096] = "",
     attachment_name: u8[..128] = "",
     attachment_mid: u8[..128] = "",
+    attachment_cache_mid: u8[..128] = "",
+    attachment_cache_bytes: u8[>..] = [],
     attachment_pasted: bool = false,
     attachment_image: bool = false,
     choosing_avatar: bool = false,
@@ -1972,6 +1974,8 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     wsc.device_id.clear();
     wsc.replies.clear();
     st.session = Session { .. };
+    st.attachment_cache_mid.clear();
+    st.attachment_cache_bytes.clear();
     cancel_wallet_login(st);
     st.requests.clear();
     st.blocked_users.clear();
@@ -2099,6 +2103,8 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.fwd_target.clear();
     st.picked.clear();
     clear_attachment(st);
+    st.attachment_cache_mid.clear();
+    st.attachment_cache_bytes.clear();
     st.media_requests.clear();
     st.media_bytes.clear();
     st.media_only = false;
@@ -4929,6 +4935,17 @@ fn clear_attachment(st: KChatState&) {
     st.attachment_revision += 1;
 }
 
+// Keep the most recently downloaded attachment in memory so the synchronous
+// path has the same cache semantics as the asynchronous worker. The cache is
+// bounded by the attachment limit and is cleared with the authenticated
+// session reset.
+fn remember_attachment(st: KChatState&) {
+    if st.attachment_mid.len == 0 || st.attachment_bytes.len == 0 || st.attachment_bytes.len > attachments::LIMIT { return; }
+    st.attachment_cache_mid = st.attachment_mid;
+    st.attachment_cache_bytes.clear();
+    st.attachment_cache_bytes.append(st.attachment_bytes[..]);
+}
+
 fn browse_files(st: KChatState&, folder: const u8[:]) -> bool {
     if !attachments::browse(folder, st.file_entries, st.file_folder) {
         set128(st.err_modal, message::tr(st.zh, "Folder unavailable", "无法读取该目录"));
@@ -5013,7 +5030,16 @@ fn retrieve_attachment(st: KChatState&, index: i64) -> bool {
     if index < 0 || index >= st.messages.len { return false; }
     let m = st.messages[index];
     if m.is_recalled || !starts_with(m.file_url[..], "attachment:") || !attachments::valid_name(m.file_name[..]) { return false; }
+    let cache_hit = m.msg_id.len > 0 && m.msg_id[..] == st.attachment_cache_mid[..] && st.attachment_cache_bytes.len > 0 &&
+                    (m.file_size <= 0 || st.attachment_cache_bytes.len == m.file_size);
     clear_attachment(st);
+    if cache_hit {
+        st.attachment_bytes.append(st.attachment_cache_bytes[..]);
+        st.attachment_mid = m.msg_id;
+        st.attachment_name = m.file_name;
+        st.attachment_image = m.msg_type[..] == message::MSG_IMG;
+        return true;
+    }
     let c = make_api(st);
     if !attachments::download(c, m.msg_id[..], m.file_size, st.attachment_bytes) {
         clear_attachment(st);
@@ -5022,6 +5048,7 @@ fn retrieve_attachment(st: KChatState&, index: i64) -> bool {
     st.attachment_mid = m.msg_id;
     st.attachment_name = m.file_name;
     st.attachment_image = m.msg_type[..] == message::MSG_IMG;
+    remember_attachment(st);
     return true;
 }
 

@@ -1,10 +1,10 @@
 import std;
 import json;
-import http.client;
 import src.application.cli_social;
 import src.domain.cli_contract;
 import src.domain.social_commands;
 import src.infrastructure.preferences;
+import src.infrastructure.http_bridge;
 
 fn check(name: const u8[:], input: const u8[:], route: const u8[:], payload: const u8[:]) {
     var nodes: json::Node[>..] = [];
@@ -56,26 +56,26 @@ fn main() {
     let current = preferences::SavedSession {
         server_url: "https://chat.invalid", app_key: "app", authorization: "private-value", kchat_token: "ws-private", ..
     };
-    var routes = http::Loopback { .. };
-    http::loopback_route(routes, "GET", "/kchat/v1/users/info", 200, "application/json",
+    http_bridge::test_net_reset();
+    http_bridge::test_net_route("GET", "/kchat/v1/users/info", 200, "application/json",
         "{\"code\":0,\"data\":{\"user_id\":\"u\",\"authorization\":\"private-value\"}}");
-    http::loopback_route(routes, "POST", "/kchat/v1/friends/cancel", 200, "application/json",
+    http_bridge::test_net_route("POST", "/kchat/v1/friends/cancel", 200, "application/json",
         "{\"code\":0,\"data\":null}");
-    http::loopback_route(routes, "GET", "/kchat/v1/friends/list", 200, "application/json",
+    http_bridge::test_net_route("GET", "/kchat/v1/friends/list", 200, "application/json",
         "{\"code\":11005,\"msg\":\"private-value\"}");
-    http::loopback_route(routes, "GET", "/kchat/v1/auth/sessions", 200, "application/json",
+    http_bridge::test_net_route("GET", "/kchat/v1/auth/sessions", 200, "application/json",
         "{\"code\":0,\"data\":{\"label\":\"ws-private\"}}");
-    provide { Net = routes } {
-        assert(cli_social::execute("users.get", "{}", current, out, err));
-        assert(out[..] == "{\"user_id\":\"u\"}");
-        assert(cli_social::execute("contacts.cancel", "{\"userId\":\"u\"}", current, out, err));
-        assert(out[..] == "null");
-        assert(!cli_social::execute("contacts.list", "{}", current, out, err));
-        assert(out.len == 0 && find(err[..], "11005") >= 0 && find(err[..], "private-value") < 0);
-        assert(!cli_social::execute("sessions.list", "{}", current, out, err));
-        assert(out.len == 0 && find(err[..], "ws-private") < 0);
-        assert(!cli_social::execute("unknown.proxy", "{}", current, out, err));
-    }
-    assert(routes.hits == 4);
+    http_bridge::test_net_enable(true);
+    defer { http_bridge::test_net_reset(); };
+    assert(cli_social::execute("users.get", "{}", current, out, err));
+    assert(out[..] == "{\"user_id\":\"u\"}");
+    assert(cli_social::execute("contacts.cancel", "{\"userId\":\"u\"}", current, out, err));
+    assert(out[..] == "null");
+    assert(!cli_social::execute("contacts.list", "{}", current, out, err));
+    assert(out.len == 0 && find(err[..], "11005") >= 0 && find(err[..], "private-value") < 0);
+    assert(!cli_social::execute("sessions.list", "{}", current, out, err));
+    assert(out.len == 0 && find(err[..], "ws-private") < 0);
+    assert(!cli_social::execute("unknown.proxy", "{}", current, out, err));
+    assert(http_bridge::test_net_hits() == 4);
     print("cli_social_test: passed\n");
 }

@@ -1,9 +1,9 @@
 # KChat Unified Edge Gateway (kfik)
-# Routes all external KChat HTTP/WebSocket traffic through :80 to KBoot DDD services.
+# Routes all external KChat HTTP/WebSocket traffic through :9000 to KBoot DDD services.
 # Internal service-to-service endpoints (/kchat/internal/*) remain loopback-only on :9003.
 
 entrypoints "kchat" {
-  address = "0.0.0.0:80"
+  address = "0.0.0.0:9000"
 }
 
 routers "kchat-ws" {

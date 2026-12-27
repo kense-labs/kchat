@@ -1,5 +1,5 @@
 args {
-    gateway_port = "80"
+    gateway_port = "9000"
     api_port = "9001"
     nav_port = "9002"
     ws_port = "9003"
@@ -81,7 +81,7 @@ local_resource "kchat-gateway" {
     serve_cmd = "exec kfik --config gateway/kchat.acl"
     readiness_url = "http://127.0.0.1:${arg.gateway_port}/health"
     links = [
-        { name = "KChat Gateway (kfik) · 127.0.0.1:80", url = "http://127.0.0.1:80/health" },
+        { name = "KChat Gateway (kfik) · 127.0.0.1:9000", url = "http://127.0.0.1:9000/health" },
     ]
     resource_deps = ["kchat-connect", "kchat-api", "kchat-nav", "kchat-admin", "kchat-plugin-broker"]
     deps = ["gateway/kchat.acl"]

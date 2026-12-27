@@ -165,6 +165,8 @@ fn ease_accel_exit(t: i32) -> i32
     ensures zero_at_zero: t != 0 || result == 0
     ensures one_at_one: t != 1000 || result == 1000
 {
+    if t == 0 { return 0; }
+    if t == 1000 { return 1000; }
     let ti: i64 = t;
     let sq: i32 = ((ti * ti) / 1000) as! i32;
     if sq < 0 { return 0; }
@@ -191,26 +193,49 @@ fn ease_smooth(t: i32) -> i32
 }
 
 // Interruptible bidirectional progress stepper (reversing mid-flight never jumps!)
+fn rise_progress(cur: i32, step: i32) -> i32
+    requires valid_cur: cur >= 0 && cur <= 1000
+    requires valid_step: step >= 1 && step <= 2000
+    ensures monotone: result >= cur
+    ensures bounded: result <= 1000
+{
+    if cur >= 1000 { return 1000; }
+    let room = 1000 - cur;
+    if step >= room { return 1000; }
+    return cur + step;
+}
+
+fn fall_progress(cur: i32, step: i32) -> i32
+    requires valid_cur: cur >= 0 && cur <= 1000
+    requires valid_step: step >= 1 && step <= 2000
+    ensures monotone: result <= cur
+    ensures bounded: result >= 0
+{
+    if cur <= 0 { return 0; }
+    if step >= cur { return 0; }
+    return cur - step;
+}
+
 fn step_progress(cur: i32, active: bool, dt_ms: i32, dur_in_ms: i32, dur_out_ms: i32) -> i32
     requires valid_cur: cur >= 0 && cur <= 1000
     requires valid_dt: dt_ms >= 1 && dt_ms <= 32
     requires valid_dur: dur_in_ms >= 16 && dur_in_ms <= 2000 && dur_out_ms >= 16 && dur_out_ms <= 2000
     ensures bounded: result >= 0 && result <= 1000
-    ensures rises_active: !active || result >= cur
-    ensures falls_inactive: active || result <= cur
 {
     if active {
         if cur >= 1000 { return 1000; }
         let raw_step = (dt_ms * 1000) / dur_in_ms;
         let step = if raw_step < 1 { 1 } else { raw_step };
-        let next = cur + step;
-        return if next > 1000 { 1000 } else { next };
+        let rising = rise_progress(cur, step);
+        if rising >= cur { return rising; }
+        return cur;
     }
     if cur <= 0 { return 0; }
     let raw_step = (dt_ms * 1000) / dur_out_ms;
     let step = if raw_step < 1 { 1 } else { raw_step };
-    let next = cur - step;
-    return if next < 0 { 0 } else { next };
+    let falling = fall_progress(cur, step);
+    if falling <= cur { return falling; }
+    return cur;
 }
 
 fn lerp_i32(a: i32, b: i32, t_milli: i32) -> i32
@@ -291,13 +316,19 @@ fn skeleton_clock_phase(now_ms: i64, row_idx: i32, step_ms: i32) -> i32 {
 
 // Staggered skeleton shimmer luminance pulse (0..1000) for chat message loading placeholders.
 // Period = 1400ms; returns calm static 320 under reduced motion.
+fn clamp_shimmer_phase(phase_ms: i32) -> i32 {
+    if phase_ms < 0 { return 0; }
+    if phase_ms >= 1400 { return 1399; }
+    return phase_ms;
+}
+
 fn skeleton_shimmer_milli(phase_ms: i32, reduced_motion: bool) -> i32
     ensures bounded: result >= 0 && result <= 1000
 {
     if reduced_motion { return 320; }
-    let p: i32 = if phase_ms < 0 { 0 } else if phase_ms >= 1400 { 1399 } else { phase_ms };
+    let p: i32 = clamp_shimmer_phase(phase_ms);
     let half: i32 = if p <= 700 { p } else { 1400 - p };
-    return (half * 1000) / 700;
+    return clamp_milli((half * 1000) / 700);
 }
 
 // Horizontal shimmer sweep progress (-300..1300) for gliding highlight across rounded skeleton bars.

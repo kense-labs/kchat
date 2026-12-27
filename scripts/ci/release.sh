@@ -5,6 +5,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
 KACT_CONCURRENCY="${KACT_CONCURRENCY:-1}"
+export KACT_BIN
 if [ -z "${K_BIN:-}" ]; then
   if [ -x "$ROOT/../klang/build/k" ]; then
     K_BIN="$ROOT/../klang/build/k"
@@ -20,6 +21,7 @@ DRY_RUN=0
 SKIP_TESTS=0
 KEEP_VM=0
 PUBLISH=0
+INCLUDE_ANDROID=0
 TARGETS="darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-arm64,win32-x64"
 
 usage() {
@@ -29,6 +31,7 @@ Usage: scripts/ci/release.sh [options]
   --targets CSV     Comma-separated targets (default: all 6 arches)
   --dry-run         Validate kact DAG, version consistency & signing without building
   --skip-tests      Skip `make check && make test`
+  --android         Build and attach signed Android APK/AAB artifacts
   --keep-vm         Leave krun-arm64 running after build completes
   --publish         Commit, tag vX.Y.Z, push origin/main & create GitHub Release
 EOF
@@ -40,6 +43,7 @@ while [ $# -gt 0 ]; do
     --targets) TARGETS="${2:?missing targets}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
+    --android) INCLUDE_ANDROID=1; shift ;;
     --keep-vm) KEEP_VM=1; shift ;;
     --publish) PUBLISH=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -111,6 +115,15 @@ if [ "$PUBLISH" = "1" ] && ! command -v gh >/dev/null 2>&1; then
   echo "[release] ERROR: gh CLI required for --publish" >&2
   exit 1
 fi
+if [ "$INCLUDE_ANDROID" = "1" ]; then
+  KMOBILE_BIN="${KMOBILE_BIN:-$ROOT/../kmobile/build/kmobile}"
+  ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+  BUILD_TOOLS_DIR="${ANDROID_BUILD_TOOLS:-$(ls -d "$ANDROID_SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)}"
+  JDK21_HOME="${JDK21_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
+  [ -x "$KMOBILE_BIN" ] || { echo "[release] ERROR: kmobile binary not found: $KMOBILE_BIN" >&2; exit 1; }
+  [ -d "$BUILD_TOOLS_DIR" ] || { echo "[release] ERROR: Android SDK build-tools not found under $ANDROID_SDK" >&2; exit 1; }
+  [ -x "$JDK21_HOME/bin/java" ] || { echo "[release] ERROR: OpenJDK 21 not found at $JDK21_HOME" >&2; exit 1; }
+fi
 if printf '%s' "$TARGETS" | grep -q 'darwin-' && [ "${REQUIRE_MACOS_SIGNED:-1}" = "1" ]; then
   if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
     # shellcheck disable=SC1091
@@ -171,6 +184,14 @@ T_BUILD_0=$(date +%s)
 "$KACT_BIN" build --project kchat --release-version "$VERSION" --mode signed --targets "$TARGETS" --concurrency "$KACT_CONCURRENCY" --dir "$ROOT" --wait
 T_BUILD_1=$(date +%s)
 
+T_ANDROID_0=$(date +%s)
+if [ "$INCLUDE_ANDROID" = "1" ]; then
+  VERSION="$VERSION" K_BIN="$K_BIN" KMOBILE_BIN="$KMOBILE_BIN" \
+    ANDROID_HOME="$ANDROID_SDK" ANDROID_BUILD_TOOLS="$BUILD_TOOLS_DIR" JDK21_HOME="$JDK21_HOME" \
+    bash scripts/ci/build-android.sh
+fi
+T_ANDROID_1=$(date +%s)
+
 # Verify artifacts & generate SHA256SUMS
 DIST="$ROOT/dist"
 FILES=()
@@ -180,6 +201,9 @@ printf '%s' "$TARGETS" | grep -q 'linux-arm64'  && FILES+=("kchat_${VERSION}_arm
 printf '%s' "$TARGETS" | grep -q 'linux-x64'    && FILES+=("kchat_${VERSION}_amd64.deb" "KChat-v${VERSION}-linux-x64.tar.gz")
 printf '%s' "$TARGETS" | grep -q 'win32-arm64'  && FILES+=("KChat-v${VERSION}-win32-arm64-setup.exe" "KChat-v${VERSION}-win32-arm64.zip")
 printf '%s' "$TARGETS" | grep -q 'win32-x64'    && FILES+=("KChat-v${VERSION}-win32-x64-setup.exe" "KChat-v${VERSION}-win32-x64.zip")
+if [ "$INCLUDE_ANDROID" = "1" ]; then
+  FILES+=("KChat-v${VERSION}-android-universal.apk" "KChat-v${VERSION}-android-arm64.apk" "KChat-v${VERSION}-android.aab" "KChat-v${VERSION}-android.sha256")
+fi
 
 (
   cd "$DIST"
@@ -208,4 +232,4 @@ if [ "$PUBLISH" = "1" ]; then
 fi
 T_END=$(date +%s)
 
-echo "[release] DONE v${VERSION}: check/test=$((T_TEST_1 - T_TEST_0))s | vm+stage=$((T_VM_1 - T_VM_0))s | build=$((T_BUILD_1 - T_BUILD_0))s | publish=$((T_END - T_PUB_0))s | total=$((T_END - T_START))s"
+echo "[release] DONE v${VERSION}: check/test=$((T_TEST_1 - T_TEST_0))s | vm+stage=$((T_VM_1 - T_VM_0))s | build=$((T_BUILD_1 - T_BUILD_0))s | android=$((T_ANDROID_1 - T_ANDROID_0))s | publish=$((T_END - T_PUB_0))s | total=$((T_END - T_START))s"

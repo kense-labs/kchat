@@ -206,6 +206,22 @@ fn classify_touch_end(dx: i32, dy: i32, held_ms: i32, moved_far: bool) -> i32
 
 // Compute chat room vertical layout guaranteeing zero overlap with top notch/status bar
 // and keeping the composer strictly docked above the live Android IME soft keyboard.
+fn nonnegative_gap(high: i32, low: i32) -> i32 {
+    if high > low { return high - low; }
+    return 0;
+}
+
+fn bounded_composer_y(max_y: i32, list_y: i32, raw_y: i32) -> i32
+    requires valid_max: max_y >= 0
+    ensures lower: result >= 0
+    ensures upper: result <= max_y
+{
+    if raw_y < list_y { return max_y; }
+    if raw_y > max_y { return max_y; }
+    if raw_y < 0 { return 0; }
+    return raw_y;
+}
+
 fn compute_chat_layout(view_h: i32, safe_top: i32, safe_bottom: i32, kb_h: i32, composer_h: i32) -> ChatLayout
     requires valid_vh: view_h >= 240 && view_h <= 4096
     requires valid_st: safe_top >= 0 && safe_top <= 160
@@ -221,13 +237,10 @@ fn compute_chat_layout(view_h: i32, safe_top: i32, safe_bottom: i32, kb_h: i32, 
     let hy = safe_top;
     let hh = HEADER_H_PT;
     let ly = hy + hh;
+    let max_cy = view_h - composer_h;
     let raw_cy = view_h - bpad - composer_h;
-    let cy = if raw_cy < ly {
-        if view_h - composer_h >= 0 { view_h - composer_h } else { 0 }
-    } else {
-        raw_cy
-    };
-    let lh = if cy > ly { cy - ly } else { 0 };
+    let cy = bounded_composer_y(max_cy, ly, raw_cy);
+    let lh = nonnegative_gap(cy, ly);
     return ChatLayout {
         header_y: hy,
         header_h: hh,

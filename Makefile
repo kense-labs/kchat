@@ -87,13 +87,16 @@ test: layers
 
 e2e: layers build
 	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); \
-	  $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
+	  KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
 	  trap 'if kill -0 $$up_pid 2>/dev/null; then $(KACT) down --port $(KACT_PORT) >/dev/null 2>&1 || kill $$up_pid; fi; wait $$up_pid || true; rm -r "$$test_dir"' EXIT; \
 	  sleep 2; kill -0 $$up_pid; $(KACT) wait --port $(KACT_PORT) --timeout 120; \
 	  test -s "$$test_dir/kchat.db"; \
-	  KCHAT_LIVE_E2E=1 $(K) --locked --offline --debug e2e_live.k; \
-	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug cli_live.k; \
-	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_live.k
+	  $(K) build --locked --offline e2e_live.k -O0 -o build/e2e_live; \
+	  $(K) build --locked --offline cli_live.k -O0 -o build/cli_live; \
+	  $(K) build --locked --offline session_live.k -O0 -o build/session_live; \
+	  KCHAT_STORAGE_BACKEND=local KCHAT_LIVE_E2E=1 ./build/e2e_live; \
+	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/cli_live; \
+	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live
 
 .PHONY: test-redis
 test-redis:
@@ -123,7 +126,7 @@ dist:
 	bash scripts/ci/release.sh
 
 release:
-	bash scripts/ci/release.sh --publish
+	bash scripts/ci/release.sh --publish --android
 
 android-test: layers
 	$(K) check --locked --offline mobile_main.k

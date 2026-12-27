@@ -2398,6 +2398,18 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
             chat_state::retrieve_attachment(st, action - ACT_VIEW_FILE)
         };
         if ok_att {
+            if !st.async_net_enabled && open_downloaded_media(st, active_field) {
+                // Synchronous failures start from MODAL_NONE, so retain the
+                // explicit media error in the attachment panel instead of
+                // leaving the user with only a transient toast.
+                if st.err_modal.len > 0 {
+                    let media_err = st.err_modal;
+                    open_picker(st, chat_state::MODAL_ATTACHMENT);
+                    st.err_modal = media_err;
+                    active_field = FLD_NONE;
+                }
+                return true;
+            }
             open_picker(st, chat_state::MODAL_ATTACHMENT);
             active_field = FLD_NONE;
         } else { chat_state::notify_toast(st,theme::tr(st.zh,"Attachment unavailable","附件已失效或无法下载")); }
@@ -3447,6 +3459,9 @@ fn attachment_card(ui: kgpui::Elements&, parent: i64, m: const chat_state::ChatM
     let base = 100000+i*16;
     let id = 42000000+i*8;
     let image = m.msg_type[..] == message::MSG_IMG;
+    let audio = !image && attachments::is_audio_file(m.file_name[..]);
+    let video = !image && attachments::is_video_file(m.file_name[..]);
+    let playable = audio || video;
     let available = m.msg_id.len > 0 && starts_with(m.file_url[..],"attachment:");
     let photo_w = if limit < 247 { limit } else { 247.0 };
     if image && m.photo_w > 0 && m.photo_h > 0 && available {
@@ -3478,11 +3493,12 @@ fn attachment_card(ui: kgpui::Elements&, parent: i64, m: const chat_state::ChatM
             };
             if width >= 172 {
                 let ext = file_extension(m);
-                let tint = if image { 0x15803d } else if ext[..] == "PDF" { 0xdc4c3e } else { 0x3b67c4 };
+                let tint = if image { 0x15803d } else if audio { 0x7c3aed } else if video { 0xdc2626 }
+                    else if ext[..] == "PDF" { 0xdc4c3e } else { 0x3b67c4 };
                 let _ = row.child(r,kgpui::div(id+2).w(dp(38,dpi)).h(dp(44,dpi)).flex_none().rounded(dp(8,dpi))
                     .bg(kgpui::rgba(theme::hex(tint))).outline(kgpui::rgba(theme::hex(0xffffff), 0.14), dp(1, dpi))
                     .foreground(theme::hex(0xffffff),dp(10,dpi)).font_weight(700),
-                    if ext.len > 0 { ext[..] } else if image { "IMG" } else { "FILE" });
+                    if ext.len > 0 { ext[..] } else if image { "IMG" } else if audio { "AUDIO" } else if video { "VIDEO" } else { "FILE" });
             }
         };
         let _ = file.container(fp, kgpui::div(id+30).w_full().h(dp(1,dpi)).px(dp(12,dpi)).flex_none(), "SepWrap") { sw, swp =>
@@ -3491,15 +3507,45 @@ fn attachment_card(ui: kgpui::Elements&, parent: i64, m: const chat_state::ChatM
         let _ = file.container(fp,kgpui::div(id+4).row(dp(6,dpi)).items_center().px(dp(12,dpi)).h(dp(30,dpi)).w_full(),"Attachment") { footer,f =>
             if width >= 172 {
                 let _ = footer.child(f,kgpui::div(id+5).flex_1().h(dp(18,dpi)).text_left().truncate().foreground(p.faint,dp(11,dpi)),
-                    theme::tr(zh,"KChat File","KChat 文件"));
+                    if playable { theme::tr(zh,if audio { "KChat Audio" } else { "KChat Video" },if audio { "KChat 音频" } else { "KChat 视频" }) }
+                    else { theme::tr(zh,"KChat File","KChat 文件") });
             }
             if available {
                 let _ = footer.child(f,kgpui::div(35000000+i).w(dp(68,dpi)).h(dp(22,dpi)).text_right()
                     .foreground(theme::accent_ink(accent, p.dark),dp(11.5,dpi)).font_weight(500).on_click(ACT_VIEW_FILE+i),
-                    if image { theme::tr(zh,"Preview","预览图片") } else if m.is_send { theme::tr(zh,"Open","查看文件") } else { theme::tr(zh,"Download","下载文件") });
+                    if image { theme::tr(zh,"Preview","预览图片") }
+                    else if playable { theme::tr(zh,"Play","播放") }
+                    else if m.is_send { theme::tr(zh,"Open","查看文件") }
+                    else { theme::tr(zh,"Download","下载文件") });
             }
         };
     };
+}
+
+// Save and hand playable attachments to the host's registered media player.
+// Audio and video remain ordinary message attachments on the wire, so this
+// path works for both cached and newly downloaded files.
+fn open_downloaded_media(st: chat_state::KChatState&, field: i32&) -> bool {
+    if st.attachment_mid.len == 0 || !attachments::is_playable_file(st.attachment_name[..]) { return false; }
+    if st.attachment_bytes.len == 0 {
+        chat_state::set128(st.err_modal, theme::tr(st.zh, "Media download failed", "媒体下载失败"));
+        chat_state::notify_toast(st, st.err_modal[..]);
+        return true;
+    }
+    var path: u8[>..] = [];
+    if !attachments::save_download(st.attachment_name[..], st.attachment_bytes[..], path) {
+        chat_state::set128(st.err_modal, theme::tr(st.zh, "Could not save media", "无法保存媒体文件"));
+        chat_state::notify_toast(st, st.err_modal[..]);
+        return true;
+    }
+    if !window_frame::open_file(path[..]) {
+        chat_state::set128(st.err_modal, theme::tr(st.zh, "No compatible media player", "没有可用的媒体播放器"));
+        chat_state::notify_toast(st, st.err_modal[..]);
+        return true;
+    }
+    close_picker(st, field);
+    chat_state::notify_toast(st, message::tr(st.zh, "Opening media…", "正在打开媒体…"));
+    return true;
 }
 
 fn bubble_width(text: const u8[:], font_sz: f32 = 14.0, mono: bool = false) -> f32 {
@@ -6617,6 +6663,48 @@ fn composer_bounds(win_h: f32) -> f32, f32 {
     return min_h, max_h;
 }
 
+// Estimate wrapped draft rows before layout so the composer grows with the
+// text instead of keeping a single fixed-height input viewport. ASCII clusters
+// use one column and wider UTF-8 clusters use two. The final text renderer still
+// performs the exact shaping and wrapping.
+fn composer_text_rows(text: const u8[:], width: f32) -> i64
+    ensures at_least_one_row: result >= 1
+{
+    let raw_cols = (width / 7.2) as! i64;
+    let cols = if raw_cols < 12 { 12 } else if raw_cols > 240 { 240 } else { raw_cols };
+    var rows: i64 = 1;
+    var col: i64 = 0;
+    var at: i64 = 0;
+    while at < text.len {
+        if text[at] == '\n' {
+            rows += 1;
+            col = 0;
+            at += 1;
+            continue;
+        }
+        let next_raw = kgpui::next_grapheme(text, at);
+        let next = if next_raw > at { next_raw } else { at + 1 };
+        let units: i64 = if text[at] < 0x80 { 1 } else { 2 };
+        if col > 0 && col + units > cols {
+            rows += 1;
+            col = 0;
+        }
+        col += units;
+        at = next;
+    }
+    if rows < 1 { return 1; }
+    return rows;
+}
+
+fn auto_composer_height(text: const u8[:], available: f32, win_h: f32) -> f32 {
+    let min_h, max_h = composer_bounds(win_h);
+    let base = if win_h < 560.0 { 108.0 } else { 116.0 };
+    let draft_width = if available > 44.0 { available - 44.0 } else { 120.0 };
+    let rows = composer_text_rows(text, draft_width);
+    let desired = base + ((rows - 1) as! f32) * 12.0;
+    return if desired < min_h { min_h } else if desired > max_h { max_h } else { desired };
+}
+
 fn clamp_composer_height(st_h: i32, win_h: f32) -> f32 {
     let def_h: f32 = if win_h < 560 { 108.0 } else { 116.0 };
     if st_h <= 0 { return def_h; }
@@ -7474,7 +7562,12 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
     let file_count = chat_state::draft_attachment_count(st);
     let file_cols: i64 = if available >= 750.0 { 4 } else if available >= 570.0 { 3 } else if available >= 390.0 { 2 } else { 1 };
     let strip_h = draft_strip_height(file_count, file_cols, vp_h < 580.0);
-    let comp_h = clamp_composer_height(st.composer_height, vp_h) + strip_h;
+    let comp_base_h = if st.composer_height <= 0 {
+        auto_composer_height(st.in_composer[..], available, vp_h)
+    } else {
+        clamp_composer_height(st.composer_height, vp_h)
+    };
+    let comp_h = comp_base_h + strip_h;
     let composer_total_h = comp_h + reply_bar_h;
     let limit = if available > 550 { 420.0 } else if available < 230 { 100.0 } else { available - 130 };
     let blue = p.primary;

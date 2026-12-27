@@ -16,6 +16,79 @@ extern ptr fn fn_mobile_http(fp: u64, mp: u64, ml: i32, up: u64, ul: i32,
 
 var g_mobile_http_fn: u64 = 0;
 
+// K 0.9.3 has no `http::Loopback` provider or `provide` scope. Keep a small
+// explicit test transport in this bridge so legacy test runners can exercise
+// CLI state transitions without changing production HTTP behavior. It stays
+// disabled unless a test enables it directly.
+struct TestRoute {
+    method: u8[..16] = "",
+    path: u8[..2048] = "",
+    status: i32 = 0,
+    content_type: u8[..128] = "",
+    body: u8[..8192] = "",
+}
+
+var g_test_routes: TestRoute[>..] = [];
+var g_test_net_enabled = false;
+var g_test_net_hits: i64 = 0;
+
+fn test_net_reset() {
+    g_test_routes.clear();
+    g_test_net_enabled = false;
+    g_test_net_hits = 0;
+}
+
+fn test_net_route(method: const u8[:], path: const u8[:], status: i32,
+                  content_type: const u8[:], body: const u8[:]) {
+    var route = TestRoute { .. };
+    route.method.append(method);
+    route.path.append(path);
+    route.status = status;
+    route.content_type.append(content_type);
+    route.body.append(body);
+    g_test_routes.push(route);
+}
+
+fn test_net_enable(enabled: bool) {
+    g_test_net_enabled = enabled;
+}
+
+fn test_net_hits() -> i64 {
+    return g_test_net_hits;
+}
+
+fn request_path(url: const u8[:], out: u8[>..]&) {
+    out.clear();
+    let scheme = find(url, "://");
+    let start = if scheme >= 0 { scheme + 3 } else { 0 };
+    if start > url.len { return; }
+    let rest = url[start..];
+    let slash = find(rest, "/");
+    if slash < 0 { out.push('/'); }
+    else { out.append(rest[slash..]); }
+}
+
+fn test_net_request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> bool {
+    var path: u8[>..] = [];
+    request_path(req.url[..], path);
+    for route in g_test_routes {
+        if route.method[..] == req.method[..] && route.path[..] == path[..] {
+            resp.status = route.status;
+            resp.content_length = route.body.len;
+            resp.content_type = route.content_type;
+            resp.location.clear();
+            resp.headers_raw.clear();
+            resp.body.clear();
+            resp.body.append(route.body[..]);
+            g_test_net_hits += 1;
+            return true;
+        }
+    }
+    err.clear();
+    err.append("test HTTP route not found");
+    return false;
+}
+
 fn set_mobile_http(fp: u64) {
     g_mobile_http_fn = fp;
 }
@@ -90,6 +163,7 @@ fn pack_mobile_headers(headers: const u8[:], out: u8[>..]&) {
 }
 
 fn request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> bool {
+    if g_test_net_enabled { return test_net_request(req, resp, err); }
     if g_mobile_http_fn != 0 && starts_with(req.url[..], "https://") {
         resp.status = 0;
         resp.location.clear();

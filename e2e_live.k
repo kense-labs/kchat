@@ -691,6 +691,21 @@ fn main() {
         assert(ui_st.messages[i].text[..] == long_text[..]);
     }
 
+    // Exercise the asynchronous reconnect path repeatedly. Wait for the
+    // post-CONNECT bootstrap queries before the next cycle so later requests
+    // cannot race an otherwise healthy socket.
+    for cycle in 3 {
+        let _ = cycle;
+        ws_client::disconnect(ui_ws);
+        let reconnect_until = time::monotonic_ns() + 12000000000;
+        while time::monotonic_ns() < reconnect_until {
+            let _ = chat_state::pump_ws(ui_st, ui_ws, 20);
+            let _ = chat_state::tick_reconnect(ui_st, ui_ws);
+            if ui_st.ws_connected && ui_ws.connected && !ui_st.history_busy && ui_ws.pending_qry.len == 0 { break; }
+        }
+        assert(ui_st.ws_connected && ui_ws.connected && !ui_st.history_busy && ui_ws.pending_qry.len == 0);
+    }
+
     // Search beyond the loaded page without loading or marking intervening messages read.
     let search_start = ui_ws.next_idx;
     assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_FIND));

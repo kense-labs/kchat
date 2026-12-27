@@ -5,6 +5,8 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STAGE="${KCHAT_STAGE:-$HOME/.cache/kchat-cross-stage}"
 REMOTE_HOST="${KCHAT_LINUX_RUNNER:-krun-arm64}"
+KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
+REMOTE_MODE="ssh"
 
 mkdir -p "$STAGE/src" "$STAGE/native/deps" "$STAGE/assets" "$STAGE/scripts"
 
@@ -76,9 +78,17 @@ if [ ! -f "$STAGE/native/k-gfx/CMakeLists.txt" ] || [ ! -d "$STAGE/native/deps/k
     rsync -a --delete "$KGFX_DIR/" "$STAGE/native/k-gfx/"
     rsync -a --delete "$SDL_DIR/" "$STAGE/native/deps/k_sdl-src/"
     rsync -a --delete "$NK_DIR/" "$STAGE/native/deps/k_nuklear-src/"
-  elif ssh -o BatchMode=yes "$REMOTE_HOST" "test -f ~/kchat-cross/native/k-gfx/CMakeLists.txt && test -d ~/kchat-cross/native/deps/k_sdl-src"; then
+  elif ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "test -f ~/kchat-cross/native/k-gfx/CMakeLists.txt && test -d ~/kchat-cross/native/deps/k_sdl-src"; then
     echo "[stage-c] hydrating persistent native cache from $REMOTE_HOST:~/kchat-cross/native/ ..."
     rsync -az "$REMOTE_HOST:~/kchat-cross/native/" "$STAGE/native/"
+  elif "$KACT_BIN" vm ssh "$REMOTE_HOST" -- test -f /root/kchat-cross/native/k-gfx/CMakeLists.txt && \
+       "$KACT_BIN" vm ssh "$REMOTE_HOST" -- test -d /root/kchat-cross/native/deps/k_sdl-src; then
+    echo "[stage-c] hydrating persistent native cache through KAct VM transport ..."
+    "$KACT_BIN" vm cp "$REMOTE_HOST:/root/kchat-cross/native/" "$STAGE/native/"
+  elif "$KACT_BIN" vm ssh "$REMOTE_HOST" -- test -f /kchat-cross/native/k-gfx/CMakeLists.txt && \
+       "$KACT_BIN" vm ssh "$REMOTE_HOST" -- test -d /kchat-cross/native/deps/k_sdl-src; then
+    echo "[stage-c] hydrating persistent native cache through KAct VM transport ..."
+    "$KACT_BIN" vm cp "$REMOTE_HOST:/kchat-cross/native/" "$STAGE/native/"
   else
     echo "[stage-c] ERROR: missing cached k-gfx / k_sdl-src / k_nuklear-src locally and on $REMOTE_HOST" >&2
     exit 1
@@ -98,10 +108,34 @@ if [ "${STAGE_LOCAL_ONLY:-0}" = "1" ]; then
 fi
 
 echo "[stage-c] syncing staged sources & scripts to $REMOTE_HOST:~/kchat-cross/ ..."
-ssh -o BatchMode=yes "$REMOTE_HOST" "mkdir -p ~/kchat-cross/src ~/kchat-cross/native ~/kchat-cross/assets ~/kchat-cross/scripts ~/kchat-cross/dist"
-rsync -az "$STAGE/k.kcl" "$REMOTE_HOST:~/kchat-cross/k.kcl"
-rsync -az "$STAGE/src/" "$REMOTE_HOST:~/kchat-cross/src/"
-rsync -az "$STAGE/assets/" "$REMOTE_HOST:~/kchat-cross/assets/"
-rsync -az "$STAGE/scripts/" "$REMOTE_HOST:~/kchat-cross/scripts/"
-rsync -az "$STAGE/native/" "$REMOTE_HOST:~/kchat-cross/native/"
+if ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "mkdir -p ~/kchat-cross/src ~/kchat-cross/native ~/kchat-cross/assets ~/kchat-cross/scripts ~/kchat-cross/dist"; then
+  rsync -az "$STAGE/k.kcl" "$REMOTE_HOST:~/kchat-cross/k.kcl"
+  rsync -az "$STAGE/src/" "$REMOTE_HOST:~/kchat-cross/src/"
+  rsync -az "$STAGE/assets/" "$REMOTE_HOST:~/kchat-cross/assets/"
+  rsync -az "$STAGE/scripts/" "$REMOTE_HOST:~/kchat-cross/scripts/"
+  rsync -az "$STAGE/native/" "$REMOTE_HOST:~/kchat-cross/native/"
+else
+  REMOTE_MODE="kact"
+  KACT_REMOTE_ROOT="/kchat-cross"
+  "$KACT_BIN" vm ssh "$REMOTE_HOST" -- mkdir -p "$KACT_REMOTE_ROOT/src" "$KACT_REMOTE_ROOT/native" "$KACT_REMOTE_ROOT/assets" "$KACT_REMOTE_ROOT/scripts" "$KACT_REMOTE_ROOT/dist"
+  "$KACT_BIN" vm cp "$STAGE/k.kcl" "$REMOTE_HOST:$KACT_REMOTE_ROOT/k.kcl"
+  copy_tree_through_kact() {
+    local local_dir="$1" remote_dir="$2" archive remote_archive
+    archive="$(mktemp "${TMPDIR:-/tmp}/kchat-stage.XXXXXX")"
+    remote_archive="$KACT_REMOTE_ROOT/.stage-$(basename "$remote_dir").tar"
+    COPYFILE_DISABLE=1 tar -C "$local_dir" -czf "$archive" .
+    split -b 8m "$archive" "${archive}.part."
+    for part in "${archive}.part."*; do
+      "$KACT_BIN" vm cp "$part" "$REMOTE_HOST:${remote_archive}.$(basename "$part")"
+    done
+    "$KACT_BIN" vm ssh "$REMOTE_HOST" -- "cat ${remote_archive}.* > ${remote_archive} && rm -f ${remote_archive}.*"
+    "$KACT_BIN" vm ssh "$REMOTE_HOST" -- tar -xzf "$remote_archive" -C "$remote_dir" --no-same-owner
+    rm -f "$archive" "${archive}.part."*
+    "$KACT_BIN" vm ssh "$REMOTE_HOST" -- rm -f "$remote_archive"
+  }
+  copy_tree_through_kact "$STAGE/src" "$KACT_REMOTE_ROOT/src"
+  copy_tree_through_kact "$STAGE/assets" "$KACT_REMOTE_ROOT/assets"
+  copy_tree_through_kact "$STAGE/scripts" "$KACT_REMOTE_ROOT/scripts"
+  copy_tree_through_kact "$STAGE/native" "$KACT_REMOTE_ROOT/native"
+fi
 echo "[stage-c] OK"

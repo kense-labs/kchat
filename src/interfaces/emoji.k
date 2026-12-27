@@ -157,6 +157,27 @@ fn read_icons(images: desktop::Images&, icons: kgpui::Asset[>..]&) -> i64 {
 
 // Use a full-width space for layout, retaining one cluster per color glyph.
 struct Slot { offset: i64, index: i64 }
+
+// Keep the original Unicode glyph whenever the platform color strike does not
+// contain every emoji in a text run.  This is important on Windows and Linux,
+// where the macOS Apple Color Emoji strike is unavailable.  Falling back to a
+// literal smiley made every missing emoji look like `:)`.
+fn assets_ready_for_slots(icons: const kgpui::Asset[:], slots: const Slot[:]) -> bool {
+    for slot in slots {
+        if slot.index < 0 || slot.index >= icons.len || icons[slot.index].key == 0 { return false; }
+    }
+    return true;
+}
+
+fn assets_ready_for_indices(icons: const kgpui::Asset[:], indices: const i64[:], start: i64, count: i64) -> bool {
+    if start < 0 || count < 0 || start + count > indices.len { return false; }
+    for i in count {
+        let idx = indices[start + i];
+        if idx < 0 || idx >= icons.len || icons[idx].key == 0 { return false; }
+    }
+    return true;
+}
+
 fn reserve_spaces(text: const u8[:], out: u8[>..]&, slots: Slot[>..]&) {
     out.clear();
     slots.clear();
@@ -256,6 +277,13 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
         }
     }
     if !any_candidate { return 0; }
+    // No native color assets are available on this host.  Leave the Unicode
+    // text command untouched so the platform font can render the emoji.
+    var has_asset = false;
+    for icon in icons {
+        if icon.key != 0 { has_asset = true; break; }
+    }
+    if !has_asset { return 0; }
     if emoji_layout_cache.rev != fonts.revision {
         reset_emoji_cache(fonts.revision);
     }
@@ -293,6 +321,11 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                                emoji_layout_cache.raw_buf[sl.raw_start..sl.raw_start + sl.raw_len] == raw {
                                 cache_hit = true;
                                 if sl.dx_len == 0 { continue; }
+                                if !assets_ready_for_indices(icons, emoji_layout_cache.idx_buf[..], sl.dx_start, sl.dx_len) {
+                                    // Re-render the original Unicode run with the
+                                    // platform font when one asset is unavailable.
+                                    continue;
+                                }
                                 if sl.dx_len == 1 && sl.pl_len == 3 {
                                     let sidx = emoji_layout_cache.idx_buf[sl.dx_start];
                                     let left = r.x + kgpui::label_offset(r.w - size, t.left, t.right);
@@ -302,10 +335,6 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                                         if sidx < icons.len && icons[sidx].key != 0 {
                                             commands[commands.len - 1] = kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity };
                                             drawn += 1;
-                                            mutated = true;
-                                        } else {
-                                            commands[commands.len - 1] = kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity };
-                                            scene.bytes.append(":)");
                                             mutated = true;
                                         }
                                     } else {
@@ -332,9 +361,6 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                                     if sidx < icons.len && icons[sidx].key != 0 {
                                         commands.push(kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity });
                                         drawn += 1;
-                                    } else {
-                                        commands.push(kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity });
-                                        scene.bytes.append(":)");
                                     }
                                 }
                             }
@@ -355,6 +381,11 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                         emoji_layout_cache.slots.push(EmojiLayoutSlot { ek, size_q, t.weight, scale, max_w_q, t.rtl, use_mono, rs, raw.len, 0, 0, 0, 0, 0.0, false, 0 });
                         let _ = emoji_layout_cache.map.insert(ek, ei);
                     }
+                    continue;
+                }
+                if !assets_ready_for_slots(icons, slots[..]) {
+                    // Keep mixed text and emoji in its original Unicode form
+                    // when this host lacks one of the color assets.
                     continue;
                 }
                 // Zero-shaping fast path for single-emoji cells (emoji picker grid, reaction buttons)
@@ -383,10 +414,6 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                         if sidx < icons.len && icons[sidx].key != 0 {
                             commands[commands.len - 1] = kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[sidx].key, 1 }, c.opacity };
                             drawn += 1;
-                            mutated = true;
-                        } else {
-                            commands[commands.len - 1] = kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity };
-                            scene.bytes.append(":)");
                             mutated = true;
                         }
                     } else {
@@ -428,9 +455,6 @@ fn paint(scene: kgpui::Scene&, icons: const kgpui::Asset[:], fonts: const deskto
                     if slot.index < icons.len && icons[slot.index].key != 0 {
                         commands.push(kgpui::Command { mask, box, kgpui::gray(255), kgpui::Paint.Asset { icons[slot.index].key, 1 }, c.opacity });
                         drawn += 1;
-                    } else {
-                        commands.push(kgpui::Command { mask, box, c.ink, kgpui::Paint.Text { scene.bytes.len, 2, size * 0.7, false, false, false, .. }, c.opacity });
-                        scene.bytes.append(":)");
                     }
                 }
                 if cache_slot_ds >= 0 {

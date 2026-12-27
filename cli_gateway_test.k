@@ -1,10 +1,10 @@
 // Only isolated local fixtures and an in-memory transport are used here.
 import std;
 import os;
-import http.client;
 import src.infrastructure.preferences;
 import src.application.cli_gateway;
 import src.application.cli_runner;
+import src.infrastructure.http_bridge;
 
 fn expect_bytes(path: const u8[:], expected: const u8[:]) {
     var bytes: u8[>..] = [];
@@ -46,10 +46,12 @@ fn main() {
     assert(!cli_gateway::save_login(dir,bob,44,err));
     expect_bytes(queue[..],"alice queue");
 
-    var routes = http::Loopback { .. };
-    http::loopback_route(routes,"POST","/kchat/v1/auth/refresh",200,"application/json",
+    http_bridge::test_net_reset();
+    http_bridge::test_net_route("POST","/kchat/v1/auth/refresh",200,"application/json",
         "{\"code\":0,\"data\":{\"kchat_token\":\"rotated\"}}");
-    http::loopback_route(routes,"POST","/kchat/v1/auth/logout",200,"application/json","{\"code\":0,\"data\":null}");
+    http_bridge::test_net_route("POST","/kchat/v1/auth/logout",200,"application/json","{\"code\":0,\"data\":null}");
+    http_bridge::test_net_enable(true);
+    defer { http_bridge::test_net_reset(); };
     var current = preferences::SavedSession { .. };
     var cli = cli_runner::Catalog { .. };
     cli_runner::catalog(cli);
@@ -59,17 +61,15 @@ fn main() {
         if cli.ops[i].name[..] == "auth.refresh" { refresh = i; }
         if cli.ops[i].name[..] == "auth.logout" { logout = i; }
     }
-    provide { Net = routes } {
-        assert(cli_runner::execute(cli,refresh,"{}",dir,"",true,false,false,out) == 0);
-        expect_bytes(queue[..],"alice queue");
-        assert(preferences::load_session(dir,current) && current.user_id[..] == "alice" && current.authorization[..] == "rotated");
-        // A stale command must never replace or clear a newly selected login.
-        assert(!cli_gateway::execute("auth.refresh","{}",bob,dir,out,err));
-        assert(!cli_gateway::execute("auth.logout","{}",alice,dir,out,err));
-        expect_bytes(queue[..],"alice queue");
-        assert(cli_runner::execute(cli,logout,"{}",dir,"",true,false,false,out) == 0);
-    }
-    assert(routes.hits == 4 && !file_exists(queue[..]) && !file_exists(session[..]));
+    assert(cli_runner::execute(cli,refresh,"{}",dir,"",true,false,false,out) == 0);
+    expect_bytes(queue[..],"alice queue");
+    assert(preferences::load_session(dir,current) && current.user_id[..] == "alice" && current.authorization[..] == "rotated");
+    // A stale command must never replace or clear a newly selected login.
+    assert(!cli_gateway::execute("auth.refresh","{}",bob,dir,out,err));
+    assert(!cli_gateway::execute("auth.logout","{}",alice,dir,out,err));
+    expect_bytes(queue[..],"alice queue");
+    assert(cli_runner::execute(cli,logout,"{}",dir,"",true,false,false,out) == 0);
+    assert(http_bridge::test_net_hits() == 4 && !file_exists(queue[..]) && !file_exists(session[..]));
     expect_bytes(archive[..],"first");
     expect_bytes(dated[..],"second");
     assert(cli_gateway::save_login(dir,bob,45,err) && !file_exists(queue[..]));

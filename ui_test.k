@@ -704,6 +704,74 @@ fn check_desktop_regressions() {
     assert(emoji::index_of("❤") >= 0);
     assert(emoji::index_of("❤️") == emoji::index_of("❤"));
     assert(emoji::index_of("✌️") == emoji::index_of("✌"));
+    // Hosts without the macOS color strike keep Unicode emoji text intact.
+    var fallback_scene = kgpui::Scene { .. };
+    fallback_scene.label(kgpui::Rect { 0, 0, 200, 32 }, kgpui::Rect { 0, 0, 200, 32 }, kgpui::gray(255), "🙂👍");
+    var no_color_icons: kgpui::Asset[>..] = [];
+    let _ = emoji::paint(fallback_scene, no_color_icons[..], desktop::Fonts { .. });
+    assert(find(fallback_scene.bytes[..], "🙂👍") >= 0 && find(fallback_scene.bytes[..], ":)") < 0);
+    var mixed_vs16_scene = kgpui::Scene { .. };
+    mixed_vs16_scene.label(kgpui::Rect { 0, 0, 260, 32 }, kgpui::Rect { 0, 0, 260, 32 }, kgpui::gray(255), "hello ✌️ world");
+    let _ = emoji::paint(mixed_vs16_scene, no_color_icons[..], desktop::Fonts { .. });
+    assert(find(mixed_vs16_scene.bytes[..], "hello ✌️ world") >= 0 && find(mixed_vs16_scene.bytes[..], ":)") < 0);
+    // A cached layout must also fail closed when an asset disappears between
+    // frames, then recover once the asset is restored. The original Unicode
+    // remains the only fallback in both cases.
+    let smile_idx = emoji::index_of("🙂");
+    let thumbs_idx = emoji::index_of("👍");
+    var cached_icons: kgpui::Asset[>..] = [];
+    cached_icons.resize(emoji::ITEMS.len, kgpui::Asset { .. });
+    cached_icons[smile_idx] = kgpui::Asset { 71001, 1, 48, 48 };
+    cached_icons[thumbs_idx] = kgpui::Asset { 71002, 1, 48, 48 };
+    var warm_scene = kgpui::Scene { .. };
+    warm_scene.label(kgpui::Rect { 0, 0, 200, 32 }, kgpui::Rect { 0, 0, 200, 32 }, kgpui::gray(255), "🙂");
+    let _ = emoji::paint(warm_scene, cached_icons[..], desktop::Fonts { revision: 91, scale: 1, default_size: 16.0, .. });
+    var warm_asset = false;
+    for c in warm_scene.commands { match c.paint { Asset => { warm_asset = true; }, _ => {} } }
+    assert(warm_asset && find(warm_scene.bytes[..], ":)") < 0);
+    cached_icons[smile_idx] = kgpui::Asset { .. };
+    var missing_cached = kgpui::Scene { .. };
+    missing_cached.label(kgpui::Rect { 0, 0, 200, 32 }, kgpui::Rect { 0, 0, 200, 32 }, kgpui::gray(255), "🙂");
+    let _ = emoji::paint(missing_cached, cached_icons[..], desktop::Fonts { revision: 91, scale: 1, default_size: 16.0, .. });
+    assert(find(missing_cached.bytes[..], "🙂") >= 0 && find(missing_cached.bytes[..], ":)") < 0);
+    cached_icons[smile_idx] = kgpui::Asset { 71001, 1, 48, 48 };
+    var restored_cached = kgpui::Scene { .. };
+    restored_cached.label(kgpui::Rect { 0, 0, 200, 32 }, kgpui::Rect { 0, 0, 200, 32 }, kgpui::gray(255), "🙂");
+    let _ = emoji::paint(restored_cached, cached_icons[..], desktop::Fonts { revision: 91, scale: 1, default_size: 16.0, .. });
+    var restored_asset = false;
+    for c in restored_cached.commands { match c.paint { Asset => { restored_asset = true; }, _ => {} } }
+    assert(restored_asset && find(restored_cached.bytes[..], ":)") < 0);
+
+    assert(attachments::is_audio_file("voice.M4A") && attachments::is_audio_file("clip.wav") &&
+           attachments::is_audio_file("clip.mp3") && attachments::is_audio_file("clip.ogg") &&
+           attachments::is_audio_file("clip.flac") && attachments::is_audio_file("clip.aac") &&
+           attachments::is_audio_file("clip.opus"));
+    assert(attachments::is_video_file("clip.MP4") && attachments::is_video_file("clip.mov") &&
+           attachments::is_video_file("clip.mkv") && attachments::is_video_file("movie.webm") &&
+           attachments::is_video_file("movie.avi") && attachments::is_video_file("movie.m4v"));
+    assert(!attachments::is_playable_file("document.pdf") && !attachments::is_audio_file("clip.mp3.bak"));
+    assert(!attachments::valid_name("bad/name") && !attachments::valid_name("bad\\name") &&
+           !attachments::valid_name("bad?.mp3") && !attachments::valid_name("CON.txt") &&
+           !attachments::valid_name("trailing."));
+    var media_uri: u8[>..] = [];
+    assert(window_frame::file_uri("/tmp/K Chat #1.mp3", media_uri));
+    assert(starts_with(media_uri[..], "file:///tmp/K%20Chat%20%231.mp3") && media_uri[media_uri.len - 1] == 0);
+    var cache_probe = chat_state::KChatState { .. };
+    cache_probe.attachment_mid = "cache-mid";
+    cache_probe.attachment_bytes.append("cached media");
+    chat_state::remember_attachment(cache_probe);
+    cache_probe.attachment_bytes.clear();
+    assert(cache_probe.attachment_cache_mid[..] == "cache-mid" && cache_probe.attachment_cache_bytes[..] == "cached media");
+    // A synchronous media save failure remains visible in the attachment
+    // state instead of being reduced to a transient click with no diagnosis.
+    attachments::set_sandbox_dir("/dev/null");
+    var media_failure = chat_state::KChatState { .. };
+    media_failure.attachment_mid = "media-failure";
+    media_failure.attachment_name = "voice.mp3";
+    media_failure.attachment_bytes.append("not a real codec stream");
+    var media_field = kchat_ui::FLD_NONE;
+    assert(kchat_ui::open_downloaded_media(media_failure, media_field) && media_failure.err_modal.len > 0);
+    attachments::set_sandbox_dir("");
 
     // 3. Mention boundary edits: appending text at m.end or deleting trailing space invalidates mention.
     st.active_ch_type = 2;
@@ -1268,6 +1336,37 @@ fn main() {
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     assert(click_node(drv, app, tree, keymap, contexts, router, elements, 100001 + (st.messages.len - 1) * 16)
         == kchat_ui::ACT_MENU_BASE + st.messages.len - 1);
+
+    // Audio and video attachments expose a Play action and still use the
+    // ordinary attachment action route so the downloaded bytes can be handed
+    // to the host media player.
+    var audio = file;
+    chat_state::set128(audio.msg_id, "audio-attachment");
+    chat_state::set128(audio.file_name, "voice.M4A");
+    chat_state::set512(audio.file_url, "attachment:audio-attachment");
+    audio.file_size = 7000;
+    st.messages.push(audio);
+    var video = file;
+    chat_state::set128(video.msg_id, "video-attachment");
+    chat_state::set128(video.file_name, "clip.MP4");
+    chat_state::set512(video.file_url, "attachment:video-attachment");
+    video.file_size = 12000;
+    st.messages.push(video);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    for media_i in [st.messages.len - 2, st.messages.len - 1] {
+        let media_id = 35000000 + media_i;
+        var media_label = false;
+        for rec in elements.records {
+            if rec.element.id == media_id {
+                let label = elements.bytes[rec.text..rec.name];
+                assert(label == theme::tr(st.zh, "Play", "播放"));
+                media_label = true;
+            }
+        }
+        assert(media_label);
+        assert(click_node(drv, app, tree, keymap, contexts, router, elements, media_id)
+            == kchat_ui::ACT_VIEW_FILE + media_i);
+    }
 
     // Long histories and conversation lists remain reachable beyond the first 12 rows.
     for i in 16 {
@@ -2179,8 +2278,15 @@ fn main() {
         rs.composer_height = 40;
         assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
         assert(bounds_of(rtree, 239).h == 108.0);
-        // QuickMenu & ContextMenu vector icon slots present and inside bounds
+        // An untouched composer grows for wrapped/newline input and remains
+        // bounded by the viewport-safe maximum.
         rs.composer_height = 0;
+        rs.in_composer = "first line\nsecond line";
+        assert(kchat_ui::composer_text_rows(rs.in_composer[..], 1000.0) == 2);
+        assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_COMPOSER, 1.0));
+        assert(bounds_of(rtree, 239).h > 116.0 && bounds_of(rtree, 239).h <= 320.0);
+        rs.in_composer.clear();
+        // QuickMenu & ContextMenu vector icon slots present and inside bounds
         rs.quick_open = true;
         assert(kchat_ui::render_kchat(rui, rtree, rstate, vp, rs, kchat_ui::FLD_NONE, 1.0));
         assert(bounds_of(rtree, 91901).w == 15.0 && bounds_of(rtree, 91902).w == 15.0 && bounds_of(rtree, 91903).w == 15.0);

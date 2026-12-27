@@ -722,8 +722,10 @@ fn pump_attachments(st: chat_state::KChatState&, wsc: ws_client::WsClient&, net_
                 if got_file {
                     st.attachment_bytes.clear();
                     st.attachment_bytes.append(dl_bytes[..]);
+                    chat_state::remember_attachment(st);
                     st.attachment_revision += 1;
                     st.err_modal.clear();
+                    if kchat_ui::open_downloaded_media(st, active_field) { changed = true; }
                 } else {
                     chat_state::set128(st.err_modal, theme::tr(st.zh, "Attachment unavailable", "附件已失效或无法下载"));
                 }
@@ -2887,7 +2889,9 @@ fn main() {
                 st.async_att_dl_pending = false;
                 if att_cache_get(att_cache, st.async_att_dl_mid[..], st.attachment_bytes) {
                     st.attachment_loading = false;
+                    chat_state::remember_attachment(st);
                     st.attachment_revision += 1;
+                    if kchat_ui::open_downloaded_media(st, active_field) { changed = true; }
                     changed = true;
                 } else if !async_net::request_att_download(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..],
                     st.async_att_dl_mid[..], st.async_att_dl_name[..], st.async_att_dl_size, st.async_att_dl_image) {

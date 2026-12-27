@@ -374,6 +374,59 @@ fn open_url(url_str: const u8[:]) -> bool {
     return sdl_open_url(ffi::slice_ptr(z[..]));
 }
 
+fn file_uri(path: const u8[:], out: u8[>..]&) -> bool
+    ensures empty_path_rejected: path.len > 0 || !result
+{
+    out.clear();
+    if path.len == 0 { return false; }
+    out.append("file://");
+    const HEX = "0123456789ABCDEF";
+    for b in path {
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                   (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~';
+        if b == '/' || safe { out.push(b); }
+        else {
+            let hi = ((b >> 4) & 15) as! i64;
+            let lo = (b & 15) as! i64;
+            if hi < 0 || hi >= HEX.len || lo < 0 || lo >= HEX.len { return false; }
+            out.push('%');
+            out.push(HEX[hi]);
+            out.push(HEX[lo]);
+        }
+    }
+    out.push(0);
+    return out.len > 1;
+}
+
+// Open a downloaded attachment with the platform's registered media player.
+// This keeps audio and video playback native to the host without embedding a
+// second codec stack in the Pure-K desktop client.
+fn open_file(path: const u8[:]) -> bool {
+    if path.len == 0 { return false; }
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let ws = macos::get(macos::cls("NSWorkspace"), "sharedWorkspace");
+        if ws == 0 { return false; }
+        return macos::call(ws, "openFile:", macos::string(path)) != 0;
+    }
+    if is_windows_host() {
+        let sh = ffi::dlopen("shell32.dll");
+        if sh == 0 { return false; }
+        defer ffi::dlclose(sh);
+        let p_exec = ffi::dlsym(sh, "ShellExecuteW");
+        if p_exec == 0 { return false; }
+        var op_w: u8[>..] = [];
+        utf8_to_utf16("open", op_w, false);
+        var path_w: u8[>..] = [];
+        utf8_to_utf16(path, path_w, true);
+        return win_shell_exec_w(p_exec, 0, ffi::slice_ptr(op_w[..]), ffi::slice_ptr(path_w[..]), 0, 0, 1) > 32;
+    }
+    var uri: u8[>..] = [];
+    if !file_uri(path, uri) { return false; }
+    return sdl_open_url(ffi::slice_ptr(uri[..]));
+}
+
 // Opens macOS System Settings -> Privacy & Security -> <pane>
 // (e.g. Privacy_ScreenCapture, Privacy_Microphone, Privacy_SpeechRecognition).
 fn open_privacy_settings(pane: const u8[:]) -> bool {
@@ -781,9 +834,7 @@ fn reveal_in_finder(path: const u8[:]) -> bool {
         return win_shell_exec_w(p_exec, 0, ffi::slice_ptr(op_w[..]), ffi::slice_ptr(path_w[..]), 0, 0, 1) > 32;
     }
     var uri: u8[>..] = [];
-    uri.append("file://");
-    uri.append(path);
-    uri.push(0);
+    if !file_uri(path, uri) { return false; }
     return sdl_open_url(ffi::slice_ptr(uri[..]));
 }
 
