@@ -16,6 +16,7 @@ import server.infrastructure.ext_repo;
 import server.infrastructure.redis_cache;
 import server.infrastructure.activity_proxy;
 import server.application.auth_service;
+import server.application.radar_service;
 import server.interfaces.http_envelope;
 
 var ACTIVITY_CACHE: redis_cache::Client = redis_cache::Client { .. };
@@ -143,6 +144,97 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             return;
         }
         http_envelope::ok_json(resp, data[..]);
+        return;
+    }
+
+    // ---- Horizon-style Radar bounded context ----
+    // Sources are app-scoped, while preferences, unread state and feed ranking
+    // are user-scoped. Upstream access is always performed by the server.
+    if sub == "/radar/sources" && req.method[..] == "GET" {
+        var data: u8[>..] = [];
+        if !radar_service::list_sources_json(db, app_key, data) {
+            http_envelope::err_json(resp, 500, 18510, "radar source query failed");
+            return;
+        }
+        http_envelope::ok_json(resp, data[..]);
+        return;
+    }
+
+    if sub == "/radar/sources/upsert" && req.method[..] == "POST" {
+        var source_id: u8[>..] = []; var source_type: u8[>..] = []; var name: u8[>..] = []; var url: u8[>..] = [];
+        let _ = json_codec::body_str(body, "source_id", source_id);
+        json_codec::body_str_def(body, "source_type", "rss", source_type);
+        json_codec::body_str_def(body, "name", source_id[..], name);
+        let _ = json_codec::body_str(body, "url", url);
+        let enabled = json_codec::body_bool(body, "enabled", true);
+        let weight = json_codec::body_i64(body, "weight", 50);
+        if source_id.len == 0 || url.len == 0 || !radar_service::upsert_source(db, app_key, source_id[..], source_type[..], name[..], url[..], enabled, weight, now) {
+            http_envelope::err_json(resp, 400, 18511, "invalid radar source");
+            return;
+        }
+        http_envelope::ok_null(resp);
+        return;
+    }
+
+    if sub == "/radar/sync" && req.method[..] == "POST" {
+        let force = json_codec::body_bool(body, "force", false);
+        var synced: i64 = 0; var serr: u8[>..] = [];
+        if !radar_service::sync(db, app_key, now, force, synced, serr) {
+            http_envelope::err_json(resp, 502, 18512, if serr.len > 0 { serr[..] } else { "radar sync failed" });
+            return;
+        }
+        var data: u8[>..] = [];
+        data.append("{\"synced\":"); format(data, synced); data.append("}");
+        http_envelope::ok_json(resp, data[..]);
+        return;
+    }
+
+    if sub == "/radar/feed" && req.method[..] == "GET" {
+        var uid: u8[>..] = []; var lim: u8[>..] = [];
+        let _ = kboot_http::req_query(req, "user_id", uid);
+        let _ = kboot_http::req_query(req, "limit", lim);
+        let requested = if lim.len > 0 { json_codec::parse_i64_or(lim[..], 30) } else { 30 };
+        var data: u8[>..] = [];
+        if !radar_service::feed_json(db, app_key, uid[..], requested, now, data) {
+            http_envelope::err_json(resp, 500, 18513, "radar feed query failed");
+            return;
+        }
+        http_envelope::ok_json(resp, data[..]);
+        return;
+    }
+
+    if sub == "/radar/preferences/get" && req.method[..] == "GET" {
+        var uid: u8[>..] = []; let _ = kboot_http::req_query(req, "user_id", uid);
+        if uid.len == 0 { http_envelope::err_json(resp, 400, 18514, "user_id required"); return; }
+        var data: u8[>..] = [];
+        let _ = radar_service::get_preferences_json(db, app_key, uid[..], data);
+        http_envelope::ok_json(resp, data[..]);
+        return;
+    }
+
+    if sub == "/radar/preferences/set" && req.method[..] == "POST" {
+        var uid: u8[>..] = []; var topics: u8[>..] = []; var lang: u8[>..] = [];
+        let _ = json_codec::body_str(body, "user_id", uid);
+        json_codec::body_str_def(body, "topics", "", topics);
+        json_codec::body_str_def(body, "language", "", lang);
+        let min_score = json_codec::body_i64(body, "min_score", 0);
+        let max_items = json_codec::body_i64(body, "max_items", 30);
+        if uid.len == 0 || !radar_service::save_preferences(db, app_key, uid[..], topics[..], min_score, max_items, lang[..], now) {
+            http_envelope::err_json(resp, 400, 18515, "invalid radar preferences");
+            return;
+        }
+        http_envelope::ok_null(resp);
+        return;
+    }
+
+    if sub == "/radar/read" && req.method[..] == "POST" {
+        var uid: u8[>..] = []; var key: u8[>..] = [];
+        let _ = json_codec::body_str(body, "user_id", uid); let _ = json_codec::body_str(body, "item_key", key);
+        if !radar_service::mark_read(db, app_key, uid[..], key[..], now) {
+            http_envelope::err_json(resp, 400, 18516, "user_id and item_key required");
+            return;
+        }
+        http_envelope::ok_null(resp);
         return;
     }
 

@@ -398,6 +398,19 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.server_url[..] != b.server_url[..] || a.zhipu_api_key[..] != b.zhipu_api_key[..];
 }
 
+fn sync_badges(st: const chat_state::KChatState&, last_dock: i64&, last_tray: i64&) {
+    let unread = chat_state::status_unread(st);
+    let dock = if st.session.active && st.notify_dock_badge { unread + chat_state::incoming_count(st) } else { 0 };
+    if dock != last_dock {
+        window_frame::set_dock_badge(dock);
+        last_dock = dock;
+    }
+    if unread != last_tray {
+        window_frame::set_status_badge(unread);
+        last_tray = unread;
+    }
+}
+
 fn dispatch_os_notification(st: const chat_state::KChatState&, media: const gallery::Gallery&, faces: const kgpui::TrueTypeFace[:]) {
     let sid = if st.notify_sender_id.len > 0 { st.notify_sender_id[..] } else { st.notify_target[..] };
     let sname = if st.notify_sender_name.len > 0 { st.notify_sender_name[..] } else { st.notify_title[..] };
@@ -1119,7 +1132,8 @@ fn main() {
             chat_state::import_drafts(st, saved_drafts);
         }
     }
-    var wsc = ws_client::WsClient { .. };
+    // Match Android: login and retries dial off-thread, writes drain on each poll.
+    var wsc = ws_client::WsClient { nonblocking_tx: true, .. };
     defer {
         ws_client::disconnect(wsc);
         let _ = ws_client::poll_reconnect(wsc, false, true);
@@ -1277,6 +1291,7 @@ fn main() {
     var active_cursor: i32 = 0;
     var undo_ring = composer::UndoRing { .. };
     var suppress_drag_click = false;
+    var last_tray_badge: i64 = -1;
     var last_dock_badge: i64 = -1;
     var contacts_synced_once = false;
     var dis_upd_env: u8[>..] = [];
@@ -1387,6 +1402,7 @@ fn main() {
                 voice_fn_since = 0;
                 window_frame::hide_to_background(native_window, ime_window);
                 hidden_in_bg = true;
+                st.window_focused = false;
             } else if hidden_in_bg && !shot.active && (window_frame::take_tray_show() || window_frame::macos_app_reactivated()) {
                 window_frame::show_from_background(native_window, ime_window);
                 hidden_in_bg = false;
@@ -1401,10 +1417,16 @@ fn main() {
         if !smoke && screen_cap::poll_global_hotkey() && !shot.active {
             trigger_screenshot = true;
         }
+        if !smoke && !demo && (hidden_in_bg || shot.active) {
+            // Both modes bypass the foreground pump. An overlay can remain
+            // open for longer than the heartbeat and login deadlines.
+            st.window_focused = false;
+            let _ = chat_state::pump_ws(st, wsc, 0);
+            let _ = chat_state::tick_reconnect(st, wsc);
+            sync_badges(st, last_dock_badge, last_tray_badge);
+        }
         if !smoke && hidden_in_bg && !shot.active {
             if st.session.active {
-                let _ = chat_state::pump_ws(st, wsc, 0);
-                let _ = chat_state::tick_reconnect(st, wsc);
                 let _ = pump_attachments(st,wsc,net_worker,att_cache,active_field);
                 if st.notify_event_pending {
                     st.notify_event_pending = false;
@@ -1417,12 +1439,6 @@ fn main() {
                     if !st.notify_dnd || force_os {
                         dispatch_os_notification(st, media, faces[..]);
                     }
-                }
-                let bg_badge: i64 = if st.notify_dock_badge { chat_state::notification_badge_count(st) } else { 0 };
-                if bg_badge != last_dock_badge {
-                    last_dock_badge = bg_badge;
-                    window_frame::set_dock_badge(bg_badge);
-                    window_frame::set_status_badge(bg_badge);
                 }
             }
             host.active = false;
@@ -2127,6 +2143,7 @@ fn main() {
                     }
                     if native_window != 0 { window_frame::position_buttons(native_window); }
                     let resume_ms = ws_client::mono_ms();
+                    if focused { ws_client::probe_on_resume(wsc, resume_ms); }
                     if focused && st.update_next_auto_ms > 0 && resume_ms >= st.update_next_auto_ms - (AUTO_UPDATE_INTERVAL_MS - AUTO_UPDATE_RESUME_GAP_MS) {
                         st.update_next_auto_ms = resume_ms;
                     }
@@ -2346,6 +2363,7 @@ fn main() {
                     voice_fn_since = 0;
                     window_frame::hide_to_background(native_window, ime_window);
                     hidden_in_bg = true;
+                    st.window_focused = false;
                     break;
                 }
                 if ev.scancode == gfx::scancode("K") && st.session.active {
@@ -3579,16 +3597,7 @@ fn main() {
         if !smoke && chat_state::tick_notify_banner(st) { changed = true; }
         if !smoke && !demo && chat_state::tick_reconnect(st, wsc) { changed = true; }
         if !st.session.active { contacts_synced_once = false; }
-        if !smoke {
-            let badge: i64 = if st.session.active && st.notify_dock_badge {
-                chat_state::notification_badge_count(st)
-            } else { 0 };
-            if badge != last_dock_badge {
-                last_dock_badge = badge;
-                window_frame::set_dock_badge(badge);
-                window_frame::set_status_badge(badge);
-            }
-        }
+        if !smoke { sync_badges(st, last_dock_badge, last_tray_badge); }
 
         if trigger_screenshot && st.screenshot_menu_open {
             st.screenshot_menu_open = false;
@@ -5224,6 +5233,16 @@ fn main() {
                 assert(screenshot::handle_pointer(shot, press, cvp, 1.0, faces[..]) == screenshot::OUT_NONE);
                 assert(screenshot::handle_pointer(shot, release, cvp, 1.0, faces[..]) == screenshot::OUT_NONE);
                 assert(shot.has_sel && shot.sel_x == 20 && shot.sel_y == 20 && shot.sel_w == 160 && shot.sel_h == 100 && !shot.mouse_down);
+                var preview = kgpui::Scene { .. };
+                snap_shot.screen_asset = kgpui::Asset { 1, 1, 240, 160 };
+                snap_shot.sel_y = 10.5;
+                screenshot::paint_overlay(snap_shot, images, preview, cvp, 1.0);
+                assert(preview.commands.len >= 3);
+                let shade = preview.commands[1];
+                let reveal = preview.commands[2];
+                assert(shade.rect.w == cvp.w && shade.rect.h == cvp.h && shade.opacity == 0.44);
+                assert(reveal.rect.w == cvp.w && reveal.rect.h == cvp.h);
+                assert(reveal.clip.x == 10 && reveal.clip.y == 10.5 && reveal.clip.w == 200 && reveal.clip.h == 120);
                 shot.shapes.clear();
                 shot.shapes.push(screenshot::Shape { kind: screenshot::TOOL_RECT, color: 0xff3b30, stroke: 4.0, x0: 30.0, y0: 30.0, x1: 140.0, y1: 90.0, .. });
                 shot.shapes.push(screenshot::Shape { kind: screenshot::TOOL_ARROW, color: 0x34c759, stroke: 4.0, x0: 40.0, y0: 40.0, x1: 120.0, y1: 80.0, .. });

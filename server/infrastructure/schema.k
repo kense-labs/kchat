@@ -73,6 +73,10 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS plugins (app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', endpoint_url TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1, bot_user_id TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, plugin_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS plugin_bindings (app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, channel_id TEXT NOT NULL, channel_type INTEGER NOT NULL DEFAULT 2, enabled INTEGER NOT NULL DEFAULT 1, updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, plugin_id, channel_id, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS plugin_event_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, event_type TEXT NOT NULL, msg_id TEXT NOT NULL DEFAULT '', sender_id TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', channel_type INTEGER NOT NULL DEFAULT 2, payload_json TEXT NOT NULL DEFAULT '{}', status INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS radar_sources (app_key TEXT NOT NULL, source_id TEXT NOT NULL, source_type INTEGER NOT NULL DEFAULT 1, name TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, weight INTEGER NOT NULL DEFAULT 50, last_fetched_time INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, source_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS radar_items (app_key TEXT NOT NULL, item_key TEXT NOT NULL, source_id TEXT NOT NULL, source_type INTEGER NOT NULL DEFAULT 1, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', published_time INTEGER NOT NULL DEFAULT 0, score INTEGER NOT NULL DEFAULT 0, state INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, item_key));");
+    ddl.append("CREATE TABLE IF NOT EXISTS radar_preferences (app_key TEXT NOT NULL, user_id TEXT NOT NULL, topics TEXT NOT NULL DEFAULT '', min_score INTEGER NOT NULL DEFAULT 0, max_items INTEGER NOT NULL DEFAULT 30, language TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS radar_reads (app_key TEXT NOT NULL, user_id TEXT NOT NULL, item_key TEXT NOT NULL, read_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, item_key));");
 
     db_dialect::apply_session_pragmas(db);
     let err = exec_ddl(db, ddl[..]);
@@ -97,6 +101,9 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(app_key, token_hash)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_merged_parent ON merged_msgs(app_key, parent_msg_id)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_plugin_outbox_due ON plugin_event_outbox(status, next_attempt_ms)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_items_feed ON radar_items(app_key, state, score DESC, published_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_items_source ON radar_items(app_key, source_id, published_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_reads_user ON radar_reads(app_key, user_id, read_time DESC)");
 
     let now = kboot_ddd::now_ms();
 

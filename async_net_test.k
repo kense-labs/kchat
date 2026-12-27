@@ -135,7 +135,7 @@ fn check_reconnect() {
     assert(listener > 0);
     defer net::close(listener);
     let host = str("127.0.0.1:", net::local_port(listener));
-    var ws = ws_client::WsClient { .. };
+    var ws = ws_client::WsClient { nonblocking_tx: true, .. };
     defer { ws_client::disconnect(ws); let _ = ws_client::poll_reconnect(ws, false, true); };
     for pass in 3 {
         let started = time::monotonic_ns();
@@ -173,6 +173,14 @@ fn check_reconnect() {
             assert(net::read(peer, buf, 2048) > 0);
             ws.connected = true;
             var events: ws_client::WsEvent[>..] = [];
+            let resumed = ws_client::mono_ms();
+            ws.last_ping_ms = resumed - 5000;
+            ws_client::probe_on_resume(ws, resumed);
+            assert(ws_client::poll(ws, 0, events));
+            assert(ws.last_ping_sent_ms > 0 && events.len == 0);
+            let sent = ws.last_ping_sent_ms;
+            ws_client::probe_on_resume(ws, resumed + 8000);
+            assert(ws.last_ping_sent_ms == sent && ws.last_ping_ms == sent);
             var pong: u8[>..] = [];
             protocol::encode_ws_msg(protocol::CMD_PONG, protocol::QOS_NO_ACK, "", false, ws.obf, pong);
             var frame: u8[>..] = [0x82, pong.len as! u8];
@@ -277,6 +285,10 @@ fn check_slow_reader(stall: bool) {
 }
 
 fn main() {
+    assert(!ws_client::resume_probe_due(false, false, 6000, 1000));
+    assert(!ws_client::resume_probe_due(true, true, 6000, 1000));
+    assert(!ws_client::resume_probe_due(true, false, 5999, 1000));
+    assert(ws_client::resume_probe_due(true, false, 6000, 1000));
     check_reconnect();
     check_slow_reader(false);
     check_slow_reader(true);

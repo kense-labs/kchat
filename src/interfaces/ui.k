@@ -7534,6 +7534,23 @@ fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state:
     };
 }
 
+// Read neighboring messages by reference. Each message owns several KiB
+// of inline payload buffers that grouping does not need to copy.
+fn joins_previous(previous: const chat_state::ChatMessage&, current: const chat_state::ChatMessage&) -> bool {
+    if previous.is_recalled || current.is_recalled || previous.msg_type[..] == message::MSG_SYS ||
+       current.msg_type[..] == message::MSG_SYS || current.sender_id.len == 0 ||
+       previous.sender_id[..] != current.sender_id[..] { return false; }
+    return grouped_time(previous.msg_time, current.msg_time);
+}
+
+fn grouped_time(earlier: i64, later: i64) -> bool
+    ensures ordered: !result || (earlier >= 0 && later >= earlier)
+    ensures close: !result || later - earlier < 180000
+{
+    if earlier < 0 || later < earlier || later - earlier >= 180000 { return false; }
+    return (earlier/1000+28800)/86400 == (later/1000+28800)/86400;
+}
+
 fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                 viewport: kgpui::Rect, st: const chat_state::KChatState&, active_field: i32,
                 dpi: f32 = 1.0, faces: const kgpui::TrueTypeFace[:] = [],
@@ -8344,6 +8361,10 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 }
                                             }
                                             let unread_div_target = if st.unread_divider_count > incoming_in_win { incoming_in_win } else { st.unread_divider_count };
+                                            // Each adjacent pair is checked once in reverse order.
+                                            var joined_newer = false;
+                                            var disp_text: u8[>..] = [];
+                                            var msg_spans: kgpui::TextHighlight[>..] = [];
                                             for pos in total_win {
                                                 let k = active_msgs.len - 1 - pos;
                                                 let i = active_msgs[k];
@@ -8359,6 +8380,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 }
                                                 newer = m.msg_time;
                                                 if m.is_recalled {
+                                                    joined_newer = false;
                                                     let _ = ml.container(mlp, kgpui::div(base).row(0).justify_center().items_center().w_full().h(dp(34, dpi)).pt(dp(list_gap, dpi)).flex_none(), "RecalledPill") { rp0, rpp0 =>
                                                         let _ = rp0.child(rpp0, kgpui::div(base + 15).h(dp(20, dpi)).px(dp(10, dpi)).rounded_full()
                                                             .bg(kgpui::rgba(p.tray)).foreground(p.faint, dp(11.5, dpi)), theme::tr(zh, "Message recalled", "消息已撤回"));
@@ -8366,33 +8388,16 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                     continue;
                                                 }
                                                 if m.msg_type[..] == message::MSG_SYS {
+                                                    joined_newer = false;
                                                     let _ = ml.container(mlp, kgpui::div(base).row(0).justify_center().items_center().w_full().h(dp(36, dpi)).pt(dp(list_gap, dpi)).flex_none(), "SysPill") { sp0, spp0 =>
                                                         let _ = sp0.child(spp0, kgpui::div(base + 15).h(dp(21, dpi)).px(dp(12, dpi)).rounded_full()
                                                             .bg(kgpui::rgba(p.tray)).foreground(p.faint, dp(11.5, dpi)), m.text[..]);
                                                     };
                                                     continue;
                                                 }
-                                                // O(1) consecutive same-sender cluster check (<=3 min)
-                                                var prev_same = false;
-                                                if k > 0 {
-                                                    let pm = st.messages[active_msgs[k - 1]];
-                                                    if !pm.is_recalled && pm.msg_type[..] != message::MSG_SYS &&
-                                                       m.sender_id.len > 0 && pm.sender_id[..] == m.sender_id[..] &&
-                                                       m.msg_time - pm.msg_time >= 0 && m.msg_time - pm.msg_time < 180000 &&
-                                                       (m.msg_time/1000+28800)/86400 == (pm.msg_time/1000+28800)/86400 {
-                                                        prev_same = true;
-                                                    }
-                                                }
-                                                var next_same = false;
-                                                if k + 1 < active_msgs.len {
-                                                    let nm = st.messages[active_msgs[k + 1]];
-                                                    if !nm.is_recalled && nm.msg_type[..] != message::MSG_SYS &&
-                                                       m.sender_id.len > 0 && nm.sender_id[..] == m.sender_id[..] &&
-                                                       nm.msg_time - m.msg_time >= 0 && nm.msg_time - m.msg_time < 180000 &&
-                                                       (nm.msg_time/1000+28800)/86400 == (m.msg_time/1000+28800)/86400 {
-                                                        next_same = true;
-                                                    }
-                                                }
+                                                let prev_same = k > 0 && joins_previous(st.messages[active_msgs[k - 1]], m);
+                                                let next_same = joined_newer;
+                                                joined_newer = prev_same;
                                                 let name = if m.is_send { st.session.nickname[..] } else { chat_state::resolve_user_name(st, m.sender_id[..], if m.channel_type == 1 && st.active_title.len > 0 { st.active_title[..] } else { m.sender_name[..] }, m.channel_type == 2) };
                                                 let av_seed = if m.is_send { st.session.user_id[..] } else if m.sender_id.len > 0 { m.sender_id[..] } else if m.channel_type == 1 { st.active_target[..] } else { name };
                                                 var initial: u8[>..] = [];
@@ -8551,8 +8556,6 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                                     }
                                                                 }
                                                             } else {
-                                                                var disp_text: u8[>..] = [];
-                                                                var msg_spans: kgpui::TextHighlight[>..] = [];
                                                                 format_message_display(m.text[..], m.is_send, st.accent, p, disp_text, msg_spans,
                                                                     st.session.nickname[..], my_gnick[..], edit_tag, st.group_members[..]);
                                                                 var bubble = bubble_el(base + 1, m.is_send, disp_text[..], limit, p, dpi, b_font);
