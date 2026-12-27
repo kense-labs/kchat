@@ -519,6 +519,7 @@ fn draw_me_row(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&, 
     else if icon_kind == 3 { mobile_theme::draw_translate_icon(fb, ic_x, y + 27, icon_col); }
     else if icon_kind == 4 { mobile_theme::draw_bell_icon(fb, ic_x, y + 27, icon_col); }
     else if icon_kind == 5 { mobile_theme::draw_server_icon(fb, ic_x, y + 27, icon_col); }
+    else if icon_kind == 7 { mobile_theme::draw_tab_icon(fb,0,ic_x,y + 27,icon_col,false); }
     else { mobile_theme::draw_info_icon(fb, ic_x, y + 27, icon_col); }
 
     mobile_kmob::text(fb, if rtl { 120 } else { 52 }, y, ui.w - 172, 54, label, 16, 400, p.strong, al, true, rtl, true);
@@ -543,7 +544,7 @@ fn render_settings_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
 
     let tab_y = ui.h - 56 - ui.safe_bottom;
-    let content_h: i32 = ui.safe_top + 690;
+    let content_h: i32 = ui.safe_top + 132 + 5 * 8 + 10 * 54 + 16;
     ui.list_scroll_max = if content_h > tab_y { content_h - tab_y } else { 0 };
     ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
 
@@ -589,14 +590,15 @@ fn render_settings_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     y += prof_h + 8;
 
     // 2. Band 1: Favorites & Active Sessions (WeChat Hub)
-    mobile_kmob::rect(fb, 0, y, ui.w, 108, 0, p.surface);
+    mobile_kmob::rect(fb, 0, y, ui.w, 162, 0, p.surface);
     var fav_cnt: u8[>..] = [];
     if st.favorites.len > 0 { format(fav_cnt, st.favorites.len); }
     draw_me_row(fb, p, ui, y, 0, mobile_kmob::rgba(0xf59e0b), message::tr(zh, "Favorites", "收藏"), fav_cnt[..], mobile_theme::ACT_OPEN_FAVORITES, 0, rtl, true);
     var ses_cnt: u8[>..] = [];
     if st.sessions.len > 0 { format(ses_cnt, st.sessions.len); }
-    draw_me_row(fb, p, ui, y + 54, 1, p.primary, message::tr(zh, "Devices & Sessions", "登录设备管理"), ses_cnt[..], mobile_theme::ACT_OPEN_SESSIONS, 0, rtl, false);
-    y += 108 + 8;
+    draw_me_row(fb, p, ui, y + 54, 1, p.primary, message::tr(zh, "Devices & Sessions", "登录设备管理"), ses_cnt[..], mobile_theme::ACT_OPEN_SESSIONS, 0, rtl, true);
+    draw_me_row(fb,p,ui,y + 108,7,p.primary,message::tr(zh,"Feedback","意见反馈"),"",mobile_theme::ACT_OPEN_FEEDBACK,0,rtl,false);
+    y += 162 + 8;
 
     // 3. Band 2: Clean Grouped Preferences (Aligned with Desktop Settings Taxonomy!)
     mobile_kmob::rect(fb, 0, y, ui.w, 216, 0, p.surface);

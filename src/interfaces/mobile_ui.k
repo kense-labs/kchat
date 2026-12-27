@@ -75,6 +75,8 @@ fn render_single_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
         mobile_ui_auth::render_server_cfg(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_AUTH {
         mobile_ui_auth::render_auth_screen(fb, p, st, ui);
+    } else if screen == mobile_nav::SCREEN_FEEDBACK {
+        mobile_ui_sub::render_feedback(fb,p,st,ui);
     } else if screen == mobile_nav::SCREEN_DOCUMENT {
         mobile_ui_sub::render_document(fb,p,st,ui);
     } else if screen == mobile_nav::SCREEN_IMAGE_VIEWER {

@@ -11,6 +11,7 @@ import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.chat_state;
 import src.application.mobile_document;
+import src.application.mobile_feedback;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
@@ -1277,4 +1278,62 @@ fn render_document(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palett
         mobile_kmob::text(fb,bx,by,w,48,labels[i],15,500,if i == 0 { 0xffffffff } else { p.link },mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_DOCUMENT_USE,(i as! i32)+mobile_document::OPEN,bx,by,w,48,mobile_kmob::ROLE_BUTTON,"doc_action",labels[i]);
     }
+}
+
+fn render_feedback(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                   st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let rtl = st.rtl;
+    let zh = st.zh;
+    let al = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
+    mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,p.bg);
+    let top = mobile_theme::draw_nav_header(fb,p,ui,message::tr(zh,"Feedback","意见反馈"),rtl);
+    let bottom = mobile_nav::keyboard_top(ui.h,ui.safe_bottom,ui.kb_height);
+    if ui.feedback.sent {
+        let thanks = message::tr(zh,"Thanks for your feedback!","已提交，感谢你的反馈！");
+        mobile_kmob::text(fb,16,top+24,ui.w-32,48,thanks,16,500,p.strong,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,top+24,ui.w-32,48,"feedback_done",thanks);
+        return;
+    }
+    var value: u8[>..] = [];
+    value.append(ui.feedback.draft[..]);
+    if ui.focused_field == mobile_theme::MFLD_FEEDBACK { value.append(ui.ime_composing[..]); }
+    let over = ui.feedback.overflow || value.len > 2000;
+    let busy = ui.feedback.seq != 0;
+    let enabled = mobile_feedback::can_submit(trim(value[..]).len,ui.feedback.seq,mobile_feedback::current(ui.feedback,st),st.demo,over);
+    let bx = if rtl { 0 } else { ui.w-64 };
+    let label = if busy { "…" } else if ui.feedback.failed { message::tr(zh,"Retry","重试") } else { message::tr(zh,"Send","提交") };
+    mobile_kmob::rect(fb,bx+4,ui.safe_top+8,56,32,7,if enabled { p.primary_deep } else { p.tonal_pressed });
+    mobile_kmob::text(fb,bx+4,ui.safe_top+8,56,32,label,14,600,if enabled { 0xffffffff } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+    if enabled {
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_SUBMIT_FEEDBACK,0,bx,ui.safe_top,64,48,mobile_kmob::ROLE_BUTTON,"feedback_submit",label);
+    }
+    let y = top+12;
+    let room = bottom-y-42;
+    let h: i32 = if room > 300 { 300 } else { room };
+    if h < 40 { return; }
+    let w = ui.w-48;
+    mobile_kmob::rect(fb,12,y,ui.w-24,h,12,p.surface);
+    let display = if value.len > 0 { value[..] } else { message::tr(zh,"Describe the problem or suggestion…","请描述遇到的问题或建议…") };
+    var mw: i32 = 0;
+    var mh: i32 = 0;
+    mobile_host::measure_text(display,16,400,w,mw,mh);
+    let visible = h-16;
+    ui.list_scroll_max = if mh > visible { mh-visible } else { 0 };
+    ui.list_scroll_y = if ui.feedback.follow { ui.list_scroll_max } else { mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max) };
+    ui.feedback.follow = false;
+    mobile_kmob::clip_push(fb,24,y+8,w,visible);
+    mobile_kmob::text(fb,24,y+8-ui.list_scroll_y,w,if mh > visible { mh } else { visible },display,16,400,
+        if value.len > 0 { p.strong } else { p.muted },al,false,rtl,false);
+    mobile_kmob::clip_pop(fb);
+    if !busy {
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,mobile_theme::MFLD_FEEDBACK,12,y,ui.w-24,h,mobile_kmob::ROLE_TEXT_INPUT,"feedback_input",display);
+    }
+    var status: u8[>..] = [];
+    if over { status.append(message::tr(zh,"Limit exceeded. Edit before sending.","超过 2000 字节，请修改后再提交")); }
+    else if st.demo { status.append(message::tr(zh,"Sign in to send","登录后可提交反馈")); }
+    else if ui.feedback.failed { status.append(message::tr(zh,"Unconfirmed. Draft kept.","未确认提交，草稿已保留")); }
+    else if busy { status.append(message::tr(zh,"Sending…","正在提交…")); }
+    else { format(status,2000-value.len); status.append(message::tr(zh," bytes left"," 字节可用")); }
+    mobile_kmob::text(fb,16,y+h,ui.w-32,40,status[..],13,400,if over || ui.feedback.failed { p.danger } else { p.muted },al,true,rtl,true);
+    mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y+h,ui.w-32,40,"feedback_status",status[..]);
 }

@@ -45,6 +45,7 @@ const REQ_LINK_PREVIEW:  i32 = 17;
 const REQ_TRANSLATE:     i32 = 18;
 const REQ_VOICE_ASR:     i32 = 19;
 const REQ_VOICE_DL:      i32 = 20;
+const REQ_FEEDBACK: i32 = 22;
 const REQ_ACTIVITY_FEED: i32 = 21;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
@@ -75,6 +76,7 @@ const RESP_ATT_PROGRESS:    i32 = 24;
 const RESP_LINK_PREVIEW:    i32 = 25;
 const RESP_TRANSLATE:       i32 = 26;
 const RESP_ACTIVITY_ITEM:   i32 = 30;
+const RESP_FEEDBACK: i32 = 32;
 const RESP_ACTIVITY_DONE:   i32 = 31;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
@@ -91,7 +93,7 @@ struct NetReq {
     arg1:       u8[..128] = "",
     arg2:       u8[..128] = "",
     arg3:       u8[..64]  = "",
-    payload:    u8[..512] = "",
+    payload:    u8[..2000] = "",
 }
 
 struct NetResp {
@@ -270,6 +272,7 @@ struct Worker {
     blocked_seq:     i64                          = 0,
     sessions_seq:    i64                          = 0,
     search_seq:      i64                          = 0,
+    feedback_seq: i64 = 0,
     activity_seq:    i64                          = 0,
     update_seq:      i64                          = 0,
     att_up_seq:      i64                          = 0,
@@ -373,6 +376,12 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             }
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
+        } else if req.kind == REQ_FEEDBACK {
+            var resp = NetResp { kind: RESP_FEEDBACK, seq: req.seq, done: true, server_url: req.server_url, arg1: req.arg1, .. };
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            resp.ok = api_client::submit_feedback(c, req.payload[..], err);
+            cpy256(resp.err, err[..]);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
         } else if req.kind == REQ_SYNC_SETTINGS {
             var resp = NetResp { kind: RESP_SYNC_SETTINGS, seq: req.seq, done: true, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -1040,7 +1049,7 @@ fn request_sync_settings(w: Worker&, server_url: const u8[:], app_key: const u8[
     cpy256(req.server_url, server_url);
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);
-    cpy512(req.payload, payload);
+    req.payload.append(payload[..if payload.len > 512 { 512 } else { payload.len }]);
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 
@@ -1086,6 +1095,20 @@ fn request_contacts(w: Worker&, server_url: const u8[:], app_key: const u8[:], a
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 
+fn request_feedback(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                    owner: const u8[:], content: const u8[:]) -> bool {
+    if !w.started || auth_token.len == 0 || auth_token.len > 512 || server_url.len > 256 ||
+       content.len == 0 || content.len > 2000 || w.feedback_seq == 9223372036854775807 { return false; }
+    w.feedback_seq += 1;
+    var req = NetReq { kind: REQ_FEEDBACK, seq: w.feedback_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.arg1, owner);
+    req.payload.append(content);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
 fn request_groups(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
     if !w.started || auth_token.len == 0 { return false; }
     w.groups_seq += 1;
@@ -1126,7 +1149,7 @@ fn request_activity_feed(w: Worker&, server_url: const u8[:], app_key: const u8[
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);
     cpy128(req.arg1, source);
-    cpy512(req.payload, feed_url);
+    req.payload.append(feed_url[..if feed_url.len > 512 { 512 } else { feed_url.len }]);
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 

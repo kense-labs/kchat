@@ -63,3 +63,8 @@ grep -q 'INSTRUMENTATION_CODE: -1' "$log"
 grep -q 'INSTRUMENTATION_RESULT: document_actions=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: live=passed' "$log"
 grep -q 'android_ui_live: PASS' "$dir/peer.log"
+grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
+expected="hello aa 你好"
+for ((n=0; n<100; n++)); do expected+="测试"; done
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]
+echo "Android feedback persisted once with exact UTF-8 content"

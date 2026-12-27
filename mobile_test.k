@@ -22,6 +22,7 @@ import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
 import src.application.mobile_document;
+import src.application.mobile_feedback;
 import src.infrastructure.http_bridge;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
@@ -123,6 +124,70 @@ fn test_emoji_catalog_search() {
     let en_n = emoji_catalog::search("FIRE", hits, 50);
     assert(en_n >= 1);
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
+}
+
+fn test_feedback() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.demo = false;
+    var w = async_net::Worker { .. };
+    var ui = mobile_theme::MobileUiState { w:320, h:568, scale:2, .. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_FEEDBACK);
+    mobile_feedback::open_form(ui.feedback,st);
+    assert(mobile_feedback::current(ui.feedback,st));
+    mobile_feedback::insert(ui.feedback,"   ");
+    mobile_feedback::submit(ui.feedback,st,w);
+    assert(!ui.feedback.failed && ui.feedback.seq == 0);
+    ui.feedback.draft.clear();
+    for i in 666 { mobile_feedback::insert(ui.feedback,"你"); }
+    mobile_feedback::insert(ui.feedback,"好");
+    assert(ui.feedback.overflow && ui.feedback.draft.len == 1998);
+    mobile_feedback::insert(ui.feedback,"aa");
+    assert(!ui.feedback.overflow && ui.feedback.draft.len == 2000);
+    mobile_feedback::open_form(ui.feedback,st);
+    assert(!mobile_feedback::can_submit(2000,0,true,true,false));
+    assert(!mobile_feedback::can_submit(2001,0,true,false,false));
+    assert(mobile_feedback::can_submit(2000,0,true,false,false));
+    mobile_feedback::submit(ui.feedback,st,w);
+    assert(ui.feedback.failed && ui.feedback.draft.len == 2000);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    ui.kb_height = 285;
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var hits: i32 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_SUBMIT_FEEDBACK || h.action == mobile_theme::ACT_FOCUS_FIELD {
+                assert(h.y >= 0 && h.y+h.h <= 283 && h.x >= 0 && h.x+h.w <= 320);
+                hits += 1;
+            }
+        }
+        assert(hits == 2);
+    }
+    ui.feedback.seq = 5;
+    ui.feedback.failed = false;
+    mobile_feedback::submit(ui.feedback,st,w);
+    assert(!ui.feedback.failed && ui.feedback.seq == 5);
+    var r = async_net::NetResp { kind: async_net::RESP_FEEDBACK, seq: 4, ok: true, .. };
+    r.server_url.append(st.session.server_url[..]);
+    r.arg1 = st.session.user_id;
+    mobile_feedback::receive(ui.feedback,st,r);
+    assert(ui.feedback.seq == 5 && ui.feedback.draft.len == 2000);
+    r.seq = 5; r.ok = false;
+    mobile_feedback::receive(ui.feedback,st,r);
+    assert(ui.feedback.failed && ui.feedback.seq == 0 && ui.feedback.draft.len == 2000);
+    ui.feedback.seq = 6; r.seq = 6; r.ok = true;
+    mobile_feedback::receive(ui.feedback,st,r);
+    assert(ui.feedback.sent && ui.feedback.draft.len == 0 && !ui.feedback.failed);
+    mobile_feedback::open_form(ui.feedback,st);
+    mobile_feedback::insert(ui.feedback,"private");
+    ui.feedback.seq = 7; r.seq = 7;
+    st.session.user_id.append("2");
+    mobile_feedback::receive(ui.feedback,st,r);
+    assert(ui.feedback.seq == 7);
+    mobile_feedback::open_form(ui.feedback,st);
+    assert(ui.feedback.draft.len == 0 && ui.feedback.seq == 0);
 }
 
 fn test_document_actions() {
@@ -590,7 +655,8 @@ fn test_all_mobile_screens_and_rtl() {
 
     // 3. All Secondary Sub-Screens (Search, Add Friend, Create Group, Profile, Chat Info,
     //    Group Info, Forward, Merged, Favorites, Sessions, QR Card, Blocked, Settings Detail, Viewer)
-    let subs: i32[16] = [
+    let subs: i32[17] = [
+        mobile_nav::SCREEN_FEEDBACK,
         mobile_nav::SCREEN_DOCUMENT,
         mobile_nav::SCREEN_SEARCH, mobile_nav::SCREEN_ADD_FRIEND, mobile_nav::SCREEN_CREATE_GRP,
         mobile_nav::SCREEN_PROFILE_CARD, mobile_nav::SCREEN_CHAT_INFO, mobile_nav::SCREEN_GROUP_INFO,
@@ -1484,6 +1550,7 @@ fn main() {
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_feedback();
     test_document_actions();
     test_individual_forward();
     test_mobile_visibility();

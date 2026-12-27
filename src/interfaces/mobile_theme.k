@@ -13,6 +13,7 @@ import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.chat_state;
 import src.application.mobile_document;
+import src.application.mobile_feedback;
 import src.application.ordered_forward;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
@@ -64,6 +65,8 @@ const ACT_TRANSLATION_BILINGUAL: i32 = 202;
 const ACT_MENTION_ONLY: i32 = 203;
 const ACT_FEED_SETTING: i32 = 204;
 const ACT_DOCUMENT_RETRY: i32 = 210;
+const ACT_OPEN_FEEDBACK: i32 = 212;
+const ACT_SUBMIT_FEEDBACK: i32 = 213;
 const ACT_DOCUMENT_USE: i32 = 211;
 const ACT_HISTORY_TAB: i32 = 208;
 const ACT_SEARCH_CLEAR: i32 = 209;
@@ -71,6 +74,7 @@ const ACT_MULTI_FORWARD: i32 = 207;
 const ACT_RECONNECT: i32 = 206;
 const ACT_FEED_SAVE: i32 = 205;
 const MFLD_FEED_X: i32 = 15;
+const MFLD_FEEDBACK: i32 = 17;
 const MFLD_FEED_GITHUB: i32 = 16;
 const ACT_MEMBERS: i32 = 192;
 const ACT_INVITE: i32 = 193;
@@ -321,6 +325,7 @@ root struct MobileUiState {
     search_key: u8[..128] = "",
     local_hits: i32[>..] = [],
     searched_tab: i64 = -1,
+    feedback: mobile_feedback::Form = mobile_feedback::Form { .. },
     document: mobile_document::Document = mobile_document::Document { .. },
     viewer_mid: u8[..128] = "",
     cached_photo: u8[..128] = "",
