@@ -284,6 +284,32 @@ fn draw_attachment_strip(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
     }
 }
 
+fn remember_position(st: chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
+    if st.located.len > 0 || st.mention_seek.kind > 0 || st.finding || st.jump_pending || ui.jump_id.len > 0 ||
+       ui.restoring_row || ui.chat_tail_channel != st.active_ch_type || ui.chat_tail_target[..] != st.active_target[..] { return; }
+    chat_state::save_scroll(st,ui.chat_scroll_y,ui.reading_id[..],ui.reading_top);
+}
+
+fn enter_conversation(st: chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    ui.scroll_vel = 0;
+    ui.chat_scroll_y = 0;
+    ui.jump_id.clear();
+    ui.chat_tail_id.clear();
+    ui.reading_id.clear();
+    ui.restoring_row = false;
+    let restore = st.scroll_restore_pending && !st.finding && st.mention_seek.kind == 0;
+    st.scroll_restore_pending = false;
+    if !restore { return; }
+    for pos in st.scroll_offsets {
+        if pos.target[..] != st.active_target[..] || pos.channel != st.active_ch_type { continue; }
+        if pos.offset_y > 2 { ui.chat_scroll_y = pos.offset_y as! i32; }
+        ui.reading_id = pos.anchor_id;
+        ui.reading_top = pos.anchor_top;
+        ui.restoring_row = ui.reading_id.len > 0;
+        break;
+    }
+}
+
 fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
                       st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
     let zh = st.zh;
@@ -419,13 +445,15 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // Bottom-relative scrolling. Even a system row takes 30dp, so this
     // suffix covers the viewport plus overscan without truncating older pages.
     let seek = ui.jump_id.len > 0;
+    let restore = !seek && ui.restoring_row;
+    let wanted = if restore { ui.reading_id[..] } else { ui.jump_id[..] };
     let row_limit = mobile_nav::chat_row_limit(ui.chat_scroll_y, if list_h > 0 { list_h } else { 0 });
     var vis_idx: i32[>..] = [];
     var vis_cnt: i32 = 0;
     let msg_cnt: i32 = st.messages.len as! i32;
     var scan_i: i32 = msg_cnt - 1;
-    var looking = seek;
-    let preserve = !seek && ui.chat_scroll_y > 2 && ui.chat_tail_id.len > 0 &&
+    var looking = seek || restore;
+    let preserve = !restore && !seek && ui.chat_scroll_y > 2 && ui.chat_tail_id.len > 0 &&
         ui.chat_tail_channel == st.active_ch_type && ui.chat_tail_target[..] == st.active_target[..];
     // Include a batch arriving between two frames even if it exceeds the overscan.
     var remaining = row_limit;
@@ -434,7 +462,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let m = st.messages[scan_i];
         if m.channel_type == st.active_ch_type && m.conv_target[..] == st.active_target[..] {
             if st.context_gap && !m.context_only { scan_i -= 1; continue; }
-            if looking && m.msg_id[..] == ui.jump_id[..] {
+            if looking && m.msg_id[..] == wanted {
                 looking = false;
                 remaining = vis_cnt + row_limit;
             }
@@ -587,19 +615,26 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     ui.chat_tail_channel = st.active_ch_type;
     if span > 0 { ui.chat_tail_id = st.messages[vis_idx[span-1]].msg_id; }
     else { ui.chat_tail_id.clear(); }
-    if seek && !looking && list_h > 0 {
-        var below: i32 = 8;
+    if (seek || restore) && !looking && list_h > 0 {
+        // In a scrolling list the entire 16dp in total_h follows the last row.
+        var below: i32 = 16;
         for pos in span {
             let idx = span - 1 - pos;
-            if st.messages[vis_idx[idx]].msg_id[..] == ui.jump_id[..] {
-                ui.chat_scroll_y = below + row_hs[idx] / 2 - list_h / 2;
+            if st.messages[vis_idx[idx]].msg_id[..] == wanted {
+                ui.chat_scroll_y = if restore {
+                    mobile_nav::restored_offset(below,row_hs[idx],ui.reading_top,list_h,ui.chat_scroll_max)
+                } else { below + row_hs[idx] / 2 - list_h / 2 };
                 break;
             }
             below += row_hs[idx];
         }
         ui.jump_id.clear();
     }
-    ui.chat_scroll_y = mobile_nav::clamp_scroll(ui.chat_scroll_y, ui.chat_scroll_max);
+    if list_h > 0 && (!restore || !loading_initial) {
+        ui.restoring_row = false;
+        ui.reading_id.clear();
+        ui.chat_scroll_y = mobile_nav::clamp_scroll(ui.chat_scroll_y, ui.chat_scroll_max);
+    }
 
     fb.hit_top = list_y;
     fb.hit_bottom = list_y + list_h;
@@ -660,6 +695,10 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let m = st.messages[mi];
         let rh = row_hs[idx];
         if list_h > 0 && cy + rh > list_y && cy < list_y + list_h {
+            if ui.reading_id.len == 0 && m.msg_id.len > 0 {
+                ui.reading_id = m.msg_id;
+                ui.reading_top = cy - list_y;
+            }
             if st.located.len > 0 && st.located[..] == m.msg_id[..] {
                 mobile_kmob::rect(fb, 0, cy, ui.w, rh, 0, p.tonal);
             }

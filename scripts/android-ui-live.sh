@@ -81,7 +81,7 @@ mapped=1
 if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
-adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread
+adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
 adb -e shell am instrument -w -r -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
 probe_pid=$!
 for ((n=0; n<150; n++)); do
@@ -108,6 +108,16 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
             break
         fi
         sleep 0.25
+    done
+    # Do not race the peer's polling interval by immediately undoing a change.
+    for marker in probe_single_seen probe_blocked_seen probe_applied_seen; do
+        while kill -0 "$probe_pid" 2>/dev/null; do
+            if grep -Fxq "android_ui_live: $marker" "$dir/peer.log"; then
+                adb -e shell run-as com.kense_labs.kchat touch "cache/$marker"
+                break
+            fi
+            sleep 0.1
+        done
     done
     for field in alternateChallenge returnChallenge; do
         while kill -0 "$probe_pid" 2>/dev/null; do
@@ -157,6 +167,7 @@ grep -q 'INSTRUMENTATION_RESULT: delivery=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM conversations WHERE channel_type=2 AND mention_type=0 AND user_id=(SELECT sender_id FROM messages WHERE instr(msg_content,'Newer message 104')>0 LIMIT 1);")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: mention_history=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: reading_position=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: mentions=passed' "$log"
 for field in user_id login_account; do
     label=peer_id_digest

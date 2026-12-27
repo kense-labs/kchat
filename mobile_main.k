@@ -716,6 +716,8 @@ fn show_mobile_result() {
 
 fn latest_mobile_messages() {
     chat_state::reset_location(g_st);
+    chat_state::clear_scroll(g_st,g_st.active_target[..],g_st.active_ch_type);
+    g_ui.restoring_row = false;
     g_st.reading_older = false;
     g_ui.chat_scroll_y = 0;
     g_ui.scroll_vel = 0;
@@ -849,6 +851,8 @@ fn logout_mobile() {
     g_ui.confirm_target.clear();
     mobile_trade::reset_account(g_ui.chart,g_st);
     g_ui.forward_source = chat_state::ChatMessage { .. };
+    g_ui.restoring_row = false;
+    g_ui.reading_id.clear();
     g_ui.chat_tail_id.clear();
     g_ui.chat_tail_target.clear();
     g_ui.chat_tail_channel = 0;
@@ -1148,7 +1152,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::open_or_create_conversation(g_st,g_wsc,fav.target_id[..],fav.channel_type,fav.target_name[..],true);
             mobile_nav::nav_reset(g_ui.nav,mobile_nav::SCREEN_TABS);
             g_ui.tab = mobile_nav::TAB_CHATS;
-            g_ui.chat_scroll_y = 0;
+            mobile_ui_chat::enter_conversation(g_st,g_ui);
             let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_CHAT);
             chat_state::locate(g_st,g_wsc,fav.msg_id[..]);
             show_mobile_result();
@@ -1460,7 +1464,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             g_ui.mention_bar_open = false;
             chat_state::select_conversation(g_st, g_wsc, cv.target_id[..], cv.channel_type, false);
             if seek { g_st.mention_seek = chat_state::MentionSeek { kind:cv.mention_type,read_seq:cv.read_seq,.. }; }
-            g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0;
+            mobile_ui_chat::enter_conversation(g_st,g_ui);
             g_ui.plus_sheet_open = false; g_ui.emoji_sheet_open = false; g_ui.voice_mode = false;
             g_ui.quick_menu_open = false; g_ui.msg_menu_idx = -1; g_ui.multi_select_mode = false;
             g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0;
@@ -2171,7 +2175,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if !g_ui.history_search {
             let title = chat_state::resolve_conv_title(g_st, hit.conv_target[..], hit.channel_type, hit.conv_target[..]);
             chat_state::open_or_create_conversation(g_st, g_wsc, hit.conv_target[..], hit.channel_type, title, true);
-            g_ui.chat_scroll_y = 0;
+            mobile_ui_chat::enter_conversation(g_st,g_ui);
         }
         chat_state::locate(g_st, g_wsc, hit.msg_id[..]);
         show_mobile_result();
@@ -2229,7 +2233,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::set128(g.group_name, gname);
             g_st.groups.push(g);
             chat_state::open_or_create_conversation(g_st, g_wsc, gid[..], 2, gname, false);
-            g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
+            mobile_ui_chat::enter_conversation(g_st,g_ui);
             let _ = mobile_nav::nav_pop(g_ui.nav);
             let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         } else {
@@ -2238,7 +2242,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             if api_client::create_group(chat_state::make_api(g_st), gname, g_st.picked[..], out_g, err) {
                 g_st.groups.push(out_g);
                 chat_state::open_or_create_conversation(g_st, g_wsc, out_g.group_id[..], 2, out_g.group_name[..], false);
-                g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
+                mobile_ui_chat::enter_conversation(g_st,g_ui);
                 let _ = mobile_nav::nav_pop(g_ui.nav);
                 let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
             } else {
@@ -2287,8 +2291,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_PROFILE_CHAT {
         let nm = chat_state::resolve_user_name(g_st, g_ui.profile_uid[..], g_ui.profile_name[..], false);
+        for i in g_ui.nav.depth {
+            if g_ui.nav.items[i] == mobile_nav::SCREEN_CHAT {
+                mobile_ui_chat::remember_position(g_st,g_ui);
+                break;
+            }
+        }
         chat_state::open_or_create_conversation(g_st, g_wsc, g_ui.profile_uid[..], 1, nm, false);
-        g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
+        mobile_ui_chat::enter_conversation(g_st,g_ui);
         mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         return;
@@ -2368,7 +2378,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let gr = g_st.groups[arg_i];
         let title = if gr.group_name.len > 0 { gr.group_name[..] } else { gr.group_id[..] };
         chat_state::open_or_create_conversation(g_st, g_wsc, gr.group_id[..], 2, title, false);
-        g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
+        mobile_ui_chat::enter_conversation(g_st,g_ui);
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         return;
     }
@@ -3964,6 +3974,7 @@ fn pop_mobile_screen() -> i32 {
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }
     if cur == mobile_nav::SCREEN_CHAT {
+        mobile_ui_chat::remember_position(g_st,g_ui);
         chat_state::stop_mention_seek(g_st,false);
         g_ui.mention_bar_open = false;
         let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true);

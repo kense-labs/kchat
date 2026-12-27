@@ -371,7 +371,10 @@ fn main() {
     while ws_client::mono_ms()-devices_start < 90000 {
         sleep_ms(150);
         assert(api_client::list_sessions(user_api,sessions,err));
-        if sessions.len == 2 { single_seen = true; }
+        if sessions.len == 2 && !single_seen {
+            single_seen = true;
+            write_stdout("android_ui_live: probe_single_seen\n");
+        }
         if sessions.len == 1 { break; }
     }
     assert(single_seen && sessions.len == 1 && sessions[0].is_current && sessions[0].session_id[..] == android_id[..]);
@@ -387,8 +390,11 @@ fn main() {
             assert(api_client::list_blocked_users(user_api,rows,err));
             if rows.len > 0 {
                 assert(rows.len == 1 && rows[0].user_id[..] == peer.user_id[..]);
-                blocked_seen = true;
-                assert(api_client::list_friends(peer_api,rows,err) && rows.len == 1);
+                if !blocked_seen {
+                    assert(api_client::list_friends(peer_api,rows,err) && rows.len == 1);
+                    blocked_seen = true;
+                    write_stdout("android_ui_live: probe_blocked_seen\n");
+                }
                 continue;
             }
             assert(api_client::list_friends(peer_api,rows,err));
@@ -400,6 +406,7 @@ fn main() {
         assert(api_client::list_requests(peer_api,rows,err));
         if rows.len == 1 {
             assert(!rows[0].outgoing && rows[0].user_id[..] == user.user_id[..]);
+            if !applied { write_stdout("android_ui_live: probe_applied_seen\n"); }
             applied = true;
         } else if applied && rows.len == 0 { break; }
     }

@@ -797,7 +797,51 @@ fn test_mobile_visibility() {
     let kept = ui.chat_scroll_y;
     let _ = mobile_ui::render_frame(fb,st,ui,frame);
     assert(ui.chat_scroll_y == kept);
+    mobile_ui_chat::remember_position(st,ui);
+    assert(st.scroll_offsets.len == 1 && st.scroll_offsets[0].anchor_id.len > 0);
+    chat_state::select_conversation(st,ws,"peer",2);
+    mobile_ui_chat::enter_conversation(st,ui);
+    assert(ui.chat_scroll_y == 0 && !ui.restoring_row);
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    for i in 60 {
+        var row = chat_state::ChatMessage { conv_target:"peer", channel_type:1, text:"away", .. };
+        row.msg_id.append(str("away-",i));
+        row.msg_type.append(message::MSG_TEXT);
+        st.messages.push(row);
+    }
+    chat_state::select_conversation(st,ws,"peer",1);
+    mobile_ui_chat::enter_conversation(st,ui);
+    assert(st.reading_older && ui.restoring_row && ui.chat_scroll_y == kept);
+    mobile_session::update_visibility(st,mobile_nav::SCREEN_CHAT,false,false,ui.chat_scroll_y,false);
+    assert(!chat_state::resume_reads(st,ws) && st.conversations[0].unread_count == 3);
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(!ui.restoring_row && ui.chat_scroll_y > kept);
+    found = false;
+    for h in fb.hits {
+        if h.long_action == mobile_theme::ACT_MSG_ACTION_MENU && h.arg_i == anchor { assert(h.y == anchor_y); found = true; }
+    }
+    assert(found);
+    chat_state::select_conversation(st,ws,"peer",1,true);
+    mobile_ui_chat::enter_conversation(st,ui);
+    assert(!ui.restoring_row && ui.chat_scroll_y == 0);
+    mobile_ui_chat::remember_position(st,ui);
+    assert(st.scroll_offsets.len == 1);
+    chat_state::select_conversation(st,ws,"peer",1);
+    st.mention_seek.kind = 1;
+    mobile_ui_chat::enter_conversation(st,ui);
+    assert(!ui.restoring_row && ui.chat_scroll_y == 0);
+    chat_state::stop_mention_seek(st,false);
+    st.scroll_offsets[0].anchor_id.clear();
+    st.scroll_offsets[0].anchor_id.append("deleted-row");
+    chat_state::select_conversation(st,ws,"peer",1);
+    mobile_ui_chat::enter_conversation(st,ui);
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(!ui.restoring_row && ui.chat_scroll_y == kept);
+    assert(mobile_nav::restored_offset(2147483647,100,1,500,300) == 300);
+    assert(mobile_nav::restored_offset(0,10,-30,500,300) == 0);
     ui.chat_scroll_y = 0;
+    mobile_ui_chat::remember_position(st,ui);
+    assert(st.scroll_offsets.len == 0);
     mobile_session::update_visibility(st,mobile_nav::SCREEN_CHAT,false,false,0,false);
     assert(chat_state::resume_reads(st,ws) && !chat_state::resume_reads(st,ws));
     assert(st.conversations[0].unread_count == 0);

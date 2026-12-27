@@ -195,6 +195,8 @@ struct Draft {
 }
 
 struct ScrollPos {
+    anchor_id: u8[..128] = "",
+    anchor_top: i32 = 0,
     target: u8[..128] = "",
     channel: i32 = 1,
     offset_y: f32 = 0,
@@ -2264,13 +2266,15 @@ fn sort_conversations(st: KChatState&) {
 
 const HISTORY_PAGE: i32 = 50;
 
-fn save_scroll(st: KChatState&, y: f32) {
+fn save_scroll(st: KChatState&, y: f32, anchor: const u8[:] = "", top: i32 = 0) {
     if !st.has_active_conv || st.active_target.len == 0 { return; }
     let keep = y > 2 || y < -2;
+    var saved = ScrollPos { anchor_top:top, target:st.active_target, channel:st.active_ch_type, offset_y:y, .. };
+    set128(saved.anchor_id,anchor);
     for i in st.scroll_offsets.len {
         if st.scroll_offsets[i].target[..] == st.active_target[..] && st.scroll_offsets[i].channel == st.active_ch_type {
             if keep {
-                st.scroll_offsets[i].offset_y = y;
+                st.scroll_offsets[i] = saved;
             } else {
                 let last = st.scroll_offsets.len - 1;
                 if i != last { st.scroll_offsets[i] = st.scroll_offsets[last]; }
@@ -2280,7 +2284,7 @@ fn save_scroll(st: KChatState&, y: f32) {
         }
     }
     if keep {
-        st.scroll_offsets.push(ScrollPos { target: st.active_target, channel: st.active_ch_type, offset_y: y });
+        st.scroll_offsets.push(saved);
     }
 }
 
@@ -3758,6 +3762,7 @@ fn finish_removal(st: KChatState&, code: i32, committed: bool) {
     }
     for j in i+1..st.conversations.len { st.conversations[j-1] = st.conversations[j]; }
     st.conversations.pop();
+    clear_scroll(st,item.target[..],item.channel);
     notify_toast(st,message::tr(st.zh,"Chat removed","已删除会话"));
 }
 
