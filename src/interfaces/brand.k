@@ -138,7 +138,7 @@ fn path_data(id: i64) -> const u8[:] {
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 937;
+    return id >= 901 && id <= 939;
 }
 
 // Pure-white mask asset for dynamic tinting via scene.draw(..., color, Paint.Asset { ... }).

@@ -715,17 +715,17 @@ fn check_desktop_regressions() {
     st.in_composer.clear();
     assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "@"));
     assert(kchat_ui::choose_mention(st));
-    assert(st.in_composer[..] == "@Bob " && st.mentions.len == 1);
+    assert(st.in_composer[..] == "@项目备注 " && st.mentions.len == 1);
     composer::move_cursor(st, false, false, false);
     assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "不是他"));
-    assert(st.in_composer[..] == "@Bob不是他 " && st.mentions.len == 0);
+    assert(st.in_composer[..] == "@项目备注不是他 " && st.mentions.len == 0);
 
     st.in_composer.clear();
     assert(kchat_ui::handle_text_input(st, kchat_ui::FLD_COMPOSER, "@"));
     assert(kchat_ui::choose_mention(st));
     assert(st.mentions.len == 1);
     assert(kchat_ui::handle_backspace(st, kchat_ui::FLD_COMPOSER));
-    assert(st.in_composer[..] == "@Bob" && st.mentions.len == 0);
+    assert(st.in_composer[..] == "@项目备注" && st.mentions.len == 0);
 
     // 4. @所有人 followed by newline counts as mention_all.
     assert(chat_state::has_mention_token("请@所有人\n开会", "@所有人"));
@@ -971,21 +971,35 @@ fn main() {
     var wsc = ws_client::WsClient { .. };
     var active_field: i32 = kchat_ui::FLD_NONE;
 
-    assert(st.in_server[..] == "http://212.74.39.37" && st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(st.in_server[..] == "https://212.74.39.37" && st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
     chat_state::apply_saved_gateway(st, "http://169.40.32.237:9000/custom");
     assert(st.in_server[..] == "http://169.40.32.237:9000/custom");
+    chat_state::apply_saved_gateway(st, chat_state::LEGACY_HTTP_SERVER_URL);
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
     chat_state::apply_saved_gateway(st, chat_state::PREVIOUS_SERVER_URL);
     assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
     var ws_name: u8[>..] = [];
     var ws_port: i32 = 0;
-    ws_client::parse_host_port(st.in_server[..], ws_name, ws_port);
-    assert(ws_name[..] == "212.74.39.37" && ws_port == 80);
-    ws_client::parse_host_port("ws://chat.example/kchat/ws", ws_name, ws_port);
-    assert(ws_name[..] == "chat.example" && ws_port == 80);
+    var ws_tls = false;
+    ws_client::parse_endpoint(st.in_server[..], ws_name, ws_port, ws_tls);
+    assert(ws_name[..] == "212.74.39.37" && ws_port == 443 && ws_tls);
+    ws_client::parse_endpoint("wss://chat.example/kchat/ws", ws_name, ws_port, ws_tls);
+    assert(ws_name[..] == "chat.example" && ws_port == 443 && ws_tls);
+    ws_client::parse_endpoint("wss://chat.example:8443/kchat/ws", ws_name, ws_port, ws_tls);
+    assert(ws_name[..] == "chat.example" && ws_port == 8443 && ws_tls);
+    ws_client::parse_endpoint("ws://chat.example/kchat/ws", ws_name, ws_port, ws_tls);
+    assert(ws_name[..] == "chat.example" && ws_port == 80 && !ws_tls);
     ws_client::parse_host_port(chat_state::DEV_SERVER_URL, ws_name, ws_port);
     assert(ws_name[..] == "127.0.0.1" && ws_port == 9000);
     ws_client::parse_host_port("212.74.39.37:80", ws_name, ws_port);
     assert(ws_name[..] == "212.74.39.37" && ws_port == 80);
+    var resolved_ws: u8[>..] = [];
+    chat_state::resolve_ws_target("https://212.74.39.37", "212.74.39.37:80", true, resolved_ws);
+    assert(resolved_ws[..] == "wss://212.74.39.37");
+    chat_state::resolve_ws_target("https://212.74.39.37", "212.74.39.37:80", false, resolved_ws);
+    assert(resolved_ws[..] == "212.74.39.37:80");
+    chat_state::resolve_ws_target("https://212.74.39.37", "https://212.74.39.37", false, resolved_ws);
+    assert(resolved_ws[..] == "ws://212.74.39.37:80");
 
     // 1) Minimalist MetaMask-only Auth screen: centered Logo (id=7) + primary CTA (id=39)
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
@@ -3846,6 +3860,34 @@ fn main() {
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21600000 + rmsg_idx) == kchat_ui::ACT_MSG_TRANSLATE_BASE + rmsg_idx);
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 21590000 + rmsg_idx) == kchat_ui::ACT_MENU_BASE + rmsg_idx);
         ux.hover_msg_id.clear();
+
+        // Regression: remark name sync in @mention insertion, group mosaic (no '0' for 0x...), and group_portrait backdrop suppression
+        ux.active_ch_type = 2;
+        chat_state::set128(ux.active_target, "grp_kense_reg");
+        var rf = api_client::UserItem { .. };
+        chat_state::set128(rf.user_id, "u_ramin");
+        chat_state::set128(rf.nickname, "0x8060...c22b");
+        chat_state::set128(rf.display_name, "Ramin");
+        ux.friends.push(rf);
+        var rm = api_client::UserItem { .. };
+        chat_state::set128(rm.user_id, "u_ramin");
+        chat_state::set128(rm.nickname, "0x8060...c22b");
+        ux.group_members.clear();
+        ux.group_members.push(rm);
+        ux.in_composer.clear();
+        ux.in_composer.append("@");
+        ux.mention_start = 0;
+        ux.has_editing = false;
+        assert(chat_state::insert_mention(ux, 0, 0));
+        assert(ux.in_composer[..] == "@Ramin ");
+        // Also verify gallery::suppress_avatar_backdrop hides inner mosaic tiles inside a group portrait box
+        var gsc = kgpui::Scene { .. };
+        let gbox = kgpui::Rect { 10.0, 10.0, 36.0, 36.0 };
+        gsc.draw(uvp, kgpui::Rect { 12.0, 12.0, 15.0, 15.0 }, theme::hex(0x2563eb), kgpui::Paint.Fill { 3.0 });
+        gsc.draw(uvp, gbox, theme::hex(0xd4d4d8), kgpui::Paint.Stroke { 7.0, 1.0 });
+        gsc.draw(uvp, kgpui::Rect { 80.0, 10.0, 36.0, 36.0 }, theme::hex(0x2563eb), kgpui::Paint.Fill { 6.0 });
+        gallery::suppress_avatar_backdrop(gsc, gbox);
+        assert(gsc.commands[0].opacity == 0.0 && gsc.commands[1].opacity == 1.0 && gsc.commands[2].opacity == 1.0);
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

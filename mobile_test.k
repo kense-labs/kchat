@@ -3,11 +3,15 @@
 import std;
 import src.domain.message;
 import src.domain.emoji_catalog;
+import src.domain.activity;
+import src.domain.translator;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.domain.release_info;
+import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
+import src.infrastructure.http_bridge;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_aurora;
@@ -99,7 +103,10 @@ fn test_chat_layout_and_gestures() {
 fn test_metamask_url_and_lru() {
     var out: u8[>..] = [];
     assert(mobile_nav::build_metamask_dapp_url("http://212.74.39.37/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(out[..] == "https://metamask.app.link/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
+    assert(out[..] == "https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
+    assert(mobile_nav::build_metamask_dapp_url("https://212.74.39.37/kchat/v1/auth/wallet/connect?c=1", out));
+    assert(out[..] == "https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
+    assert(!mobile_nav::build_metamask_dapp_url("http://127.0.0.1:9000/kchat/v1/auth/wallet/connect?c=1", out));
     assert(!mobile_nav::build_metamask_dapp_url("javascript:alert(1)", out));
 
     var lru = mobile_nav::ImgLru { .. };
@@ -111,6 +118,16 @@ fn test_metamask_url_and_lru() {
     }
     let id_ev = mobile_nav::lru_insert(lru, "m-overflow", true, ev);
     assert(ev == 1 && id_ev == 1);
+
+    // Mobile HTTPS bridge packed header formatting
+    var packed: u8[>..] = [];
+    http_bridge::pack_mobile_headers("Authorization: Bearer tok1\r\n", packed);
+    assert(packed[..] == "Bearer tok1");
+    http_bridge::pack_mobile_headers("Authorization: Bearer tok1\r\nx-kchat-app: kchat\r\nx-kchat-token: kt2\r\n", packed);
+    assert(packed.len > 0 && packed[0] == 0x1e);
+    assert(find(packed[..], "Authorization: Bearer tok1") >= 0);
+    assert(find(packed[..], "x-kchat-app: kchat") >= 0);
+    assert(find(packed[..], "x-kchat-token: kt2") >= 0);
 }
 
 fn test_all_18_screens_and_rtl() {
@@ -120,7 +137,8 @@ fn test_all_18_screens_and_rtl() {
     var buf: u8[>..] = [];
 
     // 1. Auth & Server Settings
-    chat_state::set256(st.in_server, "http://212.74.39.37");
+    assert(st.in_server[..] == "https://212.74.39.37");
+    chat_state::set256(st.in_server, "https://212.74.39.37");
     chat_state::set64(st.in_org, "100001");
     chat_state::set_language(st, message::LANG_ZH, false);
     mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_AUTH);
@@ -145,6 +163,10 @@ fn test_all_18_screens_and_rtl() {
     ui.swipe_conv_idx = -1; ui.swipe_offset = 0;
 
     ui.tab = mobile_nav::TAB_CONTACTS;
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+
+    ui.tab = mobile_nav::TAB_ACTIVITY;
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
 
@@ -543,6 +565,182 @@ fn test_contact_remark_sync_and_chat_skeleton() {
     assert(count_kmob_op(buf[..], mobile_kmob::OP_CLIP_PUSH) >= 6);
 }
 
+fn test_ios_iloader_compliance_and_updater() {
+    // 1. Apple Portal CFBundleIdentifier validation (no underscores -> avoids Error 35 in iloader!)
+    assert(ios_iloader::validate_ios_bundle_id("com.kenselabs.kchat"));
+    assert(ios_iloader::validate_ios_bundle_id("dev.kense.kchat-beta"));
+    assert(!ios_iloader::validate_ios_bundle_id("com.kense_labs.kchat")); // underscore rejected!
+    assert(!ios_iloader::validate_ios_bundle_id("com..kchat"));
+    assert(!ios_iloader::validate_ios_bundle_id("123.kchat"));
+    assert(!ios_iloader::validate_ios_bundle_id("kchat"));
+    assert(!ios_iloader::validate_ios_bundle_id("com.kenselabs.kchat-"));
+    assert(ios_iloader::validate_iloader_display_name("KChat"));
+    assert(!ios_iloader::validate_iloader_display_name("<KChat>"));
+    assert(!ios_iloader::validate_iloader_display_name(" KChat"));
+
+    // 2. Apple Free / Paid ID sideload quota invariants (KChat has 0 PlugIns -> 1 App ID & 1 slot!)
+    assert(ios_iloader::iloader_required_app_ids(0) == 1);
+    assert(ios_iloader::iloader_required_app_ids(2) == 3);
+    assert(ios_iloader::iloader_free_account_fits(2, 9, 0, false));   // 3rd slot, 10th App ID -> fits!
+    assert(!ios_iloader::iloader_free_account_fits(3, 1, 0, false));  // 3 active cap reached
+    assert(!ios_iloader::iloader_free_account_fits(0, 10, 0, false)); // 10 App IDs / 7d cap reached
+    assert(ios_iloader::iloader_free_account_fits(3, 10, 0, true));   // refresh always allowed
+    assert(ios_iloader::iloader_paid_account_fits(99, 999, 0, false));
+    assert(!ios_iloader::iloader_paid_account_fits(100, 0, 0, false));
+
+    // 3. 7-day signature TTL & proactive refresh alert
+    assert(ios_iloader::iloader_signature_days_left(0, false) == 7);
+    assert(ios_iloader::iloader_signature_days_left(144, false) == 1);
+    assert(ios_iloader::iloader_signature_days_left(168, false) == 0);
+    assert(!ios_iloader::iloader_needs_refresh(100, false));
+    assert(ios_iloader::iloader_needs_refresh(144, false));
+    assert(ios_iloader::iloader_is_supported_min_ios(16));
+    assert(!ios_iloader::iloader_is_supported_min_ios(12));
+
+    // 4. Restricted entitlements, Apple system frameworks whitelist, clean IPA ZIP entries, master gate
+    assert(ios_iloader::is_restricted_free_entitlement("aps-environment"));
+    assert(ios_iloader::is_restricted_free_entitlement("com.apple.developer.associated-domains"));
+    assert(ios_iloader::is_restricted_free_entitlement("com.apple.developer.icloud-services"));
+    assert(ios_iloader::is_restricted_free_entitlement("com.apple.security.application-groups"));
+    assert(!ios_iloader::is_restricted_free_entitlement("get-task-allow"));
+
+    assert(ios_iloader::is_allowed_ios_system_lib("/System/Library/Frameworks/UIKit.framework/UIKit"));
+    assert(ios_iloader::is_allowed_ios_system_lib("/usr/lib/libSystem.B.dylib"));
+    assert(!ios_iloader::is_allowed_ios_system_lib("@rpath/libfoo.dylib"));
+    assert(!ios_iloader::is_allowed_ios_system_lib("/opt/homebrew/lib/libssl.3.dylib"));
+
+    assert(ios_iloader::is_clean_iloader_ipa_entry("Payload/KChat.app/Info.plist"));
+    assert(ios_iloader::is_clean_iloader_ipa_entry("Payload/KChat.app/KChat"));
+    assert(!ios_iloader::is_clean_iloader_ipa_entry("Payload/KChat.app/embedded.mobileprovision"));
+    assert(!ios_iloader::is_clean_iloader_ipa_entry("Payload/KChat.app/PlugIns/Widget.appex/Info.plist"));
+    assert(!ios_iloader::is_clean_iloader_ipa_entry("__MACOSX/Payload/._KChat.app"));
+    assert(!ios_iloader::is_clean_iloader_ipa_entry("Payload/../etc/passwd"));
+
+    assert(ios_iloader::iloader_ipa_compliance_ok(true, true, false, false, false, false, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(false, true, false, false, false, false, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(true, false, false, false, false, false, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(true, true, true, false, false, false, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(true, true, false, true, false, false, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(true, true, false, false, true, false, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(true, true, false, false, false, true, false));
+    assert(!ios_iloader::iloader_ipa_compliance_ok(true, true, false, false, false, false, true));
+
+    // 5. Release info & GitHub Releases parsing for iOS iloader `.ipa`
+    var tgt: u8[>..] = [];
+    assert(release_info::normalize_target("ios", "ios-arm64", tgt) && tgt[..] == "ios-arm64");
+    assert(release_info::normalize_target("ios", "ios-sim", tgt) && tgt[..] == "ios-arm64");
+    assert(release_info::normalize_target("ios", "arm64", tgt) && tgt[..] == "ios-arm64");
+    assert(release_info::expected_archive_suffix("ios-arm64") == "-ios-iloader.ipa");
+    assert(release_info::fallback_archive_suffix("ios-arm64") == "-ios.ipa");
+    assert(release_info::is_ios_ipa_asset("KChat-v0.2.19-ios-iloader.ipa"));
+    assert(release_info::is_mobile_package_asset("KChat-v0.2.19-ios-iloader.ipa"));
+    assert(release_info::is_mobile_package_asset("KChat-v0.2.19-android-arm64.apk"));
+    assert(!release_info::is_mobile_package_asset("KChat-v0.2.19-darwin-arm64.tar.gz"));
+
+    let gh_ios = "{\"tag_name\":\"v0.2.20\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/kense-labs/kchat/releases/tag/v0.2.20\",\"body\":\"iOS iloader build\",\"assets\":[{\"name\":\"KChat-v0.2.20-ios-iloader.ipa\",\"size\":1450000,\"url\":\"https://api.github.com/i1\",\"browser_download_url\":\"https://github.com/dl/KChat-v0.2.20-ios-iloader.ipa\"},{\"name\":\"SHA256SUMS\",\"size\":400,\"url\":\"https://api.github.com/s1\",\"browser_download_url\":\"https://github.com/dl/SHA256SUMS\"}]}";
+    var rel = release_info::ReleaseCheck { .. };
+    var err: u8[>..] = [];
+    assert(release_info::parse_github_release(gh_ios, "0.2.19", "ios-arm64", rel, err));
+    assert(rel.has_update);
+    assert(rel.asset_name[..] == "KChat-v0.2.20-ios-iloader.ipa");
+    assert(rel.checksum_browser_url[..] == "https://github.com/dl/SHA256SUMS");
+}
+
+fn test_activity_feed_wechat_ui_and_i18n() {
+    // 1. Domain contract & multi-language assertions (ZH / EN / FA)
+    assert(mobile_nav::TAB_ACTIVITY == 2 && mobile_nav::TAB_ME == 3);
+    assert(mobile_nav::clamp_tab(-1) == 0 && mobile_nav::clamp_tab(2) == 2 && mobile_nav::clamp_tab(9) == 3);
+    assert(activity::clamp_filter(-5) == activity::FILTER_ALL);
+    assert(activity::clamp_filter(1) == activity::FILTER_GITHUB);
+    assert(activity::clamp_filter(2) == activity::FILTER_HN);
+    assert(activity::clamp_filter(3) == activity::FILTER_X);
+    assert(activity::clamp_filter(99) == activity::FILTER_ALL);
+    assert(activity::clamp_rank(-3) == 0 && activity::clamp_rank(5) == 5 && activity::clamp_rank(250) == 100);
+    assert(activity::language_color_hex("Python") == 0x3572a5);
+    assert(activity::language_color_hex("Rust") == 0xdea584);
+    assert(activity::next_refresh_minutes(5) == 15);
+    assert(activity::next_refresh_minutes(15) == 30);
+    assert(activity::next_refresh_minutes(30) == 60);
+    assert(activity::next_refresh_minutes(60) == 5);
+    assert(activity::classify_category("release(v0.2.19): cross-platform 6-arch release") == activity::CAT_RELEASE);
+    assert(activity::classify_category("fix(desktop): keep Cocoa bridge off Linux") == activity::CAT_FIX);
+    assert(activity::classify_category("feat(mobile): add WeChat feed") == activity::CAT_FEAT);
+    assert(activity::classify_category("test(packaging): launch ARM64 DEB") == activity::CAT_TEST);
+
+    // Deduplicate summary when identical or prefix-matching title
+    var dsum: u8[>..] = [];
+    assert(!activity::distinct_summary("release(v0.2.19): cross-platform", "release(v0.2.19): cross-platform", dsum));
+    assert(activity::distinct_summary("release(v0.2.19): cross-platform", "Ships macOS, Linux, Windows, Android and iOS builds.", dsum));
+    assert(dsum.len > 10);
+
+    // Localized Official Platform names & human-friendly timestamps (no raw ISO-8601 UTC leak!)
+    assert(activity::source_account_name(activity::SRC_GITHUB, true, message::LANG_ZH) == "GitHub 趋势榜");
+    assert(activity::source_account_name(activity::SRC_GITHUB, false, message::LANG_EN) == "GitHub Trending");
+    assert(activity::source_account_name(activity::SRC_GITHUB, false, message::LANG_FA) == "ترند گیت‌هاب");
+    assert(activity::source_account_name(activity::SRC_HN, true, message::LANG_ZH) == "Hacker News");
+
+    var tfmt: u8[>..] = [];
+    var parsed_ms: i64 = 0; var pm: i32 = 0; var pd: i32 = 0;
+    assert(activity::parse_iso8601_ms("2026-12-26T20:10:47Z", parsed_ms, pm, pd));
+    assert(pm == 12 && pd == 26 && parsed_ms > 0);
+    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 300000, true, message::LANG_ZH, tfmt);
+    assert(tfmt[..] == "5分钟前");
+    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 300000, false, message::LANG_FA, tfmt);
+    assert(tfmt[..] == "5 دقیقه پیش");
+    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 7200000, false, message::LANG_EN, tfmt);
+    assert(tfmt[..] == "2h ago");
+    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 259200000, false, message::LANG_EN, tfmt);
+    assert(tfmt[..] == "3d ago");
+    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 864000000, false, message::LANG_EN, tfmt);
+    assert(tfmt[..] == "Dec 26");
+
+    // 2. Render Mobile WeChat Subscription Feed tab across Light, Dark, Persian RTL, Skeleton, Filter, and Inline Translation
+    var st = chat_state::KChatState { .. };
+    var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, safe_top: 44, safe_bottom: 24, now_ms: parsed_ms + 3600000, .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var buf: u8[>..] = [];
+
+    chat_state::seed_demo_state(st);
+    assert(st.activity_items.len >= 3);
+    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_TABS);
+    ui.tab = mobile_nav::TAB_ACTIVITY;
+
+    // Light ZH
+    chat_state::set_language(st, message::LANG_ZH, false);
+    chat_state::set_rtl_mode(st, message::RTL_AUTO);
+    st.dark = false; st.theme_mode = 2;
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+
+    // Inline translation trigger on hero article + re-render
+    assert(chat_state::trigger_translate_activity(st, 0));
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+
+    // Dark Persian RTL + X filter
+    chat_state::set_language(st, message::LANG_FA, true);
+    chat_state::set_rtl_mode(st, message::RTL_AUTO);
+    assert(st.rtl);
+    st.dark = true; st.theme_mode = 1;
+    st.activity_filter = activity::FILTER_X;
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+
+    // Shimmer Skeleton Loading State
+    st.activity_items.clear();
+    st.activity_loading = true;
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+    assert(fb.needs_tick);
+
+    // Hex address fallback glyph skips 0x prefix (matches Desktop avatar_label)
+    var hex_g: u8[>..] = [];
+    mobile_theme::first_utf8_glyph("0x8060...c22b", hex_g);
+    assert(hex_g[..] == "8");
+    mobile_theme::first_utf8_glyph("Ramin", hex_g);
+    assert(hex_g[..] == "R");
+}
+
 fn main() {
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
@@ -552,5 +750,7 @@ fn main() {
     test_android_release_updater_and_voice_m4a();
     test_motion_engine_and_midframes();
     test_contact_remark_sync_and_chat_skeleton();
-    write_stdout("mobile_test: ALL PASS (18 screens, GPU motion, remark sync, chat skeleton, Zeron+WeChat, Android updater, RTL)\n");
+    test_ios_iloader_compliance_and_updater();
+    test_activity_feed_wechat_ui_and_i18n();
+    write_stdout("mobile_test: ALL PASS (18 screens, Activity WeChat feed, GPU motion, remark sync, chat skeleton, iOS iloader, Android/iOS updater, RTL)\n");
 }

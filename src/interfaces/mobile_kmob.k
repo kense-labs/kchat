@@ -37,6 +37,10 @@ const TEXT_VCENTER:   i32 = 32768;
 const APP_ICON_IMAGE_ID:  i32 = 200;
 const AUTH_BG_IMAGE_ID:   i32 = 201;
 const HEAT_PILL_IMAGE_ID: i32 = 202;
+const BRAND_ALL_IMAGE_ID: i32 = 203;
+const BRAND_GH_IMAGE_ID:  i32 = 204;
+const BRAND_HN_IMAGE_ID:  i32 = 205;
+const BRAND_X_IMAGE_ID:   i32 = 206;
 
 const FIT_COVER:   i32 = 0;
 const FIT_CONTAIN: i32 = 1;

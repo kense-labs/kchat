@@ -75,10 +75,15 @@ const ACT_ACTIVITY_TOGGLE_X: i64 = 209;
 const ACT_ACTIVITY_TOGGLE_GITHUB: i64 = 6106;
 const ACT_ACTIVITY_TOGGLE_NOTIFY: i64 = 6107;
 const ACT_ACTIVITY_CYCLE_REFRESH: i64 = 6108;
-const ACT_ACTIVITY_OPEN_ITEM_BASE: i64 = 6250;
-const ACT_ACTIVITY_FILTER_ALL:    i64 = 6203;
-const ACT_ACTIVITY_FILTER_GITHUB: i64 = 6204;
-const ACT_ACTIVITY_FILTER_X:      i64 = 6205;
+const ACT_ACTIVITY_TOGGLE_HN:     i64 = 6109;
+const ACT_ACTIVITY_OPEN_ITEM_BASE:      i64 = 6250;
+const ACT_ACTIVITY_TRANSLATE_BASE:      i64 = 6350;
+const ACT_ACTIVITY_FILTER_ALL:          i64 = 6203;
+const ACT_ACTIVITY_FILTER_GITHUB:       i64 = 6204;
+const ACT_ACTIVITY_FILTER_X:            i64 = 6205;
+const ACT_ACTIVITY_FILTER_HN:           i64 = 6206;
+
+const BRAND_SLOT_BASE:                  i64 = 68000000;
 
 const TRADE_CANVAS_NODE_ID:     i64 = 18800;
 const ACT_TRADE_DRAWER_CLOSE:   i64 = 6101;
@@ -441,7 +446,8 @@ fn mention_hits(st: const chat_state::KChatState&, hits: i64[>..]&) {
     for i in st.group_members.len {
         let u = st.group_members[i];
         if u.user_id.len == 0 || u.user_id[..] == st.session.user_id[..] { continue; }
-        if matches_query(u.display_name[..],q) || matches_query(u.nickname[..],q) || matches_query(u.account[..],q) || matches_query(u.user_id[..],q) {
+        let remark = chat_state::friend_remark(st, u.user_id[..]);
+        if matches_query(remark, q) || matches_query(u.display_name[..],q) || matches_query(u.nickname[..],q) || matches_query(u.account[..],q) || matches_query(u.user_id[..],q) {
             hits.push(i);
         }
     }
@@ -1362,15 +1368,19 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action == ACT_ACTIVITY_FILTER_ALL && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = 0;
+        st.activity_filter = activity::FILTER_ALL;
         return true;
     }
     if action == ACT_ACTIVITY_FILTER_GITHUB && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = 1;
+        st.activity_filter = activity::FILTER_GITHUB;
+        return true;
+    }
+    if action == ACT_ACTIVITY_FILTER_HN && st.nav == chat_state::NAV_ACTIVITY {
+        st.activity_filter = activity::FILTER_HN;
         return true;
     }
     if action == ACT_ACTIVITY_FILTER_X && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = 2;
+        st.activity_filter = activity::FILTER_X;
         return true;
     }
     if action == ACT_ACTIVITY_REFRESH && st.nav == chat_state::NAV_ACTIVITY {
@@ -1391,9 +1401,10 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
     if action == ACT_ACTIVITY_TOGGLE_X && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_x = !st.activity_show_x; chat_state::activity_request_refresh(st); return true; }
     if action == ACT_ACTIVITY_TOGGLE_GITHUB && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_github = !st.activity_show_github; chat_state::activity_request_refresh(st); return true; }
+    if action == ACT_ACTIVITY_TOGGLE_HN && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_hn = !st.activity_show_hn; chat_state::activity_request_refresh(st); return true; }
     if action == ACT_ACTIVITY_TOGGLE_NOTIFY && st.nav == chat_state::NAV_ACTIVITY { st.activity_notify = !st.activity_notify; return true; }
     if action == ACT_ACTIVITY_CYCLE_REFRESH && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_refresh_minutes = if st.activity_refresh_minutes < 15 { 15 } else if st.activity_refresh_minutes < 30 { 30 } else if st.activity_refresh_minutes < 60 { 60 } else { 5 };
+        st.activity_refresh_minutes = activity::next_refresh_minutes(st.activity_refresh_minutes);
         st.activity_next_refresh_ms = 0;
         return true;
     }
@@ -1403,6 +1414,10 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
             let _ = window_frame::open_url(st.activity_items[idx].url[..]);
             return true;
         }
+    }
+    if action >= ACT_ACTIVITY_TRANSLATE_BASE && action < ACT_ACTIVITY_TRANSLATE_BASE + st.activity_items.len && st.nav == chat_state::NAV_ACTIVITY {
+        let idx = action - ACT_ACTIVITY_TRANSLATE_BASE;
+        return chat_state::trigger_translate_activity(st, idx);
     }
     if action == ACT_SEND_KEY && st.nav == chat_state::NAV_SETTINGS { st.modified_return = !st.modified_return; st.settings_sync_dirty = true; return true; }
     if action == ACT_TOGGLE_SOUND { st.notify_sound = !st.notify_sound; st.settings_sync_dirty = true; return true; }
@@ -3263,16 +3278,27 @@ fn group_avatar(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSt
         .outline(kgpui::rgba(if st.dark { theme::hex(0x2e2e34) } else { theme::hex(0xd4d4da) }), dp(1, dpi)),"GroupAvatar") { grid,root =>
         for j in n {
             let member = st.groups[index].faces[j];
-            let name = if member.name.len > 0 { member.name[..] } else { member.uid[..] };
+            let name = chat_state::resolve_user_name(st, member.uid[..], member.name[..], false);
             let seed = if member.uid.len > 0 { member.uid[..] } else { name };
             let row = if j < first { 0 } else { 1+(j-first)/cols };
             let col = if j < first { j } else { (j-first)%cols };
             let inset = if row == 0 { (cols-first)*(tile+gap)/2 } else { 0.0 };
             let key = 5000000000+area*10000000+index*10+j;
+            var glyph: u8[>..] = [];
+            if name.len >= 3 && name[0] == '0' && (name[1] == 'x' || name[1] == 'X') {
+                let ch = name[2];
+                glyph.push(if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch });
+            } else if name.len > 0 {
+                let g_end = kgpui::next_grapheme(name, 0);
+                if g_end == 1 && name[0] >= 'a' && name[0] <= 'z' { glyph.push(name[0] - 32); }
+                else { glyph.append(name[..g_end]); }
+            } else {
+                glyph.push('K');
+            }
             let _ = grid.child(root,kgpui::div(key).absolute().left(dp(gap+inset+col*(tile+gap),dpi))
                 .top(dp(top+row*(tile+gap),dpi)).w(dp(tile,dpi)).h(dp(tile,dpi)).rounded(dp(tile/7,dpi))
                 .bg(kgpui::rgba(theme::avatar_color(seed))).foreground(theme::hex(0xffffff),dp(tile*0.54,dpi)),
-                name[..kgpui::next_grapheme(name,0)]);
+                glyph[..]);
         }
     };
     return true;
@@ -7014,169 +7040,409 @@ fn draft_attachment_strip(ui: kgpui::Elements&, parent: i64, st: const chat_stat
 }
 
 fn activity_item_matches_filter(filter: i32, item: const activity::Item&) -> bool {
-    if filter == 1 { return item.source[..] == "GitHub" || item.source[..] == "github"; }
-    if filter == 2 { return item.source[..] == "X" || item.source[..] == "x"; }
-    return true;
+    return activity::item_matches_filter(filter, item);
 }
 
 fn activity_visible_count(st: const chat_state::KChatState&) -> i64 {
     var n: i64 = 0;
-    for item in st.activity_items { if activity_item_matches_filter(st.activity_filter, item) { n += 1; } }
+    for item in st.activity_items { if activity::item_matches_filter(st.activity_filter, item) { n += 1; } }
     return n;
 }
 
+fn activity_cat_color(cat: i32, p: const theme::Palette&) -> kgpui::Color {
+    if cat == activity::CAT_RELEASE { return p.green_ink; }
+    if cat == activity::CAT_FEAT { return p.primary; }
+    if cat == activity::CAT_FIX { return theme::hex(0xd97706); }
+    if cat == activity::CAT_PERF { return theme::hex(0x7c3aed); }
+    if cat == activity::CAT_TEST { return theme::hex(0x0d9488); }
+    return p.muted;
+}
+
+fn brand_slot_id(kind: i64, serial: i64) -> i64 {
+    return BRAND_SLOT_BASE + serial * 10 + kind;
+}
+
+fn brand_logo_box(ui: kgpui::Elements&, parent: i64, kind: i64, serial: i64, sz_pt: f32, dpi: f32) {
+    let sid = brand_slot_id(kind, serial);
+    let _ = ui.child(parent, kgpui::div(sid).w(dp(sz_pt, dpi)).h(dp(sz_pt, dpi)).flex_none(), "");
+}
+
+// Logical start alignment: ui.k's global RTL pass (line 9515) automatically mirrors TextAlign.Left <-> TextAlign.Right.
+fn activity_align(el: kgpui::Element, _rtl: bool) -> kgpui::Element {
+    return el.text_left();
+}
+
 fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&, active_field: i32,
-                        p: const theme::Palette&, dpi: f32, width: f32, height: f32) {
+                        p: const theme::Palette&, dpi: f32, width: f32, height: f32, now_ms: i64) {
     let zh = st.zh;
-    let max_w = if width > 1120.0 { 920.0 } else if width > 620.0 { width - 56.0 } else { width - 32.0 };
+    let rtl = st.rtl;
+    let stage_w = if width > RAIL_W + 56.0 { width - RAIL_W - 56.0 } else { 320.0 };
+    let feed_w = if stage_w > 720.0 { 720.0 } else { stage_w };
+    let card_bg = if p.dark { theme::hex(0x161922) } else { theme::hex(0xffffff) };
+    let page_bg = if p.dark { theme::hex(0x0d0f15) } else { theme::hex(0xf3f4f6) };
+    let soft_rim = if p.dark { kgpui::rgba(theme::hex(0xffffff), 0.08) } else { kgpui::rgba(theme::hex(0x0f172a), 0.07) };
+    let chevron_ic: i64 = if rtl { 923 } else { 924 };
+    let _ = height;
+
     var github_count: i64 = 0;
+    var hn_count: i64 = 0;
     var x_count: i64 = 0;
     for feed_item in st.activity_items {
-        if feed_item.source[..] == "GitHub" || feed_item.source[..] == "github" { github_count += 1; }
-        else if feed_item.source[..] == "X" || feed_item.source[..] == "x" { x_count += 1; }
+        let sk = activity::source_kind(feed_item.source[..]);
+        if sk == activity::SRC_GITHUB { github_count += 1; }
+        else if sk == activity::SRC_HN { hn_count += 1; }
+        else if sk == activity::SRC_X { x_count += 1; }
     }
     let visible_count = activity_visible_count(st);
     var updated_text: u8[>..] = [];
     if st.activity_last_refresh_ms > 0 {
         var clock_text: u8[>..] = [];
         chat_state::format_time_short(st.activity_last_refresh_ms, clock_text);
-        updated_text.append(str(theme::tr(zh, "Updated ", "更新于 "), clock_text[..]));
-    } else { updated_text.append(theme::tr(zh, "Waiting for the first refresh", "等待首次刷新")); }
-    let _ = ac.container(parent, kgpui::div(7000).column(0).w_full().h_full().track_scroll().overflow_hidden().px(dp(24, dpi)).py(dp(18, dpi)), "ActivityPage") { page, pp =>
-        let _ = page.container(pp, kgpui::div(7001).row(dp(12, dpi)).items_center().w(dp(max_w, dpi)).h(dp(46, dpi)).flex_none(), "ActivityHeader") { h, hp =>
-            let _ = h.container(hp, kgpui::div(7002).row(dp(10, dpi)).items_center().flex_1().h_full(), "ActivityTitle") { mark, mp =>
-                let _ = mark.container(mp, kgpui::div(7008).w(dp(34, dpi)).h(dp(34, dpi)).flex_none().rounded(dp(10, dpi)).items_center().justify_center().bg(kgpui::rgba(p.primary, 0.14)), "ActivityMark") { m, m_p =>
-                    icon_box(m, m_p, 938, IC_TINT_ACCENT, 810, 17.0, dpi);
-                };
-                let _ = mark.container(mp, kgpui::div(7009).column(0).flex_1().h_full().justify_center(), "ActivityTitleCopy") { tc, tcp =>
-                    let _ = tc.child(tcp, kgpui::div(7003).h(dp(23, dpi)).w_full().text_left().foreground(p.strong, dp(20, dpi)).font_weight(700), theme::tr(zh, "Activity", "动态"));
-                    let _ = tc.child(tcp, kgpui::div(7004).h(dp(18, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)), theme::tr(zh, "A calm stream of product and engineering updates", "产品与工程更新的时间线"));
+        updated_text.append(str(theme::tr(zh, "Updated ", "更新于 "), clock_text[..], " · ", visible_count, theme::tr(zh, " articles", " 篇推送")));
+    } else {
+        updated_text.append(theme::tr(zh, "Waiting for first sync", "等待首次同步"));
+    }
+
+    let _ = ac.container(parent, kgpui::div(6999).column(0).w_full().h_full().bg(kgpui::rgba(page_bg)), "ActivityRoot") { root, rp_root =>
+        // 1. Minimal Sticky Header (official Subscriptions emblem + macOS RTL traffic-light clearance)
+        let _ = root.container(rp_root, kgpui::div(7001).row(dp(12, dpi)).items_center().w_full().h(dp(60, dpi)).flex_none()
+            .pl(dp(if rtl { 86.0 } else { 28.0 }, dpi)).pr(dp(28.0, dpi)).bg(kgpui::rgba(card_bg)), "ActivityHeader") { h, hp =>
+            let _ = h.container(hp, kgpui::div(7002).row(dp(11, dpi)).items_center().flex_1().min_w(0).h_full(), "ActivityTitle") { mark, mp =>
+                brand_logo_box(mark, mp, 0, 0, 32.0, dpi);
+                let _ = mark.container(mp, kgpui::div(7009).column(dp(1, dpi)).flex_1().min_w(0).h_full().justify_center(), "ActivityTitleCopy") { tc, tcp =>
+                    let _ = tc.child(tcp, activity_align(kgpui::div(7003).h(dp(22, dpi)).w_full().truncate().foreground(p.strong, dp(17, dpi)).font_weight(700), rtl), theme::tr(zh, "Subscriptions", "订阅动态"));
+                    let _ = tc.child(tcp, activity_align(kgpui::div(7004).h(dp(16, dpi)).w_full().truncate().foreground(p.muted, dp(11.5, dpi)), rtl), updated_text[..]);
                 };
             };
             let refresh_label = if st.activity_loading { theme::tr(zh, "Refreshing…", "刷新中…") } else { theme::tr(zh, "Refresh", "刷新") };
-            let refresh_el = paint_ghost(kgpui::div(7005).row(dp(5, dpi)).items_center().justify_center().h(dp(30, dpi)).px(dp(9, dpi)).rounded(dp(8, dpi)), p.hover, p.chip)
-                .foreground(p.muted, dp(12, dpi)).font_weight(500).on_click(ACT_ACTIVITY_REFRESH);
+            let refresh_el = paint_ghost(kgpui::div(7005).row(dp(6, dpi)).items_center().justify_center().h(dp(32, dpi)).px(dp(12, dpi)).rounded(dp(9, dpi)).flex_none(), p.hover, p.chip)
+                .foreground(p.ink, dp(12.5, dpi)).font_weight(500).on_click(ACT_ACTIVITY_REFRESH);
             let _ = h.container(hp, refresh_el, "ActivityRefresh") { rb, rbp =>
-                icon_box(rb, rbp, 917, IC_TINT_MUTED, 811, 13.0, dpi);
+                icon_box(rb, rbp, 917, IC_TINT_MUTED, 221, 13.5, dpi);
                 let _ = rb.child(rbp, kgpui::div(7015).h(dp(18, dpi)).flex_none(), refresh_label);
             };
-            let _ = h.child(hp, btn_ghost(7006, ACT_ACTIVITY_PREFS, p, dpi), theme::tr(zh, "Preferences", "偏好"));
+            let prefs_el = paint_ghost(kgpui::div(7006).row(dp(6, dpi)).items_center().justify_center().h(dp(32, dpi)).px(dp(12, dpi)).rounded(dp(9, dpi)).flex_none(),
+                if st.activity_preferences_open { p.chip } else { p.hover }, p.chip)
+                .foreground(if st.activity_preferences_open { p.primary } else { p.ink }, dp(12.5, dpi)).font_weight(500).on_click(ACT_ACTIVITY_PREFS);
+            let _ = h.container(hp, prefs_el, "ActivityPrefsBtn") { pb, pbp =>
+                icon_box(pb, pbp, 936, if st.activity_preferences_open { IC_TINT_ACCENT } else { IC_TINT_MUTED }, 222, 13.5, dpi);
+                let _ = pb.child(pbp, kgpui::div(7007).h(dp(18, dpi)).flex_none(), theme::tr(zh, "Sources", "订阅管理"));
+            };
         };
+        let _ = root.child(rp_root, kgpui::div(7019).w_full().h(dp(1, dpi)).flex_none().bg(soft_rim), "");
 
-        let _ = page.container(pp, kgpui::div(7010).row(dp(12, dpi)).items_center().w(dp(max_w, dpi)).h(dp(70, dpi)).flex_none().my(dp(12, dpi)).px(dp(14, dpi)).rounded(dp(12, dpi)).bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)), "ActivityOverview") { overview, op =>
-            let _ = overview.container(op, kgpui::div(7011).column(dp(2, dpi)).flex_1().justify_center().h_full(), "ActivityOverviewCopy") { copy, cp =>
-                let _ = copy.child(cp, kgpui::div(7012).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(13, dpi)).font_weight(600), theme::tr(zh, "Developer pulse", "工程动态"));
-                let _ = copy.child(cp, kgpui::div(7013).h(dp(18, dpi)).w_full().text_left().foreground(p.muted, dp(11.5, dpi)), updated_text[..]);
-            };
-            let _ = overview.container(op, kgpui::div(7014).column(dp(2, dpi)).w(dp(120, dpi)).h_full().justify_center().items_end(), "ActivityOverviewStats") { stats, sp =>
-                let count_label = str(visible_count, theme::tr(zh, " updates", " 条动态"));
-                let _ = stats.child(sp, kgpui::div(7016).h(dp(20, dpi)).w_full().text_right().foreground(p.strong, dp(16, dpi)).font_weight(700), count_label[..]);
-                let source_label = str("GitHub ", github_count, " · X ", x_count);
-                let _ = stats.child(sp, kgpui::div(7017).h(dp(17, dpi)).w_full().text_right().foreground(p.faint, dp(10.5, dpi)), source_label[..]);
-            };
-        };
+        // 2. Centered Editorial Reading Column (scroll viewport id = 7000)
+        let _ = root.container(rp_root, kgpui::div(7000).column(dp(14, dpi)).items_center().w_full().flex_1().min_h(0)
+            .track_scroll().overflow_hidden().px(dp(28, dpi)).py(dp(18, dpi)), "ActivityPage") { page, pp =>
 
-        let _ = page.container(pp, kgpui::div(7020).row(dp(6, dpi)).items_center().w(dp(max_w, dpi)).h(dp(30, dpi)).flex_none(), "ActivityFilters") { filters, fp =>
-            let _ = filters.child(fp, kgpui::div(7021).h(dp(18, dpi)).w(dp(50, dpi)).text_left().foreground(p.faint, dp(10.5, dpi)).font_weight(600), theme::tr(zh, "FILTER", "筛选"));
-            let all_label = str(theme::tr(zh, "All ", "全部 "), st.activity_items.len);
-            let gh_label = str("GitHub ", github_count);
-            let x_label = str("X ", x_count);
-            let _ = filters.child(fp, btn_quiet(7022, ACT_ACTIVITY_FILTER_ALL, st.activity_filter == 0, 74, p, dpi), all_label[..]);
-            let _ = filters.child(fp, btn_quiet(7023, ACT_ACTIVITY_FILTER_GITHUB, st.activity_filter == 1, 88, p, dpi), gh_label[..]);
-            let _ = filters.child(fp, btn_quiet(7024, ACT_ACTIVITY_FILTER_X, st.activity_filter == 2, 58, p, dpi), x_label[..]);
-            let _ = filters.child(fp, kgpui::div(7025).flex_1().h(dp(1, dpi)), "");
-            if st.activity_filter != 0 {
-                let _ = filters.child(fp, btn_quiet(7026, ACT_ACTIVITY_FILTER_ALL, false, 78, p, dpi), theme::tr(zh, "Clear", "清除筛选"));
-            }
-        };
-        if st.activity_preferences_open {
-            let _ = page.container(pp, kgpui::div(7030).column(dp(8, dpi)).w(dp(max_w, dpi)).flex_none().my(dp(10, dpi)).p(dp(14, dpi)).rounded(dp(10, dpi)).bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line_strong), dp(1, dpi)), "ActivityPrefs") { pref, prp =>
-                let _ = pref.container(prp, kgpui::div(7031).row(dp(8, dpi)).items_center().h(dp(28, dpi)).w_full(), "ActivityPrefToggles") { row, rp =>
-                    let _ = row.child(rp, btn_quiet(7032, ACT_ACTIVITY_TOGGLE_X, st.activity_show_x, 86, p, dpi), theme::tr(zh, "X source", "X 信息源"));
-                    let _ = row.child(rp, btn_quiet(7033, ACT_ACTIVITY_TOGGLE_GITHUB, st.activity_show_github, 104, p, dpi), "GitHub");
-                    let _ = row.child(rp, btn_quiet(7034, ACT_ACTIVITY_TOGGLE_NOTIFY, st.activity_notify, 86, p, dpi), theme::tr(zh, "Notify", "通知"));
-                    let interval = str(theme::tr(zh, "Every ", "每隔 "), st.activity_refresh_minutes, theme::tr(zh, " min", " 分钟"));
-                    let _ = row.child(rp, btn_quiet(7035, ACT_ACTIVITY_CYCLE_REFRESH, false, 94, p, dpi), interval[..]);
+            // 2a. WeChat-style Horizontal Official Platform Strip (常看订阅号 — authentic brand logos!)
+            let _ = page.container(pp, kgpui::div(7010).column(dp(12, dpi)).w(dp(feed_w, dpi)).flex_none()
+                .px(dp(18, dpi)).py(dp(14, dpi)).rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivitySubscriptionsBar") { sub_box, sbp =>
+                let _ = sub_box.container(sbp, kgpui::div(7011).row(dp(8, dpi)).items_center().w_full().h(dp(18, dpi)), "ActivitySubHeader") { sh, shp =>
+                    let _ = sh.child(shp, activity_align(kgpui::div(7012).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.muted, dp(12, dpi)).font_weight(600), rtl), theme::tr(zh, "Subscribed accounts", "常看订阅号"));
+                    let cadence = str(theme::tr(zh, "Every ", "每 "), st.activity_refresh_minutes, theme::tr(zh, " min", " 分钟"));
+                    let _ = sh.child(shp, kgpui::div(7013).h(dp(18, dpi)).flex_none().text_right().foreground(p.faint, dp(11, dpi)), cadence[..]);
                 };
-                let _ = pref.child(prp, field_label(7036, p, dpi), theme::tr(zh, "GitHub server feed", "GitHub 服务端信息源"));
-                let gh = input_el(7037, FLD_ACTIVITY_GITHUB, active_field, st.in_activity_github_feed_url.len > 0, p, dpi);
-                let _ = pref.child(prp, gh, if st.in_activity_github_feed_url.len > 0 { st.in_activity_github_feed_url[..] } else { "https://github.com/..." });
-                let _ = pref.child(prp, field_label(7038, p, dpi), theme::tr(zh, "X server feed", "X 服务端信息源"));
-                let xf = input_el(7039, FLD_ACTIVITY_X, active_field, st.in_activity_x_feed_url.len > 0, p, dpi);
-                let _ = pref.child(prp, xf, if st.in_activity_x_feed_url.len > 0 { st.in_activity_x_feed_url[..] } else { theme::tr(zh, "由 kfik 管理员配置 RSS/API 代理", "Configured by the kfik administrator") });
-                let _ = pref.container(prp, kgpui::div(7040).row(0).items_center().justify_end().h(dp(32, dpi)).w_full(), "ActivityPrefActions") { ar, arp =>
-                    let _ = ar.child(arp, btn_sm(7041, ACT_ACTIVITY_SAVE, true, 74, p, dpi), theme::tr(zh, "Save", "保存"));
-                };
-            };
-        }
-        if st.activity_error.len > 0 && st.activity_items.len > 0 {
-            let _ = page.container(pp, kgpui::div(7050).row(dp(8, dpi)).items_center().w(dp(max_w, dpi)).min_h(dp(36, dpi)).flex_none().my(dp(8, dpi)).px(dp(10, dpi)).rounded(dp(8, dpi)).bg(kgpui::rgba(p.danger, 0.10)).outline(kgpui::rgba(p.danger, 0.28), dp(1, dpi)), "ActivityWarning") { warning, wp =>
-                icon_box(warning, wp, 933, IC_TINT_DANGER, 812, 14.0, dpi);
-                let _ = warning.child(wp, kgpui::div(7051).flex_1().min_w(0).h(dp(20, dpi)).truncate().foreground(p.danger, dp(11.5, dpi)), st.activity_error[..]);
-                let _ = warning.child(wp, btn_sm(7052, ACT_ACTIVITY_REFRESH, false, 58, p, dpi), theme::tr(zh, "Retry", "重试"));
-            };
-        }
-        if st.activity_loading && st.activity_items.len == 0 {
-            for skeleton in 3 {
-                let _ = page.container(pp, kgpui::div(7060+skeleton).row(dp(12, dpi)).w(dp(max_w, dpi)).h(dp(104, dpi)).flex_none().my(dp(6, dpi)), "ActivitySkeleton") { sk, skp =>
-                    let _ = sk.child(skp, kgpui::div(7064+skeleton).w(dp(28, dpi)).h(dp(28, dpi)).flex_none().rounded_full().bg(kgpui::rgba(p.chip)), "");
-                    let _ = sk.container(skp, kgpui::div(7068+skeleton).column(dp(8, dpi)).flex_1().h_full().p(dp(14, dpi)).rounded(dp(10, dpi)).bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)), "ActivitySkeletonCard") { card, cp =>
-                        let _ = card.child(cp, kgpui::div(7072+skeleton).w(dp(160, dpi)).h(dp(12, dpi)).rounded(dp(4, dpi)).bg(kgpui::rgba(p.chip)), "");
-                        let _ = card.child(cp, kgpui::div(7076+skeleton).w(dp(72, dpi)).h(dp(16, dpi)).rounded(dp(4, dpi)).bg(kgpui::rgba(p.chip)), "");
-                        let _ = card.child(cp, kgpui::div(7080+skeleton).w(dp(82, dpi)).h(dp(12, dpi)).rounded(dp(4, dpi)).bg(kgpui::rgba(p.chip)), "");
-                    };
-                };
-            }
-        } else if st.activity_items.len == 0 {
-            let _ = page.container(pp, kgpui::div(7090).column(dp(8, dpi)).w(dp(max_w, dpi)).flex_none().py(dp(52, dpi)).items_center(), "ActivityEmpty") { empty, ep =>
-                icon_box(empty, ep, 938, IC_TINT_MUTED, 813, 22.0, dpi);
-                let title = if st.activity_error.len > 0 { theme::tr(zh, "Could not load activity", "动态加载失败") } else { theme::tr(zh, "No activity yet", "暂时没有动态") };
-                let _ = empty.child(ep, kgpui::div(7091).h(dp(24, dpi)).w_full().text_center().foreground(p.strong, dp(16, dpi)).font_weight(600), title);
-                if st.activity_error.len > 0 { let _ = empty.child(ep, kgpui::div(7092).h(dp(22, dpi)).w_full().text_center().foreground(p.muted, dp(12, dpi)), st.activity_error[..]); }
-                let _ = empty.child(ep, btn_sm(7093, ACT_ACTIVITY_REFRESH, true, 84, p, dpi), theme::tr(zh, "Try again", "重试"));
-            };
-        } else if visible_count == 0 {
-            let _ = page.container(pp, kgpui::div(7095).column(dp(8, dpi)).w(dp(max_w, dpi)).flex_none().py(dp(46, dpi)).items_center(), "ActivityFilteredEmpty") { empty, ep =>
-                let _ = empty.child(ep, kgpui::div(7096).h(dp(24, dpi)).w_full().text_center().foreground(p.strong, dp(16, dpi)).font_weight(600), theme::tr(zh, "No matching updates", "没有匹配的动态"));
-                let _ = empty.child(ep, kgpui::div(7097).h(dp(22, dpi)).w_full().text_center().foreground(p.muted, dp(12, dpi)), theme::tr(zh, "Try another source filter.", "请尝试其他信息源筛选。"));
-                let _ = empty.child(ep, btn_quiet(7098, ACT_ACTIVITY_FILTER_ALL, false, 80, p, dpi), theme::tr(zh, "Show all", "查看全部"));
-            };
-        } else {
-            var shown: i64 = 0;
-            for i in st.activity_items.len {
-                let item = st.activity_items[i];
-                if !activity_item_matches_filter(st.activity_filter, item) { continue; }
-                let source_col = if item.source[..] == "GitHub" || item.source[..] == "github" { p.primary } else { theme::hex(0x1d9bf0) };
-                let source_icon = if item.source[..] == "GitHub" || item.source[..] == "github" { 938 } else { 939 };
-                let is_last = shown + 1 >= visible_count;
-                let base = 7100 + i * 20;
-                let row_el = kgpui::div(base).relative().row(dp(12, dpi)).w(dp(max_w, dpi)).flex_none();
-                let _ = page.container(pp, row_el, "ActivityTimelineRow") { row, rp =>
-                    if !is_last { let _ = row.child(rp, kgpui::div(base+1).absolute().left(dp(15, dpi)).top(dp(24, dpi)).bottom(0.0).w(dp(2, dpi)).bg(kgpui::rgba(p.line)), ""); }
-                    let _ = row.container(rp, kgpui::div(base+2).column(0).items_center().w(dp(32, dpi)).h_full().flex_none(), "ActivityTimelineGutter") { gutter, gp =>
-                        let _ = gutter.child(gp, kgpui::div(base+3).w(dp(13, dpi)).h(dp(13, dpi)).flex_none().rounded_full().bg(kgpui::rgba(source_col)).outline(kgpui::rgba(p.canvas), dp(3, dpi)), "");
-                    };
-                    let card_el = kgpui::div(base+10).column(dp(8, dpi)).flex_1().min_w(0).min_h(dp(108, dpi)).flex_none().p(dp(14, dpi)).rounded(dp(11, dpi))
-                        .bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)).hover(kgpui::rgba(p.hover)).focus_ring(p.primary)
-                        .on_click(ACT_ACTIVITY_OPEN_ITEM_BASE+i);
-                    let _ = row.container(rp, card_el, "ActivityCard") { card, cp =>
-                        let _ = card.container(cp, kgpui::div(base+11).row(dp(7, dpi)).items_center().h(dp(22, dpi)).w_full(), "ActivityMeta") { meta, mp =>
-                            let badge = kgpui::div(base+12).row(dp(4, dpi)).items_center().h(dp(22, dpi)).px(dp(7, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(source_col, 0.14)).foreground(source_col, dp(11, dpi)).font_weight(600);
-                            let _ = meta.container(mp, badge, "ActivitySourceBadge") { sb, sbp =>
-                                icon_box(sb, sbp, source_icon, IC_TINT_ACCENT, 850+shown, 12.0, dpi);
-                                let _ = sb.child(sbp, kgpui::div(base+13).h(dp(17, dpi)).flex_none(), item.source[..]);
-                            };
-                            if item.author.len > 0 { let _ = meta.child(mp, kgpui::div(base+14).flex_1().min_w(0).h(dp(18, dpi)).text_left().truncate().foreground(p.muted, dp(11.5, dpi)), item.author[..]); }
-                            let _ = meta.child(mp, kgpui::div(base+15).h(dp(18, dpi)).w(dp(132, dpi)).text_right().truncate().foreground(p.faint, dp(11, dpi)), item.published[..]);
-                            icon_box(meta, mp, 924, IC_TINT_MUTED, 880+shown, 13.0, dpi);
+                let _ = sub_box.container(sbp, kgpui::div(7020).row(dp(10, dpi)).items_center().w_full().h(dp(68, dpi)), "ActivityAccountStrip") { strip, stp =>
+                    let all_active = st.activity_filter == activity::FILTER_ALL;
+                    let gh_active = st.activity_filter == activity::FILTER_GITHUB;
+                    let hn_active = st.activity_filter == activity::FILTER_HN;
+                    let x_active = st.activity_filter == activity::FILTER_X;
+
+                    // Tile 0: All Subscriptions
+                    let _ = strip.container(stp, kgpui::div(7022).column(dp(6, dpi)).items_center().justify_center().w(dp(92, dpi)).h(dp(68, dpi)).flex_none()
+                        .rounded(dp(12, dpi)).bg(kgpui::rgba(if all_active { p.primary } else { p.hover }, if all_active { if p.dark { 0.16 } else { 0.08 } } else { 0.0 }))
+                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_ALL), "SubAll") { a0, a0p =>
+                        let _ = a0.container(a0p, kgpui::div(70221).w(dp(40, dpi)).h(dp(40, dpi)).flex_none().rounded_full().items_center().justify_center()
+                            .outline(kgpui::rgba(p.primary, if all_active { 0.85 } else { 0.0 }), dp(2.0, dpi)), "SubAllAv") { av, avp =>
+                            brand_logo_box(av, avp, 0, 10, 34.0, dpi);
                         };
-                        let _ = card.child(cp, kgpui::div(base+16).h(dp(23, dpi)).w_full().text_left().truncate().foreground(p.strong, dp(14, dpi)).font_weight(600), item.title[..]);
-                        if item.summary.len > 0 { let _ = card.child(cp, kgpui::div(base+17).h(dp(38, dpi)).w_full().whitespace_normal().foreground(p.muted, dp(12, dpi)), item.summary[..]); }
+                        let l0 = str(theme::tr(zh, "All", "全部"), " · ", st.activity_items.len);
+                        let _ = a0.child(a0p, kgpui::div(70222).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if all_active { p.primary } else { p.ink }, dp(11.5, dpi)).font_weight(if all_active { 600 } else { 500 }), l0[..]);
+                    };
+
+                    // Tile 1: Official GitHub Trending (Octocat)
+                    let _ = strip.container(stp, kgpui::div(7023).column(dp(6, dpi)).items_center().justify_center().w(dp(106, dpi)).h(dp(68, dpi)).flex_none()
+                        .rounded(dp(12, dpi)).bg(kgpui::rgba(if gh_active { p.primary } else { p.hover }, if gh_active { if p.dark { 0.16 } else { 0.08 } } else { 0.0 }))
+                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_GITHUB), "SubGitHub") { a1, a1p =>
+                        let _ = a1.container(a1p, kgpui::div(70231).w(dp(40, dpi)).h(dp(40, dpi)).flex_none().rounded_full().items_center().justify_center()
+                            .outline(kgpui::rgba(p.primary, if gh_active { 0.85 } else { 0.0 }), dp(2.0, dpi)), "SubGhAv") { av, avp =>
+                            brand_logo_box(av, avp, 1, 11, 34.0, dpi);
+                        };
+                        let l1 = str("GitHub · ", github_count);
+                        let _ = a1.child(a1p, kgpui::div(70232).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if gh_active { p.primary } else { p.ink }, dp(11.5, dpi)).font_weight(if gh_active { 600 } else { 500 }), l1[..]);
+                    };
+
+                    // Tile 2: Official Hacker News (Y Combinator #FF6600)
+                    let _ = strip.container(stp, kgpui::div(7027).column(dp(6, dpi)).items_center().justify_center().w(dp(118, dpi)).h(dp(68, dpi)).flex_none()
+                        .rounded(dp(12, dpi)).bg(kgpui::rgba(if hn_active { p.primary } else { p.hover }, if hn_active { if p.dark { 0.16 } else { 0.08 } } else { 0.0 }))
+                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_HN), "SubHN") { a2, a2p =>
+                        let _ = a2.container(a2p, kgpui::div(70271).w(dp(40, dpi)).h(dp(40, dpi)).flex_none().rounded_full().items_center().justify_center()
+                            .outline(kgpui::rgba(theme::hex(0xff6600), if hn_active { 0.85 } else { 0.0 }), dp(2.0, dpi)), "SubHnAv") { av, avp =>
+                            brand_logo_box(av, avp, 2, 12, 34.0, dpi);
+                        };
+                        let l2 = str("Hacker News · ", hn_count);
+                        let _ = a2.child(a2p, kgpui::div(70272).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if hn_active { theme::hex(0xff6600) } else { p.ink }, dp(11.5, dpi)).font_weight(if hn_active { 600 } else { 500 }), l2[..]);
+                    };
+
+                    // Tile 3: Official X
+                    let _ = strip.container(stp, kgpui::div(7024).column(dp(6, dpi)).items_center().justify_center().w(dp(86, dpi)).h(dp(68, dpi)).flex_none()
+                        .rounded(dp(12, dpi)).bg(kgpui::rgba(if x_active { p.primary } else { p.hover }, if x_active { if p.dark { 0.16 } else { 0.08 } } else { 0.0 }))
+                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_X), "SubX") { a3, a3p =>
+                        let _ = a3.container(a3p, kgpui::div(70241).w(dp(40, dpi)).h(dp(40, dpi)).flex_none().rounded_full().items_center().justify_center()
+                            .outline(kgpui::rgba(p.primary, if x_active { 0.85 } else { 0.0 }), dp(2.0, dpi)), "SubXAv") { av, avp =>
+                            brand_logo_box(av, avp, 3, 13, 34.0, dpi);
+                        };
+                        let l3 = str("X · ", x_count);
+                        let _ = a3.child(a3p, kgpui::div(70242).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if x_active { p.primary } else { p.ink }, dp(11.5, dpi)).font_weight(if x_active { 600 } else { 500 }), l3[..]);
+                    };
+
+                    let _ = strip.child(stp, kgpui::div(7025).flex_1().h(dp(1, dpi)), "");
+                    if st.activity_filter != activity::FILTER_ALL {
+                        let _ = strip.child(stp, btn_quiet(7026, ACT_ACTIVITY_FILTER_ALL, false, 82, p, dpi), theme::tr(zh, "Clear filter", "清除筛选"));
+                    }
+                };
+            };
+
+            // 2b. Collapsible Subscription Sources Manager
+            if st.activity_preferences_open {
+                let _ = page.container(pp, kgpui::div(7030).column(dp(10, dpi)).w(dp(feed_w, dpi)).flex_none()
+                    .p(dp(18, dpi)).rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivityPrefs") { pref, prp =>
+                    let _ = pref.container(prp, kgpui::div(7031).row(dp(8, dpi)).items_center().h(dp(28, dpi)).w_full(), "ActivityPrefToggles") { row, rp =>
+                        let _ = row.child(rp, btn_quiet(7033, ACT_ACTIVITY_TOGGLE_GITHUB, st.activity_show_github, 110, p, dpi), "GitHub Trending");
+                        let _ = row.child(rp, btn_quiet(7042, ACT_ACTIVITY_TOGGLE_HN, st.activity_show_hn, 100, p, dpi), "Hacker News");
+                        let _ = row.child(rp, btn_quiet(7032, ACT_ACTIVITY_TOGGLE_X, st.activity_show_x, 82, p, dpi), theme::tr(zh, "X source", "X 信息源"));
+                        let _ = row.child(rp, btn_quiet(7034, ACT_ACTIVITY_TOGGLE_NOTIFY, st.activity_notify, 82, p, dpi), theme::tr(zh, "Notify", "新推送提醒"));
+                        let interval = str(theme::tr(zh, "Every ", "每隔 "), st.activity_refresh_minutes, theme::tr(zh, " min", " 分钟"));
+                        let _ = row.child(rp, btn_quiet(7035, ACT_ACTIVITY_CYCLE_REFRESH, false, 96, p, dpi), interval[..]);
+                    };
+                    let _ = pref.child(prp, field_label(7036, p, dpi), theme::tr(zh, "GitHub feed URL", "GitHub 订阅地址"));
+                    let gh = input_el(7037, FLD_ACTIVITY_GITHUB, active_field, st.in_activity_github_feed_url.len > 0, p, dpi);
+                    let _ = pref.child(prp, gh, if st.in_activity_github_feed_url.len > 0 { st.in_activity_github_feed_url[..] } else { activity::DEFAULT_GITHUB_TRENDING_URL });
+                    let _ = pref.child(prp, field_label(7038, p, dpi), theme::tr(zh, "X RSS / API feed URL", "X RSS / API 订阅地址"));
+                    let xf = input_el(7039, FLD_ACTIVITY_X, active_field, st.in_activity_x_feed_url.len > 0, p, dpi);
+                    let _ = pref.child(prp, xf, if st.in_activity_x_feed_url.len > 0 { st.in_activity_x_feed_url[..] } else { theme::tr(zh, "Configured by gateway admin or public RSS URL", "由网关管理员配置或填写公开 RSS 地址") });
+                    let _ = pref.container(prp, kgpui::div(7040).row(0).items_center().justify_end().h(dp(32, dpi)).w_full(), "ActivityPrefActions") { ar, arp =>
+                        let _ = ar.child(arp, btn_sm(7041, ACT_ACTIVITY_SAVE, true, 76, p, dpi), theme::tr(zh, "Save", "保存"));
                     };
                 };
-                shown += 1;
             }
-        }
+
+            // 2c. Non-blocking warning strip
+            if st.activity_error.len > 0 && st.activity_items.len > 0 {
+                let _ = page.container(pp, kgpui::div(7050).row(dp(8, dpi)).items_center().w(dp(feed_w, dpi)).min_h(dp(38, dpi)).flex_none()
+                    .px(dp(14, dpi)).rounded(dp(12, dpi)).bg(kgpui::rgba(p.danger, 0.08)).outline(kgpui::rgba(p.danger, 0.22), dp(1, dpi)), "ActivityWarning") { warning, wp =>
+                    icon_box(warning, wp, 933, IC_TINT_DANGER, 233, 14.0, dpi);
+                    let _ = warning.child(wp, activity_align(kgpui::div(7051).flex_1().min_w(0).h(dp(20, dpi)).truncate().foreground(p.danger, dp(12, dpi)), rtl), st.activity_error[..]);
+                    let _ = warning.child(wp, btn_sm(7052, ACT_ACTIVITY_REFRESH, false, 64, p, dpi), theme::tr(zh, "Retry", "重试"));
+                };
+            }
+
+            // 2d. Skeleton Loading / Empty / Filtered Empty / Calm Editorial Subscription Cards
+            if st.activity_loading && st.activity_items.len == 0 {
+                for skeleton in 3 {
+                    let _ = page.container(pp, kgpui::div(7060 + skeleton).column(dp(12, dpi)).w(dp(feed_w, dpi)).h(dp(132, dpi)).flex_none()
+                        .p(dp(20, dpi)).rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivitySkeletonCard") { card, cp =>
+                        let _ = card.container(cp, kgpui::div(7064 + skeleton).row(dp(10, dpi)).items_center().w_full().h(dp(24, dpi)), "SkHead") { sh, shp =>
+                            let _ = sh.child(shp, kgpui::div(7068 + skeleton).w(dp(24, dpi)).h(dp(24, dpi)).flex_none().rounded_full().bg(kgpui::rgba(p.chip)), "");
+                            let _ = sh.child(shp, kgpui::div(7072 + skeleton).w(dp(120, dpi)).h(dp(12, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)), "");
+                        };
+                        let _ = card.child(cp, kgpui::div(7076 + skeleton).w(dp(feed_w * 0.68, dpi)).h(dp(16, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)), "");
+                        let _ = card.child(cp, kgpui::div(7080 + skeleton).w(dp(feed_w * 0.44, dpi)).h(dp(12, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)), "");
+                    };
+                }
+            } else if st.activity_items.len == 0 {
+                let _ = page.container(pp, kgpui::div(7090).column(dp(12, dpi)).w(dp(feed_w, dpi)).flex_none().py(dp(56, dpi)).items_center()
+                    .rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivityEmpty") { empty, ep =>
+                    brand_logo_box(empty, ep, 0, 14, 42.0, dpi);
+                    let title = if st.activity_error.len > 0 { theme::tr(zh, "Could not load feed", "订阅动态加载失败") } else { theme::tr(zh, "No activity yet", "暂时没有推送") };
+                    let _ = empty.child(ep, kgpui::div(7091).h(dp(24, dpi)).w_full().text_center().foreground(p.strong, dp(15.5, dpi)).font_weight(600), title);
+                    if st.activity_error.len > 0 { let _ = empty.child(ep, kgpui::div(7092).h(dp(20, dpi)).w_full().text_center().foreground(p.muted, dp(12, dpi)), st.activity_error[..]); }
+                    let _ = empty.child(ep, btn_sm(7093, ACT_ACTIVITY_REFRESH, true, 88, p, dpi), theme::tr(zh, "Try again", "重试"));
+                };
+            } else if visible_count == 0 {
+                let _ = page.container(pp, kgpui::div(7095).column(dp(10, dpi)).w(dp(feed_w, dpi)).flex_none().py(dp(52, dpi)).items_center()
+                    .rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivityFilteredEmpty") { empty, ep =>
+                    let empty_brand: i64 = if st.activity_filter == activity::FILTER_GITHUB { 1 }
+                        else if st.activity_filter == activity::FILTER_HN { 2 }
+                        else if st.activity_filter == activity::FILTER_X { 3 }
+                        else { 0 };
+                    brand_logo_box(empty, ep, empty_brand, 15, 40.0, dpi);
+                    let _ = empty.child(ep, kgpui::div(7096).h(dp(24, dpi)).w_full().text_center().foreground(p.strong, dp(15.5, dpi)).font_weight(600), theme::tr(zh, "No matching articles", "该订阅号暂无推送"));
+                    let fsub = if st.activity_filter == activity::FILTER_X && st.activity_x_feed_url.len == 0 {
+                        theme::tr(zh, "Connect an X feed URL in Sources to see X updates.", "在右上角「订阅管理」中添加 X 订阅地址即可查看。")
+                    } else {
+                        theme::tr(zh, "Try selecting another subscribed source.", "请切换其他订阅号查看。")
+                    };
+                    let _ = empty.child(ep, kgpui::div(7097).h(dp(20, dpi)).w_full().text_center().foreground(p.muted, dp(12, dpi)), fsub);
+                    let _ = empty.child(ep, btn_quiet(7098, ACT_ACTIVITY_FILTER_ALL, false, 88, p, dpi), theme::tr(zh, "Show all", "查看全部"));
+                };
+            } else {
+                var shown: i64 = 0;
+                var time_buf: u8[>..] = [];
+                var extra_sum: u8[>..] = [];
+                var repo_lbl: u8[>..] = [];
+                var tr_key: u8[>..] = [];
+                var delta_buf: u8[>..] = [];
+                var hero_rk: u8[>..] = [];
+                for i in st.activity_items.len {
+                    let item = st.activity_items[i];
+                    if !activity::item_matches_filter(st.activity_filter, item) { continue; }
+                    let src_k = activity::source_kind(item.source[..]);
+                    let brand_k: i64 = if src_k == activity::SRC_GITHUB { 1 }
+                        else if src_k == activity::SRC_HN { 2 }
+                        else if src_k == activity::SRC_X { 3 }
+                        else { 0 };
+                    let acc_name = activity::source_account_name(src_k, zh, st.lang);
+                    activity::format_published(item.published[..], now_ms, zh, st.lang, time_buf);
+                    let has_extra = activity::distinct_summary(item.title[..], item.summary[..], extra_sum);
+                    activity::extract_source_label(item.url[..], src_k, repo_lbl);
+                    let has_delta = activity::format_delta_badge(item, zh, st.lang, delta_buf);
+                    activity::item_translate_key(item, i, tr_key);
+                    let tr_idx = chat_state::find_translation(st, tr_key[..]);
+                    let tr_shown = tr_idx >= 0 && !st.translations[tr_idx].hidden &&
+                        (st.translations[tr_idx].status == translator::STATUS_LOADING ||
+                         st.translations[tr_idx].status == translator::STATUS_READY ||
+                         st.translations[tr_idx].status == translator::STATUS_FAILED);
+                    let is_hero = shown == 0;
+                    let base = 7100 + i * 30;
+                    let slot_idx = if shown < 24 { shown } else { 23 };
+                    let lang_col = theme::hex(activity::language_color_hex(item.lang[..]));
+                    let delta_col = if src_k == activity::SRC_HN { theme::hex(0xea580c) } else { p.green_ink };
+
+                    let card_el = kgpui::div(base).column(dp(12, dpi)).w(dp(feed_w, dpi)).flex_none()
+                        .p(dp(18, dpi)).rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi));
+                    let _ = page.container(pp, card_el, "ActivityArticleCard") { card, cp =>
+                        // Publisher Header: Real Official Brand Logo + Platform Name + Rank/Metric
+                        let _ = card.container(cp, kgpui::div(base + 1).row(dp(9, dpi)).items_center().w_full().h(dp(24, dpi)).flex_none(), "ArticlePublisher") { pub_r, prp =>
+                            brand_logo_box(pub_r, prp, brand_k, 20 + slot_idx, 22.0, dpi);
+                            let _ = pub_r.child(prp, activity_align(kgpui::div(base + 3).h(dp(20, dpi)).flex_none().foreground(p.strong, dp(13, dpi)).font_weight(600), rtl), acc_name);
+                            if item.rank > 0 {
+                                let rk_str = str("#", item.rank);
+                                let _ = pub_r.child(prp, activity_align(kgpui::div(base + 4).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.faint, dp(11.5, dpi)).font_mono(), rtl), rk_str[..]);
+                            } else if item.author.len > 0 {
+                                let au_str = str("· ", item.author[..]);
+                                let _ = pub_r.child(prp, activity_align(kgpui::div(base + 4).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.muted, dp(11.5, dpi)), rtl), au_str[..]);
+                            } else {
+                                let _ = pub_r.child(prp, kgpui::div(base + 4).flex_1().h(dp(1, dpi)), "");
+                            }
+                            if has_delta && !is_hero {
+                                let _ = pub_r.child(prp, kgpui::div(base + 5).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded(dp(11, dpi))
+                                    .bg(kgpui::rgba(delta_col, if p.dark { 0.16 } else { 0.10 })).foreground(delta_col, dp(11.5, dpi)).font_weight(600), delta_buf[..]);
+                            } else if time_buf.len > 0 {
+                                let _ = pub_r.child(prp, kgpui::div(base + 6).h(dp(18, dpi)).flex_none().text_right().foreground(p.faint, dp(11.5, dpi)), time_buf[..]);
+                            }
+                        };
+
+                        // Article Body: Featured Dark Showcase Card (#1) vs Clean Typography-First Card (#2..#N)
+                        if is_hero {
+                            let hero_bg = if src_k == activity::SRC_HN { theme::hex(0x1c1410) } else { theme::hex(0x0d1117) };
+                            let hero_hv = if src_k == activity::SRC_HN { theme::hex(0x271b15) } else { theme::hex(0x161b22) };
+                            let hero_rim = if src_k == activity::SRC_HN { kgpui::rgba(theme::hex(0xff6600), 0.28) } else { kgpui::rgba(theme::hex(0x8b949e), 0.22) };
+                            let hero_el = kgpui::div(base + 7).column(dp(10, dpi)).w_full().flex_none().p(dp(20, dpi)).rounded(dp(12, dpi))
+                                .bg(kgpui::rgba(hero_bg)).outline(hero_rim, dp(1, dpi)).hover(kgpui::rgba(hero_hv)).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
+                            let _ = card.container(cp, hero_el, "ArticleHeroCover") { hero, hrp =>
+                                activity::format_hero_rank(item, zh, st.lang, hero_rk);
+                                let _ = hero.container(hrp, kgpui::div(base + 8).row(dp(8, dpi)).items_center().w_full().h(dp(22, dpi)), "HeroKicker") { hk, hkp =>
+                                    let rk_tint = if src_k == activity::SRC_HN { theme::hex(0xff8c42) } else { theme::hex(0x58a6ff) };
+                                    let _ = hk.child(hkp, kgpui::div(base + 9).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded(dp(6, dpi))
+                                        .bg(kgpui::rgba(rk_tint, 0.18)).foreground(rk_tint, dp(11, dpi)).font_weight(600), hero_rk[..]);
+                                    if item.lang.len > 0 {
+                                        let _ = hk.container(hkp, kgpui::div(base + 24).row(dp(5, dpi)).items_center().h(dp(20, dpi)).flex_none(), "HeroLang") { hl, hlp =>
+                                            let _ = hl.child(hlp, kgpui::div(base + 25).w(dp(8, dpi)).h(dp(8, dpi)).flex_none().rounded_full().bg(kgpui::rgba(lang_col)), "");
+                                            let _ = hl.child(hlp, kgpui::div(base + 26).h(dp(18, dpi)).flex_none().foreground(theme::hex(0xc9d1d9), dp(11.5, dpi)).font_weight(500), item.lang[..]);
+                                        };
+                                    }
+                                    if item.metric_primary.len > 0 && src_k == activity::SRC_GITHUB {
+                                        let st_s = str("★ ", item.metric_primary[..]);
+                                        let _ = hk.child(hkp, kgpui::div(base + 27).h(dp(18, dpi)).flex_none().foreground(theme::hex(0xe3b341), dp(11.5, dpi)).font_weight(600), st_s[..]);
+                                    }
+                                    let _ = hk.child(hkp, kgpui::div(base + 10).flex_1().h(dp(1, dpi)), "");
+                                    if has_delta {
+                                        let hd_col = if src_k == activity::SRC_HN { theme::hex(0xff8c42) } else { theme::hex(0x3fb950) };
+                                        let _ = hk.child(hkp, kgpui::div(base + 28).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded(dp(11, dpi))
+                                            .bg(kgpui::rgba(hd_col, 0.18)).foreground(hd_col, dp(11.5, dpi)).font_weight(600), delta_buf[..]);
+                                    }
+                                };
+                                let _ = hero.child(hrp, activity_align(kgpui::div(base + 11).w_full().whitespace_normal().foreground(theme::hex(0xf0f6fc), dp(18, dpi)).font_weight(700), rtl), item.title[..]);
+                                if has_extra {
+                                    let _ = hero.child(hrp, activity_align(kgpui::div(base + 12).w_full().whitespace_normal().foreground(theme::hex(0x9da7b3), dp(13, dpi)), rtl), extra_sum[..]);
+                                }
+                            };
+                        } else {
+                            let body_el = kgpui::div(base + 7).column(dp(6, dpi)).w_full().flex_none()
+                                .py(dp(4, dpi)).px(dp(6, dpi)).rounded(dp(9, dpi)).hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
+                            let _ = card.container(cp, body_el, "ArticleRowBody") { body, bp =>
+                                let _ = body.child(bp, activity_align(kgpui::div(base + 11).w_full().whitespace_normal().foreground(p.strong, dp(15.5, dpi)).font_weight(600), rtl), item.title[..]);
+                                if has_extra {
+                                    let _ = body.child(bp, activity_align(kgpui::div(base + 12).w_full().whitespace_normal().foreground(p.muted, dp(13, dpi)), rtl), extra_sum[..]);
+                                }
+                            };
+                        }
+
+                        // Optional Inline Translation Block (soft tinted surface, zero left blue bar)
+                        if tr_shown {
+                            let tr_rec = st.translations[tr_idx];
+                            let _ = card.container(cp, kgpui::div(base + 14).column(dp(4, dpi)).w_full().flex_none()
+                                .px(dp(14, dpi)).py(dp(10, dpi)).rounded(dp(10, dpi)).bg(kgpui::rgba(if p.dark { theme::hex(0x1f2430) } else { theme::hex(0xf6f8fa) }))
+                                .outline(soft_rim, dp(1, dpi)), "ArticleTranslation") { trb, trp =>
+                                let tr_body = if tr_rec.status == translator::STATUS_LOADING {
+                                    theme::tr(zh, "Translating…", "正在翻译…")
+                                } else if tr_rec.status == translator::STATUS_FAILED {
+                                    theme::tr(zh, "Translation failed", "翻译失败，请点击重试")
+                                } else {
+                                    tr_rec.translated[..]
+                                };
+                                let tr_col = if tr_rec.status == translator::STATUS_FAILED { p.danger } else { p.ink };
+                                let _ = trb.child(trp, activity_align(kgpui::div(base + 15).w_full().whitespace_normal().foreground(tr_col, dp(13, dpi)), rtl), tr_body);
+                                if tr_rec.status == translator::STATUS_READY {
+                                    let _ = trb.child(trp, activity_align(kgpui::div(base + 16).w_full().h(dp(15, dpi)).foreground(p.faint, dp(10.5, dpi)), rtl), theme::tr(zh, "Powered by free translation", "由免费翻译引擎提供支持"));
+                                }
+                            };
+                        }
+
+                        // Quiet Bottom Metadata + Actions Row (Linguist language dot & stars OR HN comments + Translate + Read Original)
+                        let _ = card.child(cp, kgpui::div(base + 23).w_full().h(dp(1, dpi)).flex_none().bg(soft_rim), "");
+                        let _ = card.container(cp, kgpui::div(base + 17).row(dp(10, dpi)).items_center().w_full().h(dp(26, dpi)).flex_none()
+                            .pt(dp(2, dpi)), "ArticleFooter") { ft, ftp =>
+                            if !is_hero && src_k == activity::SRC_GITHUB && (item.lang.len > 0 || item.metric_primary.len > 0) {
+                                if item.lang.len > 0 {
+                                    let _ = ft.container(ftp, kgpui::div(base + 24).row(dp(5, dpi)).items_center().h(dp(18, dpi)).flex_none(), "FootLang") { fl, flp =>
+                                        let _ = fl.child(flp, kgpui::div(base + 25).w(dp(8, dpi)).h(dp(8, dpi)).flex_none().rounded_full().bg(kgpui::rgba(lang_col)), "");
+                                        let _ = fl.child(flp, kgpui::div(base + 26).h(dp(18, dpi)).flex_none().foreground(p.muted, dp(12, dpi)).font_weight(500), item.lang[..]);
+                                    };
+                                }
+                                if item.metric_primary.len > 0 {
+                                    let st_lbl = str("★ ", item.metric_primary[..]);
+                                    let _ = ft.child(ftp, kgpui::div(base + 29).h(dp(18, dpi)).flex_none().foreground(p.muted, dp(12, dpi)).font_weight(500), st_lbl[..]);
+                                }
+                                let _ = ft.child(ftp, kgpui::div(base + 18).flex_1().h(dp(1, dpi)), "");
+                            } else if src_k == activity::SRC_HN && item.metric_delta.len > 0 {
+                                let hn_meta = str(item.metric_delta[..], " ", theme::tr(zh, "comments", "条评论"), " · ", repo_lbl[..]);
+                                let _ = ft.child(ftp, activity_align(kgpui::div(base + 18).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.faint, dp(11.5, dpi)), rtl), hn_meta[..]);
+                            } else {
+                                let _ = ft.child(ftp, activity_align(kgpui::div(base + 18).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.faint, dp(11.5, dpi)), rtl), repo_lbl[..]);
+                            }
+                            let tr_btn_lbl = if tr_shown { theme::tr(zh, "Hide translation", "收起译文") } else { theme::tr(zh, "Translate", "翻译") };
+                            let tr_btn = paint_ghost(kgpui::div(base + 19).row(dp(4, dpi)).items_center().justify_center().h(dp(26, dpi)).px(dp(8, dpi)).rounded(dp(7, dpi)).flex_none(), p.hover, p.chip)
+                                .foreground(if tr_shown { p.primary } else { p.muted }, dp(12, dpi)).font_weight(500).on_click(ACT_ACTIVITY_TRANSLATE_BASE + i);
+                            let _ = ft.container(ftp, tr_btn, "ArticleTrBtn") { tb, tbp =>
+                                icon_box(tb, tbp, 919, if tr_shown { IC_TINT_ACCENT } else { IC_TINT_MUTED }, 300 + slot_idx, 13.0, dpi);
+                                let _ = tb.child(tbp, kgpui::div(base + 20).h(dp(16, dpi)).flex_none(), tr_btn_lbl);
+                            };
+                            let open_lbl = if src_k == activity::SRC_GITHUB { theme::tr(zh, "View repo", "查看项目") } else { theme::tr(zh, "Read original", "阅读原文") };
+                            let open_btn = paint_ghost(kgpui::div(base + 21).row(dp(3, dpi)).items_center().justify_center().h(dp(26, dpi)).px(dp(8, dpi)).rounded(dp(7, dpi)).flex_none(), p.hover, p.chip)
+                                .foreground(p.primary, dp(12, dpi)).font_weight(500).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
+                            let _ = ft.container(ftp, open_btn, "ArticleOpenBtn") { ob, obp =>
+                                let _ = ob.child(obp, kgpui::div(base + 22).h(dp(16, dpi)).flex_none(), open_lbl);
+                                icon_box(ob, obp, chevron_ic, IC_TINT_ACCENT, 330 + slot_idx, 12.0, dpi);
+                            };
+                        };
+                    };
+                    shown += 1;
+                }
+            }
+        };
     };
 }
 
@@ -9092,7 +9358,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                     } else if st.nav == chat_state::NAV_CONTACTS {
                         directory(ac, acp, st, active_field, sidebar, blue, p, dpi);
                     } else if st.nav == chat_state::NAV_ACTIVITY {
-                        render_activity_view(ac, acp, st, active_field, p, dpi, width, vp_h);
+                        render_activity_view(ac, acp, st, active_field, p, dpi, width, vp_h, now);
                     } else if st.nav == chat_state::NAV_TRADE {
                         render_trade_workspace(ac, acp, st, zh, p, dpi);
                     } else {
@@ -9512,14 +9778,13 @@ fn mention_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
         for j in start..end {
             let i = hits[j];
             let u = st.group_members[i];
-            var name_buf: u8[>..] = [];
-            if u.display_name.len > 0 { name_buf.append(u.display_name[..]); }
-            else if u.nickname.len > 0 { name_buf.append(u.nickname[..]); }
+            var fb_buf: u8[>..] = [];
+            if u.nickname.len > 0 { fb_buf.append(u.nickname[..]); }
             else if u.account.len > 0 {
-                if starts_with(u.account[..], "0x") && u.account.len > 16 { short_wallet(u.account[..], name_buf); }
-                else { name_buf.append(u.account[..]); }
-            } else { name_buf.append(u.user_id[..]); }
-            let name = name_buf[..];
+                if starts_with(u.account[..], "0x") && u.account.len > 16 { short_wallet(u.account[..], fb_buf); }
+                else { fb_buf.append(u.account[..]); }
+            } else { fb_buf.append(u.user_id[..]); }
+            let name = chat_state::resolve_user_name(st, u.user_id[..], fb_buf[..], true);
             var label: u8[>..] = [];
             avatar_label(name,label);
             let base = 72000+4*i;
@@ -9529,8 +9794,7 @@ fn mention_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                 .hover(kgpui::rgba(p.hover)).on_click(ACT_MENTION+i);
             if active_m { m_row = m_row.outline(kgpui::rgba(p.primary, 0.45), dp(1, dpi)); }
             let _ = box.container(b,m_row,"MentionMember") { row,r =>
-                let avatar_seed = if u.avatar.len > 0 { u.avatar[..] } else { u.user_id[..] };
-                let _ = row.child(r,avatar_sm(base+1,name,28,dpi,avatar_seed),label[..]);
+                let _ = row.child(r,avatar_sm(base+1,name,28,dpi,u.user_id[..]),label[..]);
                 let _ = row.child(r,kgpui::div(base+2).flex_1().h(dp(22,dpi)).truncate().text_left().foreground(if active_m { p.strong } else { p.ink },dp(13,dpi)),name);
                 if u.account.len > 0 {
                     var acc_s: u8[>..] = [];
@@ -9708,8 +9972,7 @@ fn picker_visible_rows(st: const chat_state::KChatState&, out: i64[>..]&) {
         if !members && !forward && !eligible(st, i) { continue; }
         let id = if members { st.group_members[i].user_id[..] } else if forward { st.recipients[i].target_id[..] } else { st.friends[i].user_id[..] };
         let name = if members {
-            if st.group_members[i].display_name.len > 0 { st.group_members[i].display_name[..] }
-            else if st.group_members[i].nickname.len > 0 { st.group_members[i].nickname[..] } else { id }
+            chat_state::resolve_user_name(st, id, st.group_members[i].nickname[..], true)
         } else if forward { st.recipients[i].title[..] } else { directory_name(st, false, i) };
         let account = if members { st.group_members[i].account[..] } else if forward { st.recipients[i].account[..] } else { st.friends[i].account[..] };
         if !matches_query(name, st.picker_query[..]) && !matches_query(id, st.picker_query[..]) && !matches_query(account, st.picker_query[..]) { continue; }
@@ -9834,8 +10097,7 @@ fn chat_picker(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSta
                 if !members && !forward && !eligible(st,i) { continue; }
                 let id = if members { st.group_members[i].user_id[..] } else if forward { st.recipients[i].target_id[..] } else { st.friends[i].user_id[..] };
                 let name = if members {
-                    if st.group_members[i].display_name.len > 0 { st.group_members[i].display_name[..] }
-                    else if st.group_members[i].nickname.len > 0 { st.group_members[i].nickname[..] } else { id }
+                    chat_state::resolve_user_name(st, id, st.group_members[i].nickname[..], true)
                 } else if forward { st.recipients[i].title[..] } else { directory_name(st,false,i) };
                 let account = if members { st.group_members[i].account[..] } else if forward { st.recipients[i].account[..] } else { st.friends[i].account[..] };
                 if !matches_query(name,st.picker_query[..]) && !matches_query(id,st.picker_query[..]) && !matches_query(account,st.picker_query[..]) { continue; }
@@ -10763,7 +11025,7 @@ fn read_detail_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KC
                 };
                 for i in st.read_users.len {
                     let u = st.read_users[i];
-                    let nm = if u.nickname.len > 0 { u.nickname[..] } else { u.user_id[..] };
+                    let nm = chat_state::resolve_user_name(st, u.user_id[..], u.nickname[..], st.active_ch_type == 2);
                     var init: u8[>..] = [];
                     avatar_label(nm, init);
                     let _ = rc.container(rcp, kgpui::div(28520 + i * 3).row(dp(8, dpi)).items_center().h(dp(38, dpi)).w_full().flex_none(), "ReadUser") { ur, urp =>
@@ -10781,7 +11043,7 @@ fn read_detail_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KC
                     str(theme::tr(zh, "Unread", "未读"), " (", st.unread_users.len, ")"));
                 for i in st.unread_users.len {
                     let u = st.unread_users[i];
-                    let nm = if u.nickname.len > 0 { u.nickname[..] } else { u.user_id[..] };
+                    let nm = chat_state::resolve_user_name(st, u.user_id[..], u.nickname[..], st.active_ch_type == 2);
                     var init: u8[>..] = [];
                     avatar_label(nm, init);
                     let _ = uc.container(ucp, kgpui::div(28570 + i * 3).row(dp(8, dpi)).items_center().h(dp(38, dpi)).w_full().flex_none(), "UnreadUser") { ur, urp =>
@@ -10906,15 +11168,16 @@ fn merged_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSt
                 let m = st.merged_msgs[i];
                 var stamp: u8[>..] = [];
                 chat_state::format_chat_time(m.msg_time, now, zh, false, stamp);
+                let mname = chat_state::resolve_user_name(st, m.sender_id[..], m.sender_name[..], false);
                 var init: u8[>..] = [];
-                avatar_label(m.sender_name[..], init);
-                let mseed = if m.sender_id.len > 0 { m.sender_id[..] } else { m.sender_name[..] };
+                avatar_label(mname, init);
+                let mseed = if m.sender_id.len > 0 { m.sender_id[..] } else { mname };
                 let base = 28820 + i * 6;
                 let _ = list.container(lp, kgpui::div(base).row(dp(10, dpi)).items_start().w_full().flex_none().py(dp(10, dpi)).px(dp(4, dpi)), "MergedRow") { mr, mrp =>
-                    let _ = mr.child(mrp, avatar_sm(base + 5, m.sender_name[..], 30, dpi, mseed), init[..]);
+                    let _ = mr.child(mrp, avatar_sm(base + 5, mname, 30, dpi, mseed), init[..]);
                     let _ = mr.container(mrp, kgpui::div(base + 1).column(dp(3, dpi)).flex_1(), "MergedBody") { mb, mbp =>
                         let _ = mb.container(mbp, kgpui::div(base + 2).row(dp(8, dpi)).items_center().h(dp(18, dpi)).w_full(), "MergedMeta") { mm, mmp =>
-                            let _ = mm.child(mmp, kgpui::div(base + 3).flex_1().h(dp(16, dpi)).text_left().truncate().foreground(p.strong, dp(12.5, dpi)).font_weight(500), m.sender_name[..]);
+                            let _ = mm.child(mmp, kgpui::div(base + 3).flex_1().h(dp(16, dpi)).text_left().truncate().foreground(p.strong, dp(12.5, dpi)).font_weight(500), mname);
                             let _ = mm.child(mmp, kgpui::div(base + 4).h(dp(16, dpi)).foreground(p.faint, dp(11, dpi)).font_mono(), stamp[..]);
                         };
                         let _ = mb.child(mbp, kgpui::div(28890 + i).w_full().min_h(dp(18, dpi)).text_left().whitespace_normal().foreground(p.ink, dp(13.5, dpi)), m.text[..]);
@@ -10960,7 +11223,7 @@ fn react_detail_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::K
             for i in st.reactions.len {
                 let r = st.reactions[i];
                 if r.msg_id[..] != st.react_detail_mid[..] { continue; }
-                let nm = if r.nickname.len > 0 { r.nickname[..] } else { r.user_id[..] };
+                let nm = chat_state::resolve_user_name(st, r.user_id[..], r.nickname[..], st.active_ch_type == 2);
                 var init: u8[>..] = [];
                 avatar_label(nm, init);
                 let base = 28910 + shown_r * 5;

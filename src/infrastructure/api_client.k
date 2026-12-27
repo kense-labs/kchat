@@ -134,19 +134,26 @@ fn parse_activity_body(body: const u8[:], source: const u8[:], out: activity::It
     json::each(arr) { elem =>
         var title: u8[>..] = []; var summary: u8[>..] = [];
         var published: u8[>..] = []; var url: u8[>..] = []; var author: u8[>..] = [];
+        var lang: u8[>..] = []; var stars: u8[>..] = []; var delta: u8[>..] = [];
         json_codec::j_str_def(elem, "title", "", title);
         json_codec::j_str_def(elem, "summary", "", summary);
         json_codec::j_str_def(elem, "published", "", published);
         json_codec::j_str_def(elem, "url", "", url);
         json_codec::j_str_def(elem, "author", "", author);
-        if title.len > 0 { out.push(activity::make_item(source, title[..], summary[..], url[..], published[..], author[..])); }
+        json_codec::j_str_def(elem, "lang", "", lang);
+        json_codec::j_str_def(elem, "stars", "", stars);
+        json_codec::j_str_def(elem, "stars_today", "", delta);
+        let rank_v = json_codec::j_i64(elem, "rank", 0) as! i32;
+        if title.len > 0 {
+            out.push(activity::make_item(source, title[..], summary[..], url[..], published[..], author[..], lang[..], stars[..], delta[..], rank_v));
+        }
     };
     return out.len > 0;
 }
 
 fn get_activity_feed(c: const ApiClient&, source: const u8[:], out: activity::Item[>..]&, err: u8[>..]&) -> bool {
     out.clear(); err.clear();
-    if source != "github" && source != "x" { err.append("invalid activity source"); return false; }
+    if source != "github" && source != "hn" && source != "x" { err.append("invalid activity source"); return false; }
     var path: u8[>..] = []; path.append("/kchat/v1/activity/feed?source="); path.append(source);
     var body: u8[>..] = [];
     if !get_envelope(c, path[..], body, err) { return false; }

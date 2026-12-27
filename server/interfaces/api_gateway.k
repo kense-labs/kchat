@@ -132,8 +132,8 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     if sub == "/activity/feed" {
         var source: u8[>..] = [];
         let _ = kboot_http::req_query(req, "source", source);
-        if source[..] != "github" && source[..] != "x" {
-            http_envelope::err_json(resp, 400, 10007, "source must be github or x");
+        if source[..] != "github" && source[..] != "hn" && source[..] != "x" {
+            http_envelope::err_json(resp, 400, 10007, "source must be github, hn, or x");
             return;
         }
         var data: u8[>..] = [];

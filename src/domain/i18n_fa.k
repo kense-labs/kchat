@@ -343,5 +343,50 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Voice input" { return "ورودی صوتی"; }
     if en == "Translate draft" { return "ترجمه پیش‌نویس"; }
 
+    // Activity / WeChat-style Subscription Feed (Desktop + Mobile)
+    if en == "Activity" { return "فید"; }
+    if en == "Feed" { return "فید"; }
+    if en == "Subscriptions" { return "اشتراک‌ها"; }
+    if en == "Official feeds & engineering updates" { return "کانال‌های رسمی و گزارش‌های مهندسی"; }
+    if en == "Refresh" { return "به‌روزرسانی"; }
+    if en == "Refreshing…" { return "در حال به‌روزرسانی…"; }
+    if en == "Sources" { return "منابع"; }
+    if en == "Manage sources" { return "مدیریت منابع"; }
+    if en == "Subscribed accounts" { return "حساب‌های دنبال‌شده"; }
+    if en == "All feeds" { return "همه فیدها"; }
+    if en == "Updated " { return "به‌روزرسانی "; }
+    if en == "Waiting for first sync" { return "در انتظار نخستین همگام‌سازی"; }
+    if en == " articles" { return " مطلب"; }
+    if en == "Read original" { return "اصل مطلب"; }
+    if en == "View repo" { return "مشاهده مخزن"; }
+    if en == "Open" { return "باز کردن"; }
+    if en == "comments" { return "دیدگاه"; }
+    if en == "Hacker News" { return "هکر نیوز"; }
+    if en == "GitHub Trending" { return "ترند گیت‌هاب"; }
+    if en == "Today's trending" { return "ترندهای امروز"; }
+    if en == "Connect an X feed URL in Sources to see X updates." { return "برای نمایش پست‌های X، نشانی فید را در منابع تنظیم کنید."; }
+    if en == "Translating…" { return "در حال ترجمه…"; }
+    if en == "Translation failed" { return "ترجمه ناموفق بود"; }
+    if en == "Show all" { return "نمایش همه"; }
+    if en == "Clear filter" { return "پاک کردن فیلتر"; }
+    if en == "No activity yet" { return "هنوز مطلبی نیست"; }
+    if en == "Could not load feed" { return "بارگذاری فید ناموفق بود"; }
+    if en == "No matching articles" { return "مطلبی با این فیلتر یافت نشد"; }
+    if en == "Try selecting another subscribed source." { return "منبع اشتراکی دیگری را انتخاب کنید."; }
+    if en == "Try again" { return "تلاش مجدد"; }
+    if en == "X source" { return "منبع X"; }
+    if en == "Notify" { return "اعلان"; }
+    if en == "Every " { return "هر "; }
+    if en == " min" { return " دقیقه"; }
+    if en == "GitHub feed URL" { return "آدرس فید GitHub"; }
+    if en == "X RSS / API feed URL" { return "آدرس فید RSS/API برای X"; }
+    if en == "Configured by gateway admin or public RSS URL" { return "توسط مدیر درگاه یا آدرس عمومی RSS تنظیم می‌شود"; }
+    if en == "Feed preferences saved" { return "تنظیمات اشتراک ذخیره شد"; }
+    if en == "GitHub is ready. Add a public X RSS/API URL in Sources." { return "GitHub آماده است. آدرس عمومی X را در منابع اضافه کنید."; }
+    if en == "Enable at least one source in Sources." { return "حداقل یک منبع را در تنظیمات منابع فعال کنید."; }
+    if en == "No feed source is configured." { return "هنوز هیچ منبعی پیکربندی نشده است."; }
+    if en == "Tap Refresh to fetch latest updates" { return "برای دریافت آخرین مطالب، به‌روزرسانی را بزنید"; }
+    if en == "Powered by free translation" { return "پشتیبانی‌شده توسط مترجم رایگان"; }
+
     return en;
 }

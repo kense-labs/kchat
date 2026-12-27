@@ -58,6 +58,37 @@ fn extract_header_ci(headers: const u8[:], name_lower: const u8[:], out: u8[>..]
     }
 }
 
+// Pack Authorization + KChat custom headers into the single ABI `auth` slot using ASCII RS (0x1e)
+// when custom headers are present, keeping plain Authorization 100% compatible with older hosts.
+fn pack_mobile_headers(headers: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var auth: u8[>..] = [];
+    var app: u8[>..] = [];
+    var tok: u8[>..] = [];
+    extract_header_ci(headers, "authorization", auth);
+    extract_header_ci(headers, "x-kchat-app", app);
+    extract_header_ci(headers, "x-kchat-token", tok);
+    if app.len == 0 && tok.len == 0 {
+        out.append(auth[..]);
+        return;
+    }
+    if auth.len > 0 {
+        out.push(0x1e);
+        out.append("Authorization: ");
+        out.append(auth[..]);
+    }
+    if app.len > 0 {
+        out.push(0x1e);
+        out.append("x-kchat-app: ");
+        out.append(app[..]);
+    }
+    if tok.len > 0 {
+        out.push(0x1e);
+        out.append("x-kchat-token: ");
+        out.append(tok[..]);
+    }
+}
+
 fn request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> bool {
     if g_mobile_http_fn != 0 && starts_with(req.url[..], "https://") {
         resp.status = 0;
@@ -67,7 +98,7 @@ fn request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> b
         var ctype: u8[>..] = [];
         var auth: u8[>..] = [];
         extract_header_ci(req.headers[..], "content-type", ctype);
-        extract_header_ci(req.headers[..], "authorization", auth);
+        pack_mobile_headers(req.headers[..], auth);
         let raw_cap = if req.max_response_bytes <= 0 { 262144 }
             else if req.max_response_bytes > 16777216 { 16777216 }
             else { req.max_response_bytes };
@@ -93,7 +124,7 @@ fn request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> b
         let status = ffi::load_i32(sp);
         resp.status = status;
         if n < 0 || status <= 0 {
-            err.append("Android HTTPS request failed");
+            err.append("Mobile HTTPS request failed");
             return false;
         }
         if n > 0 {

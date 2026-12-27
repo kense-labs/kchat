@@ -430,28 +430,33 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
             var friends: api_client::UserItem[>..] = [];
             var pending: api_client::UserItem[>..] = [];
-            let ok_c = api_client::list_friends(c, friends, err) && api_client::list_requests(c, pending, err);
-            if ok_c {
+            let ok_f = api_client::list_friends(c, friends, err);
+            let ok_r = api_client::list_requests(c, pending, err);
+            let ok_c = ok_f;
+            if ok_f {
                 for f in friends {
                     if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_FRIEND_ITEM, seq: req.seq, ok: true, done: false, user: f, .. }) { return; }
                 }
-                for r in pending {
-                    if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_REQUEST_ITEM, seq: req.seq, ok: true, done: false, user: r, .. }) { return; }
-                }
-                if friends.len > 0 {
-                    var uids: api_client::StrItem[>..] = [];
-                    for f in friends { uids.push(api_client::make_str_item(f.user_id[..])); }
-                    var onl: api_client::OnlineItem[>..] = [];
-                    if api_client::query_online_status(c, uids[..], onl, err) {
-                        for o in onl {
-                            var orsp = NetResp { kind: RESP_ONLINE_ITEM, seq: req.seq, ok: true, flag_a: o.is_online, .. };
-                            cpy128(orsp.arg1, o.user_id[..]);
-                            if !deliver<NetResp>(resp_ch, orsp) { return; }
-                        }
+                if ok_r {
+                    for r in pending {
+                        if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_REQUEST_ITEM, seq: req.seq, ok: true, done: false, user: r, .. }) { return; }
                     }
                 }
             }
+            // Deliver friends/remarks immediately without blocking behind online-status round-trip
             if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_CONTACTS_DONE, seq: req.seq, ok: ok_c, done: true, .. }) { return; }
+            if ok_f && friends.len > 0 {
+                var uids: api_client::StrItem[>..] = [];
+                for f in friends { uids.push(api_client::make_str_item(f.user_id[..])); }
+                var onl: api_client::OnlineItem[>..] = [];
+                if api_client::query_online_status(c, uids[..], onl, err) {
+                    for o in onl {
+                        var orsp = NetResp { kind: RESP_ONLINE_ITEM, seq: req.seq, ok: true, flag_a: o.is_online, .. };
+                        cpy128(orsp.arg1, o.user_id[..]);
+                        if !deliver<NetResp>(resp_ch, orsp) { return; }
+                    }
+                }
+            }
 
         } else if req.kind == REQ_GROUPS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -489,24 +494,46 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var entries: activity::Item[>..] = [];
             var ferr: u8[>..] = [];
             var ok_feed = false;
-            if req.server_url.len > 0 && req.app_key.len > 0 && req.auth_token.len > 0 {
-                let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-                ok_feed = api_client::get_activity_feed(c, if req.arg1[..] == "GitHub" { "github" } else { "x" }, entries, ferr);
-            } else if req.payload.len > 0 {
-                // Legacy, unauthenticated builds may still use a local feed URL.
-                // Authenticated KChat sessions stay server-owned and never scrape
-                // an upstream source from the desktop worker.
+            let sk = activity::source_kind(req.arg1[..]);
+            let api_src = if sk == activity::SRC_GITHUB { "github" }
+                else if sk == activity::SRC_HN { "hn" }
+                else { "x" };
+            let custom_url = req.payload[..];
+            let is_direct_public = (sk == activity::SRC_GITHUB && (custom_url.len == 0 || find(custom_url, "github.com/trending") >= 0)) ||
+                                   (sk == activity::SRC_HN && (custom_url.len == 0 || find(custom_url, "hn.algolia.com") >= 0));
+            if is_direct_public {
+                let u = if sk == activity::SRC_GITHUB {
+                    if custom_url.len > 0 && !activity::is_legacy_github_url(custom_url) { custom_url } else { activity::DEFAULT_GITHUB_TRENDING_URL }
+                } else {
+                    if custom_url.len > 0 { custom_url } else { activity::DEFAULT_HN_FEED_URL }
+                };
+                ok_feed = activity_fetcher::fetch(u, if sk == activity::SRC_GITHUB { "GitHub" } else { "HackerNews" }, entries, ferr);
+            }
+            if !ok_feed && req.server_url.len > 0 && req.app_key.len > 0 && req.auth_token.len > 0 {
                 ferr.clear();
-                ok_feed = activity_fetcher::fetch(req.payload[..], req.arg1[..], entries, ferr);
+                let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+                ok_feed = api_client::get_activity_feed(c, api_src, entries, ferr);
+                if ok_feed && sk == activity::SRC_GITHUB && entries.len > 0 && activity::is_legacy_commit_item(entries[0]) {
+                    entries.clear();
+                    ok_feed = false;
+                }
+            }
+            if !ok_feed && !is_direct_public && custom_url.len > 0 {
+                ferr.clear();
+                ok_feed = activity_fetcher::fetch(custom_url, req.arg1[..], entries, ferr);
             }
             if ok_feed {
                 for entry in entries {
-                    var item_resp = NetResp { kind: RESP_ACTIVITY_ITEM, seq: req.seq, ok: true, done: false, .. };
+                    var item_resp = NetResp { kind: RESP_ACTIVITY_ITEM, seq: req.seq, ok: true, done: false, int_a: entry.rank, .. };
                     cpy128(item_resp.arg1, entry.source[..]);
                     cpy256(item_resp.arg2, entry.title[..]);
                     cpy512(item_resp.text, entry.summary[..]);
                     cpy256(item_resp.server_url, entry.url[..]);
                     cpy64(item_resp.status, entry.published[..]);
+                    cpy128(item_resp.user.nickname, entry.author[..]);
+                    cpy128(item_resp.user.user_id, entry.lang[..]);
+                    cpy128(item_resp.user.account, entry.metric_primary[..]);
+                    cpy512(item_resp.user.avatar, entry.metric_delta[..]);
                     if !deliver<NetResp>(resp_ch, item_resp) { return; }
                 }
             }
@@ -531,7 +558,7 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
         } else if req.kind == REQ_UPDATE_APPLY {
             var resp = UpdateResp { kind: RESP_UPDATE_APPLY, seq: req.seq, .. };
             release_info::cpy32(resp.update_apply.new_version, req.latest_version[..]);
-            if release_info::is_android_apk_asset(req.asset_name[..]) {
+            if release_info::is_mobile_package_asset(req.asset_name[..]) {
                 let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                     kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                     progress_pct: 5, progress_stage: UPD_STAGE_PREPARE,

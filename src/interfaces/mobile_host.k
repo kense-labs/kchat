@@ -35,6 +35,7 @@ extern ptr fn fn_http_req(fp: u64, mp: u64, ml: i32, up: u64, ul: i32, cp: u64, 
 extern ptr fn fn_dl_prog(fp: u64, od: u64, ot: u64);
 
 var g_probed:          bool = false;
+var g_injected_handle: u64  = 0;
 var g_fp_redraw:       u64  = 0;
 var g_fp_open_url:     u64  = 0;
 var g_fp_img_enc:      u64  = 0;
@@ -60,10 +61,23 @@ var g_fp_dl_prog:      u64  = 0;
 var g_fp_inst_apk:     u64  = 0;
 var g_fp_prim_abi:     u64  = 0;
 
+fn set_host_handle(h: u64) {
+    if h == 0 { return; }
+    g_injected_handle = h;
+    g_probed = false;
+    ensure_loaded();
+}
+
 fn ensure_loaded() {
     if g_probed { return; }
     g_probed = true;
-    var h = ffi::dlopen("libkact_mobile.so");
+    var h: u64 = g_injected_handle;
+    if h == 0 { h = ffi::dlopen("libkact_mobile.so"); }
+    if h == 0 && arg_count() > 0 {
+        var exe_p: u8[>..] = [];
+        arg(0, exe_p);
+        if exe_p.len > 0 { h = ffi::dlopen(exe_p[..]); }
+    }
     if h == 0 { h = ffi::dlopen(""); }
     if h == 0 { return; }
     g_fp_redraw      = ffi::dlsym(h, "kmobile_host_request_redraw");
@@ -102,9 +116,19 @@ fn download_file_ptr() -> u64 {
     return g_fp_dl_file;
 }
 
-fn is_android_host() -> bool {
+fn is_mobile_host() -> bool {
     ensure_loaded();
     return g_fp_redraw != 0;
+}
+
+fn is_android_host() -> bool {
+    ensure_loaded();
+    return g_fp_redraw != 0 && g_fp_inst_apk != 0;
+}
+
+fn is_ios_host() -> bool {
+    ensure_loaded();
+    return g_fp_redraw != 0 && g_fp_inst_apk == 0;
 }
 
 fn redraw_callback_ptr() -> u64 {

@@ -25,7 +25,7 @@ const ACT_TEST_SERVER:       i32 = 5;
 const ACT_SAVE_SERVER:       i32 = 6;
 const ACT_RESET_SERVER:      i32 = 7;
 const ACT_BACK:              i32 = 8;
-const ACT_TAB_BASE:          i32 = 10; // + 0..2
+const ACT_TAB_BASE:          i32 = 10; // + 0..3 (Chats, Contacts, Activity, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index
 const ACT_CONV_PIN:          i32 = 31; // arg_i = conversation index
 const ACT_CONV_MUTE:         i32 = 32; // arg_i = conversation index
@@ -137,6 +137,10 @@ const ACT_UPDATE_OPEN_WEB:      i32 = 168; // Open GitHub Releases page in brows
 const ACT_SAVE_CONTACT_REMARK:  i32 = 169; // Save friend remark from Profile Card
 const ACT_CLEAR_CONTACT_REMARK: i32 = 170; // Clear friend remark from Profile Card
 const ACT_OPEN_MEMBER_PROFILE:  i32 = 171; // arg_i = st.group_members index
+const ACT_ACTIVITY_REFRESH:     i32 = 172; // Refresh WeChat-style subscription feed
+const ACT_ACTIVITY_FILTER:      i32 = 173; // arg_i = 0(All), 1(GitHub), 2(X)
+const ACT_ACTIVITY_OPEN_ITEM:   i32 = 174; // arg_i = st.activity_items index
+const ACT_ACTIVITY_TRANSLATE:   i32 = 175; // arg_i = st.activity_items index
 
 // Active text input fields on mobile
 const MFLD_NONE:           i32 = 0;
@@ -407,6 +411,11 @@ fn avatar_color(seed: const u8[:]) -> u32 {
 fn first_utf8_glyph(s: const u8[:], out: u8[>..]&) {
     out.clear();
     if s.len == 0 { out.push('K'); return; }
+    if s.len >= 3 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
+        let ch = s[2];
+        out.push(if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch });
+        return;
+    }
     let b = s[0];
     var n: i64 = 1;
     if b >= 0xf0 { n = 4; }
@@ -639,6 +648,19 @@ fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32,
             mobile_kmob::line(fb, cx + 4, cy + 3, cx + 10, cy + 3, 15, col);
             mobile_kmob::line(fb, cx + 10, cy + 3, cx + 10, cy + 8, 15, col);
         }
+    } else if tab_idx == 2 {
+        // Subscription Feed / Activity icon (clean editorial card + pulse bars)
+        if filled {
+            mobile_kmob::rect(fb, cx - 9, cy - 9, 18, 18, 5, col);
+            mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 18, 0xffffffff);
+            mobile_kmob::line(fb, cx - 5, cy + 1, cx + 5, cy + 1, 18, 0xffffffff);
+            mobile_kmob::line(fb, cx - 5, cy + 5, cx + 1, cy + 5, 18, 0xffffffff);
+        } else {
+            mobile_kmob::rect(fb, cx - 9, cy - 9, 18, 18, 5, 0, col, 1);
+            mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 15, col);
+            mobile_kmob::line(fb, cx - 5, cy + 1, cx + 5, cy + 1, 15, col);
+            mobile_kmob::line(fb, cx - 5, cy + 5, cx + 1, cy + 5, 15, col);
+        }
     } else {
         if filled {
             mobile_kmob::rect(fb, cx - 4, cy - 9, 8, 8, 4, col);
@@ -648,6 +670,19 @@ fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32,
             mobile_kmob::rect(fb, cx - 10, cy + 2, 20, 7, 4, 0, col, 1);
         }
     }
+}
+
+fn draw_refresh_icon(fb: mobile_kmob::FrameBuilder&, cx: i32, cy: i32, col: u32) {
+    // Crisp 280-degree open circular arrow (gap at 1:30..3:30) + clockwise V arrowhead
+    mobile_kmob::line(fb, cx + 7, cy + 2, cx + 5, cy + 5, 18, col);
+    mobile_kmob::line(fb, cx + 5, cy + 5, cx, cy + 7, 18, col);
+    mobile_kmob::line(fb, cx, cy + 7, cx - 5, cy + 5, 18, col);
+    mobile_kmob::line(fb, cx - 5, cy + 5, cx - 7, cy, 18, col);
+    mobile_kmob::line(fb, cx - 7, cy, cx - 5, cy - 5, 18, col);
+    mobile_kmob::line(fb, cx - 5, cy - 5, cx, cy - 7, 18, col);
+    mobile_kmob::line(fb, cx, cy - 7, cx + 5, cy - 5, 18, col);
+    mobile_kmob::line(fb, cx + 5, cy - 5, cx + 5, cy - 9, 18, col);
+    mobile_kmob::line(fb, cx + 5, cy - 5, cx + 1, cy - 5, 18, col);
 }
 
 fn draw_plus_tile_icon(fb: mobile_kmob::FrameBuilder&, idx: i32, cx: i32, cy: i32, col: u32) {
@@ -712,7 +747,7 @@ fn draw_group_avatar(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: cons
             if fslot >= 0 && ui.img_lru.slots[fslot].ready && ui.img_lru.slots[fslot].image_id > 0 {
                 mobile_kmob::image(fb, cx, cy, cell, cell, 3, ui.img_lru.slots[fslot].image_id, mobile_kmob::FIT_COVER);
             } else {
-                let nm = if face.name.len > 0 { face.name[..] } else { face.uid[..] };
+                let nm = chat_state::resolve_user_name(st, face.uid[..], face.name[..], true);
                 mobile_kmob::rect(fb, cx, cy, cell, cell, 3, avatar_color(face.uid[..]));
                 first_utf8_glyph(nm, ch);
                 mobile_kmob::text(fb, cx, cy, cell, cell, ch[..], if cell >= 20 { 10 } else { 8 }, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
@@ -764,32 +799,34 @@ fn draw_bottom_tabs(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const
     mobile_kmob::rect(fb, 0, y0, ui.w, total_h, 0, p.bar);
     mobile_kmob::line(fb, 0, y0, ui.w, y0, 6, p.divider);
 
-    let cw = ui.w / 3;
+    let cw = ui.w / 4;
     let unread = chat_state::total_unread(st);
     let reqs = chat_state::incoming_count(st);
-    let labels: const u8[:][3] = [
+    let labels: const u8[:][4] = [
         message::tr(st.zh, "Chats", "消息"),
         message::tr(st.zh, "Contacts", "通讯录"),
+        message::tr(st.zh, "Feed", "动态"),
         message::tr(st.zh, "Me", "我")
     ];
-    let ids: const u8[:][3] = ["tab_chats", "tab_contacts", "tab_me"];
+    let ids: const u8[:][4] = ["tab_chats", "tab_contacts", "tab_activity", "tab_me"];
 
-    for ti in 3 {
-        let slot: i32 = if st.rtl { 2 - (ti as! i32) } else { ti as! i32 };
+    for ti in 4 {
+        let slot: i32 = if st.rtl { 3 - (ti as! i32) } else { ti as! i32 };
         let x: i32 = slot * cw;
+        let w_tab: i32 = if slot == 3 { ui.w - x } else { cw };
         let active = ui.tab == (ti as! i32);
         let col = if active { p.primary_fg } else { p.muted };
-        let cx = x + cw / 2;
+        let cx = x + w_tab / 2;
         if active && ui.motion.tab_bounce_p < 1000 {
             let bsc = mobile_motion::tab_bounce_scale_milli(ui.motion.tab_bounce_p);
-            mobile_kmob::layer_begin(fb, x, y0, cw, th, 255);
+            mobile_kmob::layer_begin(fb, x, y0, w_tab, th, 255);
             mobile_kmob::layer_scale_pivot(fb, cx, y0 + 20, bsc);
             draw_tab_icon(fb, ti as! i32, cx, y0 + 20, col, active);
             mobile_kmob::layer_end(fb);
         } else {
             draw_tab_icon(fb, ti as! i32, cx, y0 + 20, col, active);
         }
-        mobile_kmob::text(fb, x, y0 + 36, cw, 15, labels[ti], 10, if active { 600 } else { 400 }, col, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
+        mobile_kmob::text(fb, x, y0 + 36, w_tab, 15, labels[ti], 10, if active { 600 } else { 400 }, col, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
 
         let badge: i64 = if ti == 0 { unread } else if ti == 1 { reqs } else { 0 };
         if badge > 0 {
@@ -799,10 +836,10 @@ fn draw_bottom_tabs(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const
             let bx: i32 = cx + 8;
             mobile_kmob::rect(fb, bx, y0 + 6, bw, 16, 8, p.danger);
             mobile_kmob::text(fb, bx, y0 + 6, bw, 16, bs[..], 10, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
-        } else if ti == 2 && (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART || st.update_release.has_update) {
+        } else if ti == 3 && (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_READY_RESTART || st.update_release.has_update) {
             mobile_kmob::rect(fb, cx + 10, y0 + 8, 8, 8, 4, p.danger);
         }
-        mobile_kmob::add_hit(fb, ACT_TAB_BASE + (ti as! i32), ti as! i32, x, y0, cw, total_h, mobile_kmob::ROLE_TAB, ids[ti], labels[ti]);
+        mobile_kmob::add_hit(fb, ACT_TAB_BASE + (ti as! i32), ti as! i32, x, y0, w_tab, total_h, mobile_kmob::ROLE_TAB, ids[ti], labels[ti]);
     }
 }
 

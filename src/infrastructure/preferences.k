@@ -42,7 +42,7 @@ struct Desktop {
     activity_notify: bool = false,
     activity_refresh_minutes: i32 = 15,
     activity_x_feed_url: u8[..512] = "",
-    activity_github_feed_url: u8[..512] = "https://github.com/kense-labs/kchat/commits/main.atom",
+    activity_github_feed_url: u8[..512] = "https://github.com/trending?since=daily",
 }
 
 struct OutboxEntry {
@@ -260,7 +260,8 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     cpy128(out.voice_device, vdev[..]);
     cpy64(out.voice_model, if vmod.len > 0 { vmod[..] } else { "whisper-tiny" });
     cpy512(out.activity_x_feed_url, ax[..]);
-    cpy512(out.activity_github_feed_url, if ag.len > 0 { ag[..] } else { "https://github.com/kense-labs/kchat/commits/main.atom" });
+    let gh_eff = if ag.len > 0 && find(ag[..], "kense-labs/kchat/commits") < 0 { ag[..] } else { "https://github.com/trending?since=daily" };
+    cpy512(out.activity_github_feed_url, gh_eff);
     return true;
 }
 

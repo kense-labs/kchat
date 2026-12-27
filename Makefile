@@ -132,7 +132,9 @@ android-test: layers
 	$(K) build --locked --offline mobile_test.k -o build/mobile_test
 	./build/mobile_test
 	$(K) verify --locked --offline src/domain/mobile_nav.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/activity.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/mobile_motion.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/ios_iloader.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/emoji_catalog.k --solver builtin --stats
 	$(K) verify --locked --offline src/interfaces/mobile_aurora.k --solver builtin --stats
 	$(K) verify --locked --offline update_e2e.k --solver builtin --stats
@@ -145,6 +147,11 @@ android-release:
 
 ios-sim:
 	$(KMOBILE) build --dir . --target ios-sim
+
+ios-iloader:
+	bash scripts/ci/build-ios-iloader.sh
+
+ios-test: android-test ios-iloader
 
 mobile-dev:
 	$(KMOBILE) dev --dir .

@@ -33,10 +33,11 @@ const VOICE_HOLD_RECORD: i32 = 1;
 const VOICE_HOLD_CANCEL: i32 = 2;
 const VOICE_HOLD_ASR:    i32 = 3;
 
-// Bottom navigation tabs (when SCREEN_TABS is active)
+// Bottom navigation tabs (when SCREEN_TABS is active — WeChat 4-tab rhythm)
 const TAB_CHATS:    i32 = 0;
 const TAB_CONTACTS: i32 = 1;
-const TAB_ME:       i32 = 2;
+const TAB_ACTIVITY: i32 = 2;
+const TAB_ME:       i32 = 3;
 
 // Touch phases (matching KMOB v3 Android/iOS host ABI)
 const TOUCH_DOWN:   i32 = 0;
@@ -155,11 +156,11 @@ fn clamp_font_level(level: i32) -> i32
 
 fn clamp_tab(t: i32) -> i32
     ensures lower: result >= 0
-    ensures upper: result <= 2
-    ensures preserves: !(t >= 0 && t <= 2) || result == t
+    ensures upper: result <= 3
+    ensures preserves: !(t >= 0 && t <= 3) || result == t
 {
     if t < 0 { return 0; }
-    if t > 2 { return 2; }
+    if t > 3 { return 3; }
     return t;
 }
 
@@ -321,21 +322,28 @@ fn estimate_text_size_pt(text: const u8[:], font_pt: i32, max_w: i32, out_w: i32
 }
 
 // Build MetaMask Mobile universal dApp deep-link from a KChat wallet connect URL.
-// Example: http://212.74.39.37/kchat/v1/auth/wallet/connect?... -> https://metamask.app.link/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?...
+// Example: https://212.74.39.37/kchat/v1/auth/wallet/connect?... -> https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?...
+// Rejects plaintext http:// loopback/LAN targets because MetaMask Universal Links force HTTPS.
 fn build_metamask_dapp_url(connect_url: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     let u = trim(connect_url);
     if u.len < 8 { return false; }
     var rest = u;
+    var is_plain_http = false;
     if starts_with(u, "https://") {
         rest = u[8..];
     } else if starts_with(u, "http://") {
         rest = u[7..];
+        is_plain_http = true;
     } else {
         return false;
     }
     if rest.len == 0 { return false; }
-    out.append("https://metamask.app.link/dapp/");
+    if is_plain_http && (starts_with(rest, "localhost") || starts_with(rest, "127.") ||
+                         starts_with(rest, "10.") || starts_with(rest, "192.168.")) {
+        return false;
+    }
+    out.append("https://link.metamask.io/dapp/");
     out.append(rest);
     return true;
 }

@@ -576,15 +576,14 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
        session.authorization.len == 0 || session.server_url.len == 0 || chat_state::is_previous_gateway(session.server_url[..]) {
         return fail(err, "A current KChat session is required");
     }
-    let addr = if session.ws_host.len > 0 { session.ws_host[..] } else { session.server_url[..] };
-    if starts_with(addr, "wss://") || starts_with(addr, "https://") {
-        return fail(err, "The native WebSocket client does not support TLS");
-    }
+    let raw_addr = if session.ws_host.len > 0 { session.ws_host[..] } else { session.server_url[..] };
+    var addr: u8[>..] = [];
+    chat_state::resolve_ws_target(session.server_url[..], raw_addr, true, addr);
     var ws = ws_client::WsClient { .. };
     defer ws_client::disconnect(ws);
     var connect_err: u8[>..] = [];
     let dev = str("kchat-cli-", time::wall_ns());
-    if !ws_client::connect(ws, addr, session.app_key[..], session.kchat_token[..], dev, connect_err) {
+    if !ws_client::connect(ws, addr[..], session.app_key[..], session.kchat_token[..], dev, connect_err) {
         return fail(err, "Could not connect to the KChat WebSocket endpoint");
     }
     var ack = ws_client::WsEvent { .. };

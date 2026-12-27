@@ -840,7 +840,7 @@ fn main() {
     assert(host.open("KChat",if large { 2982 } else { 1120 },if large { 2102 } else { 740 },smoke));
     let ime_window = if smoke { 0 as u64 } else { input_window() };
     let native_window = window_frame::install(ime_window);
-    if !smoke && native_window != 0 { window_frame::position_buttons(native_window); }
+    if !smoke && screen_cap::is_macos() && native_window != 0 { window_frame::position_buttons(native_window); }
     var images = desktop::Images { .. };
     defer host.close(images);
     var trade_renderer = kt_gpu::KtGpuRenderer { .. };
@@ -859,6 +859,14 @@ fn main() {
     let lw, lh, decoded = kgpui::decode_png(logo_pixels, embed_file("assets/kchat-flat-128.png"));
     let logo = kgpui::Asset { 9001, 1, lw, lh };
     assert(decoded && desktop::upload_asset(images, logo, logo_pixels[..]));
+    var bp_all: u8[>..<] = []; let baw, bah, baok = kgpui::decode_png(bp_all, embed_file("assets/brand/feed-all-128.png"));
+    let brand_all = kgpui::Asset { 9010, 1, baw, bah }; assert(baok && desktop::upload_asset(images, brand_all, bp_all[..]));
+    var bp_gh: u8[>..<] = []; let bgw, bgh, bgok = kgpui::decode_png(bp_gh, embed_file("assets/brand/github-128.png"));
+    let brand_gh = kgpui::Asset { 9011, 1, bgw, bgh }; assert(bgok && desktop::upload_asset(images, brand_gh, bp_gh[..]));
+    var bp_hn: u8[>..<] = []; let bhw, bhh, bhok = kgpui::decode_png(bp_hn, embed_file("assets/brand/hn-128.png"));
+    let brand_hn = kgpui::Asset { 9012, 1, bhw, bhh }; assert(bhok && desktop::upload_asset(images, brand_hn, bp_hn[..]));
+    var bp_x: u8[>..<] = []; let bxw, bxh, bxok = kgpui::decode_png(bp_x, embed_file("assets/brand/x-128.png"));
+    let brand_x = kgpui::Asset { 9013, 1, bxw, bxh }; assert(bxok && desktop::upload_asset(images, brand_x, bp_x[..]));
     var auth_bg_rev: i64 = 0;
     var auth_bg_buf: u8[>..] = [];
     var auth_bg = kgpui::Asset { 0, 0, 0, 0 };
@@ -1152,6 +1160,11 @@ fn main() {
             st.intro_started_ms = t_intro;
             st.intro_now_ms = t_intro;
         }
+    }
+    var init_nav_env: u8[>..] = [];
+    if !smoke && (st.session.active || demo) && env("KCHAT_INITIAL_NAV", init_nav_env) && init_nav_env[..] == "activity" {
+        chat_state::show_activity(st);
+        active_field = kchat_ui::FLD_NONE;
     }
     var net_worker = async_net::Worker { .. };
     if !smoke { async_net::start(net_worker); }
@@ -2810,6 +2823,10 @@ fn main() {
                async_net::request_activity_feed(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], st.activity_github_feed_url[..], "GitHub") {
                 st.activity_pending_count += 1;
             }
+            if st.activity_show_hn &&
+               async_net::request_activity_feed(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], activity::DEFAULT_HN_FEED_URL, "HackerNews") {
+                st.activity_pending_count += 1;
+            }
             if st.activity_show_x && st.activity_x_feed_url.len > 0 &&
                async_net::request_activity_feed(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], st.activity_x_feed_url[..], "X") {
                 st.activity_pending_count += 1;
@@ -2819,11 +2836,11 @@ fn main() {
                 st.activity_last_refresh_ms = ws_client::now_ms();
                 st.activity_next_refresh_ms = st.activity_last_refresh_ms + (st.activity_refresh_minutes as i64) * 60000;
                 if st.activity_show_x && st.activity_x_feed_url.len == 0 && st.activity_show_github {
-                    st.activity_error = theme::tr(st.zh, "GitHub is ready. Add a public X RSS/API URL in Preferences.", "GitHub 已就绪，请在偏好中添加公开 X RSS/API 地址。");
+                    st.activity_error = theme::tr(st.zh, "GitHub is ready. Add a public X RSS/API URL in Sources.", "GitHub 已就绪，可在「订阅管理」中添加公开 X 订阅地址。");
                 } else if !st.activity_show_x && !st.activity_show_github {
-                    st.activity_error = theme::tr(st.zh, "Enable at least one source in Preferences.", "请在偏好中至少启用一个信息源。");
+                    st.activity_error = theme::tr(st.zh, "Enable at least one source in Sources.", "请在「订阅管理」中至少启用一个订阅源。");
                 } else {
-                    st.activity_error = theme::tr(st.zh, "No activity source is configured.", "尚未配置动态信息源。");
+                    st.activity_error = theme::tr(st.zh, "No feed source is configured.", "尚未配置订阅信息源。");
                 }
             }
             changed = true;
@@ -3126,7 +3143,10 @@ fn main() {
                 } else if nresp.kind == async_net::RESP_ACTIVITY_ITEM &&
                           nresp.seq >= st.activity_request_floor && st.activity_loading {
                     if st.activity_pending_items.len < 32 {
-                        st.activity_pending_items.push(activity::make_item(nresp.arg1[..], nresp.arg2[..], nresp.text[..], nresp.server_url[..], nresp.status[..], ""));
+                        st.activity_pending_items.push(activity::make_item(
+                            nresp.arg1[..], nresp.arg2[..], nresp.text[..], nresp.server_url[..], nresp.status[..],
+                            nresp.user.nickname[..], nresp.user.user_id[..], nresp.user.account[..], nresp.user.avatar[..], nresp.int_a
+                        ));
                     }
                     changed = true;
                 } else if nresp.kind == async_net::RESP_ACTIVITY_DONE &&
@@ -3135,8 +3155,7 @@ fn main() {
                     if st.activity_pending_count > 0 { st.activity_pending_count -= 1; }
                     if st.activity_pending_count == 0 {
                         if st.activity_pending_items.len > 0 {
-                            st.activity_items.clear();
-                            for feed_item in st.activity_pending_items { st.activity_items.push(feed_item); }
+                            activity::interleave_by_source(st.activity_pending_items[..], st.activity_items);
                         }
                         st.activity_pending_items.clear();
                         st.activity_loading = false;
@@ -3238,6 +3257,29 @@ fn main() {
                     if !async_net::request_translate(net_worker, tmk, tm.text[..], tlang, st.zhipu_api_key[..]) {
                         var failed = translator::Translation { target_lang: tlang, status: translator::STATUS_FAILED, .. };
                         translator::cpy128(failed.msg_key, tmk);
+                        chat_state::upsert_translation(st, failed);
+                        changed = true;
+                    }
+                }
+            }
+            if !demo && st.pending_activity_tr_idx >= 0 {
+                let aidx = st.pending_activity_tr_idx;
+                st.pending_activity_tr_idx = -1;
+                if aidx < st.activity_items.len {
+                    let ai = st.activity_items[aidx];
+                    var amk: u8[>..] = [];
+                    activity::item_translate_key(ai, aidx, amk);
+                    var asrc: u8[>..] = [];
+                    asrc.append(ai.title[..]);
+                    var aex: u8[>..] = [];
+                    if activity::distinct_summary(ai.title[..], ai.summary[..], aex) {
+                        asrc.append("\n");
+                        asrc.append(aex[..]);
+                    }
+                    let alang = translator::detect_target_lang(asrc[..], st.zh, st.lang);
+                    if !async_net::request_translate(net_worker, amk[..], asrc[..], alang, st.zhipu_api_key[..]) {
+                        var failed = translator::Translation { target_lang: alang, status: translator::STATUS_FAILED, .. };
+                        translator::cpy128(failed.msg_key, amk[..]);
                         chat_state::upsert_translation(st, failed);
                         changed = true;
                     }
@@ -3988,6 +4030,7 @@ fn main() {
             }
             var details = kgpui::Rect { .. };
             var settings_clip = kgpui::Rect { .. };
+            var activity_clip = kgpui::Rect { .. };
             var messages_clip = kgpui::Rect { .. };
             var list_clip = kgpui::Rect { .. };
             var popup = kgpui::Rect { .. };
@@ -4000,6 +4043,7 @@ fn main() {
                 }
                 if n.id == 260 { details = n.bounds; }
                 if n.id == 580 + st.settings_page { settings_clip = n.bounds; }
+                if n.id == 7000 { activity_clip = n.bounds; }
                 if n.id == 230 { messages_clip = n.bounds; }
                 if n.id == 212 { list_clip = n.bounds; }
                 if n.id == 24001 || n.id == 24803 || n.id == 29001 || n.id == 29100 || n.id == 29501 || n.id == 29601 || n.id == 71000 { popup = n.bounds; }
@@ -4055,10 +4099,6 @@ fn main() {
                 if !st.session.active { continue; }
                 let r = n.bounds;
                 let covered = popup.w > 0 && r.x < popup.x+popup.w && r.x+r.w > popup.x && r.y < popup.y+popup.h && r.y+r.h > popup.y;
-                if n.id == 101 {
-                    let _ = scene.image_asset(host.viewport, r, logo, kgpui::Fit.Contain);
-                    continue;
-                }
                 if n.id == 221 && !covered {
                     let side = if r.w < r.h { r.w } else { r.h };
                     let sz = if side < 84.0 * ui_dpi { side } else { 84.0 * ui_dpi };
@@ -4155,6 +4195,19 @@ fn main() {
                     }
                     continue;
                 }
+                if n.id >= kchat_ui::BRAND_SLOT_BASE && n.id < kchat_ui::BRAND_SLOT_BASE + 10000 {
+                    if !covered && r.w > 2.0 && r.h > 2.0 {
+                        let bser = (n.id - kchat_ui::BRAND_SLOT_BASE) / 10;
+                        let bkind = (n.id - kchat_ui::BRAND_SLOT_BASE) % 10;
+                        let b_asset = if bkind == 1 { brand_gh }
+                            else if bkind == 2 { brand_hn }
+                            else if bkind == 3 { brand_x }
+                            else { brand_all };
+                        let clip = if activity_clip.w > 0 && st.nav == chat_state::NAV_ACTIVITY && bser >= 10 { activity_clip } else { host.viewport };
+                        let _ = scene.image_asset(clip, r, b_asset, kgpui::Fit.Contain);
+                    }
+                    continue;
+                }
                 if n.id >= kchat_ui::IC_SLOT_BASE && n.id < kchat_ui::IC_SLOT_BASE + 500000 {
                     let serial = (n.id - kchat_ui::IC_SLOT_BASE) / 1000;
                     let in_pop = serial >= 400;
@@ -4175,6 +4228,7 @@ fn main() {
                                 else if details.w > 0 && kchat_ui::inside(details, r.x + 1.0, r.y + 1.0) { details }
                                 else if messages_clip.w > 0 && st.nav == chat_state::NAV_CHATS && kchat_ui::inside(messages_clip, r.x + 1.0, r.y + 1.0) { messages_clip }
                                 else if settings_clip.w > 0 && st.nav == chat_state::NAV_SETTINGS && kchat_ui::inside(settings_clip, r.x + 1.0, r.y + 1.0) { settings_clip }
+                                else if activity_clip.w > 0 && st.nav == chat_state::NAV_ACTIVITY && serial >= 230 { activity_clip }
                                 else { host.viewport };
                             let g = brand::glyph(ic_id);
                             scene.draw(clip, gbox, col, kgpui::Paint.Asset { g.key, g.version });

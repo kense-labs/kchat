@@ -152,21 +152,27 @@ fn render_intro_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
             mobile_kmob::text(fb, 24, title_y + w0_dy, ui.w - 48, 48, fa_h, 24, 700, mobile_kmob::rgba(0xf4f6ff, w0_a), mobile_kmob::ALIGN_CENTER, true, true, true);
         }
     } else if zh {
-        // Exact 34pt * 2 = 68dp per 2-glyph segment -> zero gap between 连接 / 人与 / 智能!
+        // Measure exact platform font widths (PingFang SC on iOS, Noto Sans CJK on Android) -> 0px gap!
         let h_pt: i32 = 34;
-        let seg_w: i32 = 68;
-        let start_x: i32 = (ui.w - seg_w * 3) / 2;
+        var mw0: i32 = 68; var mw1: i32 = 68; var mw2: i32 = 68; var mh: i32 = 46;
+        mobile_host::measure_text("连接", h_pt, 700, 200, mw0, mh);
+        mobile_host::measure_text("人与", h_pt, 700, 200, mw1, mh);
+        mobile_host::measure_text("智能", h_pt, 700, 200, mw2, mh);
+        let sw0: i32 = if mw0 >= 40 && mw0 <= 96 { mw0 } else { 68 };
+        let sw1: i32 = if mw1 >= 40 && mw1 <= 96 { mw1 } else { 68 };
+        let sw2: i32 = if mw2 >= 40 && mw2 <= 96 { mw2 } else { 68 };
+        let start_x: i32 = (ui.w - (sw0 + sw1 + sw2)) / 2;
         if w0_a > 4 {
-            mobile_kmob::text(fb, start_x, title_y + w0_dy + 1, seg_w, 46, "连接", h_pt, 700, mobile_kmob::rgba(0x02030c, w0_a / 4), mobile_kmob::ALIGN_CENTER, true, false, true);
-            mobile_kmob::text(fb, start_x, title_y + w0_dy, seg_w, 46, "连接", h_pt, 700, mobile_kmob::rgba(0xf4f6ff, w0_a), mobile_kmob::ALIGN_CENTER, true, false, true);
+            mobile_kmob::text(fb, start_x, title_y + w0_dy + 1, sw0 + 2, 46, "连接", h_pt, 700, mobile_kmob::rgba(0x02030c, w0_a / 4), mobile_kmob::ALIGN_LEFT, true, false, true);
+            mobile_kmob::text(fb, start_x, title_y + w0_dy, sw0 + 2, 46, "连接", h_pt, 700, mobile_kmob::rgba(0xf4f6ff, w0_a), mobile_kmob::ALIGN_LEFT, true, false, true);
         }
         if w1_a > 4 {
-            mobile_kmob::text(fb, start_x + seg_w, title_y + w1_dy + 1, seg_w, 46, "人与", h_pt, 700, mobile_kmob::rgba(0x02030c, w1_a / 4), mobile_kmob::ALIGN_CENTER, true, false, true);
-            mobile_kmob::text(fb, start_x + seg_w, title_y + w1_dy, seg_w, 46, "人与", h_pt, 700, mobile_kmob::rgba(0xf4f6ff, w1_a), mobile_kmob::ALIGN_CENTER, true, false, true);
+            mobile_kmob::text(fb, start_x + sw0, title_y + w1_dy + 1, sw1 + 2, 46, "人与", h_pt, 700, mobile_kmob::rgba(0x02030c, w1_a / 4), mobile_kmob::ALIGN_LEFT, true, false, true);
+            mobile_kmob::text(fb, start_x + sw0, title_y + w1_dy, sw1 + 2, 46, "人与", h_pt, 700, mobile_kmob::rgba(0xf4f6ff, w1_a), mobile_kmob::ALIGN_LEFT, true, false, true);
         }
         if w2_a > 4 {
-            mobile_kmob::text(fb, start_x + seg_w * 2, title_y + w2_dy + 1, seg_w, 46, "智能", h_pt, 700, mobile_kmob::rgba(0x02030c, w2_a / 4), mobile_kmob::ALIGN_CENTER, true, false, true);
-            mobile_kmob::text(fb, start_x + seg_w * 2, title_y + w2_dy, seg_w, 46, "智能", h_pt, 700, mobile_kmob::rgba(0xb4c2ff, w2_a), mobile_kmob::ALIGN_CENTER, true, false, true);
+            mobile_kmob::text(fb, start_x + sw0 + sw1, title_y + w2_dy + 1, sw2 + 2, 46, "智能", h_pt, 700, mobile_kmob::rgba(0x02030c, w2_a / 4), mobile_kmob::ALIGN_LEFT, true, false, true);
+            mobile_kmob::text(fb, start_x + sw0 + sw1, title_y + w2_dy, sw2 + 2, 46, "智能", h_pt, 700, mobile_kmob::rgba(0xb4c2ff, w2_a), mobile_kmob::ALIGN_LEFT, true, false, true);
         }
     } else {
         let h_pt: i32 = 28;

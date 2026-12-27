@@ -18,7 +18,9 @@ android {
 }
 
 ios {
+    bundle_id = "com.kenselabs.kchat"
     min_os = "16.0"
+    allow_http = true
     permissions = {
         camera = "KChat needs Camera access to take and share photos."
         photos = "KChat needs Photo Library access to share images."

@@ -9,6 +9,8 @@ import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.domain.release_info;
+import src.domain.activity;
+import src.domain.translator;
 import src.application.chat_state;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
@@ -284,6 +286,14 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
     }
 }
 
+fn contact_section_bucket(name: const u8[:]) -> u8 {
+    if name.len == 0 { return '#'; }
+    let c = name[0];
+    if c >= 'a' && c <= 'z' { return (c - 32) as! u8; }
+    if c >= 'A' && c <= 'Z' { return c; }
+    return '#';
+}
+
 // =========================================================================
 // Tab 2: Contacts (WeChat Function Tiles + A-Z Section + Profile Card Entry)
 // =========================================================================
@@ -382,7 +392,15 @@ fn render_contacts_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         }
     } else {
         // 3 Function Entry Tiles: New Friends / Group Chats / Blocked List
-        let top_h: i32 = row_h * 3 + 28;
+        var sec_cnt: i32 = 0;
+        var prev_b: u8 = 0;
+        for i in st.friends.len {
+            let f = st.friends[i];
+            let b = contact_section_bucket(chat_state::resolve_user_name(st, f.user_id[..], f.nickname[..], false));
+            if i == 0 || b != prev_b { sec_cnt += 1; prev_b = b; }
+        }
+        if st.friends.len == 0 { sec_cnt = 1; }
+        let top_h: i32 = row_h * 3 + sec_cnt * 28;
         let total_h = top_h + (st.friends.len as! i32) * row_h + 44;
         ui.list_scroll_max = if total_h > list_h { total_h - list_h } else { 0 };
         ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
@@ -433,31 +451,35 @@ fn render_contacts_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_BLOCKED, 0, 0, ry, ui.w, row_h, mobile_kmob::ROLE_BUTTON, "ct_blocked", bl_l);
         ry += row_h;
 
-        // Section Header
-        var sec_lbl: u8[>..] = [];
-        if st.friends.len > 0 {
-            let fn0 = chat_state::resolve_user_name(st, st.friends[0].user_id[..], st.friends[0].nickname[..], false);
-            mobile_theme::first_utf8_glyph(fn0, sec_lbl);
-        } else {
-            sec_lbl.append(message::tr(zh, "Contacts", "好友"));
-        }
-        mobile_kmob::rect(fb, 0, ry, ui.w, 28, 0, p.bg);
-        mobile_kmob::text(fb, mgn, ry, ui.w - mgn * 2, 28, sec_lbl[..], 12, 500, p.muted, al, true, rtl, true);
-        ry += 28;
-
         if st.friends.len == 0 {
+            mobile_kmob::rect(fb, 0, ry, ui.w, 28, 0, p.bg);
+            mobile_kmob::text(fb, mgn, ry, ui.w - mgn * 2, 28, message::tr(zh, "Contacts", "好友"), 12, 500, p.muted, al, true, rtl, true);
+            ry += 28;
             mobile_kmob::text(fb, 32, ry + 40, ui.w - 64, 24, message::tr(zh, "No contacts yet", "暂无联系人"), 15, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         } else {
+            var last_bucket: u8 = 0;
             for i in st.friends.len {
                 let f = st.friends[i];
+                let nm = chat_state::resolve_user_name(st, f.user_id[..], f.nickname[..], false);
+                let bucket = contact_section_bucket(nm);
+                if i == 0 || bucket != last_bucket {
+                    last_bucket = bucket;
+                    if ry + 28 >= y0 && ry <= tab_y {
+                        var bhdr: u8[1] = [bucket];
+                        mobile_kmob::rect(fb, 0, ry, ui.w, 28, 0, p.bg);
+                        mobile_kmob::text(fb, mgn, ry, ui.w - mgn * 2, 28, bhdr[..], 12, 600, p.muted, al, true, false, true);
+                    }
+                    ry += 28;
+                }
                 if ry + row_h >= y0 && ry <= tab_y {
                     mobile_kmob::rect(fb, 0, ry, ui.w, row_h, 0, if mobile_theme::is_pressed(ui, mobile_theme::ACT_OPEN_FRIEND_CHAT, i as! i32) { p.tonal_pressed } else { p.surface });
-                    let nm = chat_state::resolve_user_name(st, f.user_id[..], f.nickname[..], false);
                     let ax = if rtl { ui.w - mgn - 40 } else { mgn };
                     mobile_theme::draw_avatar(fb, p, st, ui, ax, ry + 8, 40, f.user_id[..], nm, false);
                     let tx: i32 = if rtl { mgn } else { mgn + 52 };
                     mobile_kmob::text(fb, tx, ry, ui.w - mgn * 2 - 52, row_h, nm, 16, 400, p.strong, al, true, rtl, true);
-                    if i + 1 < st.friends.len {
+                    let same_next = (i + 1 < st.friends.len) &&
+                        (contact_section_bucket(chat_state::resolve_user_name(st, st.friends[i + 1].user_id[..], st.friends[i + 1].nickname[..], false)) == bucket);
+                    if same_next {
                         mobile_kmob::line(fb, tx, ry + row_h - 1, ui.w, ry + row_h - 1, 6, p.divider);
                     }
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_FRIEND_CHAT, i as! i32, 0, ry, ui.w, row_h, mobile_kmob::ROLE_BUTTON, "fr_row", nm);
@@ -678,6 +700,348 @@ fn clean_notes_preview(src: const u8[:], out: u8[>..]&, max_bytes: i64) {
     if i < src.len && out.len > 4 { out.append("…"); }
 }
 
+// =========================================================================
+// Tab 3: Activity / Subscriptions (WeChat Official Account Feed × GitHub Trending × HN)
+// =========================================================================
+
+fn brand_image_id_for_source(src_k: i32) -> i32 {
+    if src_k == activity::SRC_GITHUB { return mobile_kmob::BRAND_GH_IMAGE_ID; }
+    if src_k == activity::SRC_HN { return mobile_kmob::BRAND_HN_IMAGE_ID; }
+    if src_k == activity::SRC_X { return mobile_kmob::BRAND_X_IMAGE_ID; }
+    return mobile_kmob::BRAND_ALL_IMAGE_ID;
+}
+
+fn draw_feed_brand_logo(fb: mobile_kmob::FrameBuilder&, x: i32, y: i32, sz: i32, src_k: i32) {
+    mobile_kmob::image(fb, x, y, sz, sz, sz / 2, brand_image_id_for_source(src_k), mobile_kmob::FIT_CONTAIN);
+}
+
+fn render_activity_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                       st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let zh = st.zh;
+    let rtl = st.rtl;
+    let dark = mobile_theme::effective_dark(st, ui);
+    let al = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
+    let hh: i32 = 48;
+    let hy = ui.safe_top;
+    let tab_y = ui.h - 56 - ui.safe_bottom;
+    let page_bg = if dark { mobile_kmob::rgba(0x0d0f15) } else { mobile_kmob::rgba(0xf3f4f6) };
+    let card_bg = if dark { mobile_kmob::rgba(0x161922) } else { mobile_kmob::rgba(0xffffff) };
+    let card_rim = if dark { mobile_kmob::rgba(0xffffff, 20) } else { mobile_kmob::rgba(0x0f172a, 18) };
+
+    mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, page_bg);
+
+    // 1. Clean Centered WeChat-style Navigation Header
+    mobile_kmob::rect(fb, 0, 0, ui.w, hy + hh, 0, p.bar);
+    mobile_kmob::line(fb, 0, hy + hh - 1, ui.w, hy + hh - 1, 6, p.divider);
+    mobile_kmob::text(fb, 68, hy, ui.w - 136, hh, message::tr(zh, "Subscriptions", "订阅动态"), 17, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    let ref_cx = if rtl { 28 } else { ui.w - 28 };
+    mobile_theme::draw_refresh_icon(fb, ref_cx, hy + hh / 2, if st.activity_loading { p.primary_fg } else { p.strong });
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_REFRESH, 0, ref_cx - 22, hy, 44, hh, mobile_kmob::ROLE_BUTTON, "act_refresh", message::tr(zh, "Refresh", "刷新"));
+
+    var gh_cnt: i64 = 0;
+    var hn_cnt: i64 = 0;
+    var x_cnt: i64 = 0;
+    var vis_cnt: i64 = 0;
+    for it in st.activity_items {
+        let sk = activity::source_kind(it.source[..]);
+        if sk == activity::SRC_GITHUB { gh_cnt += 1; }
+        else if sk == activity::SRC_HN { hn_cnt += 1; }
+        else if sk == activity::SRC_X { x_cnt += 1; }
+        if activity::item_matches_filter(st.activity_filter, it) { vis_cnt += 1; }
+    }
+
+    // 2. Horizontal Official Subscribed Platforms Strip (常看订阅号 — 4 authentic brand logos!)
+    let strip_y = hy + hh;
+    let strip_h: i32 = 86;
+    mobile_kmob::rect(fb, 0, strip_y, ui.w, strip_h, 0, card_bg);
+    mobile_kmob::line(fb, 0, strip_y + strip_h - 1, ui.w, strip_y + strip_h - 1, 6, p.divider);
+
+    let slot_w: i32 = (ui.w - 16) / 4;
+    let s_labels: const u8[:][4] = [
+        message::tr(zh, "All", "全部"),
+        "GitHub",
+        "HN",
+        "X"
+    ];
+    let s_counts: i64[4] = [st.activity_items.len, gh_cnt, hn_cnt, x_cnt];
+    let s_kinds: i32[4] = [activity::SRC_UNKNOWN, activity::SRC_GITHUB, activity::SRC_HN, activity::SRC_X];
+    let s_ids: const u8[:][4] = ["act_flt_all", "act_flt_gh", "act_flt_hn", "act_flt_x"];
+
+    for si in 4 {
+        let s_pos: i32 = if rtl { 3 - (si as! i32) } else { si as! i32 };
+        let sx = 8 + s_pos * slot_w;
+        let active = st.activity_filter == (si as! i32);
+        let acx = sx + slot_w / 2;
+        let ring_col = if si == 2 { mobile_kmob::rgba(0xff6600) } else { p.primary };
+        if active {
+            mobile_kmob::rect(fb, acx - 22, strip_y + 9, 44, 44, 22, 0, ring_col, 2);
+        }
+        draw_feed_brand_logo(fb, acx - 19, strip_y + 12, 38, s_kinds[si]);
+        let slbl = str(s_labels[si], " ", s_counts[si]);
+        mobile_kmob::text(fb, sx, strip_y + 57, slot_w, 18, slbl[..], 11, if active { 600 } else { 400 }, if active { ring_col } else { p.ink }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_FILTER, si as! i32, sx, strip_y + 4, slot_w, strip_h - 8, mobile_kmob::ROLE_BUTTON, s_ids[si], slbl[..]);
+    }
+
+    // 3. Scrollable Editorial Subscription Stream
+    let list_y = strip_y + strip_h;
+    let list_h = if tab_y > list_y { tab_y - list_y } else { 0 };
+    let mgn: i32 = 12;
+    let card_w = ui.w - mgn * 2;
+
+    mobile_kmob::clip_push(fb, 0, list_y, ui.w, list_h, 0);
+    if st.activity_loading && st.activity_items.len == 0 {
+        ui.list_scroll_max = 0;
+        let base_c = if dark { mobile_kmob::rgba(0x23252d) } else { mobile_kmob::rgba(0xe7eaf0) };
+        let hi_c = if dark { mobile_kmob::rgba(0x313441) } else { mobile_kmob::rgba(0xf4f6fa) };
+        var cy = list_y + 12;
+        for sk in 3 {
+            let ph = mobile_motion::skeleton_clock_phase(ui.now_ms, sk as! i32, 130);
+            let pm = mobile_motion::skeleton_shimmer_milli(ph, st.reduced_motion);
+            let tone = mobile_motion::lerp_rgba(base_c, hi_c, mobile_motion::ease_smooth(pm));
+            mobile_kmob::rect(fb, mgn, cy, card_w, 134, 14, card_bg, card_rim, 1);
+            mobile_kmob::rect(fb, mgn + 14, cy + 14, 24, 24, 12, tone);
+            mobile_kmob::rect(fb, mgn + 46, cy + 20, 108, 12, 6, tone);
+            mobile_kmob::rect(fb, mgn + 14, cy + 52, card_w - 28, 16, 6, tone);
+            mobile_kmob::rect(fb, mgn + 14, cy + 78, (card_w * 65) / 100, 12, 6, tone);
+            mobile_kmob::rect(fb, mgn + 14, cy + 104, 96, 12, 6, tone);
+            cy += 146;
+        }
+    } else if st.activity_items.len == 0 {
+        ui.list_scroll_max = 0;
+        let ey = list_y + 48;
+        mobile_kmob::rect(fb, mgn, ey, card_w, 196, 14, card_bg, card_rim, 1);
+        draw_feed_brand_logo(fb, (ui.w - 40) / 2, ey + 18, 40, activity::SRC_UNKNOWN);
+        let etitle = if st.activity_error.len > 0 { message::tr(zh, "Could not load feed", "订阅动态加载失败") }
+            else { message::tr(zh, "No activity yet", "暂时没有推送") };
+        let esub = if st.activity_error.len > 0 { st.activity_error[..] }
+            else { message::tr(zh, "Tap Refresh to fetch latest updates", "点击刷新获取最新推送") };
+        mobile_kmob::text(fb, mgn + 20, ey + 66, card_w - 40, 24, etitle, 15, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::text(fb, mgn + 20, ey + 94, card_w - 40, 34, esub, 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, false, rtl, false);
+        let bx = (ui.w - 132) / 2;
+        mobile_kmob::rect(fb, bx, ey + 138, 132, 38, 10, p.primary);
+        mobile_kmob::text(fb, bx, ey + 138, 132, 38, message::tr(zh, "Try again", "重试"), 14, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_REFRESH, 0, bx, ey + 138, 132, 38, mobile_kmob::ROLE_BUTTON, "act_retry", "Retry");
+    } else if vis_cnt == 0 {
+        ui.list_scroll_max = 0;
+        let ey = list_y + 48;
+        let empty_src = if st.activity_filter == activity::FILTER_GITHUB { activity::SRC_GITHUB }
+            else if st.activity_filter == activity::FILTER_HN { activity::SRC_HN }
+            else if st.activity_filter == activity::FILTER_X { activity::SRC_X }
+            else { activity::SRC_UNKNOWN };
+        mobile_kmob::rect(fb, mgn, ey, card_w, 192, 14, card_bg, card_rim, 1);
+        draw_feed_brand_logo(fb, (ui.w - 40) / 2, ey + 18, 40, empty_src);
+        mobile_kmob::text(fb, mgn + 20, ey + 66, card_w - 40, 24, message::tr(zh, "No matching articles", "该订阅号暂无推送"), 15, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        let fsub = if st.activity_filter == activity::FILTER_X && st.activity_x_feed_url.len == 0 {
+            message::tr(zh, "Connect an X feed URL in Sources to see X updates.", "配置 X 订阅源后即可查看动态。")
+        } else {
+            message::tr(zh, "Try selecting another subscribed source.", "请切换其他订阅号查看。")
+        };
+        mobile_kmob::text(fb, mgn + 20, ey + 94, card_w - 40, 32, fsub, 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, false, rtl, false);
+        let bx = (ui.w - 132) / 2;
+        mobile_kmob::rect(fb, bx, ey + 136, 132, 36, 10, p.tonal);
+        mobile_kmob::text(fb, bx, ey + 136, 132, 36, message::tr(zh, "Show all", "查看全部"), 14, 600, p.primary_fg, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_FILTER, 0, bx, ey + 136, 132, 36, mobile_kmob::ROLE_BUTTON, "act_show_all", "Show all");
+    } else {
+        var shown: i32 = 0;
+        var cur_y: i32 = list_y + 12 - ui.list_scroll_y;
+        var total_h: i32 = 24;
+        var time_buf: u8[>..] = [];
+        var extra_sum: u8[>..] = [];
+        var repo_lbl: u8[>..] = [];
+        var tr_key: u8[>..] = [];
+        var delta_buf: u8[>..] = [];
+        var hero_rk: u8[>..] = [];
+
+        for i in st.activity_items.len {
+            let item = st.activity_items[i];
+            if !activity::item_matches_filter(st.activity_filter, item) { continue; }
+            let src_k = activity::source_kind(item.source[..]);
+            let acc_name = activity::source_account_name(src_k, zh, st.lang);
+            activity::format_published(item.published[..], ui.now_ms, zh, st.lang, time_buf);
+            let has_extra = activity::distinct_summary(item.title[..], item.summary[..], extra_sum);
+            activity::extract_source_label(item.url[..], src_k, repo_lbl);
+            let has_delta = activity::format_delta_badge(item, zh, st.lang, delta_buf);
+            activity::item_translate_key(item, i, tr_key);
+            let tr_idx = chat_state::find_translation(st, tr_key[..]);
+            let tr_shown = tr_idx >= 0 && !st.translations[tr_idx].hidden &&
+                (st.translations[tr_idx].status == translator::STATUS_LOADING ||
+                 st.translations[tr_idx].status == translator::STATUS_READY ||
+                 st.translations[tr_idx].status == translator::STATUS_FAILED);
+
+            let is_hero = shown == 0;
+            let title_avail_w = if is_hero { card_w - 56 } else { card_w - 28 };
+            let title_fpt: i32 = if is_hero { 16 } else { 15 };
+            var title_est_w: i32 = 0; var title_est_h: i32 = 0;
+            mobile_nav::estimate_text_size_pt(item.title[..], title_fpt, title_avail_w, title_est_w, title_est_h);
+            let title_h: i32 = if title_est_h > 28 { if is_hero { 44 } else { 42 } } else { 24 };
+            var clipped_sum: u8[>..] = [];
+            if has_extra { clean_notes_preview(extra_sum[..], clipped_sum, if is_hero { 92 } else { 104 }); }
+            let desc_h: i32 = if has_extra { 38 } else { 0 };
+            let body_h: i32 = if is_hero { 44 + title_h + (if has_extra { 6 + desc_h } else { 4 }) + 12 }
+                else { 4 + title_h + (if has_extra { 5 + desc_h } else { 2 }) + 8 };
+            let tr_h: i32 = if tr_shown { 66 } else { 0 };
+            let card_h: i32 = 46 + body_h + tr_h + 42;
+            let lang_col = mobile_kmob::rgba(activity::language_color_hex(item.lang[..]));
+            let delta_col = if src_k == activity::SRC_HN { mobile_kmob::rgba(0xea580c) } else { p.green };
+            let delta_bg = if src_k == activity::SRC_HN { mobile_kmob::rgba(0xff6600, if dark { 42 } else { 24 }) }
+                else { mobile_kmob::rgba(0x16a34a, if dark { 42 } else { 24 }) };
+
+            if cur_y + card_h >= list_y && cur_y <= tab_y {
+                mobile_kmob::rect(fb, mgn, cur_y, card_w, card_h, 14, card_bg, card_rim, 1);
+
+                // Publisher Header Row: Real Official Brand Logo + Platform Name + Rank/Metric
+                let av_x = if rtl { mgn + card_w - 14 - 24 } else { mgn + 14 };
+                draw_feed_brand_logo(fb, av_x, cur_y + 11, 24, src_k);
+                let badge_w: i32 = if is_hero { 96 } else if has_delta { 94 } else { if rtl { 86 } else { 66 } };
+                let badge_x = if rtl { mgn + 14 } else { mgn + card_w - 14 - badge_w };
+                let name_x = if rtl { badge_x + badge_w + 8 } else { mgn + 46 };
+                let name_w = if rtl { (av_x - 8) - name_x } else { (badge_x - 8) - name_x };
+                var pub_line: u8[>..] = [];
+                pub_line.append(acc_name);
+                if item.rank > 0 && !is_hero { format(pub_line, "  #", item.rank); }
+                if name_w > 36 {
+                    mobile_kmob::text(fb, name_x, cur_y + 11, name_w, 24, pub_line[..], 13, 600, p.strong, al, true, rtl, true);
+                }
+                if is_hero {
+                    activity::format_hero_rank(item, zh, st.lang, hero_rk);
+                    let hk_col = if src_k == activity::SRC_HN { mobile_kmob::rgba(0xea580c) } else { p.primary_fg };
+                    mobile_kmob::rect(fb, badge_x, cur_y + 13, badge_w, 20, 10, p.tonal);
+                    mobile_kmob::text(fb, badge_x, cur_y + 13, badge_w, 20, hero_rk[..], 10, 600, hk_col, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                } else if has_delta {
+                    mobile_kmob::rect(fb, badge_x, cur_y + 13, badge_w, 20, 10, delta_bg);
+                    mobile_kmob::text(fb, badge_x, cur_y + 13, badge_w, 20, delta_buf[..], 10, 600, delta_col, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                } else if time_buf.len > 0 {
+                    mobile_kmob::text(fb, badge_x, cur_y + 13, badge_w, 20, time_buf[..], 11, 400, p.faint, if rtl { mobile_kmob::ALIGN_LEFT } else { mobile_kmob::ALIGN_RIGHT }, true, rtl, true);
+                }
+
+                // Body: Featured Dark Showcase Card (#1) vs Clean Typography-First Card (#2..#N)
+                let by = cur_y + 44;
+                if is_hero {
+                    let hx = mgn + 14;
+                    let hw = card_w - 28;
+                    let hh_c = body_h - 6;
+                    let hero_bg = if src_k == activity::SRC_HN {
+                            if dark { mobile_kmob::rgba(0x261812) } else { mobile_kmob::rgba(0x1c1410) }
+                        } else {
+                            if dark { mobile_kmob::rgba(0x141d30) } else { mobile_kmob::rgba(0x0d1117) }
+                        };
+                    let hero_rim = if src_k == activity::SRC_HN { mobile_kmob::rgba(0xff7832, if dark { 92 } else { 72 }) }
+                        else { mobile_kmob::rgba(if dark { 0x78a2ff } else { 0x8b949e }, if dark { 76 } else { 56 }) };
+                    mobile_kmob::rect(fb, hx, by, hw, hh_c, 12, hero_bg, hero_rim, 1);
+
+                    // Top metadata row inside Hero cover (Language dot + Stars OR HN domain + Delta pill)
+                    var mx = if rtl { hx + hw - 14 } else { hx + 14 };
+                    if item.lang.len > 0 {
+                        let dot_x = if rtl { mx - 8 } else { mx };
+                        mobile_kmob::rect(fb, dot_x, by + 18, 8, 8, 4, lang_col);
+                        let lw: i32 = 76;
+                        let lx = if rtl { dot_x - 6 - lw } else { dot_x + 14 };
+                        mobile_kmob::text(fb, lx, by + 12, lw, 20, item.lang[..], 11, 500, mobile_kmob::rgba(0xc9d1d9), al, true, false, true);
+                        mx = if rtl { lx - 8 } else { lx + lw + 4 };
+                    } else if src_k == activity::SRC_HN && repo_lbl.len > 0 {
+                        let dw_dom: i32 = hw - 124;
+                        let dx_dom = if rtl { hx + 110 } else { hx + 14 };
+                        mobile_kmob::text(fb, dx_dom, by + 12, dw_dom, 20, repo_lbl[..], 11, 500, mobile_kmob::rgba(0xfdba74), al, true, false, true);
+                    }
+                    if item.metric_primary.len > 0 && src_k == activity::SRC_GITHUB {
+                        let st_s = str("★ ", item.metric_primary[..]);
+                        let sw: i32 = 76;
+                        let sx = if rtl { mx - sw } else { mx };
+                        mobile_kmob::text(fb, sx, by + 12, sw, 20, st_s[..], 11, 600, mobile_kmob::rgba(0xe3b341), al, true, false, true);
+                    }
+                    if has_delta {
+                        let dw: i32 = 88;
+                        let dx = if rtl { hx + 12 } else { hx + hw - 12 - dw };
+                        let hdc = if src_k == activity::SRC_HN { mobile_kmob::rgba(0xff8c42) } else { mobile_kmob::rgba(0x3fb950) };
+                        let hdb = if src_k == activity::SRC_HN { mobile_kmob::rgba(0xff6600, 52) } else { mobile_kmob::rgba(0x238636, 72) };
+                        mobile_kmob::rect(fb, dx, by + 12, dw, 20, 10, hdb);
+                        mobile_kmob::text(fb, dx, by + 12, dw, 20, delta_buf[..], 10, 600, hdc, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                    }
+                    mobile_kmob::text(fb, hx + 14, by + 38, hw - 28, title_h, item.title[..], 16, 700, 0xffffffff, al, false, rtl, false);
+                    if has_extra {
+                        mobile_kmob::text(fb, hx + 14, by + 38 + title_h + 6, hw - 28, desc_h, clipped_sum[..], 12, 400, mobile_kmob::rgba(0x9da7b3), al, false, rtl, false);
+                    }
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_OPEN_ITEM, i as! i32, hx, by, hw, hh_c, mobile_kmob::ROLE_BUTTON, "act_hero", item.title[..]);
+                } else {
+                    let txt_x = mgn + 14;
+                    let txt_w = card_w - 28;
+                    mobile_kmob::text(fb, txt_x, by + 2, txt_w, title_h, item.title[..], 15, 600, p.strong, al, false, rtl, false);
+                    if has_extra {
+                        mobile_kmob::text(fb, txt_x, by + 2 + title_h + 5, txt_w, desc_h, clipped_sum[..], 12, 400, p.muted, al, false, rtl, false);
+                    }
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_OPEN_ITEM, i as! i32, mgn + 10, by, card_w - 20, body_h, mobile_kmob::ROLE_BUTTON, "act_row", item.title[..]);
+                }
+
+                // Inline Translation Callout (zero AI-smell left blue bar)
+                let try_y = by + body_h;
+                if tr_shown {
+                    let tr_rec = st.translations[tr_idx];
+                    let tr_bg = if dark { mobile_kmob::rgba(0x1f2430) } else { mobile_kmob::rgba(0xf6f8fa) };
+                    mobile_kmob::rect(fb, mgn + 14, try_y, card_w - 28, tr_h - 6, 10, tr_bg, card_rim, 1);
+                    let tr_txt = if tr_rec.status == translator::STATUS_LOADING { message::tr(zh, "Translating…", "正在翻译…") }
+                        else if tr_rec.status == translator::STATUS_FAILED { message::tr(zh, "Translation failed", "翻译失败") }
+                        else { tr_rec.translated[..] };
+                    let tr_c = if tr_rec.status == translator::STATUS_FAILED { p.danger } else { p.ink };
+                    mobile_kmob::text(fb, mgn + 24, try_y + 8, card_w - 48, tr_h - 22, tr_txt, 12, 400, tr_c, al, false, rtl, false);
+                }
+
+                // Quiet Bottom Metadata + Actions Row
+                let fy = try_y + tr_h;
+                mobile_kmob::line(fb, mgn + 14, fy, mgn + card_w - 14, fy, 6, p.divider);
+                let tr_lbl = if tr_shown { message::tr(zh, "Hide", "收起") } else { message::tr(zh, "Translate", "翻译") };
+                let rd_lbl = if src_k == activity::SRC_GITHUB { message::tr(zh, "View repo", "查看项目") }
+                    else { message::tr(zh, "Read original", "阅读原文") };
+                let rd_w: i32 = if rtl { 86 } else { 78 };
+                let tr_w: i32 = if zh || rtl { 56 } else { 68 };
+                let rd_x = if rtl { mgn + 12 } else { mgn + card_w - 12 - rd_w };
+                let tr_x = if rtl { rd_x + rd_w + 6 } else { rd_x - tr_w - 6 };
+                let meta_x = if rtl { tr_x + tr_w + 8 } else { mgn + 14 };
+                let meta_w = card_w - 28 - rd_w - tr_w - 14;
+
+                if meta_w > 44 {
+                    if !is_hero && src_k == activity::SRC_GITHUB && (item.lang.len > 0 || item.metric_primary.len > 0) {
+                        var cur_mx = if rtl { mgn + card_w - 14 } else { mgn + 14 };
+                        if item.lang.len > 0 {
+                            let dx = if rtl { cur_mx - 8 } else { cur_mx };
+                            mobile_kmob::rect(fb, dx, fy + 16, 8, 8, 4, lang_col);
+                            let lw: i32 = 68;
+                            let lx = if rtl { dx - 5 - lw } else { dx + 13 };
+                            mobile_kmob::text(fb, lx, fy + 7, lw, 26, item.lang[..], 11, 500, p.muted, al, true, false, true);
+                            cur_mx = if rtl { lx - 4 } else { lx + lw + 2 };
+                        }
+                        if item.metric_primary.len > 0 {
+                            let st_s = str("★ ", item.metric_primary[..]);
+                            let sw: i32 = 66;
+                            let sx = if rtl { cur_mx - sw } else { cur_mx };
+                            mobile_kmob::text(fb, sx, fy + 7, sw, 26, st_s[..], 11, 500, p.muted, al, true, false, true);
+                        }
+                    } else if src_k == activity::SRC_HN && item.metric_delta.len > 0 {
+                        let hn_m = str(item.metric_delta[..], " ", message::tr(zh, "comments", "条评论"));
+                        mobile_kmob::text(fb, meta_x, fy + 7, meta_w, 26, hn_m[..], 11, 400, p.faint, al, true, rtl, true);
+                    } else {
+                        mobile_kmob::text(fb, meta_x, fy + 7, meta_w, 26, repo_lbl[..], 11, 400, p.faint, al, true, false, true);
+                    }
+                }
+
+                mobile_kmob::rect(fb, tr_x, fy + 8, tr_w, 24, 7, p.tonal);
+                mobile_kmob::text(fb, tr_x, fy + 8, tr_w, 24, tr_lbl, 11, 500, if tr_shown { p.primary_fg } else { p.muted }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_TRANSLATE, i as! i32, tr_x - 2, fy + 2, tr_w + 4, 36, mobile_kmob::ROLE_BUTTON, "act_tr", tr_lbl);
+
+                mobile_kmob::text(fb, rd_x, fy + 8, rd_w, 24, rd_lbl, 11, 600, p.primary_fg, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_OPEN_ITEM, i as! i32, rd_x - 2, fy + 2, rd_w + 4, 36, mobile_kmob::ROLE_BUTTON, "act_open", rd_lbl);
+            }
+            cur_y += card_h + 12;
+            total_h += card_h + 12;
+            shown += 1;
+        }
+        ui.list_scroll_max = if total_h > list_h { total_h - list_h } else { 0 };
+        ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
+    }
+    mobile_kmob::clip_pop(fb);
+
+    mobile_theme::draw_bottom_tabs(fb, p, st, ui);
+}
+
 // Native Bottom Sheet for About KChat & GitHub Releases Self-Updater (Animated Slide + Drag-Down)
 fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
                        st: const chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
@@ -717,8 +1081,13 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
 
     // Header: Title + current version pill + close button
     let hy = sy + 24;
+    let is_ios = mobile_host::is_ios_host();
     mobile_kmob::text(fb, 20, hy, ui.w - 84, 26, message::tr(zh, "KChat Updates", "KChat 版本与更新"), 18, 700, p.strong, al, true, rtl, true);
-    let cur_meta = str("v", release_info::APP_VERSION, " · GitHub Releases · Pure-K");
+    let cur_meta = if is_ios {
+        str("v", release_info::APP_VERSION, " · iOS iloader · Pure-K")
+    } else {
+        str("v", release_info::APP_VERSION, " · GitHub Releases · Pure-K")
+    };
     mobile_kmob::text(fb, 20, hy + 26, ui.w - 84, 18, cur_meta[..], 12, 400, p.muted, al, true, rtl, true);
 
     let cx = if rtl { 16 } else { ui.w - 48 };
@@ -753,13 +1122,18 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         };
         mobile_kmob::text(fb, 36, cy + 68, cw - 32, 20, prog_txt[..], 13, 500, p.primary_fg, al, true, rtl, true);
         let sub_txt = if st.update_status_msg.len > 0 { st.update_status_msg[..] }
+            else if is_ios { message::tr(zh, "Streaming IPA + SHA-256 integrity verification", "流式下载 IPA 并自动校验 SHA-256 完整性") }
             else { message::tr(zh, "Streaming APK + SHA-256 integrity verification", "流式下载 APK 并自动校验 SHA-256 完整性") };
         mobile_kmob::text(fb, 36, cy + 94, cw - 32, 20, sub_txt, 12, 400, p.muted, al, true, rtl, true);
     } else if ustate == chat_state::UPD_READY_RESTART {
         let rd_head = str("✓ ", message::tr(zh, "Verified v", "已校验就绪 v"), st.update_release.latest_version[..]);
         mobile_kmob::text(fb, 36, cy + 16, cw - 32, 24, rd_head[..], 16, 700, p.green, al, true, rtl, true);
         mobile_kmob::text(fb, 36, cy + 46, cw - 32, 20, st.update_release.asset_name[..], 13, 500, p.strong, al, true, false, true);
-        let rd_sub = message::tr(zh, "SHA-256 checksum verified against GitHub Releases. Tap below to launch Android installer.", "已完成 GitHub Releases SHA-256 强校验，点击下方按钮立即拉起系统安装器。");
+        let rd_sub = if is_ios {
+            message::tr(zh, "SHA-256 verified against GitHub Releases. Tap below to share IPA to SideStore, LiveContainer, or Files (iloader).", "已完成 GitHub Releases SHA-256 强校验，点击下方按钮导出 IPA 至 SideStore / LiveContainer / 文件（iloader）。")
+        } else {
+            message::tr(zh, "SHA-256 checksum verified against GitHub Releases. Tap below to launch Android installer.", "已完成 GitHub Releases SHA-256 强校验，点击下方按钮立即拉起系统安装器。")
+        };
         mobile_kmob::text(fb, 36, cy + 72, cw - 32, 46, rd_sub, 12, 400, p.muted, al, false, rtl, false);
     } else if ustate == chat_state::UPD_AVAILABLE || st.update_release.has_update {
         var sz_mb: u8[>..] = [];
@@ -772,6 +1146,8 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         var clean_notes: u8[>..] = [];
         if st.update_release.notes.len > 0 {
             clean_notes_preview(st.update_release.notes[..], clean_notes, 108);
+        } else if is_ios {
+            clean_notes.append(message::tr(zh, "iloader / SideStore compatible iOS IPA from GitHub Releases with SHA-256 verification.", "来自 GitHub Releases 的 iloader / SideStore 兼容 iOS IPA，支持 SHA-256 完整性校验。"));
         } else {
             clean_notes.append(message::tr(zh, "Signed Android APK from GitHub Releases with SHA-256 verification.", "来自 GitHub Releases 的官方签名 Android 安装包，支持 SHA-256 完整性校验。"));
         }
@@ -794,7 +1170,11 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     let by1 = cy + ch + 16;
     let show_recheck = (ustate == chat_state::UPD_READY_RESTART || ustate == chat_state::UPD_AVAILABLE || (ustate != chat_state::UPD_DOWNLOADING && st.update_release.has_update));
     if ustate == chat_state::UPD_READY_RESTART {
-        let lbl = str(message::tr(zh, "Install v", "立即安装 v"), st.update_release.latest_version[..]);
+        let lbl = if is_ios {
+            str(message::tr(zh, "Share IPA v", "导出 IPA v"), st.update_release.latest_version[..])
+        } else {
+            str(message::tr(zh, "Install v", "立即安装 v"), st.update_release.latest_version[..])
+        };
         mobile_kmob::rect(fb, 20, by1, cw, 46, 12, p.green);
         mobile_kmob::text(fb, 20, by1, cw, 46, lbl[..], 16, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_UPDATE_INSTALL, 0, 20, by1, cw, 46, mobile_kmob::ROLE_BUTTON, "upd_install", lbl[..]);
@@ -803,7 +1183,11 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::rect(fb, 20, by1, cw, 46, 12, p.tonal);
         mobile_kmob::text(fb, 20, by1, cw, 46, lbl[..], 15, 600, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     } else if ustate == chat_state::UPD_AVAILABLE || st.update_release.has_update {
-        let lbl = str(message::tr(zh, "Download & Install v", "立即下载更新 v"), st.update_release.latest_version[..]);
+        let lbl = if is_ios {
+            str(message::tr(zh, "Download IPA v", "下载校验 IPA v"), st.update_release.latest_version[..])
+        } else {
+            str(message::tr(zh, "Download & Install v", "立即下载更新 v"), st.update_release.latest_version[..])
+        };
         let bg = if mobile_theme::is_pressed(ui, mobile_theme::ACT_UPDATE_DOWNLOAD) { p.primary_deep } else { p.primary };
         mobile_kmob::rect(fb, 20, by1, cw, 46, 12, bg);
         mobile_kmob::text(fb, 20, by1, cw, 46, lbl[..], 16, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);

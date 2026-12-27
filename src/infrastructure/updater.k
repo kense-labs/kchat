@@ -478,7 +478,7 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         return false;
     }
     if !os::make_dir_all(dest_dir) {
-        err.append("failed to create Android update directory");
+        err.append("failed to create mobile update directory");
         return false;
     }
     apk_path_out.append(dest_dir);
@@ -532,7 +532,7 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         else { rel.asset_api_url[..] };
     let dl_tok = if is_github_url(dl_url) { tok[..] } else { "" };
     if dl_url.len == 0 {
-        err.append("empty APK download URL");
+        err.append("empty mobile package download URL");
         return false;
     }
 
@@ -547,7 +547,7 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
             67108864
         );
         if dl_rc <= 0 {
-            err.append("Android APK download failed");
+            err.append("mobile package download failed");
             return false;
         }
     } else {
@@ -558,22 +558,22 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         };
         if !ok_s { return false; }
         if !os::write_file_atomic(apk_path_out[..], apk_mem[..]) {
-            err.append("failed to write APK file");
+            err.append("failed to write mobile package file");
             return false;
         }
     }
 
-    // 4. Fail-closed Pure-K SHA-256 verification of the on-disk APK
+    // 4. Fail-closed Pure-K SHA-256 verification of the on-disk package
     var disk_bytes: u8[>..] = [];
     if !read_file(apk_path_out[..], disk_bytes) || disk_bytes.len < 64 {
         let _ = os::delete_file(apk_path_out[..]);
-        err.append("downloaded APK is missing or truncated");
+        err.append("downloaded package is missing or truncated");
         return false;
     }
     compute_sha256_hex(disk_bytes[..], sha256_out);
     if expected_sha.len == 64 && sha256_out[..] != expected_sha[..] {
         let _ = os::delete_file(apk_path_out[..]);
-        err.append("APK SHA-256 mismatch: expected ");
+        err.append("package SHA-256 mismatch: expected ");
         err.append(expected_sha[0..12]);
         err.append(".. got ");
         err.append(sha256_out[0..12]);

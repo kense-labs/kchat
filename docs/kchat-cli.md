@@ -34,7 +34,7 @@ kchat contacts list
 kchat conversations list --input '{"limit":20}'
 ```
 
-`--profile` 和 `--server` 分别覆盖 `KCHAT_PROFILE` 和 `KCHAT_SERVER_URL`。会话绑定原网关。切换网关前需登出或选用独立配置。旧默认网关用户可用 `gateway migrate --confirm` 归档旧待发队列并清除旧登录，随后重新授权。默认的 `http://212.74.39.37` 使用明文 HTTP。当前原生 WebSocket 客户端只支持 ws，遇到 wss 地址会报错。请在可信网络上使用。
+`--profile` 和 `--server` 分别覆盖 `KCHAT_PROFILE` 和 `KCHAT_SERVER_URL`。会话绑定原网关。切换网关前需登出或选用独立配置。旧默认网关用户可用 `gateway migrate --confirm` 归档旧待发队列并清除旧登录，随后重新授权。默认网关 `https://212.74.39.37` 使用 HTTPS 与 `wss://` TLS 加密连接。
 
 ## 发送与复核
 

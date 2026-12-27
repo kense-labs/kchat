@@ -185,12 +185,16 @@ fn normalize_target(os_name: const u8[:], arch_name: const u8[:], out: u8[>..]&)
     else if os_name == "linux" { os_id.append("linux"); }
     else if os_name == "windows" || os_name == "win32" || os_name == "win" { os_id.append("win32"); }
     else if os_name == "android" { os_id.append("android"); }
+    else if os_name == "ios" || os_name == "iphoneos" { os_id.append("ios"); }
     else { return false; }
 
     var arch_id: u8[..16] = "";
     if os_id[..] == "android" {
         if arch_name == "arm64" || arch_name == "aarch64" || arch_name == "arm64-v8a" { arch_id.append("arm64"); }
         else if arch_name == "universal" || arch_name == "x86_64" || arch_name == "amd64" || arch_name == "x64" || arch_name == "armeabi-v7a" || arch_name == "x86" { arch_id.append("universal"); }
+        else { return false; }
+    } else if os_id[..] == "ios" {
+        if arch_name == "arm64" || arch_name == "aarch64" || arch_name == "ios-arm64" || arch_name == "ios-sim" || arch_name == "simulator" { arch_id.append("arm64"); }
         else { return false; }
     } else {
         if arch_name == "arm64" || arch_name == "aarch64" { arch_id.append("arm64"); }
@@ -213,16 +217,26 @@ fn expected_archive_suffix(target: const u8[:]) -> const u8[:] {
     if target == "win32-x64" { return "-win32-x64.zip"; }
     if target == "android-arm64" { return "-android-arm64.apk"; }
     if target == "android-universal" { return "-android-universal.apk"; }
+    if target == "ios-arm64" { return "-ios-iloader.ipa"; }
     return "";
 }
 
 fn fallback_archive_suffix(target: const u8[:]) -> const u8[:] {
     if target == "android-arm64" { return "-android-universal.apk"; }
+    if target == "ios-arm64" { return "-ios.ipa"; }
     return "";
 }
 
 fn is_android_apk_asset(name: const u8[:]) -> bool {
     return ends_with(name, ".apk");
+}
+
+fn is_ios_ipa_asset(name: const u8[:]) -> bool {
+    return ends_with(name, ".ipa");
+}
+
+fn is_mobile_package_asset(name: const u8[:]) -> bool {
+    return ends_with(name, ".apk") || ends_with(name, ".ipa");
 }
 
 fn strip_v_prefix(tag: const u8[:]) -> const u8[:] {

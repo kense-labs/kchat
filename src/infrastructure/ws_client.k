@@ -5,6 +5,7 @@ namespace ws_client;
 
 import std;
 import net;
+import tls;
 import channel;
 import sync;
 import base64;
@@ -65,8 +66,10 @@ fn ws_set256(dst: u8[..256]&, src: const u8[:]) {
 // The worker only opens a transport. A login, logout or manual reconnect
 // invalidates it before any account credentials can be sent.
 struct Upgrade {
-    socket: i64 = -1,
-    tail: u8[..2048] = "",
+    socket:   i64         = -1,
+    tls_conn: tls::Conn   = tls::Conn { .. },
+    is_tls:   bool        = false,
+    tail:     u8[..2048]  = "",
 }
 
 root struct WsClient {
@@ -74,6 +77,9 @@ root struct WsClient {
     dial_thread: i64 = -1,
     dial_current: bool = false,
     sock:           i64              = -1,
+    tls_conn:       tls::Conn        = tls::Conn { .. },
+    is_tls:         bool             = false,
+    use_tls:        bool             = false,
     connected:      bool             = false,
     handshaken:     bool             = false,
     host:           u8[>..]          = [],
@@ -107,21 +113,24 @@ fn mono_ms() -> i64 {
     return time::monotonic_ns() / 1000000;
 }
 
-// The navigator can fall back to the HTTP gateway URL. Bare legacy hosts use :9000.
-fn gateway_port(explicit_port: i64, plain_url: bool) -> i32
+// The navigator can fall back to the HTTP/HTTPS gateway URL. Bare legacy hosts use :9000.
+fn gateway_port(explicit_port: i64, plain_url: bool, tls_url: bool = false) -> i32
     ensures valid_port: result >= 1 && result <= 65535
     ensures explicit: explicit_port < 1 || explicit_port > 65535 || result == explicit_port
-    ensures fallback: (explicit_port >= 1 && explicit_port <= 65535) ||
-        (plain_url && result == 80) || (!plain_url && result == 9000)
+    ensures fallback_tls: (explicit_port >= 1 && explicit_port <= 65535) || !tls_url || result == 443
+    ensures fallback_plain: (explicit_port >= 1 && explicit_port <= 65535) || tls_url || !plain_url || result == 80
+    ensures fallback_bare: (explicit_port >= 1 && explicit_port <= 65535) || tls_url || plain_url || result == 9000
 {
     if explicit_port > 0 && explicit_port <= 65535 { return explicit_port as! i32; }
+    if tls_url { return 443; }
     return if plain_url { 80 } else { 9000 };
 }
 
-fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
+fn parse_endpoint(raw: const u8[:], host_out: u8[>..]&, port_out: i32&, tls_out: bool&) {
     host_out.clear();
     var s = trim(raw);
     let plain_url = starts_with(s, "ws://") || starts_with(s, "http://");
+    let tls_url = starts_with(s, "wss://") || starts_with(s, "https://");
     var explicit_port: i64 = 0;
     if starts_with(s, "ws://") { s = s[5..]; }
     else if starts_with(s, "wss://") { s = s[6..]; }
@@ -139,10 +148,65 @@ fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
     } else {
         host_out.append("127.0.0.1");
     }
-    port_out = gateway_port(explicit_port, plain_url);
+    port_out = gateway_port(explicit_port, plain_url, tls_url);
+    tls_out = tls_url;
 }
 
-fn write_ws_frame(sock: i64, opcode: u8, payload: const u8[:], seed: u32&) -> bool {
+fn parse_host_port(raw: const u8[:], host_out: u8[>..]&, port_out: i32&) {
+    var unused_tls = false;
+    parse_endpoint(raw, host_out, port_out, unused_tls);
+}
+
+fn close_upgrade(u: Upgrade&) {
+    if u.is_tls {
+        tls::conn_close(u.tls_conn, true);
+        u.is_tls = false;
+    }
+    if u.socket > 0 {
+        net::close(u.socket);
+        u.socket = -1;
+    }
+}
+
+fn transport_write_all(sock: i64, is_tls: bool, tc: tls::Conn, data: const u8[:], timeout_ms: i32 = 4000) -> bool {
+    if sock <= 0 { return false; }
+    if !is_tls { return net::write_all(sock, data); }
+    let deadline = mono_ms() + timeout_ms;
+    var off: i64 = 0;
+    while off < data.len {
+        let n = tls::write_some(tc, data[off..]);
+        if n > 0 { off += n; continue; }
+        if n == -1 { return false; }
+        let rem = deadline - mono_ms();
+        if rem <= 0 { return false; }
+        let need_ev: i32 = if n == -2 { 1 } else { 2 };
+        let pr = net::poll_multi(sock, need_ev, 0, 0, rem as! i32);
+        if pr <= 0 { return false; }
+    }
+    return true;
+}
+
+fn transport_read_chunk(sock: i64, is_tls: bool, tc: tls::Conn, out: u8[>..]&, max: i64, timeout_ms: i32) -> i64 {
+    if !is_tls { return net::read(sock, out, max); }
+    let deadline = mono_ms() + timeout_ms;
+    loop {
+        if tls::pending(tc) > 0 {
+            let n = tls::read_some(tc, out, max);
+            if n >= 0 { return n; }
+            if n == -1 { return -1; }
+        }
+        let n = tls::read_some(tc, out, max);
+        if n >= 0 { return n; }
+        if n == -1 { return -1; }
+        let rem = deadline - mono_ms();
+        if rem <= 0 { return -1; }
+        let need_ev: i32 = if n == -3 { 2 } else { 1 };
+        let pr = net::poll_multi(sock, need_ev, 0, 0, rem as! i32);
+        if pr <= 0 { return -1; }
+    }
+}
+
+fn write_ws_frame(sock: i64, is_tls: bool, tc: tls::Conn, opcode: u8, payload: const u8[:], seed: u32&) -> bool {
     if sock <= 0 { return false; }
     seed = ((seed as u64) + 1) as! u32;
     var hdr: u8[>..] = [];
@@ -173,7 +237,7 @@ fn write_ws_frame(sock: i64, opcode: u8, payload: const u8[:], seed: u32&) -> bo
     for i in payload.len {
         hdr.push(payload[i] ^ mask[i & 3]);
     }
-    return net::write_all(sock, hdr[..]);
+    return transport_write_all(sock, is_tls, tc, hdr[..]);
 }
 
 fn find_header_end(buf: const u8[:]) -> i64 {
@@ -188,6 +252,10 @@ fn find_header_end(buf: const u8[:]) -> i64 {
 
 fn disconnect(c: WsClient&) {
     c.dial_current = false;
+    if c.is_tls {
+        tls::conn_close(c.tls_conn, false);
+        c.is_tls = false;
+    }
     if c.sock > 0 {
         net::close(c.sock);
         c.sock = -1;
@@ -201,7 +269,7 @@ fn disconnect(c: WsClient&) {
 
 fn prepare_connection(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:]) {
     disconnect(c);
-    parse_host_port(ws_addr, c.host, c.port);
+    parse_endpoint(ws_addr, c.host, c.port, c.use_tls);
     c.app_key.clear(); c.app_key.append(app_key);
     c.kchat_token.clear(); c.kchat_token.append(kchat_token);
     c.device_id.clear(); c.device_id.append(device_id);
@@ -209,7 +277,7 @@ fn prepare_connection(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], 
     c.last_retry_ms = mono_ms();
 }
 
-fn upgrade_transport(host: const u8[:], port: i32, result: Upgrade&, err: u8[>..]&) -> bool {
+fn upgrade_transport(host: const u8[:], port: i32, use_tls: bool, result: Upgrade&, err: u8[>..]&) -> bool {
     let sock = net::connect_tcp(host, port, 4000);
     if sock <= 0 {
         err.append("TCP connect failed to ");
@@ -224,6 +292,29 @@ fn upgrade_transport(host: const u8[:], port: i32, result: Upgrade&, err: u8[>..
         return false;
     }
 
+    var tc = tls::Conn { .. };
+    if use_tls {
+        tc = tls::client_open(sock, host, "", "", "", true);
+        if !tls::conn_valid(tc) {
+            net::close(sock);
+            err.append("WSS TLS init failed");
+            return false;
+        }
+        let hr = tls::handshake(tc, 4000, 0, 0);
+        if hr != 1 {
+            var terr: u8[>..] = [];
+            tls::last_error(tc, terr);
+            tls::conn_close(tc, true);
+            net::close(sock);
+            err.append("WSS TLS handshake failed");
+            if terr.len > 0 {
+                err.append(": ");
+                err.append(terr[..]);
+            }
+            return false;
+        }
+    }
+
     let key_raw: u8[16] = [
         0x4b, 0x43, 0x68, 0x61, 0x74, 0x2d, 0x4b, 0x55,
         0x49, 0x2d, 0x44, 0x65, 0x73, 0x6b, 0x30, 0x32,
@@ -234,13 +325,16 @@ fn upgrade_transport(host: const u8[:], port: i32, result: Upgrade&, err: u8[>..
     var req: u8[>..] = [];
     req.append("GET /kchat/ws HTTP/1.1\r\nHost: ");
     req.append(host);
-    req.push(':');
-    format(req, port);
+    if (!use_tls && port != 80) || (use_tls && port != 443) {
+        req.push(':');
+        format(req, port);
+    }
     req.append("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
     req.append(key_b64[..]);
     req.append("\r\nSec-WebSocket-Version: 13\r\n\r\n");
 
-    if !net::write_all(sock, req[..]) {
+    if !transport_write_all(sock, use_tls, tc, req[..], 4000) {
+        if use_tls { tls::conn_close(tc, true); }
         net::close(sock);
         err.append("WS upgrade write failed");
         return false;
@@ -250,41 +344,48 @@ fn upgrade_transport(host: const u8[:], port: i32, result: Upgrade&, err: u8[>..
     var hdr_end: i64 = -1;
     let started = mono_ms();
     while hdr_end < 0 {
-        if mono_ms() - started >= 4000 {
+        let elapsed = mono_ms() - started;
+        if elapsed >= 4000 {
+            if use_tls { tls::conn_close(tc, true); }
             net::close(sock);
             err.append("WS upgrade timed out");
             return false;
         }
-        let n = net::read(sock, hdr_buf, 2048);
+        let n = transport_read_chunk(sock, use_tls, tc, hdr_buf, 2048, (4000 - elapsed) as! i32);
         if n <= 0 {
+            if use_tls { tls::conn_close(tc, true); }
             net::close(sock);
             err.append("WS upgrade closed by server");
             return false;
         }
         hdr_end = find_header_end(hdr_buf[..]);
         if hdr_buf.len > 16384 {
+            if use_tls { tls::conn_close(tc, true); }
             net::close(sock);
             err.append("WS upgrade response too large");
             return false;
         }
     }
     if find(hdr_buf[..hdr_end], "101") < 0 {
+        if use_tls { tls::conn_close(tc, true); }
         net::close(sock);
         err.append("WS upgrade rejected (no 101)");
         return false;
     }
 
     result.socket = sock;
+    result.tls_conn = tc;
+    result.is_tls = use_tls;
     // Only the final read can contain bytes beyond the header terminator.
     if hdr_end + 4 < hdr_buf.len { result.tail.append(hdr_buf[hdr_end + 4..]); }
     return true;
 }
 
-thread_fn upgrade_worker(address: u8[..256], port: i32, reply: channel::Channel<Upgrade>) {
+thread_fn upgrade_worker(address: u8[..256], port: i32, use_tls: bool, reply: channel::Channel<Upgrade>) {
     var result = Upgrade { .. };
     var err: u8[>..] = [];
-    let _ = upgrade_transport(address[..], port, result, err);
-    if channel::try_send<Upgrade>(reply, result) <= 0 && result.socket > 0 { net::close(result.socket); }
+    let _ = upgrade_transport(address[..], port, use_tls, result, err);
+    if channel::try_send<Upgrade>(reply, result) <= 0 { close_upgrade(result); }
     channel::close<Upgrade>(reply);
 }
 
@@ -296,7 +397,7 @@ fn begin_reconnect(c: WsClient&, addr: const u8[:], app: const u8[:], token: con
     host.append(c.host[..]);
     c.dial_reply = channel::open<Upgrade>(1);
     if c.dial_reply.id == 0 { return false; }
-    let tid = thread_spawn(upgrade_worker, host, c.port, c.dial_reply);
+    let tid = thread_spawn(upgrade_worker, host, c.port, c.use_tls, c.dial_reply);
     c.dial_thread = tid;
     c.dial_current = true;
     return true;
@@ -313,7 +414,7 @@ fn may_adopt_upgrade(current: bool, active: bool, socket: i64) -> bool
 fn poll_reconnect(c: WsClient&, active: bool, stopping: bool = false) -> i32 {
     if c.dial_thread < 0 { return 0; }
     if stopping { thread_wait(c.dial_thread); }
-    let answer, status = channel::try_recv<Upgrade>(c.dial_reply);
+    var answer, status = channel::try_recv<Upgrade>(c.dial_reply);
     if status == 0 && !stopping { return 0; }
     if !stopping { thread_wait(c.dial_thread); }
     channel::release<Upgrade>(c.dial_reply);
@@ -321,7 +422,7 @@ fn poll_reconnect(c: WsClient&, active: bool, stopping: bool = false) -> i32 {
     let current = c.dial_current;
     c.dial_current = false;
     if status <= 0 || !may_adopt_upgrade(current, active && !stopping, answer.socket) {
-        if status > 0 && answer.socket > 0 { net::close(answer.socket); }
+        if status > 0 { close_upgrade(answer); }
         return if current && active && !stopping { -1 } else { 0 };
     }
     var err: u8[>..] = [];
@@ -341,12 +442,14 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token
     }
     prepare_connection(c, ws_addr, app_key, kchat_token, device_id);
     var result = Upgrade { .. };
-    if !upgrade_transport(c.host[..], c.port, result, err) { return false; }
+    if !upgrade_transport(c.host[..], c.port, c.use_tls, result, err) { return false; }
     return start_session(c, result, err);
 }
 
 fn start_session(c: WsClient&, answer: const Upgrade&, err: u8[>..]&) -> bool {
     c.sock = answer.socket;
+    c.tls_conn = answer.tls_conn;
+    c.is_tls = answer.is_tls;
     c.rx_buf.clear();
     c.rx_buf.append(answer.tail[..]);
     c.last_ping_ms = mono_ms();
@@ -356,7 +459,7 @@ fn start_session(c: WsClient&, answer: const Upgrade&, err: u8[>..]&) -> bool {
     protocol::encode_connect_body(c.app_key[..], c.kchat_token[..], c.device_id[..], conn_pb);
     var frame_pb: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_CONNECT, protocol::QOS_NEED_ACK, conn_pb[..], true, c.obf, frame_pb);
-    if !write_ws_frame(c.sock, 2, frame_pb[..], c.mask_seed) {
+    if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, frame_pb[..], c.mask_seed) {
         disconnect(c);
         err.append("WS connect frame send failed");
         return false;
@@ -398,7 +501,7 @@ fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: c
     protocol::encode_publish_body(idx, topic, target_id, now_ms(), up[..], body);
     var frame: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_PUBLISH, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
-    if !write_ws_frame(c.sock, 2, frame[..], c.mask_seed) {
+    if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, frame[..], c.mask_seed) {
         disconnect(c);
         return false;
     }
@@ -417,7 +520,7 @@ fn query(c: WsClient&, tag: const u8[:], topic: const u8[:], target_id: const u8
     protocol::encode_query_body(idx, topic, target_id, now_ms(), data, body);
     var frame: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_QUERY, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
-    if !write_ws_frame(c.sock, 2, frame[..], c.mask_seed) {
+    if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, frame[..], c.mask_seed) {
         disconnect(c);
         return false;
     }
@@ -566,7 +669,7 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
     } else if wf.cmd == protocol::CMD_PING {
         var pong: u8[>..] = [];
         protocol::encode_ws_msg(protocol::CMD_PONG, protocol::QOS_NO_ACK, "", false, c.obf, pong);
-        let _ = write_ws_frame(c.sock, 2, pong[..], c.mask_seed);
+        let _ = write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, pong[..], c.mask_seed);
     } else if wf.cmd == protocol::CMD_PONG {
         if c.last_ping_sent_ms > 0 {
             let rtt = mono_ms() - c.last_ping_sent_ms;
@@ -587,7 +690,7 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     if c.connected && now - c.last_ping_ms >= 20000 {
         var ping: u8[>..] = [];
         protocol::encode_ws_msg(protocol::CMD_PING, protocol::QOS_NO_ACK, "", false, c.obf, ping);
-        if !write_ws_frame(c.sock, 2, ping[..], c.mask_seed) {
+        if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, ping[..], c.mask_seed) {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("ping write failed");
             events.push(ev);
@@ -601,19 +704,22 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     if !drain_frames(c, events) { return false; }
     if events.len > 0 { return true; }
 
-    let ready = net::poll_read(c.sock, timeout_ms);
-    if ready < 0 {
-        var ev = WsEvent { kind: EV_DISCONNECTED, .. };
-        ev.reason.append("poll error");
-        events.push(ev);
-        disconnect(c);
-        return false;
+    let has_tls_pending = c.is_tls && tls::pending(c.tls_conn) > 0;
+    if !has_tls_pending {
+        let ready = net::poll_read(c.sock, timeout_ms);
+        if ready < 0 {
+            var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+            ev.reason.append("poll error");
+            events.push(ev);
+            disconnect(c);
+            return false;
+        }
+        if ready == 0 { return true; }
     }
-    if ready == 0 { return true; }
 
     var reads = 0;
     while reads < 16 {
-        let n = net::read_some(c.sock, c.rx_buf, 16384);
+        let n = if c.is_tls { tls::read_some(c.tls_conn, c.rx_buf, 16384) } else { net::read_some(c.sock, c.rx_buf, 16384) };
         if n <= 0 && reads > 0 { break; }
         if n == 0 {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
@@ -622,7 +728,7 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
             disconnect(c);
             return false;
         }
-        if n == -2 { break; }
+        if n == -2 || (c.is_tls && n == -3) { break; }
         if n < 0 {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("socket read error");
@@ -631,7 +737,7 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
             return false;
         }
         reads += 1;
-        if net::poll_read(c.sock, 0) <= 0 { break; }
+        if !(c.is_tls && tls::pending(c.tls_conn) > 0) && net::poll_read(c.sock, 0) <= 0 { break; }
     }
 
     return drain_frames(c, events);
@@ -647,7 +753,7 @@ fn drain_frames(c: WsClient&, events: WsEvent[>..]&) -> bool {
             dispatch_im_frame(c, pay[..], events);
             if c.sock <= 0 { return false; }
         } else if op == 9 {
-            let _ = write_ws_frame(c.sock, 10, pay[..], c.mask_seed);
+            let _ = write_ws_frame(c.sock, c.is_tls, c.tls_conn, 10, pay[..], c.mask_seed);
         } else if op == 8 {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("server closed");

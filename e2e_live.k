@@ -142,6 +142,22 @@ fn check_login_gateway_migration() {
     assert(chat_state::migrate_gateway(orphan_dir, prefs, saved, false));
     assert(preferences::load(orphan_dir, prefs) && prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
     assert(!preferences::load_outbox(orphan_dir, pending));
+
+    // Legacy HTTP on the same production host upgrades seamlessly to HTTPS without clearing session or outbox.
+    let https_dir = str(dir[..], "/https-upgrade");
+    prefs = preferences::Desktop { device_id: "upgrade-test", .. };
+    chat_state::set256(prefs.server_url, chat_state::LEGACY_HTTP_SERVER_URL);
+    saved = preferences::SavedSession { user_id: "u1", app_key: "kchat", authorization: "tok1", kchat_token: "kt1", .. };
+    chat_state::set512(saved.server_url, chat_state::LEGACY_HTTP_SERVER_URL);
+    chat_state::set256(saved.ws_host, "212.74.39.37:80");
+    pending.items.clear();
+    pending.items.push(preferences::OutboxEntry { client_uid: "keep-msg", target_id: "u2", .. });
+    assert(preferences::save(https_dir, prefs) && preferences::save_session(https_dir, saved) && preferences::save_outbox(https_dir, pending));
+    assert(chat_state::migrate_gateway(https_dir, prefs, saved, true));
+    assert(preferences::load(https_dir, prefs) && prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(preferences::load_session(https_dir, saved) && saved.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(saved.ws_host[..] == "wss://212.74.39.37" && saved.authorization[..] == "tok1");
+    assert(preferences::load_outbox(https_dir, pending) && pending.items.len == 1);
 }
 
 // Drive the desktop worker boundary without a socket. The live send path below
@@ -662,6 +678,9 @@ fn main() {
     let until = time::monotonic_ns() + 6000000000;
     while time::monotonic_ns() < until {
         let _ = chat_state::pump_ws(ui_st, ui_ws, 20);
+        // Production's main loop drives reconnect scheduling separately from
+        // WebSocket I/O. Keep this live harness on the same state-machine path.
+        let _ = chat_state::tick_reconnect(ui_st, ui_ws);
         if ui_st.ws_connected && !ui_st.history_busy && ui_ws.pending_qry.len == 0 { break; }
     }
     assert(ui_st.ws_connected && !ui_st.history_busy && ui_ws.pending_qry.len == 0);

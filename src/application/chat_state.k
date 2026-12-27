@@ -19,13 +19,15 @@ import src.domain.release_info;
 import src.domain.activity;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
+import src.infrastructure.http_bridge;
 import src.infrastructure.preferences;
 import src.infrastructure.ws_client;
 
 // Default API endpoints (production cloud vs --dev/KCHAT_DEV loopback)
-const DEFAULT_SERVER_URL: const u8[:] = "http://212.74.39.37";
-const PREVIOUS_SERVER_URL: const u8[:] = "http://169.40.32.237:9000";
-const DEV_SERVER_URL:     const u8[:] = "http://127.0.0.1:9000";
+const DEFAULT_SERVER_URL:     const u8[:] = "https://212.74.39.37";
+const LEGACY_HTTP_SERVER_URL: const u8[:] = "http://212.74.39.37";
+const PREVIOUS_SERVER_URL:    const u8[:] = "http://169.40.32.237:9000";
+const DEV_SERVER_URL:         const u8[:] = "http://127.0.0.1:9000";
 
 // Navigation sections
 const NAV_CHATS:     i32 = 0;
@@ -337,14 +339,15 @@ root struct KChatState {
     activity_enabled:            bool = true,
     activity_show_x:             bool = true,
     activity_show_github:        bool = true,
+    activity_show_hn:            bool = true,
     activity_notify:             bool = false,
     activity_refresh_minutes:    i32 = 15,
-    // Transient feed view filter. 0=all, 1=GitHub, 2=X.
+    // Transient feed view filter. 0=all, 1=GitHub, 2=HackerNews, 3=X.
     activity_filter:             i32 = 0,
     activity_x_feed_url:         u8[..512] = "",
-    activity_github_feed_url:    u8[..512] = "https://github.com/kense-labs/kchat/commits/main.atom",
+    activity_github_feed_url:    u8[..512] = "https://github.com/trending?since=daily",
     in_activity_x_feed_url:      u8[..512] = "",
-    in_activity_github_feed_url: u8[..512] = "https://github.com/kense-labs/kchat/commits/main.atom",
+    in_activity_github_feed_url: u8[..512] = "https://github.com/trending?since=daily",
     activity_preferences_open:   bool = false,
     activity_refresh_requested:  bool = false,
     activity_loading:            bool = false,
@@ -354,6 +357,7 @@ root struct KChatState {
     activity_next_refresh_ms:    i64 = 0,
     activity_error:              u8[..256] = "",
     activity_pending_items:      activity::Item[>..] = [],
+    pending_activity_tr_idx:     i64 = -1,
 
     // GitHub Releases update state
     update_state:                i32                        = 0, // UPD_*
@@ -853,13 +857,78 @@ fn notify_toast(st: KChatState&, msg: const u8[:]) {
 }
 
 fn activity_copy_defaults(st: KChatState&) {
-    if st.activity_github_feed_url.len == 0 {
-        st.activity_github_feed_url.append("https://github.com/kense-labs/kchat/commits/main.atom");
+    if activity::is_legacy_github_url(st.activity_github_feed_url[..]) {
+        st.activity_github_feed_url.clear();
+        st.activity_github_feed_url.append(activity::DEFAULT_GITHUB_TRENDING_URL);
     }
-    if st.in_activity_github_feed_url.len == 0 { st.in_activity_github_feed_url = st.activity_github_feed_url; }
+    if activity::is_legacy_github_url(st.in_activity_github_feed_url[..]) {
+        st.in_activity_github_feed_url = st.activity_github_feed_url;
+    }
     if st.in_activity_x_feed_url.len == 0 && st.activity_x_feed_url.len > 0 { st.in_activity_x_feed_url = st.activity_x_feed_url; }
     if st.activity_refresh_minutes < 5 { st.activity_refresh_minutes = 5; }
-    if st.activity_refresh_minutes > 120 { st.activity_refresh_minutes = 120; }
+    if st.activity_refresh_minutes > 60 { st.activity_refresh_minutes = 60; }
+}
+
+fn seed_activity_demo_items(st: KChatState&) {
+    st.activity_items.clear();
+    let now_s = ws_client::now_ms();
+    st.activity_last_refresh_ms = now_s;
+    st.activity_items.push(activity::make_item(
+        "GitHub",
+        "Thysrael/Horizon",
+        "Your own AI-powered news radar. Generates daily briefings in English & Chinese.",
+        "https://github.com/Thysrael/Horizon",
+        "today",
+        "Thysrael",
+        "Python",
+        "19,735",
+        "1,276",
+        1
+    ));
+    st.activity_items.push(activity::make_item(
+        "GitHub",
+        "nextlevelbuilder/ui-ux-pro-max-skill",
+        "An AI skill that provides design intelligence for building professional UI/UX across multiple platforms.",
+        "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+        "today",
+        "nextlevelbuilder",
+        "Python",
+        "173,095",
+        "1,299",
+        2
+    ));
+    st.activity_items.push(activity::make_item(
+        "GitHub",
+        "google/or-tools",
+        "Google's Operations Research tools for combinatorial optimization and linear programming.",
+        "https://github.com/google/or-tools",
+        "today",
+        "google",
+        "C++",
+        "15,381",
+        "207",
+        3
+    ));
+    st.activity_items.push(activity::make_item(
+        "HackerNews",
+        "Frontier AI arrives in laptop-sized open models",
+        "news.ycombinator.com · by ksec",
+        "https://news.ycombinator.com",
+        "2026-12-26T22:10:00Z",
+        "ksec",
+        "",
+        "820",
+        "345",
+        1
+    ));
+    st.activity_items.push(activity::make_item(
+        "X",
+        "GitHub Trending & Hacker News are now integrated into KChat Subscriptions",
+        "Follow official GitHub Trending repos and top engineering stories with one-tap translation.",
+        "https://x.com",
+        "2026-12-26T20:00:00Z",
+        "@KenseLabs"
+    ));
 }
 
 fn show_activity(st: KChatState&) {
@@ -867,8 +936,7 @@ fn show_activity(st: KChatState&) {
     st.activity_preferences_open = false;
     activity_copy_defaults(st);
     if st.demo && st.activity_items.len == 0 {
-        st.activity_items.push(activity::make_item("GitHub", "KChat ActivityBar", "动态中心已启用，可在偏好中选择 X 与 GitHub 信息源。", "https://github.com/kense-labs/kchat", "刚刚", "kense-labs"));
-        st.activity_items.push(activity::make_item("X", "X 动态源尚未配置", "添加公开 RSS 或 API 代理地址后即可查看 X 最新动态。", "https://x.com", "", ""));
+        seed_activity_demo_items(st);
     }
     st.activity_refresh_requested = true;
 }
@@ -883,7 +951,7 @@ fn activity_commit_preferences(st: KChatState&) {
     st.activity_github_feed_url = st.in_activity_github_feed_url;
     st.activity_preferences_open = false;
     activity_request_refresh(st);
-    notify_toast(st, if st.zh { "动态偏好已保存" } else { "Activity preferences saved" });
+    notify_toast(st, message::tr(st.zh, "Feed preferences saved", "订阅源设置已保存"));
 }
 
 fn make_api(st: const KChatState&) -> api_client::ApiClient {
@@ -994,11 +1062,50 @@ fn is_previous_gateway(url: const u8[:]) -> bool {
     return matches_gateway_root(url, PREVIOUS_SERVER_URL);
 }
 
+fn is_legacy_http_gateway(url: const u8[:]) -> bool {
+    return matches_gateway_root(url, LEGACY_HTTP_SERVER_URL);
+}
+
+// Upgrade plain WS hints from an HTTPS gateway to wss:// on desktop/CLI where native TLS is available.
+// On mobile hosts without libssl dlopen, keep plain ws:// so WebSocket never breaks while HTTPS API uses host TLS.
+fn resolve_ws_target(server_url: const u8[:], raw_ws: const u8[:], allow_tls: bool, out: u8[>..]&) {
+    out.clear();
+    let srv = trim(server_url);
+    let cand = if trim(raw_ws).len > 0 { trim(raw_ws) } else { srv };
+    if cand.len == 0 { return; }
+    var ws_host: u8[>..] = [];
+    var ws_port: i32 = 0;
+    var ws_tls = false;
+    ws_client::parse_endpoint(cand, ws_host, ws_port, ws_tls);
+    if allow_tls && starts_with(srv, "https://") {
+        var srv_host: u8[>..] = [];
+        var srv_port: i32 = 0;
+        var srv_tls = false;
+        ws_client::parse_endpoint(srv, srv_host, srv_port, srv_tls);
+        if !ws_tls && ws_host[..] == srv_host[..] && (ws_port == 80 || ws_port == 9000 || ws_port == srv_port) {
+            out.append("wss://");
+            out.append(srv_host[..]);
+            if srv_port != 443 {
+                out.push(':');
+                format(out, srv_port);
+            }
+            return;
+        }
+    } else if !allow_tls && ws_tls {
+        out.append("ws://");
+        out.append(ws_host[..]);
+        out.append(if ws_port == 443 { ":80" } else { ":" });
+        if ws_port != 443 { format(out, ws_port); }
+        return;
+    }
+    out.append(cand);
+}
+
 // Preferences used to persist the factory preset even when the user never edited it.
 fn apply_saved_gateway(st: KChatState&, saved: const u8[:]) {
     let url = trim(saved);
-    if url.len == 0 || is_previous_gateway(url) || matches_gateway_root(url, DEV_SERVER_URL) ||
-       matches_gateway_root(url, "http://localhost:9000") {
+    if url.len == 0 || is_previous_gateway(url) || is_legacy_http_gateway(url) ||
+       matches_gateway_root(url, DEV_SERVER_URL) || matches_gateway_root(url, "http://localhost:9000") {
         set256(st.in_server, DEFAULT_SERVER_URL);
     } else {
         set256(st.in_server, url);
@@ -1019,13 +1126,22 @@ fn should_archive_gateway_outbox(retired_session: bool, retired_preference: bool
 fn migrate_gateway(dir: const u8[:], prefs: preferences::Desktop&, saved: preferences::SavedSession&, has_session: bool) -> bool {
     let retired_session = is_previous_gateway(saved.server_url[..]);
     let retired_preference = is_previous_gateway(prefs.server_url[..]);
+    let upgrade_session = has_session && !retired_session && is_legacy_http_gateway(saved.server_url[..]);
+    let upgrade_preference = !retired_preference && is_legacy_http_gateway(prefs.server_url[..]);
     if retired_session { saved = preferences::SavedSession { .. }; }
     if should_archive_gateway_outbox(retired_session, retired_preference, has_session) {
         if !preferences::archive_previous_outbox(dir, ws_client::now_ms()) { return false; }
     }
-    if retired_preference || (retired_session && trim(prefs.server_url[..]).len == 0) {
+    if retired_preference || upgrade_preference || (retired_session && trim(prefs.server_url[..]).len == 0) {
         set256(prefs.server_url, DEFAULT_SERVER_URL);
         if !preferences::save(dir, prefs) { return false; }
+    }
+    if upgrade_session {
+        preferences::cpy512(saved.server_url, DEFAULT_SERVER_URL);
+        var upgraded_ws: u8[>..] = [];
+        resolve_ws_target(DEFAULT_SERVER_URL, saved.ws_host[..], !http_bridge::has_mobile_http(), upgraded_ws);
+        if upgraded_ws.len > 0 { preferences::cpy256(saved.ws_host, upgraded_ws[..]); }
+        if !preferences::save_session(dir, saved) { return false; }
     }
     return !retired_session || preferences::clear_session(dir);
 }
@@ -1594,11 +1710,14 @@ fn activate_wallet_session(st: KChatState&, wsc: ws_client::WsClient&, srv: cons
         ws_host.append(srv);
     }
 
+    var final_ws: u8[>..] = [];
+    resolve_ws_target(srv, ws_host[..], !http_bridge::has_mobile_http(), final_ws);
+
     st.session = Session { active: true, .. };
     set512(st.session.server_url, srv);
     set64(st.session.org_id, org);
     set128(st.session.app_key, app_key);
-    set256(st.session.ws_host, ws_host[..]);
+    set256(st.session.ws_host, final_ws[..]);
     set128(st.session.user_id, auth.user_id[..]);
     set128(st.session.nickname, if auth.nickname.len > 0 { auth.nickname[..] } else { auth.user_id[..] });
     set64(st.session.wallet_address, auth.address[..]);
@@ -1657,12 +1776,14 @@ fn restore_session(st: KChatState&, wsc: ws_client::WsClient&, saved: const pref
     if nav_servers.len > 0 { ws_host.append(nav_servers[0].val[..]); }
     else if saved.ws_host.len > 0 { ws_host.append(saved.ws_host[..]); }
     else { ws_host.append(saved.server_url[..]); }
+    var final_ws: u8[>..] = [];
+    resolve_ws_target(saved.server_url[..], ws_host[..], !http_bridge::has_mobile_http(), final_ws);
 
     st.session = Session { active: true, .. };
     set512(st.session.server_url, saved.server_url[..]);
     set64(st.session.org_id, if saved.org_id.len > 0 { saved.org_id[..] } else { "100001" });
     set128(st.session.app_key, saved.app_key[..]);
-    set256(st.session.ws_host, ws_host[..]);
+    set256(st.session.ws_host, final_ws[..]);
     set128(st.session.user_id, saved.user_id[..]);
     set128(st.session.nickname, if saved.nickname.len > 0 { saved.nickname[..] } else { saved.user_id[..] });
     set64(st.session.wallet_address, saved.wallet_address[..]);
@@ -2888,7 +3009,7 @@ fn insert_mention(st: KChatState&, index: i64, start: i64) -> bool {
        index < 0 || index >= st.group_members.len || st.has_editing { return false; }
     let u = st.group_members[index];
     if u.user_id.len == 0 || u.user_id[..] == st.session.user_id[..] { return false; }
-    let name = if u.nickname.len > 0 { u.nickname[..] } else { u.user_id[..] };
+    let name = resolve_user_name(st, u.user_id[..], if u.nickname.len > 0 { u.nickname[..] } else { u.user_id[..] }, true);
     let token = str("@",name," ");
     let left,right = draft_range(st);
     let begin = if start < left { start } else { left };
@@ -4476,6 +4597,8 @@ fn seed_demo_state(st: KChatState&) {
     message::build_text_payload("下午的发布说明我看过了。", false, "", "", false, fpl);
     set4096(fv.msg.msg_content, fpl[..]);
     st.favorites.push(fv);
+
+    seed_activity_demo_items(st);
 }
 
 const DRAFT_ATTACHMENT_BYTES: i64 = 67108864;
@@ -5224,6 +5347,51 @@ fn trigger_translate_msg(st: KChatState&, msg_idx: i64) -> bool {
     }
     upsert_translation(st, stub);
     st.pending_tr_idx = msg_idx;
+    return true;
+}
+
+// Toggle or request inline translation for an Activity feed article (shared by Desktop & Mobile).
+fn trigger_translate_activity(st: KChatState&, idx: i64) -> bool {
+    if idx < 0 || idx >= st.activity_items.len { return false; }
+    let item = st.activity_items[idx];
+    if trim(item.title[..]).len == 0 { return false; }
+    var key: u8[>..] = [];
+    activity::item_translate_key(item, idx, key);
+    let existing = find_translation(st, key[..]);
+    if existing >= 0 {
+        if st.translations[existing].status == translator::STATUS_READY {
+            st.translations[existing].hidden = !st.translations[existing].hidden;
+            return true;
+        }
+        if st.translations[existing].status == translator::STATUS_LOADING {
+            return true;
+        }
+    }
+    var src_txt: u8[>..] = [];
+    src_txt.append(item.title[..]);
+    var extra: u8[>..] = [];
+    if activity::distinct_summary(item.title[..], item.summary[..], extra) {
+        src_txt.append("\n");
+        src_txt.append(extra[..]);
+    }
+    let target = translator::detect_target_lang(src_txt[..], st.zh, st.lang);
+    var stub = translator::Translation { target_lang: target, status: translator::STATUS_LOADING, hidden: false, .. };
+    translator::cpy128(stub.msg_key, key[..]);
+    if st.demo {
+        stub.status = translator::STATUS_READY;
+        stub.provider = translator::PROVIDER_ZHIPU;
+        if target == translator::TARGET_EN {
+            translator::cpy2048(stub.translated, str("[EN] ", src_txt[..]));
+        } else if target == translator::TARGET_FA {
+            translator::cpy2048(stub.translated, str("[FA] ", src_txt[..]));
+        } else {
+            translator::cpy2048(stub.translated, str("[译] ", src_txt[..]));
+        }
+        upsert_translation(st, stub);
+        return true;
+    }
+    upsert_translation(st, stub);
+    st.pending_activity_tr_idx = idx;
     return true;
 }
 

@@ -315,8 +315,19 @@ fn layout(tree: const kgpui::Tree&, dpi: f32, modal: bool) {
     if drag_end < drag_start { drag_end = drag_start; }
 }
 
+fn can_position_buttons(window: u64, windows_host: bool, appkit_ready: bool) -> bool
+    ensures cocoa_only: result == (window != 0 && !windows_host && appkit_ready)
+{
+    return window != 0 && !windows_host && appkit_ready;
+}
+
 fn position_buttons(window: u64) {
-    if window == 0 || (macos::get(window,"styleMask") & FULL_SCREEN) != 0 { return; }
+    // `native_window` is an SDL window on Windows. Keep this Cocoa-only
+    // operation fail-closed even when a caller passes a platform handle.
+    let windows_host = is_windows_host();
+    let appkit_ready = if windows_host { false } else { macos::load_appkit() };
+    if !can_position_buttons(window, windows_host, appkit_ready) { return; }
+    if (macos::get(window,"styleMask") & FULL_SCREEN) != 0 { return; }
     let pool = macos::pool_push(macos::system.push);
     defer macos::pool_pop(macos::system.pop, pool);
     var moved = false;
