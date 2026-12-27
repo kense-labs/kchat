@@ -10,6 +10,7 @@ import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.chat_state;
+import src.application.mobile_document;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
@@ -1234,4 +1235,46 @@ fn render_members(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette
     let excess = y + ui.list_scroll_y + ui.safe_bottom - ui.h;
     ui.list_scroll_max = if excess > 0 { excess } else { 0 };
     ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max);
+}
+
+fn render_document(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                   st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let d = ui.document;
+    let zh = st.zh;
+    let rtl = st.rtl;
+    mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,p.surface);
+    let top = mobile_theme::draw_nav_header(fb,p,ui,message::tr(zh,"File","文件"),rtl);
+    let room = ui.h-ui.safe_bottom-top;
+    let width: i32 = if ui.w > 420 { 360 } else { ui.w-48 };
+    let x = (ui.w-width)/2;
+    let compact = room < 370;
+    let y = top + (if room > 510 { (room-380)/3 } else { 12 });
+    if !compact {
+        mobile_kmob::rect(fb,ui.w/2-36,y,72,80,12,p.primary_bg);
+        mobile_theme::draw_plus_tile_icon(fb,2,ui.w/2,y+40,p.primary_fg);
+    }
+    let name_y = if compact { y } else { y+96 };
+    mobile_kmob::text(fb,12,name_y,ui.w-24,26,d.name[..],17,600,p.strong,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+    var size: u8[>..] = [];
+    message::format_bytes(d.size,size);
+    mobile_kmob::text(fb,12,name_y+28,ui.w-24,20,size[..],13,400,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+    let base = name_y + (if compact { 56 } else { 84 });
+    if d.mid.len == 0 || d.seq > 0 || d.path.len == 0 {
+        let status = if d.mid.len == 0 { message::tr(zh,"File unavailable","文件已失效") }
+            else if d.seq > 0 { message::tr(zh,"Downloading…","正在下载…") }
+            else { message::tr(zh,"Download failed · Retry","下载失败，点击重试") };
+        let retry = d.mid.len > 0 && d.seq == 0;
+        mobile_kmob::text(fb,x,base,width,48,status,15,500,if retry { p.link } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        if retry { mobile_kmob::add_hit(fb,mobile_theme::ACT_DOCUMENT_RETRY,0,x,base,width,48,mobile_kmob::ROLE_BUTTON,"doc_retry",status); }
+        return;
+    }
+    let labels: const u8[:][3] = [message::tr(zh,"Open with…","用其他应用打开"),message::tr(zh,"Save as…","另存为"),message::tr(zh,"Share","分享")];
+    for i in 3 {
+        let w = if i == 0 { width } else { (width-12)/2 };
+        let bx = if i == 0 || (i == 1 && !rtl) || (i == 2 && rtl) { x } else { x+width-w };
+        let by = if i == 0 { base } else { base+60 };
+        mobile_kmob::rect(fb,bx,by,w,48,10,if i == 0 { p.primary_deep } else { p.tonal });
+        mobile_kmob::text(fb,bx,by,w,48,labels[i],15,500,if i == 0 { 0xffffffff } else { p.link },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_DOCUMENT_USE,(i as! i32)+mobile_document::OPEN,bx,by,w,48,mobile_kmob::ROLE_BUTTON,"doc_action",labels[i]);
+    }
 }

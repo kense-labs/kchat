@@ -113,5 +113,12 @@ fn main() {
     assert(ws_client::publish(ws,"p_msg",user.user_id[..],kind[..],payload[..],3,"apk-voice"));
     assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-voice",ev) && ev.code == 0);
     write_stdout("android_ui_live: silent voice clip published\n");
+    let document = "KChat Android 你好 123";
+    ref.clear();
+    assert(attachments::upload(peer_api,document,ref));
+    message::build_file_payload("资料 123.txt",ref[..],document.len,false,kind,payload);
+    assert(ws_client::publish(ws,"p_msg",user.user_id[..],kind[..],payload[..],3,"apk-document"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-document",ev) && ev.code == 0);
+    write_stdout("android_ui_live: text document published\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

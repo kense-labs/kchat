@@ -27,7 +27,8 @@ const SCREEN_QR_CARD:         i32 = 16;
 const SCREEN_BLOCKED:         i32 = 17;
 const SCREEN_MESSAGE_DETAILS: i32 = 18;
 const SCREEN_MEMBERS: i32 = 19;
-const SCREEN_MAX_ID:          i32 = 19;
+const SCREEN_DOCUMENT:        i32 = 20;
+const SCREEN_MAX_ID:          i32 = 20;
 
 // Hold-to-Talk voice gesture zones (WeChat physical drag-to-cancel / drag-to-transcribe)
 const VOICE_HOLD_IDLE:   i32 = 0;

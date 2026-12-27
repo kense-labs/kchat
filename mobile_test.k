@@ -1,4 +1,4 @@
-// Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 20 Screens + Gestures + RTL).
+// Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 21 Screens + Gestures + RTL).
 
 import std;
 import os;
@@ -21,6 +21,7 @@ import src.domain.release_info;
 import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
+import src.application.mobile_document;
 import src.infrastructure.http_bridge;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
@@ -122,6 +123,72 @@ fn test_emoji_catalog_search() {
     let en_n = emoji_catalog::search("FIRE", hits, 50);
     assert(en_n >= 1);
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
+}
+
+fn test_document_actions() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.demo = false;
+    st.messages.clear();
+    var file = chat_state::ChatMessage { conv_target:"bob", channel_type:1, msg_id:"doc1",
+        file_name:"资料.txt", file_url:"attachment:test", file_size:4, .. };
+    file.msg_type.append(message::MSG_FILE);
+    st.messages.push(file);
+    var ui = mobile_theme::MobileUiState { w:320, h:568, scale:2, .. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_DOCUMENT);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    var root: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-doc",root));
+    defer { let _ = os::remove_dir_all(root[..]); }
+    let path = str(root[..],"/doc1");
+    assert(!mobile_document::admissible(0,false,true,true));
+    assert(mobile_document::admissible(8388608,false,true,true));
+    assert(!mobile_document::admissible(8388609,false,true,true));
+    assert(!mobile_document::can_use(0,true,0,true) && !mobile_document::can_use(4,true,0,true));
+    assert(!mobile_document::can_use(1,true,3,true) && !mobile_document::can_use(2,true,0,false));
+    assert(mobile_document::select(ui.document,st,0));
+    let _ = mobile_ui::render_frame(fb,st,ui,data);
+    var retry = false;
+    for h in fb.hits { if h.action == mobile_theme::ACT_DOCUMENT_RETRY { retry = true; } }
+    assert(retry);
+    ui.document.seq = 5;
+    var r = async_net::AttResp { seq:4, mid:"doc1", name:"资料.txt", size:4, ok:true, .. };
+    chat_state::set256(r.out_path,path[..]);
+    assert(!mobile_document::receive(ui.document,st,r) && ui.document.seq == 5);
+    assert(write_file(path[..],"test"));
+    r.seq = 5; r.size = 3;
+    assert(mobile_document::receive(ui.document,st,r) && ui.document.path.len == 0 && !file_exists(path[..]));
+    assert(write_file(path[..],"test"));
+    r.seq = 6; r.size = 4; ui.document.seq = 6;
+    st.messages.push(file);
+    st.messages[0].msg_id.clear(); st.messages[0].msg_id.append("other");
+    assert(mobile_document::receive(ui.document,st,r) && ui.document.path[..] == path[..] && ui.document.index == 1);
+    for mode in 2 {
+        ui.w = if mode == 0 { 320 } else { 640 };
+        ui.h = if mode == 0 { 568 } else { 320 };
+        st.rtl = mode == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var actions: i64 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_DOCUMENT_USE {
+                assert(h.x >= 0 && h.x+h.w <= ui.w && h.h >= 44 && h.y+h.h <= ui.h);
+                assert(mobile_document::can_use(h.arg_i,true,0,true));
+                actions += 1;
+            }
+        }
+        assert(actions == 3);
+    }
+    st.messages[1].is_recalled = true;
+    assert(!mobile_document::current(ui.document,st));
+    mobile_document::close(ui.document);
+    assert(!file_exists(path[..]) && !mobile_document::select(ui.document,st,1));
+    st.messages[1].is_recalled = false;
+    assert(mobile_document::select(ui.document,st,1));
+    ui.document.seq = 7; r.seq = 7;
+    st.session.active = false;
+    assert(write_file(path[..],"test"));
+    assert(mobile_document::receive(ui.document,st,r) && !file_exists(path[..]) && ui.document.path.len == 0);
 }
 
 fn test_individual_forward() {
@@ -523,7 +590,8 @@ fn test_all_mobile_screens_and_rtl() {
 
     // 3. All Secondary Sub-Screens (Search, Add Friend, Create Group, Profile, Chat Info,
     //    Group Info, Forward, Merged, Favorites, Sessions, QR Card, Blocked, Settings Detail, Viewer)
-    let subs: i32[15] = [
+    let subs: i32[16] = [
+        mobile_nav::SCREEN_DOCUMENT,
         mobile_nav::SCREEN_SEARCH, mobile_nav::SCREEN_ADD_FRIEND, mobile_nav::SCREEN_CREATE_GRP,
         mobile_nav::SCREEN_PROFILE_CARD, mobile_nav::SCREEN_CHAT_INFO, mobile_nav::SCREEN_GROUP_INFO,
         mobile_nav::SCREEN_FORWARD_PICK, mobile_nav::SCREEN_MERGED_VIEW, mobile_nav::SCREEN_FAVORITES,
@@ -1416,6 +1484,7 @@ fn main() {
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_document_actions();
     test_individual_forward();
     test_mobile_visibility();
     test_mobile_reconnect();

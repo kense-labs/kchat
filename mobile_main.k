@@ -25,6 +25,7 @@ import src.infrastructure.api_client;
 import src.infrastructure.ws_client;
 import src.infrastructure.async_net;
 import src.application.chat_state;
+import src.application.mobile_document;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
 import src.application.ordered_forward;
@@ -1506,14 +1507,27 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_OPEN_FILE_MSG {
-        if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
-            let m = g_st.messages[arg_i];
-            if starts_with(m.file_url[..], "http://") || starts_with(m.file_url[..], "https://") {
-                let _ = mobile_host::open_url(m.file_url[..]);
-            } else if m.file_name.len > 0 {
-                mobile_host::set_clipboard(m.file_name[..]);
-                mobile_host::haptic(1);
-                chat_state::notify_toast(g_st, m.file_name[..]);
+        if arg_i < 0 || arg_i >= g_st.messages.len { return; }
+        let m = g_st.messages[arg_i];
+        if m.is_recalled || !chat_state::in_current_chat(g_st,m) || m.msg_type[..] != message::MSG_FILE { return; }
+        if starts_with(m.file_url[..],"http://") || starts_with(m.file_url[..],"https://") {
+            let _ = mobile_host::open_url(m.file_url[..]);
+        } else if mobile_document::select(g_ui.document,g_st,arg_i) {
+            focus_field(mobile_theme::MFLD_NONE);
+            let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_DOCUMENT);
+            mobile_document::download(g_ui.document,g_st,g_net);
+        } else {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"File unavailable","文件暂不可用"));
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_DOCUMENT_RETRY || action == mobile_theme::ACT_DOCUMENT_USE {
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_DOCUMENT || g_in_bg { return; }
+        if action == mobile_theme::ACT_DOCUMENT_RETRY {
+            mobile_document::download(g_ui.document,g_st,g_net);
+        } else if mobile_document::can_use(arg_i,g_ui.document.path.len > 0,g_ui.document.seq,mobile_document::current(g_ui.document,g_st)) {
+            if !mobile_host::document(g_ui.document.path[..],g_ui.document.name[..],arg_i) {
+                chat_state::notify_toast(g_st,message::tr(g_st.zh,"Cannot open file","文件操作失败"));
             }
         }
         return;
@@ -2023,6 +2037,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_CLEAR_CACHE {
+        mobile_document::close(g_ui.document);
         clear_mobile_images();
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cache cleared", "已清理本地媒体缓存"));
         return;
@@ -2049,6 +2064,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::notify_toast(g_st,message::tr(g_st.zh,"Draft save failed","草稿保存失败"));
         }
         ordered_forward::reset(g_ui.forward_batch);
+        mobile_document::close(g_ui.document);
         clear_mobile_images();
         g_ui.viewer_mid.clear();
         g_voice_dl_mid.clear();
@@ -2836,10 +2852,19 @@ fn pump_runtime() {
         }
     }
 
+    if g_ui.document.mid.len > 0 && (mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_DOCUMENT ||
+        !mobile_document::current(g_ui.document,g_st)) {
+        mobile_document::close(g_ui.document);
+    }
     // 3. Drain attachments & portraits
     var aresp = async_net::AttResp { .. };
     while async_net::poll_att(g_net, aresp) {
         if aresp.kind == async_net::RESP_ATT_DOWNLOAD {
+            if mobile_document::receive(g_ui.document,g_st,aresp) { continue; }
+            if !aresp.image && aresp.seq != g_ui.voice_seq {
+                if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
+                continue;
+            }
             var dl_bytes: u8[>..] = [];
             let got = aresp.ok && aresp.out_path.len > 0 && read_file(aresp.out_path[..], dl_bytes) && dl_bytes.len > 0;
             if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
@@ -3390,6 +3415,7 @@ export fn kmobile_back_pressed() -> i32 {
 
 fn pop_mobile_screen() -> i32 {
     let cur = mobile_nav::nav_current(g_ui.nav);
+    if cur == mobile_nav::SCREEN_DOCUMENT { mobile_document::close(g_ui.document); }
     if cur == mobile_nav::SCREEN_FORWARD_PICK { g_st.recipients.clear(); }
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }

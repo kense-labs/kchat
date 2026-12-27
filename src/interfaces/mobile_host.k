@@ -30,6 +30,7 @@ extern ptr fn fn_img_rgba(fp: u64, id: i32, w: i32, h: i32, ptr: u64, len: i32) 
 extern ptr fn fn_measure_txt(fp: u64, ptr: u64, len: i32, size_x10: i32, weight: i32, max_w: i32, ow: u64, oh: u64) -> i32;
 extern ptr fn fn_rec_start(fp: u64, ptr: u64, len: i32, max_sec: i32) -> i32;
 extern ptr fn fn_notify(fp: u64, id: i32, tp: u64, tl: i32, bp: u64, bl: i32);
+extern ptr fn fn_document(fp: u64, pp: u64, pl: i32, np: u64, nl: i32, action: i32) -> i32;
 extern ptr fn fn_share_file(fp: u64, pp: u64, pl: i32, mp: u64, ml: i32) -> i32;
 extern ptr fn fn_http_req(fp: u64, mp: u64, ml: i32, up: u64, ul: i32, cp: u64, cl: i32, bp: u64, bl: i32, ap: u64, al: i32, ob: u64, oc: i32, os: u64) -> i32;
 extern ptr fn fn_dl_prog(fp: u64, od: u64, ot: u64);
@@ -52,6 +53,7 @@ var g_fp_audio_active: u64 = 0;
 var g_fp_audio_stop:   u64  = 0;
 var g_fp_audio_level:  u64  = 0;
 var g_fp_save_image:   u64  = 0;
+var g_fp_document: u64 = 0;
 var g_fp_share_file:   u64  = 0;
 var g_fp_set_badge:    u64  = 0;
 var g_fp_notify:       u64  = 0;
@@ -97,6 +99,7 @@ fn ensure_loaded() {
     g_fp_audio_stop  = ffi::dlsym(h, "kmobile_host_audio_stop");
     g_fp_audio_level = ffi::dlsym(h, "kmobile_host_audio_level");
     g_fp_save_image  = ffi::dlsym(h, "kmobile_host_save_image");
+    g_fp_document = ffi::dlsym(h, "kmobile_host_document");
     g_fp_share_file  = ffi::dlsym(h, "kmobile_host_share_file");
     g_fp_set_badge   = ffi::dlsym(h, "kmobile_host_set_badge");
     g_fp_notify      = ffi::dlsym(h, "kmobile_host_notify");
@@ -343,4 +346,10 @@ fn primary_abi(out: u8[>..]&) -> bool {
     let take = if n > 64 { 64 } else { n };
     out.append(buf[..take]);
     return true;
+}
+
+fn document(path: const u8[:], name: const u8[:], action: i32) -> bool {
+    ensure_loaded();
+    if g_fp_document == 0 || path.len == 0 || path.len > 512 || name.len == 0 || name.len > 255 { return false; }
+    return fn_document(g_fp_document,ffi::slice_ptr(path),path.len as! i32,ffi::slice_ptr(name),name.len as! i32,action) != 0;
 }

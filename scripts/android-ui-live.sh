@@ -60,5 +60,6 @@ probe_pid=
 tail -5 "$log"
 cat "$dir/peer.log"
 grep -q 'INSTRUMENTATION_CODE: -1' "$log"
+grep -q 'INSTRUMENTATION_RESULT: document_actions=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: live=passed' "$log"
 grep -q 'android_ui_live: PASS' "$dir/peer.log"
