@@ -34,3 +34,27 @@ K="$PWD/../klang/build/k" scripts/android-network-live.sh
 | APK 操作 | KMobile 的 `-e messages true` 用例验证取消转给 Bob 后改选群聊，最终群聊显示相同的消息正文 |
 
 网络程序不会驱动 Activity。APK 回归使用离线预览。上述用例均不需要已登录的个人账号。它们尚未覆盖真机后台进程被系统回收、跨运营商网络切换及第三方键盘的全部行为。
+
+## 已登录 APK 与本地服务联测
+
+在专用、未登录、简体中文的 Android 模拟器上安装同一版本的 KChat Debug APK 与 KMobile 的 `tests/android-ime` 测试 APK。先结束其他使用 9000 端口的本地服务和探针，再从 KChat 目录运行 `K=/path/to/k scripts/android-ui-live.sh`。脚本使用独立数据库和 adb reverse。测试结束后丢弃模拟器快照，避免下次使用已过期的测试会话。
+
+探针通过登录页设置本机网关，拦截登录链接，由 `android_ui_live.k` 使用临时测试钱包完成本地登录。这个流程覆盖挑战签名、轮询与会话建立，不覆盖外部钱包应用。测试对端发送一条消息，APK 打开会话，重开英文组合区，发送 `hello aa`，追加 ` 你好` 后保存编辑。按逆序选中两条消息并点逐条转发。对端从历史记录核对四条正文、消息序号、发送人及首条已读计数。通过时 `build/android-ui-live/peer.log` 包含 `android_ui_live: PASS`。
+
+逐条转发按会话时间线排队，最多 50 条。每条等待服务端确认后再处理下一条。超时、撤回或拒绝时停止队列并报告确认数量。确认超时不代表服务端未收到，请先检查目标会话。内置证明器检查数量、游标推进和超时边界。网络次序和实际发送内容由测试覆盖。
+
+### 本次验证记录
+
+使用 K `v0.9.5-1-g1a1df044-dirty`（runtime `25a5edaa6ce1`），对各入口分别运行 `k verify --locked --offline <入口> --solver builtin --stats`。各入口共用模块，统计不可相加。
+
+| 入口 | 证明义务 | 编译器证明 | 内置 SMT | 外部函数假设 |
+| --- | ---: | ---: | ---: | ---: |
+| mobile_main.k | 3657 | 3364 | 293 | 107 |
+| mobile_test.k | 2867 | 2547 | 320 | 85 |
+| android_live.k | 1375 | 1146 | 229 | 38 |
+| android_ui_live.k | 401 | 340 | 61 | 35 |
+| e2e_live.k | 5196 | 4929 | 267 | 117 |
+
+以上运行的 counterexamples、vacuous、weak_spec、unknown 和 failed 均为 0。生产代码检查了 `mobile_input::can_reopen` 与 `ordered_forward::valid_count`、`advance`、`expired` 的后置条件。游标推进前置条件还有运行时检查。证明未涵盖外部函数实现、网络活性或 Android 回调顺序。
+
+Android 16 模拟器的 Gboard 实际按键场景中，先后使用聊天栏发送按钮和键盘发送键，气泡依次为 `hello aa` 和 `hello`。探针另行验证组合文本、表情删除和连续输入，输入框高度从 100 px 增至 215 px，底边位于 1486 px，系统键盘顶部位于 1517 px。具体数值随设备而变。

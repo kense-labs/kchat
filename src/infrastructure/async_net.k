@@ -697,7 +697,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
         if req.kind == REQ_ATT_UPLOAD {
             var resp = AttResp {
                 kind: RESP_ATT_UPLOAD, seq: req.seq, target: req.target, channel: req.channel,
-                name: req.name, image: req.image, ..
+                name: req.name, mid: req.mid, image: req.image, ..
             };
             var data: u8[>..] = [];
             // Forwarding needs a fresh upload reference for the recipient.

@@ -1,6 +1,7 @@
 // Ephemeral test identities for isolated local KAct databases only.
 namespace live_wallet;
 import std;
+import json;
 import server.domain.eth_wallet;
 import src.infrastructure.api_client;
 
@@ -27,4 +28,22 @@ fn wallet_login_e2e(api: const api_client::ApiClient&, priv_be: const u8[:], add
         return false;
     }
     return api_client::wallet_verify(api, ch.challenge_id[..], addr, sig[..], auth_out, err, device_id);
+}
+
+fn extract_js_msg(html: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let needle = "const MSG=";
+    let pos = find(html, needle);
+    if pos < 0 { return false; }
+    let start = pos + needle.len;
+    let end = find(html[start..], ";document.");
+    if end <= 0 { return false; }
+    var nodes: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, perr = json::parse(html[start..start + end], nodes, dec);
+    if perr.len > 0 || !root { return false; }
+    let s, ok = json::as_string(root);
+    if !ok { return false; }
+    out.append(s);
+    return out.len > 0;
 }

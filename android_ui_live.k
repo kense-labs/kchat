@@ -1,0 +1,97 @@
+// Companion for the APK instrumentation test. The gateway, test wallet and
+// peer exist only in a freshly created local KAct workspace.
+import std;
+import os;
+import time;
+import tests.live_wallet;
+import server.domain.eth_wallet;
+import src.infrastructure.api_client;
+import src.infrastructure.ws_client;
+import src.domain.protocol;
+import src.domain.message;
+
+fn safe_length(n: i64) -> bool
+    ensures exact: result == (n >= 1 && n <= 64)
+{
+    return n >= 1 && n <= 64;
+}
+
+fn wait_for(ws: ws_client::WsClient&, kind: i32, tag: const u8[:], out: ws_client::WsEvent&) -> bool {
+    let start = ws_client::mono_ms();
+    var events: ws_client::WsEvent[>..] = [];
+    while ws_client::mono_ms() - start < 12000 {
+        let _ = ws_client::poll(ws,30,events);
+        for e in events {
+            if e.kind == kind && (tag.len == 0 || e.tag[..] == tag || e.client_uid[..] == tag) {
+                out = e;
+                return true;
+            }
+        }
+        sleep_ms(15);
+    }
+    return false;
+}
+
+fn main() {
+    let origin = "http://127.0.0.1:9000";
+    var id: u8[>..] = [];
+    assert(env("KCHAT_LOCAL_CHALLENGE",id) && safe_length(id.len));
+    for c in id { assert((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'); }
+    let api = api_client::make_client(origin,"kchat","");
+    var html: u8[>..] = [];
+    var err: u8[>..] = [];
+    var challenge: u8[>..] = [];
+    assert(api_client::do_http(api,"GET",str("/kchat/v1/auth/wallet/connect?id=",id[..])[..],"","","",html,err));
+    assert(live_wallet::extract_js_msg(html[..],challenge));
+    var key: u8[>..] = [];
+    var addr: u8[>..] = [];
+    var sig: u8[>..] = [];
+    var user = api_client::AuthResult { .. };
+    var peer = api_client::AuthResult { .. };
+    let now = time::wall_ns();
+    live_wallet::make_test_privkey(now,"apk-peer",key,addr);
+    assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],peer,err));
+    let peer_api = api_client::make_client(origin,"kchat",peer.authorization[..]);
+    assert(api_client::update_profile(peer_api,"Android Peer","",err));
+    key.clear(); addr.clear();
+    live_wallet::make_test_privkey(now,"apk-login",key,addr);
+    assert(eth_wallet::sign_personal(key[..],challenge[..],sig));
+    assert(api_client::wallet_verify(api,id[..],addr[..],sig[..],user,err));
+    let user_api = api_client::make_client(origin,"kchat",user.authorization[..]);
+    assert(api_client::apply_friend(peer_api,user.user_id[..],err));
+    assert(api_client::confirm_friend(user_api,peer.user_id[..],true,err));
+    var ws = ws_client::WsClient { .. };
+    defer ws_client::disconnect(ws);
+    assert(ws_client::connect(ws,origin,"kchat",peer.kchat_token[..],"android-ui-peer",err));
+    var ev = ws_client::WsEvent { .. };
+    assert(wait_for(ws,ws_client::EV_CONNECTED,"",ev));
+    var payload: u8[>..] = [];
+    message::build_text_payload("APK received",false,"","",false,payload);
+    assert(ws_client::publish(ws,"p_msg",user.user_id[..],message::MSG_TEXT,payload[..],3,"apk-in"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-in",ev) && ev.code == 0);
+    write_stdout("android_ui_live: local wallet login and peer publish passed\n");
+    var hist: protocol::DownMsgPb[>..] = [];
+    var q: u8[>..] = [];
+    let start = ws_client::mono_ms();
+    while ws_client::mono_ms()-start < 100000 {
+        sleep_ms(500);
+        q.clear();
+        protocol::enc_qry_hismsgs(user.user_id[..],1,0,20,q);
+        assert(ws_client::query(ws,"apk-history","qry_hismsgs","",q[..]));
+        assert(wait_for(ws,ws_client::EV_QUERY_ACK,"apk-history",ev) && ev.code == 0);
+        hist.clear();
+        protocol::decode_down_msgs_list(ws_client::reply_data(ws,ev),hist);
+        if hist.len >= 4 { break; }
+    }
+    assert(hist.len == 4);
+    let expected: const u8[:][4] = ["APK received","hello aa 你好","APK received","hello aa 你好"];
+    for i in 4 {
+        let row = hist[3-i];
+        var text: u8[>..] = [];
+        message::parse_message_preview(row.msg_type[..],row.msg_content[..],text);
+        assert(text[..] == expected[i] && row.msg_id.len > 0);
+        if i > 0 { assert(row.sender_id[..] == user.user_id[..] && row.msg_seq > hist[4-i].msg_seq); }
+    }
+    assert(hist[3].read_count == 1);
+    write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
+}

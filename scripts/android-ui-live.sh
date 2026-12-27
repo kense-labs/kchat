@@ -1,0 +1,64 @@
+#!/bin/bash
+# Requires a disposable signed-out emulator with the matching debug and test APKs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+K="${K:-k}"
+port="${KACT_PORT:-10482}"
+export PATH="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools:$PATH"
+[[ "$(adb -e shell getprop ro.kernel.qemu)" == 1 ]]
+# Reject the invalid unbounded global copy seen in Android thread startup.
+if grep -q 'K_MEMCPY(.*9223372036854775807' build/mobile/android/jni/kact_app.c; then
+    echo 'Unexpected global copy size in generated Android runtime' >&2
+    exit 1
+fi
+dir=build/android-ui-live
+mkdir -p "$dir"
+"$K" verify --locked --offline android_ui_live.k --solver builtin --stats >"$dir/verify.log"
+"$K" build --locked --offline android_ui_live.k -O0 -o build/android_ui_live
+make K="$K" build
+test_dir=$(mktemp -d "$dir/run.XXXXXXXX")
+log="$dir/ui.log"
+: >"$log"
+: >"$dir/peer.log"
+cleanup() {
+    if [[ -n "${probe_pid:-}" ]]; then
+        adb -e shell am force-stop com.kense_labs.kchat || true
+        wait "$probe_pid" || true
+    fi
+    if [[ -n "${mapped:-}" ]]; then adb -e reverse --remove tcp:9000 || true; fi
+    if kill -0 "$supervisor" 2>/dev/null; then kact down --port "$port" || kill "$supervisor" || true; fi
+    wait "$supervisor" || true
+    rm -r "$test_dir"
+}
+KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL="$test_dir/kchat.db" kact up --port "$port" --arg db_path="$test_dir/kchat.db" >"$dir/kact.log" 2>&1 &
+supervisor=$!
+trap cleanup EXIT
+sleep 2
+kill -0 "$supervisor"
+kact wait --port "$port" --timeout 120
+test -s "$test_dir/kchat.db"
+# Do not interrupt another instrumentation run on this AVD.
+for ((n=0; n<120; n++)); do
+    if ! adb -e shell pidof com.kense_labs.kchat >/dev/null; then break; fi
+    sleep 1
+done
+if adb -e shell pidof com.kense_labs.kchat >/dev/null; then exit 1; fi
+adb -e reverse --no-rebind tcp:9000 tcp:9000
+mapped=1
+adb -e shell am instrument -w -r -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
+probe_pid=$!
+for ((n=0; n<150; n++)); do
+    if grep -q '^INSTRUMENTATION_STATUS: localChallenge=' "$log"; then break; fi
+    if ! kill -0 "$probe_pid" 2>/dev/null; then tail -6 "$log"; exit 1; fi
+    sleep 1
+done
+id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
+[[ -n "$id" ]]
+KCHAT_LOCAL_CHALLENGE="$id" ./build/android_ui_live >"$dir/peer.log" 2>&1
+wait "$probe_pid"
+probe_pid=
+tail -5 "$log"
+cat "$dir/peer.log"
+grep -q 'INSTRUMENTATION_CODE: -1' "$log"
+grep -q 'INSTRUMENTATION_RESULT: live=passed' "$log"
+grep -q 'android_ui_live: PASS' "$dir/peer.log"

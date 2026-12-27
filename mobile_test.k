@@ -4,6 +4,8 @@ import std;
 import os;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
+import src.application.ordered_forward;
+import src.infrastructure.async_net;
 import src.infrastructure.draft_writer;
 import src.domain.message;
 import src.domain.chat_links;
@@ -120,6 +122,66 @@ fn test_emoji_catalog_search() {
     let en_n = emoji_catalog::search("FIRE", hits, 50);
     assert(en_n >= 1);
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
+}
+
+fn test_individual_forward() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.messages.clear();
+    var ui = mobile_theme::MobileUiState { .. };
+    var ws = ws_client::WsClient { .. };
+    var worker = async_net::Worker { .. };
+    var src = chat_state::ChatMessage { conv_target:"bob", channel_type:1, msg_id:"one", text:"first", quoted_id:"original", .. };
+    src.msg_type.append(message::MSG_TEXT);
+    st.messages.push(src);
+    var media = chat_state::ChatMessage { conv_target:"bob", channel_type:1, msg_id:"two", file_name:"note.txt", file_size:12, .. };
+    media.msg_type.append(message::MSG_FILE);
+    st.messages.push(media);
+    var last = chat_state::ChatMessage { conv_target:"bob", channel_type:1, msg_id:"three", text:"last", .. };
+    last.msg_type.append(message::MSG_TEXT);
+    st.messages.push(last);
+    assert(!ordered_forward::begin(ui.forward_batch,st,"grp_core",2,true,src));
+    chat_state::toggle_select_msg(st,"three");
+    chat_state::toggle_select_msg(st,"two");
+    chat_state::toggle_select_msg(st,"one");
+    st.messages[1].is_recalled = true;
+    assert(!ordered_forward::begin(ui.forward_batch,st,"grp_core",2,true,src));
+    assert(ui.forward_batch.items.len == 0 && st.messages.len == 3);
+    st.messages[1].is_recalled = false;
+    assert(ordered_forward::begin(ui.forward_batch,st,"grp_core",2,true,src));
+    assert(!ordered_forward::begin(ui.forward_batch,st,"bob",1,false,src));
+    chat_state::exit_multi_select(st);
+    for i in 3 { ordered_forward::pump(ui.forward_batch,st,ws,worker); }
+    assert(ui.forward_batch.items.len == 0 && st.messages.len == 6);
+    assert(st.messages[3].text[..] == "first" && st.messages[3].quoted_id.len == 0);
+    assert(st.messages[4].file_name[..] == "note.txt" && st.messages[5].text[..] == "last");
+    for i in 3..6 { assert(st.messages[i].conv_target[..] == "grp_core" && st.messages[i].forwarded); }
+    st.demo = false;
+    chat_state::toggle_select_msg(st,"three");
+    chat_state::toggle_select_msg(st,"one");
+    assert(ordered_forward::begin(ui.forward_batch,st,"grp_core",2,true,src));
+    for attempt in 5 { ordered_forward::pump(ui.forward_batch,st,ws,worker); }
+    assert(ui.forward_batch.cursor == 0 && st.messages.len == 7 && st.outbox.len == 1);
+    st.messages[6].msg_id.append("confirmed");
+    ordered_forward::pump(ui.forward_batch,st,ws,worker);
+    assert(ui.forward_batch.cursor == 1);
+    st.messages[2].is_recalled = true;
+    ordered_forward::pump(ui.forward_batch,st,ws,worker);
+    assert(ui.forward_batch.items.len == 0 && st.messages.len == 7);
+    assert(ordered_forward::begin(ui.forward_batch,st,"grp_core",2,false,media));
+    ui.forward_batch.upload = 7;
+    var result = async_net::AttResp { seq:8, target:"grp_core", channel:2, mid:"two", .. };
+    ordered_forward::upload_result(ui.forward_batch,st,ws,result);
+    assert(ui.forward_batch.upload == 7);
+    result.seq = 7;
+    ordered_forward::upload_result(ui.forward_batch,st,ws,result);
+    assert(ui.forward_batch.items.len == 0 && st.messages.len == 7);
+    assert(ordered_forward::begin(ui.forward_batch,st,"grp_core",2,false,src));
+    st.session.active = false;
+    ordered_forward::pump(ui.forward_batch,st,ws,worker);
+    assert(ui.forward_batch.items.len == 0 && st.messages.len == 7);
+    assert(ordered_forward::valid_count(50) && !ordered_forward::valid_count(51));
+    assert(ordered_forward::expired(120010,10) && !ordered_forward::expired(120009,10));
 }
 
 fn test_mobile_visibility() {
@@ -1301,6 +1363,7 @@ fn main() {
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_individual_forward();
     test_mobile_visibility();
     test_mobile_reconnect();
     test_android_text_input();

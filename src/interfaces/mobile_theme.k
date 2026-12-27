@@ -12,6 +12,7 @@ import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.chat_state;
+import src.application.ordered_forward;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 
@@ -61,6 +62,7 @@ const ACT_TRANSLATION_REPLACE: i32 = 201;
 const ACT_TRANSLATION_BILINGUAL: i32 = 202;
 const ACT_MENTION_ONLY: i32 = 203;
 const ACT_FEED_SETTING: i32 = 204;
+const ACT_MULTI_FORWARD: i32 = 207;
 const ACT_RECONNECT: i32 = 206;
 const ACT_FEED_SAVE: i32 = 205;
 const MFLD_FEED_X: i32 = 15;
@@ -244,6 +246,8 @@ struct ChatMeasure {
 }
 
 root struct MobileUiState {
+    wallet_open_mode: i32 = 0,
+    forward_batch: ordered_forward::Batch = ordered_forward::Batch { .. },
     chat_measures: ChatMeasure[>..] = [],
     w:                  i32                  = 393,
     h:                  i32                  = 852,
@@ -292,6 +296,7 @@ root struct MobileUiState {
     quick_menu_open:    bool                 = false,
     mention_bar_open:   bool                 = false,
     multi_select_mode:  bool                 = false,
+    forward_each: bool = false,
     forward_is_merge:   bool                 = false,
     invite_target: u8[..128] = "",
     group_title: u8[..128] = "",

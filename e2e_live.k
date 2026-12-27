@@ -6,7 +6,6 @@ import std;
 import tests.live_wallet;
 import os;
 import time;
-import json;
 import kgpui;
 import server.domain.eth_wallet;
 import src.domain.protocol;
@@ -40,24 +39,6 @@ fn wait_event_kind(wsc: ws_client::WsClient&, kind: i32, tag_match: const u8[:],
         sleep_ms(10);
     }
     return false;
-}
-
-fn extract_js_msg(html: const u8[:], out: u8[>..]&) -> bool {
-    out.clear();
-    let needle = "const MSG=";
-    let pos = find(html, needle);
-    if pos < 0 { return false; }
-    let start = pos + needle.len;
-    let end = find(html[start..], ";document.");
-    if end <= 0 { return false; }
-    var nodes: json::Node[>..] = [];
-    var dec: u8[>..] = [];
-    let root, perr = json::parse(html[start..start + end], nodes, dec);
-    if perr.len > 0 || !root { return false; }
-    let s, ok = json::as_string(root);
-    if !ok { return false; }
-    out.append(s);
-    return out.len > 0;
 }
 
 // Exercise retired presets without contacting the retired host or using real credentials.
@@ -592,7 +573,7 @@ fn main() {
     assert(api_client::do_http(base_api, "GET", ui_st.wallet_connect_url[..], "", "", "", connect_html, err));
     assert(find(connect_html[..], "window.ethereum") >= 0 && find(connect_html[..], "personal_sign") >= 0);
     var ui_msg: u8[>..] = [];
-    assert(extract_js_msg(connect_html[..], ui_msg));
+    assert(live_wallet::extract_js_msg(connect_html[..], ui_msg));
     var c_sig: u8[>..] = [];
     assert(eth_wallet::sign_personal(c_priv[..], ui_msg[..], c_sig));
     var c_auth = api_client::AuthResult { .. };

@@ -633,7 +633,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 let sel = chat_state::is_msg_selected(st, m.msg_id[..]);
                 mobile_kmob::rect(fb, 12, by + 10, 20, 20, 10, if sel { p.primary } else { p.surface }, if sel { p.primary } else { p.faint }, 1);
                 if sel { mobile_theme::draw_check_icon(fb, 22, by + 20, 0xffffffff, false); }
-                mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_MULTI_TOGGLE, mi, 0, by, ui.w, bub_h + 8, mobile_kmob::ROLE_BUTTON, "msel", "Select");
+                mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_MULTI_TOGGLE, mi, 0, by, ui.w, bub_h + 8, mobile_kmob::ROLE_BUTTON, "msel", if m.text.len > 0 { m.text[..] } else { m.file_name[..] });
             }
 
             // Both-side top-aligned 40x40dp squircle avatar (tappable -> Profile Card!)
@@ -876,18 +876,24 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::line(fb, 0, lay.composer_y, ui.w, lay.composer_y, 6, p.divider);
 
     if ui.multi_select_mode {
-        let m_items: const u8[:][3] = [
-            message::tr(zh, "Merge Fwd", "合并转发"),
-            message::tr(zh, "Favorite", "收藏"),
-            message::tr(zh, "Delete", "删除")
+        let m_items: const u8[:][4] = [
+            message::tr(zh, "Forward", "逐条转发"), message::tr(zh, "Merge", "合并转发"),
+            message::tr(zh, "Favorite", "收藏"), message::tr(zh, "Delete", "删除")
         ];
-        let m_acts: i32[3] = [mobile_theme::ACT_MULTI_MERGE_FWD, mobile_theme::ACT_MULTI_FAVORITE, mobile_theme::ACT_MULTI_DELETE];
-        let mw3 = ui.w / 3;
-        for mi_k in 3 {
-            let mx = (mi_k as! i32) * mw3;
-            let mc = if mi_k == 2 { p.danger } else { p.primary_fg };
-            mobile_kmob::text(fb, mx, lay.composer_y, mw3, 58, m_items[mi_k], 14, 600, mc, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, m_acts[mi_k], 0, mx, lay.composer_y, mw3, 58, mobile_kmob::ROLE_BUTTON, "mbar", m_items[mi_k]);
+        let m_acts: i32[4] = [mobile_theme::ACT_MULTI_FORWARD, mobile_theme::ACT_MULTI_MERGE_FWD,
+            mobile_theme::ACT_MULTI_FAVORITE, mobile_theme::ACT_MULTI_DELETE];
+        let icons: i32[4] = [mobile_theme::ACT_MSG_FORWARD,mobile_theme::ACT_MSG_COPY,
+            mobile_theme::ACT_MSG_FAVORITE,mobile_theme::ACT_MSG_DELETE];
+        let cell = ui.w / 4;
+        for i in 4 {
+            let ix = i as! i32;
+            let x = (if rtl { 3-ix } else { ix }) * cell;
+            let color = if st.selected_mids.len == 0 { p.faint } else if i == 3 { p.danger } else { p.strong };
+            mobile_theme::draw_message_icon(fb,icons[i],x+cell/2,lay.composer_y+18,color,p.bar);
+            mobile_kmob::text(fb,x,lay.composer_y+32,cell,21,m_items[i],12,500,color,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            if st.selected_mids.len > 0 {
+                mobile_kmob::add_hit(fb,m_acts[i],0,x,lay.composer_y,cell,58,mobile_kmob::ROLE_BUTTON,"mbar",m_items[i]);
+            }
         }
         return;
     }

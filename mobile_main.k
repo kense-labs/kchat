@@ -27,6 +27,7 @@ import src.infrastructure.async_net;
 import src.application.chat_state;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
+import src.application.ordered_forward;
 import src.infrastructure.draft_writer;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_kmob;
@@ -42,7 +43,6 @@ var g_net_started:  bool                        = false;
 var g_in_bg:        bool                        = false;
 var g_brands_uploaded: bool                     = false;
 var g_portrait_serial: i64                      = 0;
-var g_wallet_open_mode: i32                     = 0;
 var g_st:           chat_state::KChatState      = chat_state::KChatState { .. };
 var g_writer: draft_writer::Writer = draft_writer::Writer { .. };
 var g_store: mobile_drafts::Store = mobile_drafts::Store { .. };
@@ -729,7 +729,7 @@ fn confirm_mobile_action() {
             chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forward failed","转发失败"));
             return;
         }
-        if g_ui.forward_is_merge {
+        if g_ui.forward_is_merge || g_ui.forward_each {
             g_ui.multi_select_mode = false;
             chat_state::exit_multi_select(g_st);
         }
@@ -787,39 +787,8 @@ fn open_mobile_recipients() {
 
 fn forward_mobile(target: const u8[:], channel: i32) -> bool {
     if g_ui.forward_is_merge { return chat_state::merge_forward_selected(g_st,g_wsc,target,channel); }
-    let src = g_ui.forward_source;
-    if src.msg_id.len == 0 || src.is_recalled || src.rejected { return false; }
-    for m in g_st.messages {
-        if m.msg_id[..] == src.msg_id[..] && m.is_recalled { return false; }
-    }
-    let media = src.msg_type[..] == message::MSG_IMG || src.msg_type[..] == message::MSG_FILE;
-    if src.msg_type[..] != message::MSG_TEXT && !media { return false; }
-    if g_st.demo {
-        var copy = src;
-        copy.is_send = true;
-        copy.is_read = false;
-        copy.forwarded = true;
-        copy.channel_type = channel;
-        copy.msg_time = g_ui.now_ms;
-        copy.quoted_id.clear();
-        copy.reply_preview.clear();
-        copy.sender_id = g_st.session.user_id;
-        copy.sender_name = g_st.session.nickname;
-        chat_state::set128(copy.conv_target,target);
-        chat_state::set128(copy.msg_id,str("forward-",g_ui.now_ms,"-",g_st.messages.len)[..]);
-        g_st.messages.push(copy);
-    } else if media {
-        if !g_wsc.connected || !async_net::request_att_forward(g_net,g_st.session.server_url[..],g_st.session.app_key[..],
-            g_st.session.authorization[..],target,channel,src.msg_id[..],src.file_name[..],src.file_size,src.msg_type[..] == message::MSG_IMG) { return false; }
-        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forwarding attachment…","正在转发附件…"));
-        return true;
-    } else {
-        var payload: u8[>..] = [];
-        message::build_text_payload(src.text[..],false,"","",false,payload);
-        if !chat_state::publish_message(g_st,g_wsc,target,channel,message::MSG_TEXT,payload[..]) { return false; }
-        if !g_wsc.connected { return true; }
-    }
-    chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forwarded","已转发"));
+    if !ordered_forward::begin(g_ui.forward_batch,g_st,target,channel,g_ui.forward_each,g_ui.forward_source) { return false; }
+    chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forwarding…","正在转发…"));
     return true;
 }
 
@@ -891,7 +860,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if arg_i < 0 || arg_i >= g_st.favorites.len { return; }
         let fav = g_st.favorites[arg_i].msg;
         if action == mobile_theme::ACT_FAV_FORWARD {
-            g_ui.forward_is_merge = false;
+            g_ui.forward_is_merge = false; g_ui.forward_each = false;
             g_ui.forward_source = chat_state::ChatMessage { .. };
             chat_state::down_msg_to_chat(fav,g_st.session.user_id[..],g_ui.forward_source,g_st.zh);
             g_ui.list_scroll_y = 0;
@@ -997,14 +966,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
 
     // Auth & Server Settings
     if action == mobile_theme::ACT_LOGIN_METAMASK {
-        g_wallet_open_mode = 0;
+        g_ui.wallet_open_mode = 0;
         if g_st.wallet_pending && g_st.wallet_connect_url.len > 0 { launch_wallet_url(true); }
         else { let _ = chat_state::start_wallet_login(g_st); }
         mobile_host::haptic(1);
         return;
     }
     if action == mobile_theme::ACT_LOGIN_BROWSER {
-        g_wallet_open_mode = 1;
+        g_ui.wallet_open_mode = 1;
         if g_st.wallet_pending && g_st.wallet_connect_url.len > 0 { launch_wallet_url(false); }
         else { let _ = chat_state::start_wallet_login(g_st); }
         return;
@@ -1448,7 +1417,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_MSG_FORWARD {
         g_ui.msg_menu_idx = -1;
-        g_ui.forward_is_merge = false;
+        g_ui.forward_is_merge = false; g_ui.forward_each = false;
         if arg_i < 0 || arg_i >= g_st.messages.len { return; }
         g_ui.forward_source = g_st.messages[arg_i];
         g_ui.list_scroll_y = 0;
@@ -1457,6 +1426,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_MSG_MULTI_START {
         g_ui.msg_menu_idx = -1;
+        focus_field(mobile_theme::MFLD_NONE);
         g_ui.multi_select_mode = true;
         g_st.selected_mids.clear();
         if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
@@ -1475,8 +1445,10 @@ fn dispatch_action(action: i32, arg_i: i32) {
         chat_state::exit_multi_select(g_st);
         return;
     }
-    if action == mobile_theme::ACT_MULTI_MERGE_FWD {
-        g_ui.forward_is_merge = true;
+    if action == mobile_theme::ACT_MULTI_MERGE_FWD || action == mobile_theme::ACT_MULTI_FORWARD {
+        if !g_ui.multi_select_mode || g_st.selected_mids.len == 0 { return; }
+        g_ui.forward_is_merge = action == mobile_theme::ACT_MULTI_MERGE_FWD;
+        g_ui.forward_each = !g_ui.forward_is_merge;
         open_mobile_recipients();
         return;
     }
@@ -2039,6 +2011,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if !mobile_drafts::close(g_store, g_writer, g_st, ws_client::mono_ms()) {
             chat_state::notify_toast(g_st,message::tr(g_st.zh,"Draft save failed","草稿保存失败"));
         }
+        ordered_forward::reset(g_ui.forward_batch);
         chat_state::logout(g_st, g_wsc);
         g_st.demo = false;
         save_mobile_session_if_changed();
@@ -2436,6 +2409,8 @@ fn pump_runtime() {
         g_ui.scroll_vel = mobile_nav::decay_vel_16ms(g_ui.scroll_vel);
     }
 
+    // Demo and live sessions share the ordered queue. The demo skips all network polling.
+    ordered_forward::pump(g_ui.forward_batch,g_st,g_wsc,g_net);
     // Sync system launcher badge count
     let un = chat_state::total_unread(g_st);
     if un != g_last_badge_cnt {
@@ -2623,7 +2598,7 @@ fn pump_runtime() {
     }
     if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
         g_st.wallet_launch_pending = false;
-        launch_wallet_url(g_wallet_open_mode == 0);
+        launch_wallet_url(g_ui.wallet_open_mode == 0);
     }
     if !g_st.session.active && g_st.wallet_pending && g_st.wallet_challenge_id.len > 0 {
         let now_mono = ws_client::mono_ms();
@@ -2696,7 +2671,7 @@ fn pump_runtime() {
             chat_state::apply_auth_start_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..]);
             if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
                 g_st.wallet_launch_pending = false;
-                launch_wallet_url(g_wallet_open_mode == 0);
+                launch_wallet_url(g_ui.wallet_open_mode == 0);
             }
         } else if nresp.kind == async_net::RESP_WALLET_POLL {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
@@ -2817,6 +2792,8 @@ fn pump_runtime() {
                     if img_id > 0 { let _ = mobile_host::upload_image_encoded(img_id, dl_bytes[..], 1024); }
                 }
             }
+        } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.mid.len > 0 {
+            ordered_forward::upload_result(g_ui.forward_batch,g_st,g_wsc,aresp);
         } else if aresp.kind == async_net::RESP_ATT_UPLOAD {
             g_st.att_upload_pct = 0;
             if aresp.ok && g_st.session.active {

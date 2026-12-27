@@ -614,7 +614,7 @@ fn render_forward_pick_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
     let zh = st.zh;
     let rtl = st.rtl;
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
-    var y = mobile_theme::draw_nav_header(fb, p, ui, if ui.forward_is_merge { message::tr(zh, "Merge Forward To", "合并转发给") } else { message::tr(zh, "Forward To", "选择转发对象") }, rtl);
+    var y = mobile_theme::draw_nav_header(fb, p, ui, if ui.forward_is_merge { message::tr(zh, "Merge Forward To", "合并转发给") } else if ui.forward_each { message::tr(zh,"Forward individually","逐条转发给") } else { message::tr(zh, "Forward To", "选择转发对象") }, rtl);
     y += 10;
 
     let boundary = fb.hit_top;
