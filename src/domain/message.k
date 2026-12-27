@@ -107,19 +107,22 @@ fn is_rtl_codepoint(cp: u32) -> bool
            (cp >= 0xfe70 && cp <= 0xfefc);
 }
 
-// Detects Persian / Arabic / Hebrew script in UTF-8 text for automatic per-message RTL alignment.
+// Determine alignment by the first strong letter in supported scripts.
+// A later Persian word must not reverse an English or Chinese paragraph.
 // Decodes full UTF-8 codepoints so CJK fullwidth punctuation (U+FF00..U+FFFF: ？，！：) never triggers RTL.
 fn has_rtl_script(text: const u8[:]) -> bool {
     var i: i64 = 0;
     while i < text.len {
         let b0: u32 = text[i];
         if b0 < 0x80 {
+            if (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) { return false; }
             i += 1;
         } else if (b0 & 0xe0) == 0xc0 && i + 1 < text.len {
             let b1: u32 = text[i + 1];
             if (b1 & 0xc0) == 0x80 {
                 let cp: u32 = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
-                if is_rtl_codepoint(cp) { return true; }
+                if (cp >= 0xc0 && cp <= 0x058f) || (cp >= 0x3040 && cp <= 0xd7af) { return false; }
+                if is_rtl_codepoint(cp) && !(cp >= 0x0660 && cp <= 0x0669) && !(cp >= 0x06f0 && cp <= 0x06f9) { return true; }
                 i += 2;
             } else {
                 i += 1;
@@ -129,7 +132,8 @@ fn has_rtl_script(text: const u8[:]) -> bool {
             let b2: u32 = text[i + 2];
             if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 {
                 let cp: u32 = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-                if is_rtl_codepoint(cp) { return true; }
+                if (cp >= 0xc0 && cp <= 0x058f) || (cp >= 0x3040 && cp <= 0xd7af) { return false; }
+                if is_rtl_codepoint(cp) && !(cp >= 0x0660 && cp <= 0x0669) && !(cp >= 0x06f0 && cp <= 0x06f9) { return true; }
                 i += 3;
             } else {
                 i += 1;

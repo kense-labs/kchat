@@ -222,7 +222,7 @@ struct ChatMessage {
 
 struct ReactionEntry {
     msg_id:   u8[..128] = "",
-    emoji:    u8[..32]  = "",
+    emoji:    u8[..64]  = "",
     user_id:  u8[..128] = "",
     nickname: u8[..128] = "",
 }
@@ -462,7 +462,7 @@ root struct KChatState {
     in_fav_search:         u8[..64] = "",
     merged_title:          u8[..128] = "",
     react_detail_mid:      u8[..128] = "",
-    react_detail_emoji:    u8[..32] = "",
+    react_detail_emoji:    u8[..64] = "",
     hover_msg_id:          u8[..128] = "",
     unread_divider_seq:    i64      = 0,
     unread_divider_count:  i64      = 0,
@@ -675,6 +675,7 @@ root struct KChatState {
     fwd_preview:     u8[..256] = "",
     top_msg_id:      u8[..128] = "",
     top_msg_text:    u8[..256] = "",
+    read_detail_id: u8[..128] = "",
     read_detail_cnt: i32       = 0,
     read_detail_mem: i32       = 0,
     read_users:      protocol::UserInfoPb[>..] = [],
@@ -2076,6 +2077,7 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.modal = MODAL_NONE;
     st.contacts_tab = TAB_FRIENDS;
     st.conv_filter = FILTER_ALL;
+    st.read_detail_id.clear();
     st.read_detail_cnt = 0;
     st.read_detail_mem = 0;
     set128(st.ws_status_text, message::tr(st.zh, "Disconnected", "未连接"));
@@ -3189,6 +3191,7 @@ fn tick_typing(st: KChatState&) -> bool {
 
 fn request_read_detail(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:]) -> bool {
     if !st.has_active_conv || st.active_ch_type != 2 || msg_id.len == 0 { return false; }
+    set128(st.read_detail_id,msg_id);
     if st.demo {
         st.read_users.clear();
         st.unread_users.clear();
@@ -3388,7 +3391,23 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 
     var payload: u8[>..] = [];
     let mention_all = st.active_ch_type == 2 && (has_mention_token(txt, "@所有人") || has_mention_token(txt, "@all"));
-    message::build_text_payload(txt, st.has_reply, st.reply_msg_id[..], st.reply_preview[..], mention_all, payload);
+    if st.has_editing {
+        var original: i64 = -1;
+        for i in st.messages.len {
+            if st.messages[i].msg_id[..] == st.editing_msg_id[..] && in_current_chat(st, st.messages[i]) && can_edit_text(st.messages[i]) {
+                original = i;
+                break;
+            }
+        }
+        if original < 0 {
+            notify_toast(st, message::tr(st.zh, "Original message unavailable", "原消息不可用，请先加载原消息"));
+            return false;
+        }
+        let m = st.messages[original];
+        message::build_text_payload(txt, m.quoted_id.len > 0, m.quoted_id[..], m.reply_preview[..], mention_all, payload);
+    } else {
+        message::build_text_payload(txt, st.has_reply, st.reply_msg_id[..], st.reply_preview[..], mention_all, payload);
+    }
 
     if st.active_ch_type == 2 && !mention_all && find(txt, "@") >= 0 {
         var ids: u8[>..] = [];
@@ -3441,6 +3460,7 @@ fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
                 st.messages[i].text.append(txt[..tl]);
                 set4096(st.messages[i].raw_content, payload[..]);
                 st.messages[i].is_edited = true;
+                if st.top_msg_id[..] == st.editing_msg_id[..] { set256(st.top_msg_text, txt); }
             }
         }
         st.has_editing = false;
@@ -3587,7 +3607,7 @@ fn remove_message(st: KChatState&, msg_id: const u8[:]) {
 }
 
 fn toggle_reaction(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:], emoji: const u8[:]) {
-    if msg_id.len == 0 { return; }
+    if msg_id.len == 0 || emoji.len == 0 || emoji.len > 64 { return; }
     let uid = st.session.user_id[..];
     var found: i64 = -1;
     for i in st.reactions.len {
@@ -3599,24 +3619,36 @@ fn toggle_reaction(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[
     var q: u8[>..] = [];
     protocol::enc_msg_ext(msg_id, emoji, emoji, q);
     if found >= 0 {
-        let _ = ws_client::query(wsc, "del_ext", "del_msg_exset", "", q[..]);
+        if !st.demo && !ws_client::query(wsc, "del_ext", "del_msg_exset", "", q[..]) {
+            notify_toast(st, message::tr(st.zh, "Reaction not sent", "回应未发送"));
+            return;
+        }
         let last = st.reactions.len - 1;
         if found != last { st.reactions[found] = st.reactions[last]; }
         st.reactions.resize(last, ReactionEntry { .. });
     } else {
-        let _ = ws_client::query(wsc, "set_ext", "msg_exset", "", q[..]);
+        if !st.demo && !ws_client::query(wsc, "set_ext", "msg_exset", "", q[..]) {
+            notify_toast(st, message::tr(st.zh, "Reaction not sent", "回应未发送"));
+            return;
+        }
         var r = ReactionEntry { .. };
         set128(r.msg_id, msg_id);
-        let el = if emoji.len > 32 { 32 } else { emoji.len };
+        let el = text_prefix(emoji[..], 64);
         r.emoji.append(emoji[..el]);
         set128(r.user_id, uid);
         st.reactions.push(r);
     }
 }
 
+fn may_pin(channel: i32, role: i32, confirmed: bool, recalled: bool) -> bool
+    ensures permission: result == (confirmed && !recalled && (channel == 1 || (channel == 2 && role >= 1)))
+{
+    return confirmed && !recalled && (channel == 1 || (channel == 2 && role >= 1));
+}
+
 fn pin_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:], preview: const u8[:]) {
     if !st.has_active_conv || msg_id.len == 0 { return; }
-    if st.active_ch_type == 2 && st.group_role < 1 {
+    if !may_pin(st.active_ch_type, st.group_role, true, false) {
         notify_toast(st, message::tr(st.zh, "Only admins can pin messages", "仅群主或管理员可置顶消息"));
         return;
     }
@@ -3634,6 +3666,7 @@ fn pin_message(st: KChatState&, wsc: ws_client::WsClient&, msg_id: const u8[:], 
 fn unpin_message(st: KChatState&, wsc: ws_client::WsClient&) {
     if !st.has_active_conv || st.top_msg_id.len == 0 { return; }
     var q: u8[>..] = [];
+    if !may_pin(st.active_ch_type, st.group_role, true, false) { return; }
     protocol::enc_top_msg(st.active_target[..], st.active_ch_type, st.top_msg_id[..], q);
     if !st.demo && !ws_client::query(wsc, "del_top", "del_top_msg", "", q[..]) {
         notify_toast(st, message::tr(st.zh, "Could not unpin message", "取消置顶失败"));
@@ -3909,7 +3942,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
             if !exists {
                 var r = ReactionEntry { .. };
                 set128(r.msg_id, it.msg_id[..]);
-                let el = if it.key.len > 32 { 32 } else { it.key.len };
+                let el = text_prefix(it.key[..], 64);
                 r.emoji.append(it.key[..el]);
                 set128(r.user_id, it.user_id[..]);
                 set128(r.nickname, if it.nickname.len > 0 { it.nickname[..] } else { it.user_id[..] });
@@ -3966,6 +3999,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
         }
         st.modal = MODAL_MERGED;
     } else if starts_with(tag, "readdet:") {
+        if tag[8..] != st.read_detail_id[..] { return; }
         var rd = protocol::ReadDetailPb { .. };
         protocol::decode_read_detail(data, rd);
         st.read_detail_cnt = rd.read_count;
@@ -4380,7 +4414,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
             if !exists {
                 var r = ReactionEntry { .. };
                 set128(r.msg_id, mid[..]);
-                let el = if ek.len > 32 { 32 } else { ek.len };
+                let el = text_prefix(ek[..], 64);
                 r.emoji.append(ek[..el]);
                 set128(r.user_id, actor[..]);
                 set128(r.nickname, if aname.len > 0 { aname[..] } else { actor[..] });

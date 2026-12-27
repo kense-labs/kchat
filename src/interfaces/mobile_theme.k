@@ -41,7 +41,7 @@ const ACT_TOGGLE_VOICE:      i32 = 46;
 const ACT_CANCEL_REPLY:      i32 = 47;
 const ACT_OPEN_SEARCH:       i32 = 48;
 const ACT_TOGGLE_EMOJI:      i32 = 49;
-const ACT_INSERT_EMOJI:      i32 = 50; // arg_i = emoji_catalog index 0..199
+const ACT_INSERT_EMOJI:      i32 = 50; // arg_i = emoji_catalog index
 const ACT_OPEN_LANG_SHEET:   i32 = 51;
 const ACT_OPEN_QUICK_MENU:   i32 = 52;
 const ACT_COPY_MY_WALLET:    i32 = 53;
@@ -50,6 +50,35 @@ const ACT_TOGGLE_DRAFT_TR:   i32 = 55;
 const ACT_SEND_DRAFT_TR:     i32 = 56;
 const ACT_DRAFT_TR_TARGET:   i32 = 57; // arg_i = translator::TARGET_*
 const ACT_MSG_ACTION_MENU:   i32 = 60; // arg_i = msg index
+const ACT_MSG_PIN: i32 = 184;
+const ACT_LOCATE_PIN: i32 = 185;
+const ACT_LOCATE_QUOTE: i32 = 186;
+const ACT_FAV_JUMP: i32 = 187;
+const ACT_FAV_FORWARD: i32 = 188;
+const ACT_CONFIRM: i32 = 189;
+const ACT_DISMISS_CONFIRM: i32 = 190;
+const ACT_TRANSLATION_REPLACE: i32 = 201;
+const ACT_TRANSLATION_BILINGUAL: i32 = 202;
+const ACT_MENTION_ONLY: i32 = 203;
+const ACT_FEED_SETTING: i32 = 204;
+const ACT_FEED_SAVE: i32 = 205;
+const MFLD_FEED_X: i32 = 15;
+const MFLD_FEED_GITHUB: i32 = 16;
+const ACT_MEMBERS: i32 = 192;
+const ACT_INVITE: i32 = 193;
+const ACT_ADMIN: i32 = 194;
+const ACT_TRANSFER: i32 = 195;
+const ACT_KICK: i32 = 196;
+const ACT_MEMBER_MUTE: i32 = 197;
+const ACT_GROUP_SILENT: i32 = 198;
+const ACT_DISSOLVE: i32 = 199;
+const ACT_RENAME_GROUP: i32 = 200;
+const MFLD_GROUP_TITLE: i32 = 14;
+const ACT_MSG_DETAILS: i32 = 191;
+const ACT_REACTION_PICKER: i32 = 181;
+const ACT_EMOJI_GROUP: i32 = 182;
+const ACT_REACTION_PILL: i32 = 183;
+const MSG_SHEET_HEIGHT: i32 = 284;
 const ACT_MSG_EDIT: i32 = 176;
 const ACT_SEARCH_REMOTE: i32 = 177;
 const ACT_SEARCH_MORE: i32 = 178;
@@ -222,6 +251,7 @@ root struct MobileUiState {
     safe_bottom:        i32                  = 24,
     sys_dark:           bool                 = false,
     kb_height:          i32                  = 0,
+    restart_input: bool = false,
     focused_field:      i32                  = MFLD_NONE,
     nav:                mobile_nav::NavStack = mobile_nav::NavStack { .. },
     tab:                i32                  = mobile_nav::TAB_CHATS,
@@ -242,6 +272,14 @@ root struct MobileUiState {
     plus_sheet_open:    bool                 = false,
     emoji_sheet_open:   bool                 = false,
     emoji_query:        u8[..64]             = "",
+    translation_seq: i64 = -1,
+    emoji_target: u8[..128] = "",
+    emoji_hits: i32[>..] = [],
+    emoji_group: i32 = 0,
+    emoji_cached_group: i32 = -1,
+    emoji_cached_query: u8[>..] = [],
+    emoji_grid_top: i32 = 0,
+    emoji_scroll_max: i32 = 0,
     emoji_page_scroll:  i32                  = 0,
     lang_sheet_open:    bool                 = false,
     update_sheet_open:  bool                 = false,
@@ -249,7 +287,16 @@ root struct MobileUiState {
     mention_bar_open:   bool                 = false,
     multi_select_mode:  bool                 = false,
     forward_is_merge:   bool                 = false,
-    forward_single_idx: i32                  = -1,
+    invite_target: u8[..128] = "",
+    group_title: u8[..128] = "",
+    confirm_name: u8[..128] = "",
+    confirm_role: i32 = -1,
+    confirm_action: i32 = 0,
+    confirm_id: u8[..128] = "",
+    confirm_target: u8[..128] = "",
+    confirm_channel: i32 = 0,
+    detail_id: u8[..128] = "",
+    forward_source: chat_state::ChatMessage = chat_state::ChatMessage { .. },
     settings_sub:       i32                  = 0,
     profile_uid:        u8[..128]            = "",
     profile_name:       u8[..128]            = "",
@@ -915,5 +962,54 @@ fn draw_qr_card_matrix(fb: mobile_kmob::FrameBuilder&, x: i32, y: i32, sz: i32, 
                 mobile_kmob::rect(fb, ox + c * mod_sz, oy + r * mod_sz, mod_sz, mod_sz, 0, fg);
             }
         }
+    }
+}
+
+fn emoji_tray_height(ui: const MobileUiState&) -> i32 {
+    let inset = if ui.kb_height > ui.safe_bottom { ui.kb_height } else { ui.safe_bottom };
+    let space = ui.h - ui.safe_top - 128 - inset;
+    return inset + (if space < 144 { 144 } else if space > 292 { 292 } else { space });
+}
+
+fn draw_message_icon(fb: mobile_kmob::FrameBuilder&, act: i32, x: i32, y: i32, c: u32, bg: u32) {
+    if act == ACT_MSG_TRANSLATE { draw_translate_icon(fb, x, y, c); }
+    else if act == ACT_MSG_FAVORITE { draw_star_icon(fb, x, y, c); }
+    else if act == ACT_MSG_PIN {
+        mobile_kmob::line(fb, x - 5, y - 9, x + 5, y - 9, 18, c);
+        mobile_kmob::line(fb, x - 4, y - 9, x - 4, y - 2, 18, c);
+        mobile_kmob::line(fb, x + 4, y - 9, x + 4, y - 2, 18, c);
+        mobile_kmob::line(fb, x - 4, y - 2, x - 8, y + 2, 18, c);
+        mobile_kmob::line(fb, x + 4, y - 2, x + 8, y + 2, 18, c);
+        mobile_kmob::line(fb, x - 8, y + 2, x + 8, y + 2, 18, c);
+        mobile_kmob::line(fb, x, y + 2, x, y + 10, 18, c);
+    } else if act == ACT_MSG_COPY {
+        mobile_kmob::rect(fb, x - 9, y - 10, 13, 15, 3, 0, c, 2);
+        mobile_kmob::rect(fb, x - 4, y - 5, 13, 15, 3, bg, c, 2);
+    } else if act == ACT_MSG_MULTI_START {
+        mobile_kmob::rect(fb, x - 9, y - 9, 18, 18, 5, 0, c, 2);
+        mobile_kmob::line(fb, x - 5, y, x - 1, y + 4, 18, c);
+        mobile_kmob::line(fb, x - 1, y + 4, x + 5, y - 4, 18, c);
+    } else if act == ACT_MSG_EDIT {
+        mobile_kmob::line(fb, x - 6, y + 6, x + 7, y - 7, 50, c);
+        mobile_kmob::line(fb, x + 2, y - 6, x + 6, y - 2, 14, bg);
+        mobile_kmob::line(fb, x - 9, y + 9, x - 6, y + 6, 20, c);
+        mobile_kmob::line(fb, x - 2, y + 8, x + 9, y + 8, 18, c);
+    } else if act == ACT_MSG_REPLY {
+        mobile_kmob::rect(fb, x - 10, y - 8, 20, 14, 4, 0, c, 2);
+        mobile_kmob::line(fb, x - 5, y - 1, x + 5, y - 1, 18, c);
+        mobile_kmob::line(fb, x - 1, y + 6, x - 6, y + 10, 18, c);
+    } else if act == ACT_MSG_DELETE {
+        mobile_kmob::rect(fb, x - 7, y - 5, 14, 15, 3, 0, c, 2);
+        mobile_kmob::line(fb, x - 10, y - 6, x + 10, y - 6, 18, c);
+        mobile_kmob::line(fb, x - 3, y - 9, x + 3, y - 9, 18, c);
+        mobile_kmob::line(fb, x - 2, y - 2, x - 2, y + 6, 15, c);
+        mobile_kmob::line(fb, x + 2, y - 2, x + 2, y + 6, 15, c);
+    } else if act == ACT_MSG_FORWARD || act == ACT_MSG_RECALL {
+        let d: i32 = if act == ACT_MSG_FORWARD { 1 } else { -1 };
+        mobile_kmob::line(fb, x - 8*d, y + 8, x - 8*d, y + 1, 20, c);
+        mobile_kmob::line(fb, x - 8*d, y + 1, x - 4*d, y - 3, 20, c);
+        mobile_kmob::line(fb, x - 4*d, y - 3, x + 9*d, y - 3, 20, c);
+        mobile_kmob::line(fb, x + 9*d, y - 3, x + 3*d, y - 9, 20, c);
+        mobile_kmob::line(fb, x + 9*d, y - 3, x + 3*d, y + 3, 20, c);
     }
 }

@@ -99,6 +99,10 @@ fn render_single_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
         mobile_ui_sub::render_sessions_screen(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_QR_CARD {
         mobile_ui_sub::render_qr_card_screen(fb, p, st, ui);
+    } else if screen == mobile_nav::SCREEN_MEMBERS {
+        mobile_ui_sub::render_members(fb,p,st,ui);
+    } else if screen == mobile_nav::SCREEN_MESSAGE_DETAILS {
+        mobile_ui_sub::render_message_details(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_BLOCKED {
         mobile_ui_sub::render_blocked_screen(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_SETTINGS_DETAIL {
@@ -145,6 +149,8 @@ fn render_frame(fb: mobile_kmob::FrameBuilder&, st: const chat_state::KChatState
     let p = mobile_theme::make_palette(dark, st.accent);
     let clear_bg = if on_dark_stage { mobile_kmob::rgba(0x090a0e) } else { p.bg };
     mobile_kmob::reset(fb, ui.w, ui.h, ui.scale, dark, clear_bg, ui.reload_gen, ui.tap_counter);
+    fb.restart_input = ui.restart_input;
+    ui.restart_input = false;
     fb.wants_keyboard = ui.focused_field != mobile_theme::MFLD_NONE;
     fb.needs_tick = ui.intro_active || !st.session.active || ui.scroll_vel != 0 || st.wallet_pending ||
         st.health_check_pending || st.auth_start_pending || st.gateway_online == 0 ||
@@ -323,6 +329,7 @@ fn render_frame(fb: mobile_kmob::FrameBuilder&, st: const chat_state::KChatState
     if upd_p > 0 {
         mobile_ui_tabs::render_update_sheet(fb, p, st, ui);
     }
+    if ui.confirm_action != 0 { mobile_ui_sub::render_confirmation(fb, p, st, ui); }
     render_toast(fb, p, st, ui);
     return mobile_kmob::encode(fb, out);
 }

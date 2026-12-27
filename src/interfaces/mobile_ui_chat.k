@@ -2,7 +2,7 @@
 // Supports: All message types (Text/Quote/Image+Progress/File/Voice/LinkCard/MergedCard),
 // both-side squircle avatars (tap->Profile), seamless bubble pointers, Reaction pills, inline
 // free translation, Pre-Send Live Translation Bar, @Mention picker, Multi-Select bar,
-// Hold-to-Talk 3-zone voice overlay, 200-emoji searchable grid, 8-tile '+' drawer,
+// Hold-to-Talk 3-zone voice overlay, Unicode emoji searchable grid, 8-tile '+' drawer,
 // and WeChat-style long-press quick-action popover with 6 instant Reactions.
 
 namespace mobile_ui_chat;
@@ -165,6 +165,73 @@ fn measure_message(ui: mobile_theme::MobileUiState&, index: i32, text: const u8[
     ui.chat_measures[slot].measured_h = out_h;
 }
 
+fn draw_emoji_picker(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                     ui: mobile_theme::MobileUiState&, ey: i32, zh: bool, rtl: bool) {
+    let bottom = mobile_nav::keyboard_top(ui.h, ui.safe_bottom, ui.kb_height);
+    let ef = ui.focused_field == mobile_theme::MFLD_EMOJI_SEARCH;
+    var query: u8[>..] = [];
+    query.append(ui.emoji_query[..]);
+    if ef { query.append(ui.ime_composing[..]); }
+    let group = if query.len > 0 { 0 } else { ui.emoji_group };
+    if ui.emoji_cached_group != group || ui.emoji_cached_query[..] != query[..] {
+        let _ = emoji_catalog::search(query[..], ui.emoji_hits, emoji_catalog::COUNT, group);
+        ui.emoji_cached_group = group;
+        ui.emoji_cached_query.clear();
+        ui.emoji_cached_query.append(query[..]);
+        ui.emoji_page_scroll = 0;
+    }
+    let reacting = ui.emoji_target.len > 0;
+    let hint = if reacting { message::tr(zh, "Search reactions", "搜索表情回应消息") }
+        else { message::tr(zh, "Search emoji", "搜索表情，如 笑哭 / fire") };
+    mobile_kmob::rect(fb, 12, ey + 8, ui.w - 68, 36, 12, p.surface, if ef { p.primary } else { 0 }, if ef { 1 } else { 0 });
+    mobile_theme::draw_search_icon(fb, 29, ey + 26, p.faint);
+    mobile_kmob::text(fb, 46, ey + 8, ui.w - 112, 36, if query.len > 0 { query[..] } else { hint }, 14, 400, if query.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_EMOJI_SEARCH, 12, ey + 2, ui.w - 68, 48, mobile_kmob::ROLE_TEXT_INPUT, "em_search", if query.len > 0 { query[..] } else { hint });
+    let close = reacting || query.len > 0 || ef;
+    mobile_kmob::text(fb, ui.w - 52, ey + 2, 48, 48, if close { "×" } else { "⌫" }, 21, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, false, true);
+    let label = if query.len > 0 { message::tr(zh,"Clear","清空搜索") } else if close { message::tr(zh,"Close","关闭") } else { message::tr(zh,"Backspace","退格") };
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_EMOJI_BACKSPACE, 0, ui.w - 52, ey + 2, 48, 48, mobile_kmob::ROLE_BUTTON, "em_bs", label);
+    let tabs: const u8[:][10] = ["#", "😀", "👋", "🐻", "🍎", "🚗", "⚽", "💡", "🔣", "🏁"];
+    let tab_w = (ui.w - 10) / 10;
+    for ti in 10 {
+        let i = ti as! i32;
+        let x = 5 + tab_w * i;
+        if group == i { mobile_kmob::rect(fb, x, ey + 53, tab_w, 34, 10, p.primary_bg); }
+        mobile_kmob::text(fb, x, ey + 50, tab_w, 40, tabs[i], 18, 600, p.primary_fg, mobile_kmob::ALIGN_CENTER, true, false, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_EMOJI_GROUP, i, x, ey + 50, tab_w, 40, mobile_kmob::ROLE_BUTTON, "em_group", tabs[i]);
+    }
+    let top = ey + 94;
+    ui.emoji_grid_top = top;
+    if bottom <= top { return; }
+    let cols: i32 = if ui.w >= 352 { 7 } else { 6 };
+    let cw = (ui.w - 16) / cols;
+    let height = bottom - top;
+    let cnt = ui.emoji_hits.len as! i32;
+    let excess = ((cnt + cols - 1) / cols) * 48 - height;
+    ui.emoji_scroll_max = if excess > 0 { excess } else { 0 };
+    ui.emoji_page_scroll = emoji_catalog::clamp_scroll(ui.emoji_page_scroll, ui.emoji_scroll_max);
+    if cnt == 0 {
+        mobile_kmob::text(fb, 8, top, ui.w - 16, height, message::tr(zh,"No matching emoji","没有匹配的表情"), 14, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        return;
+    }
+    mobile_kmob::clip_push(fb, 0, top, ui.w, height);
+    let first = ui.emoji_page_scroll / 48;
+    for slot in ((height / 48 + 2) * cols) {
+        let pos = first * cols + slot;
+        if pos >= cnt { break; }
+        let x = 8 + pos % cols * cw;
+        let y = top + pos / cols * 48 - ui.emoji_page_scroll;
+        if y >= bottom { break; }
+        let idx = ui.emoji_hits[pos];
+        let em = emoji_catalog::glyph_at(idx);
+        mobile_kmob::text(fb, x, y, cw, 48, em, 24, 400, p.strong, mobile_kmob::ALIGN_CENTER, true, false, true);
+        let y0 = if y < top { top } else { y };
+        let y1 = if y + 48 > bottom { bottom } else { y + 48 };
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_INSERT_EMOJI, idx, x, y0, cw, y1 - y0, mobile_kmob::ROLE_BUTTON, "em_btn", em);
+    }
+    mobile_kmob::clip_pop(fb);
+}
+
 fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
                       st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
     let zh = st.zh;
@@ -205,9 +272,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let men_p: i32 = if anim_ready { ui.motion.mention_p } else if ui.mention_bar_open && st.active_ch_type == 2 { 1000 } else { 0 };
     let target_tray_h: i32 = if ui.multi_select_mode { 0 }
         else if ui.plus_sheet_open { 236 + ui.safe_bottom }
-        else if ui.emoji_sheet_open { 248 + ui.safe_bottom }
+        else if ui.emoji_sheet_open { mobile_theme::emoji_tray_height(ui) }
         else { ui.kb_height };
-    let tray_h: i32 = if ui.kb_height > 0 && !ui.plus_sheet_open && !ui.emoji_sheet_open { ui.kb_height } else if anim_ready && ui.motion.tray_h_inited {
+    let tray_h: i32 = if ui.kb_height > 0 && !ui.plus_sheet_open { target_tray_h } else if anim_ready && ui.motion.tray_h_inited {
         if ui.motion.tray_h_cur < 0 { 0 } else if ui.motion.tray_h_cur > 1200 { 1200 } else { ui.motion.tray_h_cur }
     } else {
         target_tray_h
@@ -218,10 +285,10 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let input_h = if available >= desired_h + 20 { desired_h }
         else if available >= mobile_nav::COMPOSER_MIN_PT { available - 20 }
         else { mobile_nav::COMPOSER_INPUT_MIN_PT };
-    let room = available - input_h - 20;
+    let room = mobile_nav::strip_room(available,input_h);
     let rep_h = if room >= 32 { (32 * mobile_motion::ease_ios_decel(rep_p)) / 1000 } else { 0 };
-    let dtr_h = if room >= rep_h + 48 { (48 * mobile_motion::ease_ios_decel(dtr_p)) / 1000 } else { 0 };
-    let men_h = if room >= rep_h + dtr_h + 42 { (42 * mobile_motion::ease_ios_decel(men_p)) / 1000 } else { 0 };
+    let men_h = if room >= rep_h + 42 { (42 * mobile_motion::ease_ios_decel(men_p)) / 1000 } else { 0 };
+    let dtr_h = if room >= rep_h + men_h + 86 { (86 * mobile_motion::ease_ios_decel(dtr_p)) / 1000 } else { 0 };
     let mut_comp = if ui.multi_select_mode { 58 } else { input_h + 20 + rep_h + dtr_h + men_h };
     let lay = mobile_nav::compute_chat_layout(ui.h, ui.safe_top, bottom, mut_comp);
     // Opaque full-screen chat canvas guarantees zero bleed-through during Push/Pop/Edge-Swipe parallax
@@ -275,7 +342,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         mobile_kmob::rect(fb, 0, list_y, ui.w, 32, 0, p.surface);
         mobile_kmob::text(fb, 14, list_y, ui.w - 28, 32, str(notice_pfx, notice_txt)[..], 12, 500, p.muted, if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
         mobile_kmob::line(fb, 0, list_y + 31, ui.w, list_y + 31, 6, p.divider);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_CHAT_INFO, 0, 0, list_y, ui.w, 32, mobile_kmob::ROLE_BUTTON, "chat_notice", notice_txt);
+        mobile_kmob::add_hit(fb, if st.top_msg_id.len > 0 { mobile_theme::ACT_LOCATE_PIN } else { mobile_theme::ACT_OPEN_CHAT_INFO }, 0, 0, list_y, ui.w, 32, mobile_kmob::ROLE_BUTTON, "chat_notice", notice_txt);
         list_y += 32;
         list_h -= 32;
     }
@@ -417,7 +484,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             bub_hs[idx] = bh;
         }
         let name_extra: i32 = if !m.is_send && st.active_ch_type == 2 { 18 } else { 0 };
-        row_hs[idx] = bub_hs[idx] + name_extra + react_extra + 14 + time_extra;
+        row_hs[idx] = bub_hs[idx] + name_extra + react_extra + (if m.is_edited { 18 } else { 0 }) + 14 + time_extra;
         total_h += row_hs[idx];
     }
 
@@ -649,6 +716,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 if !ui.multi_select_mode {
                     mobile_kmob::add_hit(fb, tap_act, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_bub", disp, mobile_theme::ACT_MSG_ACTION_MENU);
                 }
+                if !ui.multi_select_mode && m.quoted_id.len > 0 && m.reply_preview.len > 0 {
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_LOCATE_QUOTE, mi, bx + 8, by + 4, bw - 16, 32, mobile_kmob::ROLE_BUTTON, "quote_jump", m.reply_preview[..], mobile_theme::ACT_MSG_ACTION_MENU);
+                }
                 var first_link: i64 = -1;
                 if run_base[idx] == run_base[idx+1] {
                     mobile_kmob::text(fb, bx + 12, if txt_vcenter { by } else { ty }, bw - 24, if txt_vcenter { bub_h } else { bub_h - (ty - by) - 6 }, disp, body_pt, 400, bcol, if msg_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, false, msg_rtl, txt_vcenter);
@@ -710,6 +780,11 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                         mobile_kmob::rect(fb, ex, by + bub_h / 2 - 9, 18, 18, 9, p.danger);
                         mobile_kmob::text(fb, ex, by + bub_h / 2 - 9, 18, 18, "!", 11, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
                         mobile_kmob::add_hit(fb, mobile_theme::ACT_RETRY_MSG, mi, ex - 6, by + bub_h / 2 - 14, 30, 28, mobile_kmob::ROLE_BUTTON, "msg_retry", "Retry");
+                    } else if st.active_ch_type == 2 && m.msg_id.len > 0 && !ui.multi_select_mode {
+                        let rx = if align_right { bx - 44 } else { bx + bw };
+                        let label = if m.is_read { message::tr(zh,"Read","已读") } else { message::tr(zh,"Info","详情") };
+                        mobile_kmob::text(fb, rx, by + bub_h - 20, 42, 18, label, 11, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                        mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_DETAILS, mi, rx, by + bub_h - 38, 44, 40, mobile_kmob::ROLE_BUTTON, "msg_details", label);
                     } else if m.is_read {
                         let rx_lbl = if align_right { bx - 34 } else { bx + bw + 6 };
                         mobile_kmob::text(fb, rx_lbl, by + bub_h - 15, 28, 14, message::tr(zh, "Read", "已读"), 10, 400, p.faint, if align_right { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
@@ -717,25 +792,33 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 }
             }
 
+            if m.is_edited {
+                let label_x = if align_right { bx + bw - 68 } else { bx };
+                mobile_kmob::text(fb, label_x, by + bub_h + 2, 68, 16, message::tr(zh, "Edited", "已编辑"), 11, 400, p.muted, if align_right { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
+            }
             // Bubble Reactions Pills below bubble (matching Desktop `👍 1` style!)
             let rcnt = chat_state::count_reactions(st, m.msg_id[..]);
             if rcnt > 0 {
-                let ry_p = by + bub_h + 4;
-                let pill_count = if rcnt > 4 { 4 } else { rcnt };
+                let ry_p = by + bub_h + 4 + (if m.is_edited { 18 } else { 0 });
+                let pill_count = if rcnt > 3 { 4 } else { rcnt + 1 };
                 let pills_w = (pill_count as! i32) * 46 - 4;
                 var px_r = if align_right { bx + bw - pills_w } else { bx };
                 var shown: i32 = 0;
                 for ri_k in st.reactions.len {
-                    if shown >= 4 { break; }
+                    if shown >= 3 { break; }
                     if st.reactions[ri_k].msg_id[..] != m.msg_id[..] { continue; }
                     let em_raw = st.reactions[ri_k].emoji[..];
                     let em_disp = if em_raw == "+1" { "👍" } else { em_raw };
                     let mine = st.reactions[ri_k].user_id[..] == st.session.user_id[..];
                     mobile_kmob::rect(fb, px_r, ry_p, 42, 22, 11, if mine { p.primary_bg } else { p.surface }, if mine { p.primary } else { p.divider }, 1);
                     mobile_kmob::text(fb, px_r, ry_p, 42, 22, str(em_disp, " 1")[..], 11, 500, if mine { p.primary_fg } else { p.ink }, mobile_kmob::ALIGN_CENTER, true, false, true);
-                    mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_REACT, mi * 16, px_r, ry_p, 42, 22, mobile_kmob::ROLE_BUTTON, "react_pill", em_disp);
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_REACTION_PILL, ri_k as! i32, px_r, ry_p, 42, 22, mobile_kmob::ROLE_BUTTON, "react_pill", em_disp);
                     px_r += 46;
                     shown += 1;
+                }
+                if !ui.multi_select_mode {
+                    mobile_kmob::text(fb, px_r, ry_p, 42, 22, message::tr(zh,"Info","详情"), 11, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_DETAILS, mi, px_r, ry_p, 42, 30, mobile_kmob::ROLE_BUTTON, "reaction_details", message::tr(zh,"Details","回应详情"));
                 }
             }
         }
@@ -810,7 +893,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let saved_hd = fb.accept_hits;
         if !st.draft_tr_open { fb.accept_hits = false; }
         if da > 0 {
-            mobile_kmob::layer_begin(fb, 0, bar_y - 2, ui.w, 46, da);
+            mobile_kmob::layer_begin(fb, 0, bar_y - 2, ui.w, 86, da);
             mobile_kmob::rect(fb, 10, bar_y, ui.w - 20, 40, 8, p.surface, p.primary, 1);
             let t_lbl = if st.draft_tr_target == translator::TARGET_EN { "EN" }
                 else if st.draft_tr_target == translator::TARGET_FA { "FA" }
@@ -822,19 +905,33 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 else { translator::TARGET_EN };
             mobile_kmob::add_hit(fb, mobile_theme::ACT_DRAFT_TR_TARGET, next_t, 14, bar_y + 4, 42, 32, mobile_kmob::ROLE_BUTTON, "tr_lang", t_lbl);
 
-            let tr_preview = if st.draft_tr_text.len > 0 { st.draft_tr_text[..] }
-                else if st.draft_tr_pending { message::tr(zh, "Translating…", "实时翻译中…") }
-                else { message::tr(zh, "Type to preview translation…", "输入后实时预览译文…") };
-            mobile_kmob::text(fb, 58, bar_y, ui.w - 144, 40, tr_preview, 13, 400, p.strong, if st.draft_tr_target == translator::TARGET_FA { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, st.draft_tr_target == translator::TARGET_FA, true);
-
-            let st_btn = message::tr(zh, "Send", "发译文");
-            mobile_kmob::rect(fb, ui.w - 76, bar_y + 7, 60, 26, 6, p.primary);
-            mobile_kmob::text(fb, ui.w - 76, bar_y + 7, 60, 26, st_btn, 12, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_SEND_DRAFT_TR, 0, ui.w - 80, bar_y + 4, 68, 32, mobile_kmob::ROLE_BUTTON, "tr_send", st_btn);
+            let fresh = st.draft_tr_source[..] == trim(st.in_composer[..]) && ui.ime_composing.len == 0;
+            let ready = fresh && st.draft_tr_status == translator::STATUS_READY && st.draft_tr_text.len > 0;
+            let tr_preview = if ready { st.draft_tr_text[..] }
+                else if fresh && st.draft_tr_status == translator::STATUS_FAILED { message::tr(zh,"Tap to retry","翻译失败，点击重试") }
+                else { message::tr(zh,"Translating…","正在翻译…") };
+            let fa = st.draft_tr_target == translator::TARGET_FA;
+            mobile_kmob::text(fb,58,bar_y,ui.w-78,40,tr_preview,13,400,p.strong,if fa { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,fa,true);
+            if !ready && fresh && !st.draft_tr_pending {
+                mobile_kmob::add_hit(fb,mobile_theme::ACT_DRAFT_TR_TARGET,st.draft_tr_target,58,bar_y,ui.w-78,40,mobile_kmob::ROLE_BUTTON,"tr_retry",tr_preview);
+            }
+            let actions: i32[3] = [mobile_theme::ACT_TRANSLATION_BILINGUAL,mobile_theme::ACT_TRANSLATION_REPLACE,mobile_theme::ACT_SEND_DRAFT_TR];
+            let labels: const u8[:][3] = [
+                if st.draft_tr_bilingual { message::tr(zh,"✓ Bilingual","✓ 双语") } else { message::tr(zh,"Bilingual","双语") },
+                message::tr(zh,"Replace","替换原文"),
+                if st.has_editing { message::tr(zh,"Save","保存译文") } else { message::tr(zh,"Send","发送译文") }
+            ];
+            let tw = (ui.w-20)/3;
+            for i in 3 {
+                let tx = 10 + tw*(i as! i32);
+                let enabled = i == 0 || ready;
+                mobile_kmob::text(fb,tx,bar_y+40,tw,40,labels[i],13,500,if enabled { p.link } else { p.faint },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+                if enabled { mobile_kmob::add_hit(fb,actions[i],0,tx,bar_y+40,tw,40,mobile_kmob::ROLE_BUTTON,"translation_action",labels[i]); }
+            }
             mobile_kmob::layer_end(fb);
         }
         fb.accept_hits = saved_hd;
-        bar_y += if dtr_h > 46 { 46 } else { dtr_h };
+        bar_y += if dtr_h > 84 { 84 } else { dtr_h };
     }
 
     // Quote Reply Bar (animated expand + fade)
@@ -977,36 +1074,11 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let ea = mobile_motion::scale_alpha_u8(255, mobile_motion::ease_smooth(ep));
         let saved_he = fb.accept_hits;
         if !ui.emoji_sheet_open { fb.accept_hits = false; }
-        mobile_kmob::rect(fb, 0, ey, ui.w, 248 + ui.safe_bottom, 0, p.bar);
+        mobile_kmob::rect(fb, 0, ey, ui.w, mobile_theme::emoji_tray_height(ui), 0, p.bar);
         mobile_kmob::line(fb, 0, ey, ui.w, ey, 6, p.divider);
         if ea > 0 {
-            mobile_kmob::layer_begin(fb, 0, ey, ui.w, 248 + ui.safe_bottom, ea);
-            let ef = ui.focused_field == mobile_theme::MFLD_EMOJI_SEARCH;
-            mobile_kmob::rect(fb, 12, ey + 8, ui.w - 68, 32, 8, p.surface, if ef { p.primary } else { 0 }, if ef { 1 } else { 0 });
-            mobile_theme::draw_search_icon(fb, 28, ey + 24, p.faint);
-            let eq = if ui.emoji_query.len > 0 { ui.emoji_query[..] } else { message::tr(zh, "Search 200 emojis (e.g. smile)", "搜索全部 200 个表情（如 笑哭 / fire）") };
-            mobile_kmob::text(fb, 42, ey + 8, ui.w - 104, 32, eq, 12, 400, if ui.emoji_query.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_EMOJI_SEARCH, 12, ey + 6, ui.w - 68, 36, mobile_kmob::ROLE_TEXT_INPUT, "em_search", eq);
-
-            mobile_kmob::rect(fb, ui.w - 50, ey + 8, 38, 32, 8, p.surface);
-            mobile_kmob::text(fb, ui.w - 50, ey + 8, 38, 32, "⌫", 15, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, false, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_EMOJI_BACKSPACE, 0, ui.w - 52, ey + 6, 42, 36, mobile_kmob::ROLE_BUTTON, "em_bs", "Delete");
-
-            var hits: i32[>..] = [];
-            let hcnt = emoji_catalog::search(ui.emoji_query[..], hits, 200);
-            let show_n = if hcnt > 28 { 28 } else { hcnt };
-            let cell_w = (ui.w - 24) / 7;
-            let cell_h: i32 = 44;
-            for si in show_n {
-                let col_i: i32 = si % 7;
-                let row_i: i32 = si / 7;
-                let ex = 12 + col_i * cell_w;
-                let ey_r = ey + 48 + row_i * cell_h;
-                let eidx = hits[si];
-                let em = emoji_catalog::glyph_at(eidx);
-                mobile_kmob::text(fb, ex, ey_r, cell_w, cell_h, em, 22, 400, p.strong, mobile_kmob::ALIGN_CENTER, true, false, true);
-                mobile_kmob::add_hit(fb, mobile_theme::ACT_INSERT_EMOJI, eidx, ex, ey_r, cell_w, cell_h, mobile_kmob::ROLE_BUTTON, "em_btn", em);
-            }
+            mobile_kmob::layer_begin(fb, 0, ey, ui.w, mobile_theme::emoji_tray_height(ui), ea);
+            draw_emoji_picker(fb, p, ui, ey, zh, rtl);
             mobile_kmob::layer_end(fb);
         }
         fb.accept_hits = saved_he;
@@ -1073,7 +1145,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     if mp > 0 && menu_i >= 0 && menu_i < (st.messages.len as! i32) {
         let m = st.messages[menu_i];
         let me = mobile_motion::ease_ios_decel(mp);
-        let sh: i32 = 248 + ui.safe_bottom;
+        let sh: i32 = mobile_theme::MSG_SHEET_HEIGHT + ui.safe_bottom;
         let drag_y = if ui.msg_menu_idx >= 0 && ui.motion.sheet_drag_y > 0 { ui.motion.sheet_drag_y } else { 0 };
         let drag_ratio = mobile_motion::clamp_milli((drag_y * 1000) / (if sh > 0 { sh } else { 248 }));
         let sa_base = mobile_motion::scale_alpha_u8(148, mobile_motion::ease_smooth(mp));
@@ -1093,9 +1165,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         mobile_kmob::rect_asym(fb, 0, sy, ui.w, sh, 16, 16, 0, 0, p.surface);
 
         // Top Row: 6 Instant Emoji Reactions with crisp 16ms staggered pop-in
-        let rcw = (ui.w - 32) / 6;
+        let rcw = (ui.w - 24) / 7;
         for rqi in 6 {
-            let rx = 16 + (rqi as! i32) * rcw;
+            let rx = 12 + (rqi as! i32) * rcw;
             let rq = mobile_theme::quick_react_at(rqi as! i32);
             let stag_off = (rqi as! i32) * 55;
             let sp_raw = if mp <= stag_off { 0 } else { mobile_motion::clamp_milli(((mp - stag_off) * 1000) / (1000 - stag_off)) };
@@ -1112,21 +1184,25 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             }
             mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_REACT, menu_i * 16 + (rqi as! i32), rx, sy + 10, rcw, 48, mobile_kmob::ROLE_BUTTON, "qreact", rq);
         }
+        let more_x = 12 + 6 * rcw;
+        mobile_theme::draw_circle_plus_icon(fb, more_x + rcw / 2, sy + 34, p.primary_fg);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_REACTION_PICKER, menu_i, more_x, sy + 10, rcw, 48, mobile_kmob::ROLE_BUTTON, "react_more", message::tr(zh, "More reactions", "更多表情回应"));
         mobile_kmob::line(fb, 16, sy + 64, ui.w - 16, sy + 64, 6, p.divider);
 
         let editable = chat_state::can_edit_text(m);
-        let albls: const u8[:][9] = [
+        let albls: const u8[:][10] = [
             message::tr(zh, "Copy", "复制"),
             message::tr(zh, "Forward", "转发"),
             message::tr(zh, "Quote", "引用"),
             message::tr(zh, "Translate", "翻译"),
-            message::tr(zh, "Favorite", "收藏"),
+            if chat_state::favorite_index(st,m.msg_id[..]) >= 0 { message::tr(zh, "Unsave", "取消收藏") } else { message::tr(zh, "Favorite", "收藏") },
             message::tr(zh, "Select", "多选"),
             message::tr(zh, "Delete", "删除"),
             message::tr(zh, "Recall", "撤回"),
-            message::tr(zh, "Edit", "编辑")
+            message::tr(zh, "Edit", "编辑"),
+            if st.top_msg_id[..] == m.msg_id[..] { message::tr(zh,"Unpin","取消置顶") } else { message::tr(zh,"Pin","置顶") }
         ];
-        let aacts: i32[9] = [
+        let aacts: i32[10] = [
             mobile_theme::ACT_MSG_COPY,
             mobile_theme::ACT_MSG_FORWARD,
             mobile_theme::ACT_MSG_REPLY,
@@ -1135,24 +1211,35 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             mobile_theme::ACT_MSG_MULTI_START,
             mobile_theme::ACT_MSG_DELETE,
             mobile_theme::ACT_MSG_RECALL,
-            mobile_theme::ACT_MSG_EDIT
+            mobile_theme::ACT_MSG_EDIT, mobile_theme::ACT_MSG_PIN
         ];
-        let cnt_a: i32 = if editable { 9 } else if m.is_send { 8 } else { 7 };
-        let cols: i32 = if editable { 5 } else { 4 };
+        let order: i32[10] = [0,8,1,2,3,4,9,5,6,7];
+        var visible: i32[>..] = [];
+        for item in order {
+            if item == 8 && !editable { continue; }
+            if item == 7 && (!m.is_send || m.msg_id.len == 0) { continue; }
+            if item == 9 && !chat_state::may_pin(st.active_ch_type, st.group_role, m.msg_id.len > 0, m.is_recalled) { continue; }
+            visible.push(item);
+        }
+        let cols: i32 = if visible.len > 8 { 5 } else { 4 };
         let gw4 = (ui.w - 24) / cols;
-        for pos in cnt_a {
-            let ai: i32 = if editable && pos == 1 { 8 } else if editable && pos > 1 { pos - 1 } else { pos };
+        for j in visible.len {
+            let pos = j as! i32;
+            let ai = visible[j];
             let col_i: i32 = pos % cols;
             let row_i: i32 = pos / cols;
             let ax = 12 + col_i * gw4;
-            let ay = sy + 76 + row_i * 54;
+            let ay = sy + 72 + row_i * 74;
             let is_red = ai == 6 || ai == 7;
-            mobile_kmob::rect(fb, ax + 4, ay, gw4 - 8, 44, 10, if is_red { p.danger_bg } else { p.tonal });
-            mobile_kmob::text(fb, ax + 4, ay, gw4 - 8, 44, albls[ai], 14, 500, if is_red { p.danger } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, aacts[ai], menu_i, ax, ay, gw4, 48, mobile_kmob::ROLE_BUTTON, "msg_act", albls[ai]);
+            let fg = if is_red { p.danger } else { p.strong };
+            let bg = if is_red { p.danger_bg } else { p.tonal };
+            mobile_kmob::rect(fb, ax + gw4 / 2 - 21, ay, 42, 42, 13, bg);
+            mobile_theme::draw_message_icon(fb, aacts[ai], ax + gw4 / 2, ay + 21, fg, bg);
+            mobile_kmob::text(fb, ax, ay + 43, gw4, 22, albls[ai], 12, 500, fg, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+            mobile_kmob::add_hit(fb, aacts[ai], menu_i, ax, ay, gw4, 68, mobile_kmob::ROLE_BUTTON, "msg_act", albls[ai]);
         }
 
-        let cy_c = sy + 188;
+        let cy_c = sy + mobile_theme::MSG_SHEET_HEIGHT - 60;
         mobile_kmob::rect(fb, 0, cy_c, ui.w, 8, 0, p.bg);
         let c_lbl = message::tr(zh, "Cancel", "取消");
         mobile_kmob::text(fb, 0, cy_c + 8, ui.w, 50, c_lbl, 15, 500, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);

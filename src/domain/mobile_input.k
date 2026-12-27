@@ -69,3 +69,19 @@ fn keyboard_inset(height: i32, viewport: i32) -> i32
 {
     return if height < 0 { 0 } else if height > viewport { viewport } else { height };
 }
+
+// Only an explicit IME region may reopen an already committed suffix.
+// Repeated ordinary commits (e.g. "ll") must always remain distinct.
+fn can_reopen(used: i64, bytes: i64, matching: bool, pending: bool) -> bool
+    ensures exact: result == (matching && !pending && bytes > 0 && bytes <= 256 && bytes <= used && used <= 2048)
+{
+    return matching && !pending && bytes > 0 && bytes <= 256 && bytes <= used && used <= 2048;
+}
+
+fn reopen_suffix(draft: u8[..2048]&, preview: u8[..256]&, suffix: const u8[:]) -> bool {
+    let start = draft.len - suffix.len;
+    if start < 0 || !can_reopen(draft.len, suffix.len, draft[start..] == suffix, preview.len > 0) { return false; }
+    preview.append(suffix);
+    while draft.len > start { draft.pop(); }
+    return true;
+}

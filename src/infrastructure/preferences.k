@@ -39,6 +39,7 @@ struct Desktop {
     activity_enabled: bool = true,
     activity_show_x: bool = true,
     activity_show_github: bool = true,
+    activity_show_hn: bool = true,
     activity_notify: bool = false,
     activity_refresh_minutes: i32 = 15,
     activity_x_feed_url: u8[..512] = "",
@@ -252,6 +253,7 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         activity_enabled: json_codec::body_bool(raw[..],"activity_enabled",true),
         activity_show_x: json_codec::body_bool(raw[..],"activity_show_x",true),
         activity_show_github: json_codec::body_bool(raw[..],"activity_show_github",true),
+        activity_show_hn: json_codec::body_bool(raw[..],"activity_show_hn",true),
         activity_notify: json_codec::body_bool(raw[..],"activity_notify",false),
         activity_refresh_minutes: ar,
         ..
@@ -307,6 +309,7 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_bool(buf, "screenshot_hide_window", prefs.screenshot_hide_window, true);
     json_codec::jb_bool(buf, "activity_enabled", prefs.activity_enabled, true);
     json_codec::jb_bool(buf, "activity_show_x", prefs.activity_show_x, true);
+    json_codec::jb_bool(buf, "activity_show_hn", prefs.activity_show_hn, true);
     json_codec::jb_bool(buf, "activity_show_github", prefs.activity_show_github, true);
     json_codec::jb_bool(buf, "activity_notify", prefs.activity_notify, true);
     json_codec::jb_i64(buf, "activity_refresh_minutes", prefs.activity_refresh_minutes, true);

@@ -12,6 +12,7 @@ const KMOB_VERSION: i32 = 3;
 const FLAG_DARK_MODE:      i32 = 1;
 const FLAG_WANTS_KEYBOARD: i32 = 2;
 const FLAG_NEEDS_TICK:     i32 = 4;
+const FLAG_RESTART_INPUT:  i32 = 8; // Reset IME context without hiding the keyboard.
 
 const OP_QUAD:          i32 = 1;
 const OP_TEXT:          i32 = 2;
@@ -68,6 +69,7 @@ root struct FrameBuilder {
     h:              i32          = 852,
     scale:          i32          = 3,
     dark:           bool         = true,
+    restart_input: bool = false,
     wants_keyboard: bool         = false,
     needs_tick:     bool         = false,
     accept_hits:    bool         = true,
@@ -112,6 +114,7 @@ fn reset(fb: FrameBuilder&, w: i32, h: i32, scale: i32, dark: bool, clear_c: u32
     fb.h = if h < 160 { 160 } else if h > 4096 { 4096 } else { h };
     fb.scale = if scale < 1 { 1 } else if scale > 4 { 4 } else { scale };
     fb.dark = dark;
+    fb.restart_input = false;
     fb.wants_keyboard = false;
     fb.needs_tick = false;
     fb.accept_hits = true;
@@ -291,6 +294,7 @@ fn encode(fb: const FrameBuilder&, out: u8[>..]&) -> i32 {
     var flags: i32 = 0;
     if fb.dark { flags |= FLAG_DARK_MODE; }
     if fb.wants_keyboard { flags |= FLAG_WANTS_KEYBOARD; }
+    if fb.wants_keyboard && fb.restart_input { flags |= FLAG_RESTART_INPUT; }
     if fb.needs_tick { flags |= FLAG_NEEDS_TICK; }
     push_u32(out, KMOB_MAGIC);
     push_u16(out, KMOB_VERSION);

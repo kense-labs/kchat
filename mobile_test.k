@@ -1,4 +1,4 @@
-// Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 18 Screens + Gestures + RTL).
+// Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 20 Screens + Gestures + RTL).
 
 import std;
 import os;
@@ -85,10 +85,33 @@ fn test_nav_and_new_contracts() {
 }
 
 fn test_emoji_catalog_search() {
-    assert(emoji_catalog::COUNT == 200);
+    assert(emoji_catalog::COUNT == 3963);
     var hits: i32[>..] = [];
     let all_n = emoji_catalog::search("", hits, 200);
     assert(all_n == 200);
+    var total: i32 = 0;
+    for group in 9 {
+        let n = emoji_catalog::search("", hits, emoji_catalog::COUNT, (group as! i32) + 1);
+        assert(n > 0);
+        total += n;
+    }
+    assert(total == emoji_catalog::COUNT);
+    for i in total {
+        let g = emoji_catalog::glyph_at(i);
+        assert(g.len > 0 && g.len <= 64);
+    }
+    assert(emoji_catalog::search("长颈鹿", hits) > 0);
+    assert(emoji_catalog::search("🧑🏻‍❤️‍💋‍🧑🏼", hits) == 1);
+    assert(emoji_catalog::suffix_bytes("hello👩🏽‍💻") == "👩🏽‍💻".len);
+    assert(!emoji_catalog::fits_composer(2044, 5));
+    var draft: u8[..2048] = "Hi he";
+    var preview: u8[..256] = "";
+    assert(!mobile_input::reopen_suffix(draft, preview, "Hi"));
+    assert(mobile_input::reopen_suffix(draft, preview, "he"));
+    assert(draft[..] == "Hi " && preview[..] == "he");
+    assert(!mobile_input::reopen_suffix(draft, preview, "Hi "));
+    assert(!message::has_rtl_script("The most important چچ"));
+    assert(message::has_rtl_script("😀 123 سلام hello"));
     let zh_n = emoji_catalog::search("笑哭", hits, 50);
     assert(zh_n >= 2);
     let en_n = emoji_catalog::search("FIRE", hits, 50);
@@ -294,7 +317,7 @@ fn test_metamask_url_and_lru() {
     assert(find(packed[..], "x-kchat-token: kt2") >= 0);
 }
 
-fn test_all_18_screens_and_rtl() {
+fn test_all_mobile_screens_and_rtl() {
     var st = chat_state::KChatState { .. };
     var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, safe_top: 44, safe_bottom: 24, sys_dark: false, .. };
     var fb = mobile_kmob::FrameBuilder { .. };
@@ -340,32 +363,55 @@ fn test_all_18_screens_and_rtl() {
 
     // 3. All Secondary Sub-Screens (Search, Add Friend, Create Group, Profile, Chat Info,
     //    Group Info, Forward, Merged, Favorites, Sessions, QR Card, Blocked, Settings Detail, Viewer)
-    let subs: i32[13] = [
+    let subs: i32[15] = [
         mobile_nav::SCREEN_SEARCH, mobile_nav::SCREEN_ADD_FRIEND, mobile_nav::SCREEN_CREATE_GRP,
         mobile_nav::SCREEN_PROFILE_CARD, mobile_nav::SCREEN_CHAT_INFO, mobile_nav::SCREEN_GROUP_INFO,
         mobile_nav::SCREEN_FORWARD_PICK, mobile_nav::SCREEN_MERGED_VIEW, mobile_nav::SCREEN_FAVORITES,
         mobile_nav::SCREEN_SESSIONS, mobile_nav::SCREEN_QR_CARD, mobile_nav::SCREEN_BLOCKED,
-        mobile_nav::SCREEN_SETTINGS_DETAIL
+        mobile_nav::SCREEN_SETTINGS_DETAIL, mobile_nav::SCREEN_MESSAGE_DETAILS, mobile_nav::SCREEN_MEMBERS
     ];
-    for si in 13 {
+    for si in subs.len {
         mobile_nav::nav_reset(ui.nav, subs[si]);
         let _ = mobile_ui::render_frame(fb, st, ui, buf);
         verify_kmob_frame(buf[..], false);
     }
 
-    // 4. Chat Room: Pre-Send Translation + Hold-to-Talk Overlay + 200-Emoji Search + Multi-Select + RTL
+    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_SETTINGS_DETAIL);
+    ui.settings_sub = 4;
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    var source_rows: i32 = 0;
+    for h in fb.hits { if h.action == mobile_theme::ACT_FEED_SETTING { source_rows += 1; } }
+    assert(source_rows == 5);
+    ui.settings_sub = 0;
+    // 4. Chat Room: Pre-Send Translation + Hold-to-Talk Overlay + Unicode Emoji Search + Multi-Select + RTL
     mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_CHAT);
     ui.focused_field = mobile_theme::MFLD_COMPOSER;
     ui.kb_height = 290;
     st.in_composer.clear();
     st.in_composer.append("？你能提高服务器的配置吗");
     assert(!message::has_rtl_script(st.in_composer[..]));
-    st.draft_tr_open = true;
+    assert(chat_state::open_draft_translation(st,translator::TARGET_EN));
+    var key: u8[>..] = [];
+    translator::format_draft_key(st.draft_tr_seq,key);
+    assert(translator::parse_draft_seq(key[..]) == st.draft_tr_seq);
+    assert(!chat_state::apply_draft_translation_result(st,st.draft_tr_seq-1,true,"stale",""));
     st.draft_tr_text.clear();
     st.draft_tr_text.append("Could you upgrade the server specs?");
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], true);
 
+    ui.restart_input = true;
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    assert((read_u16_le(buf[..], 6) & mobile_kmob::FLAG_RESTART_INPUT) != 0);
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    assert((read_u16_le(buf[..], 6) & mobile_kmob::FLAG_RESTART_INPUT) == 0);
+    var ready_tr = false;
+    for h in fb.hits { if h.action == mobile_theme::ACT_SEND_DRAFT_TR { ready_tr = true; } }
+    assert(ready_tr);
+    st.in_composer.append("!");
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    for h in fb.hits { assert(h.action != mobile_theme::ACT_SEND_DRAFT_TR); }
+    chat_state::clear_draft_translation(st);
     ui.kb_height = 0; ui.focused_field = mobile_theme::MFLD_NONE;
     ui.emoji_sheet_open = true;
     chat_state::set64(ui.emoji_query, "fire");
@@ -982,10 +1028,36 @@ fn test_mobile_history() {
     assert(st.in_composer[..] == "未发送");
     st.in_composer.clear();
     assert(!chat_state::begin_text_edit(st,90));
+    assert(!chat_state::may_pin(2,0,true,false) && !chat_state::may_pin(1,0,true,true));
+    assert(mobile_nav::may_manage_member(1,0,false,false));
+    assert(!mobile_nav::may_manage_member(1,0,false,true));
+    assert(!mobile_nav::may_manage_member(2,1,true,false));
+    assert(!mobile_nav::may_manage_member(1,1,false,false));
+    assert(mobile_nav::may_manage_member(2,1,false,true));
+    var ws_pin = ws_client::WsClient { .. };
+    st.group_role = 0;
+    chat_state::pin_message(st,ws_pin,"id0","test");
+    assert(st.top_msg_id.len == 0);
+    st.group_role = 1;
+    chat_state::pin_message(st,ws_pin,"id0","test");
+    assert(st.top_msg_id[..] == "id0");
+    assert(chat_state::begin_text_edit(st,0));
+    chat_state::cancel_text_edit(st);
+    assert(!st.has_editing && st.messages[0].text[..] == "Find Me");
+    st.messages[0].quoted_id.append("quoted-id");
+    st.messages[0].reply_preview.append("original quote");
     assert(chat_state::begin_text_edit(st,0));
     st.in_composer.append(" edited");
     var ws = ws_client::WsClient { .. };
     assert(chat_state::send_composer(st,ws));
+    assert(st.top_msg_text[..] == "Find Me edited");
+    chat_state::unpin_message(st,ws);
+    assert(st.top_msg_id.len == 0);
+    assert(find(st.messages[0].raw_content[..],"quoted-id") >= 0);
+    chat_state::toggle_reaction(st, ws, "id0", "🧑🏻‍❤️‍💋‍🧑🏼");
+    assert(st.reactions.len == 1 && st.reactions[0].emoji[..] == "🧑🏻‍❤️‍💋‍🧑🏼");
+    chat_state::toggle_reaction(st, ws, "id0", "🧑🏻‍❤️‍💋‍🧑🏼");
+    assert(st.reactions.len == 0);
     assert(st.messages[0].is_edited && !st.has_editing && st.messages.len == 91);
     var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, .. };
     var fb = mobile_kmob::FrameBuilder { .. };
@@ -1022,6 +1094,32 @@ fn test_mobile_history() {
         if hz.action == mobile_theme::ACT_MSG_EDIT && hz.arg_i == 2 { editable = true; }
     }
     assert(editable);
+    var more = false;
+    for hz in fb.hits { if hz.action == mobile_theme::ACT_REACTION_PICKER { more = true; } }
+    assert(more);
+    ui.confirm_action = mobile_theme::ACT_MSG_DELETE;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var confirm_hit = mobile_kmob::HitZone { .. };
+    assert(mobile_kmob::hit_test(fb,100,ui.h - 90,confirm_hit));
+    assert(confirm_hit.action == mobile_theme::ACT_CONFIRM);
+    assert(mobile_kmob::hit_test(fb,100,ui.h - 20,confirm_hit));
+    assert(confirm_hit.action == mobile_theme::ACT_DISMISS_CONFIRM);
+    ui.confirm_action = 0;
+    ui.msg_menu_idx = -1;
+    ui.emoji_sheet_open = true;
+    ui.kb_height = 300;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.emoji_hits.len == emoji_catalog::COUNT && ui.emoji_scroll_max > 0);
+    ui.emoji_page_scroll = ui.emoji_scroll_max;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var last = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_INSERT_EMOJI {
+            assert(hz.y >= ui.emoji_grid_top && hz.y + hz.h <= ui.h - ui.kb_height);
+            if hz.arg_i == emoji_catalog::COUNT - 1 { last = true; }
+        }
+    }
+    assert(last);
     st.messages[2].is_recalled = true;
     assert(!chat_state::begin_text_edit(st,2));
     st.messages[3].is_send = false;
@@ -1102,7 +1200,7 @@ fn main() {
     test_android_text_input();
     test_chat_layout_and_gestures();
     test_metamask_url_and_lru();
-    test_all_18_screens_and_rtl();
+    test_all_mobile_screens_and_rtl();
     test_android_release_updater_and_voice_m4a();
     test_motion_engine_and_midframes();
     test_contact_remark_sync_and_chat_skeleton();

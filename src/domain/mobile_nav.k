@@ -25,7 +25,9 @@ const SCREEN_FORWARD_PICK:    i32 = 14;
 const SCREEN_MERGED_VIEW:     i32 = 15;
 const SCREEN_QR_CARD:         i32 = 16;
 const SCREEN_BLOCKED:         i32 = 17;
-const SCREEN_MAX_ID:          i32 = 17;
+const SCREEN_MESSAGE_DETAILS: i32 = 18;
+const SCREEN_MEMBERS: i32 = 19;
+const SCREEN_MAX_ID:          i32 = 19;
 
 // Hold-to-Talk voice gesture zones (WeChat physical drag-to-cancel / drag-to-transcribe)
 const VOICE_HOLD_IDLE:   i32 = 0;
@@ -57,7 +59,7 @@ const IMG_MAX_SLOTS:    i32 = 120; // leaves headroom inside Android's 128-entry
 const HEADER_H_PT:      i32 = 52;
 const TABBAR_H_PT:      i32 = 58;
 const COMPOSER_MIN_PT:  i32 = 58;
-const COMPOSER_MAX_PT:  i32 = 224; // 82 + 20 padding + 32 reply + 48 translation + 42 mentions
+const COMPOSER_MAX_PT:  i32 = 224; // editor plus optional strips share this budget
 const COMPOSER_INPUT_MIN_PT: i32 = 38;
 const COMPOSER_INPUT_MAX_PT: i32 = 82;
 
@@ -462,4 +464,26 @@ fn lru_insert(lru: ImgLru&, key: const u8[:], ready: bool, evicted_id: i32&) -> 
     lru.slots[idx].ready = ready;
     lru.slots[idx].loading = !ready;
     return lru.slots[idx].image_id;
+}
+
+fn may_manage_member(role: i32, other: i32, same: bool, owner_only: bool) -> bool
+    ensures rank: !result || (role > other && other >= 0 && role <= 2)
+    ensures no_self: !same || !result
+    ensures ownership: !result || !owner_only || role == 2
+    ensures allowed: result == (!same && other >= 0 && role > other && role <= 2 && (!owner_only || role == 2))
+{
+    return !same && other >= 0 && role > other && role <= 2 && (!owner_only || role == 2);
+}
+
+fn strip_room(available: i32, input_h: i32) -> i32
+    requires editor: input_h >= COMPOSER_INPUT_MIN_PT && input_h <= COMPOSER_INPUT_MAX_PT
+    ensures nonnegative: result >= 0
+    ensures bounded: result + input_h + 20 <= COMPOSER_MAX_PT
+    ensures cropped: available >= input_h + 20 || result == 0
+    ensures exact: !(available >= input_h + 20 && available <= COMPOSER_MAX_PT) || result + input_h + 20 == available
+    ensures full: available <= COMPOSER_MAX_PT || result + input_h + 20 == COMPOSER_MAX_PT
+{
+    if available <= input_h + 20 { return 0; }
+    if available > COMPOSER_MAX_PT { return COMPOSER_MAX_PT - input_h - 20; }
+    return available - input_h - 20;
 }

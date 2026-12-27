@@ -700,7 +700,9 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                 name: req.name, image: req.image, ..
             };
             var data: u8[>..] = [];
-            let read_ok = req.data_path.len > 0 && read_file(req.data_path[..], data) && data.len > 0;
+            // Forwarding needs a fresh upload reference for the recipient.
+            let read_ok = if req.mid.len > 0 { attachments::download(c, req.mid[..], req.size, data) }
+                else { req.data_path.len > 0 && read_file(req.data_path[..], data) && data.len > 0 };
             if req.data_path.len > 0 { let _ = os::delete_file(req.data_path[..]); }
             var thumb: u8[>..] = [];
             let has_thumb = req.thumb_path.len > 0 && read_file(req.thumb_path[..], thumb) && thumb.len > 0;
@@ -1166,6 +1168,20 @@ fn poll_update(w: Worker&, out: UpdateResp&) -> bool {
     if r.kind != RESP_UPDATE_PROGRESS && r.seq == w.update_seq { w.update_inflight = false; }
     out = r;
     return true;
+}
+
+fn request_att_forward(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                       target: const u8[:], channel: i32, mid: const u8[:], name: const u8[:], size: i64, image: bool) -> bool {
+    if !w.started || auth_token.len == 0 || target.len == 0 || mid.len == 0 || size <= 0 || size > attachments::LIMIT { return false; }
+    w.att_up_seq += 1;
+    var req = AttReq { kind: REQ_ATT_UPLOAD, seq: w.att_up_seq, channel: channel, size: size, image: image, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, auth_token);
+    cpy128(req.target, target);
+    cpy128(req.mid, mid);
+    cpy128(req.name, name);
+    return channel::try_send<AttReq>(w.att_req_ch, req) > 0;
 }
 
 fn request_att_upload(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],

@@ -736,6 +736,9 @@ fn render_activity_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     mobile_kmob::rect(fb, 0, 0, ui.w, hy + hh, 0, p.bar);
     mobile_kmob::line(fb, 0, hy + hh - 1, ui.w, hy + hh - 1, 6, p.divider);
     mobile_kmob::text(fb, 68, hy, ui.w - 136, hh, message::tr(zh, "Subscriptions", "订阅动态"), 17, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    let prefs_x = if rtl { ui.w - 28 } else { 28 };
+    mobile_theme::draw_gear_icon(fb,prefs_x,hy+hh/2,p.strong);
+    mobile_kmob::add_hit(fb,mobile_theme::ACT_OPEN_SETTINGS_SUB,4,prefs_x-22,hy,44,hh,mobile_kmob::ROLE_BUTTON,"feed_settings",message::tr(zh,"Feed settings","订阅设置"));
     let ref_cx = if rtl { 28 } else { ui.w - 28 };
     mobile_theme::draw_refresh_icon(fb, ref_cx, hy + hh / 2, if st.activity_loading { p.primary_fg } else { p.strong });
     mobile_kmob::add_hit(fb, mobile_theme::ACT_ACTIVITY_REFRESH, 0, ref_cx - 22, hy, 44, hh, mobile_kmob::ROLE_BUTTON, "act_refresh", message::tr(zh, "Refresh", "刷新"));
