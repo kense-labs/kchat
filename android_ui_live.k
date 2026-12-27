@@ -10,6 +10,7 @@ import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
 import src.domain.protocol;
 import src.domain.message;
+import src.domain.json_codec;
 import src.domain.voice;
 
 fn safe_length(n: i64) -> bool
@@ -120,5 +121,40 @@ fn main() {
     assert(ws_client::publish(ws,"p_msg",user.user_id[..],kind[..],payload[..],3,"apk-document"));
     assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-document",ev) && ev.code == 0);
     write_stdout("android_ui_live: text document published\n");
+    // A removed selection never reaches the peer. Both retained attachments
+    // must be acknowledged in selection order before the text is published.
+    let until = ws_client::mono_ms()+165000;
+    while ws_client::mono_ms() < until {
+        sleep_ms(800);
+        q.clear();
+        protocol::enc_qry_hismsgs(user.user_id[..],1,0,20,q);
+        assert(ws_client::query(ws,"draft-history","qry_hismsgs","",q[..]));
+        assert(wait_for(ws,ws_client::EV_QUERY_ACK,"draft-history",ev) && ev.code == 0);
+        hist.clear();
+        protocol::decode_down_msgs_list(ws_client::reply_data(ws,ev),hist);
+        if hist.len >= 10 { break; }
+    }
+    assert(hist.len == 10);
+    var received: u8[>..] = [];
+    var label: u8[>..] = [];
+    for i in 3 {
+        let row = hist[2-i];
+        assert(row.sender_id[..] == user.user_id[..] && row.msg_seq > hist[3-i].msg_seq);
+        if i == 2 {
+            message::parse_message_preview(row.msg_type[..],row.msg_content[..],label);
+            assert(row.msg_type[..] == message::MSG_TEXT && label[..] == "附件说明 aa");
+        } else {
+            label.clear();
+            assert(json_codec::body_str(row.msg_content[..],"name",label));
+            let size = json_codec::body_i64(row.msg_content[..],"size",0);
+            assert(attachments::download(peer_api,row.msg_id[..],size,received));
+            if i == 0 {
+                assert(row.msg_type[..] == message::MSG_FILE && label[..] == "资料 📎.txt" && received[..] == "KChat draft bytes 你好");
+            } else {
+                assert(row.msg_type[..] == message::MSG_IMG && label[..] == "图片.png" && starts_with(received[..],"\x89PNG\r\n\x1a\n"));
+            }
+        }
+    }
+    write_stdout("android_ui_live: draft files downloaded in order with original names and caption\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

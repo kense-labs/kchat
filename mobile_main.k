@@ -24,6 +24,8 @@ import src.infrastructure.updater;
 import src.infrastructure.api_client;
 import src.infrastructure.ws_client;
 import src.infrastructure.async_net;
+import src.application.mobile_media;
+import src.application.draft_transfer;
 import src.application.chat_state;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
@@ -508,7 +510,12 @@ fn trigger_send_composer() {
         append_fixed2048(g_st.in_composer, g_ui.ime_composing[..]);
         g_ui.ime_composing.clear();
     }
-    if trim(g_st.in_composer[..]).len == 0 { return; }
+    let files = chat_state::draft_attachment_count(g_st) > 0;
+    if trim(g_st.in_composer[..]).len == 0 && !files { return; }
+    if files && g_st.demo {
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Sign in to send attachments","登录后可发送附件"));
+        return;
+    }
     if g_st.demo && !g_st.has_editing {
         var m = chat_state::ChatMessage {
             channel_type: g_st.active_ch_type,
@@ -565,11 +572,6 @@ fn basename_of(path: const u8[:]) -> const u8[:] {
     return path;
 }
 
-fn is_image_filename(name: const u8[:]) -> bool {
-    return ends_with(name, ".png") || ends_with(name, ".jpg") || ends_with(name, ".jpeg") ||
-           ends_with(name, ".webp") || ends_with(name, ".PNG") || ends_with(name, ".JPG");
-}
-
 fn stop_voice_recording_and_finish(zone: i32) {
     let _ = mobile_host::audio_record_stop();
     g_ui.voice_recording = false;
@@ -596,11 +598,13 @@ fn stop_voice_recording_and_finish(zone: i32) {
     }
     if has_audio && !g_st.demo && g_wsc.connected {
         let vname = basename_of(g_ui.voice_rec_path[..]);
-        let _ = async_net::request_att_upload(
+        if async_net::request_att_upload(
             g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
             g_st.active_target[..], g_st.active_ch_type, vname, false, vbytes[..], []
-        );
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Sending voice…", "正在发送语音…"));
+        ) {
+            g_ui.voice_uploads.push(g_net.att_up_seq);
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Sending voice…", "正在发送语音…"));
+        } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Voice upload failed","语音发送失败")); }
     }
 }
 
@@ -1289,6 +1293,19 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_ui.mention_bar_open = false;
         return;
     }
+    if action == mobile_theme::ACT_REMOVE_ATTACHMENT || action == mobile_theme::ACT_NEXT_ATTACHMENT {
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || g_in_bg { return; }
+        let count = chat_state::draft_attachment_count(g_st);
+        let ord = mobile_media::selected(g_ui.attachment_ordinal,count);
+        let index = chat_state::draft_attachment_index(g_st,ord);
+        if index < 0 || g_st.draft_attachments[index].id != arg_i { return; }
+        if action == mobile_theme::ACT_NEXT_ATTACHMENT {
+            g_ui.attachment_ordinal = mobile_media::selected(ord+1,count);
+        } else if chat_state::remove_draft_attachment(g_st,index) {
+            g_ui.attachment_ordinal = mobile_media::selected(ord,count-1);
+        }
+        return;
+    }
     if action == mobile_theme::ACT_PICK_PHOTO || action == mobile_theme::ACT_PICK_CAMERA || action == mobile_theme::ACT_PICK_FILE {
         g_ui.plus_sheet_open = false;
         g_st.choosing_avatar = false;
@@ -1296,7 +1313,12 @@ fn dispatch_action(action: i32, arg_i: i32) {
             else if action == mobile_theme::ACT_PICK_FILE { mobile_host::MEDIA_FILE }
             else { mobile_host::MEDIA_PHOTO };
         let req_id = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
-        g_ui.pending_media_kind = kind;
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || !g_st.has_active_conv || g_in_bg { return; }
+        if g_st.has_editing || chat_state::draft_attachment_busy(g_st) {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Finish editing or sending first","请先完成编辑或发送"));
+            return;
+        }
+        g_ui.media_selection = mobile_media::begin(g_st,req_id,false);
         if kind == mobile_host::MEDIA_CAMERA && mobile_host::is_mobile_host() {
             // Defer camera launch until kmobile_permission_result confirms CAMERA permission
             g_pending_perm_action = 1;
@@ -1989,7 +2011,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_PICK_MY_AVATAR {
         g_st.choosing_avatar = true;
         let req_id = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
-        g_ui.pending_media_kind = mobile_host::MEDIA_PHOTO;
+        g_ui.media_selection = mobile_media::begin(g_st,req_id,true);
         mobile_host::request_permission(mobile_host::PERM_PHOTOS);
         mobile_host::pick_media(req_id, mobile_host::MEDIA_PHOTO);
         return;
@@ -2088,6 +2110,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_LOGOUT {
+        g_ui.media_selection = mobile_media::Selection { .. };
+        g_ui.voice_uploads.clear();
         g_ui.feedback = mobile_feedback::Form { .. };
         g_ui.chat_measures.clear();
         if !mobile_drafts::close(g_store, g_writer, g_st, ws_client::mono_ms()) {
@@ -2447,7 +2471,7 @@ fn tick_mobile_motion() {
     g_ui.motion.draft_tr_p = mobile_motion::step_progress(g_ui.motion.draft_tr_p, g_st.draft_tr_open, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
     g_ui.motion.mention_p = mobile_motion::step_progress(g_ui.motion.mention_p, g_ui.mention_bar_open && g_st.active_ch_type == 2, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
     g_ui.motion.multi_p = mobile_motion::step_progress(g_ui.motion.multi_p, g_ui.multi_select_mode, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
-    let has_draft_now = g_st.in_composer.len > 0 || (g_ui.focused_field == mobile_theme::MFLD_COMPOSER && g_ui.ime_composing.len > 0);
+    let has_draft_now = chat_state::draft_attachment_count(g_st) > 0 || g_st.in_composer.len > 0 || (g_ui.focused_field == mobile_theme::MFLD_COMPOSER && g_ui.ime_composing.len > 0);
     g_ui.motion.send_btn_p = mobile_motion::step_progress(g_ui.motion.send_btn_p, has_draft_now, dt_ms, 160, 130);
 
     // 6. Step Hold-to-Talk overlay & target ring emphasis
@@ -2895,6 +2919,7 @@ fn pump_runtime() {
     // 3. Drain attachments & portraits
     var aresp = async_net::AttResp { .. };
     while async_net::poll_att(g_net, aresp) {
+        if draft_transfer::receive(g_st,g_wsc,aresp) { continue; }
         if aresp.kind == async_net::RESP_ATT_DOWNLOAD {
             if mobile_document::receive(g_ui.document,g_st,aresp) { continue; }
             if !aresp.image && aresp.seq != g_ui.voice_seq {
@@ -2939,8 +2964,7 @@ fn pump_runtime() {
             }
         } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.mid.len > 0 {
             ordered_forward::upload_result(g_ui.forward_batch,g_st,g_wsc,aresp);
-        } else if aresp.kind == async_net::RESP_ATT_UPLOAD {
-            g_st.att_upload_pct = 0;
+        } else if aresp.kind == async_net::RESP_ATT_UPLOAD && mobile_media::consume_voice(g_ui.voice_uploads,aresp.seq) {
             if aresp.ok && g_st.session.active {
                 var kind: u8[>..] = []; var content: u8[>..] = [];
                 message::build_file_payload(aresp.name[..], aresp.file_ref[..], aresp.size, aresp.image, kind, content, aresp.thumb_ref[..], aresp.thumb_w, aresp.thumb_h);
@@ -2958,6 +2982,8 @@ fn pump_runtime() {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Avatar updated", "头像已更新"));
         }
     }
+
+    let _ = draft_transfer::pump(g_st,g_wsc,g_net);
 
     // 4. Drain voice ASR transcripts
     var vr_resp = async_net::VoiceResp { .. };
@@ -3492,42 +3518,49 @@ export fn kmobile_set_sandbox_dir(utf8_ptr: u64, len: i32) -> i32 {
     return s.len as! i32;
 }
 
+// Opt into bounded Android imports with temporary paths owned by the host.
+export fn kmobile_media_limit() -> i32
+    ensures limit: result == 8388608
+{
+    return attachments::LIMIT as! i32;
+}
+
 export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32) -> i32 {
-    let _ = req_id;
-    // Android/iOS native host sends status == 1 on success, status == 0 on user cancel
-    if status == 0 || utf8_ptr == 0 || len <= 0 { g_st.choosing_avatar = false; return 0; }
-    var path: u8[>..] = []; copy_c_utf8(utf8_ptr, len, path);
-    if path.len == 0 { g_st.choosing_avatar = false; return 0; }
-    var bytes: u8[>..] = [];
-    if !read_file(path[..], bytes) || bytes.len == 0 {
-        g_st.choosing_avatar = false;
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Failed to read file", "无法读取所选文件"));
+    let pick = g_ui.media_selection;
+    if req_id <= 0 || pick.id != req_id { return 0; }
+    g_ui.media_selection = mobile_media::Selection { .. };
+    g_st.choosing_avatar = false;
+    if status == 0 || !mobile_media::valid(pick,g_st,req_id,mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT) { return 0; }
+    var raw: u8[>..] = [];
+    var path: u8[>..] = [];
+    copy_c_utf8(utf8_ptr,len,raw);
+    mobile_input::decode_ime(raw[..],path);
+    if status != 1 || !chat_state::stage_file_path(g_st,path[..]) {
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Unreadable, empty, name too long or over 8 MiB","无法读取、空文件、名称过长或超过 8 MiB"));
         return 0;
     }
-    let fname = basename_of(path[..]);
-    let is_img = g_ui.pending_media_kind != mobile_host::MEDIA_FILE || is_image_filename(fname);
-    if g_st.choosing_avatar {
-        g_st.choosing_avatar = false;
-        if !g_st.demo && g_st.session.active {
-            let _ = async_net::request_att_portrait(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.session.user_id[..], g_st.session.nickname[..], false, bytes[..]);
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Uploading avatar…", "正在上传头像…"));
+    if pick.avatar {
+        let ok = !g_st.demo && async_net::request_att_portrait(g_net,g_st.session.server_url[..],g_st.session.app_key[..],
+            g_st.session.authorization[..],g_st.session.user_id[..],g_st.session.nickname[..],false,g_st.attachment_bytes[..]);
+        chat_state::clear_attachment(g_st);
+        if !ok { return 0; }
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Uploading avatar…","正在上传头像…"));
+        return 1;
+    }
+    if !chat_state::queue_attachment(g_st) { chat_state::clear_attachment(g_st); return 0; }
+    g_ui.voice_mode = false;
+    g_ui.attachment_ordinal = chat_state::draft_attachment_count(g_st)-1;
+    let idx = chat_state::draft_attachment_index(g_st,g_ui.attachment_ordinal);
+    if idx >= 0 && g_st.draft_attachments[idx].image {
+        var evicted: i32 = 0;
+        let slot = mobile_nav::lru_touch_or_alloc(g_ui.img_lru,g_st.draft_attachments[idx].client_uid[..],evicted);
+        if evicted > 0 { mobile_host::evict_image(evicted); }
+        if slot >= 0 {
+            let id = g_ui.img_lru.slots[slot].image_id;
+            g_ui.img_lru.slots[slot].ready = mobile_host::upload_image_encoded(id,chat_state::draft_attachment_bytes(g_st,idx),192);
         }
-        return 1;
     }
-    if g_st.demo {
-        chat_state::notify_toast(g_st, str(message::tr(g_st.zh, "Selected: ", "已选择："), fname)[..]);
-        return 1;
-    }
-    if g_st.session.active && g_st.has_active_conv && g_wsc.connected {
-        g_st.att_upload_pct = 15;
-        let _ = async_net::request_att_upload(
-            g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
-            g_st.active_target[..], g_st.active_ch_type, fname, is_img, bytes[..], []
-        );
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Uploading…", "正在上传…"));
-        return 1;
-    }
-    return 0;
+    return 1;
 }
 
 export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {

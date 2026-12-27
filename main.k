@@ -26,6 +26,7 @@ import src.domain.thumbnail;
 import src.domain.media_queue;
 import src.interfaces.composer;
 import src.application.chat_state;
+import src.application.draft_transfer;
 import src.domain.link_preview;
 import src.domain.activity;
 import src.domain.release_info;
@@ -731,22 +732,7 @@ fn pump_attachments(st: chat_state::KChatState&, wsc: ws_client::WsClient&, net_
                 }
                 changed = true;
             }
-        } else if aresp.kind == async_net::RESP_ATT_PROGRESS && aresp.seq == st.draft_upload_seq && st.draft_upload_seq > 0 {
-            st.att_upload_pct = aresp.progress_pct;
-            st.att_upload_sent = aresp.sent_bytes;
-            if aresp.total_bytes > 0 { st.att_upload_total = aresp.total_bytes; }
-            st.att_upload_bps = aresp.speed_bps;
-            changed = true;
-        } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.seq == st.draft_upload_seq && st.draft_upload_seq > 0 {
-            let upload_idx = chat_state::draft_upload_index(st);
-            st.draft_upload_seq = 0;
-            if aresp.ok && upload_idx >= 0 && aresp.target[..] == st.att_upload_target[..] &&
-               aresp.channel == st.att_upload_channel && aresp.name[..] == st.att_upload_name[..] &&
-               aresp.size == st.draft_attachments[upload_idx].size && aresp.image == st.draft_attachments[upload_idx].image {
-                let _ = chat_state::publish_draft_upload(st, wsc, aresp.file_ref[..], aresp.thumb_ref[..], aresp.thumb_w, aresp.thumb_h);
-            } else {
-                chat_state::fail_draft_upload(st);
-            }
+        } else if draft_transfer::receive(st,wsc,aresp) {
             changed = true;
         } else if aresp.kind == async_net::RESP_ATT_PORTRAIT && aresp.seq == net_worker.att_up_seq {
             st.attachment_sending = false;
@@ -767,16 +753,7 @@ fn pump_attachments(st: chat_state::KChatState&, wsc: ws_client::WsClient&, net_
             changed = true;
         }
     }
-    if chat_state::expire_draft_upload(st, ws_client::mono_ms()) { changed = true; }
-    let upload_i = if !st.attachment_sending && !st.async_att_portrait_pending { chat_state::begin_draft_upload(st) } else { -1 };
-    if upload_i >= 0 {
-        if wsc.connected && async_net::request_att_upload(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..],
-            st.att_upload_target[..], st.att_upload_channel, st.att_upload_name[..], st.draft_attachments[upload_i].image,
-            chat_state::draft_attachment_bytes(st, upload_i), chat_state::draft_attachment_thumbnail(st, upload_i)) {
-            st.draft_upload_seq = net_worker.att_up_seq;
-        } else { chat_state::fail_draft_upload(st); }
-        changed = true;
-    }
+    if draft_transfer::pump(st,wsc,net_worker) { changed = true; }
     return changed;
 }
 

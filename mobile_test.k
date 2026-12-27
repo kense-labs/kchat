@@ -2,6 +2,8 @@
 
 import std;
 import os;
+import src.application.mobile_media;
+import src.application.draft_transfer;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
 import src.application.ordered_forward;
@@ -124,6 +126,69 @@ fn test_emoji_catalog_search() {
     let en_n = emoji_catalog::search("FIRE", hits, 50);
     assert(en_n >= 1);
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
+}
+
+fn test_attachment_draft() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.demo = false;
+    st.async_net_enabled = true;
+    var ws = ws_client::WsClient { .. };
+    var ui = mobile_theme::MobileUiState { w:320, h:568, scale:2, .. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    let pick = mobile_media::begin(st,9,false);
+    assert(mobile_media::valid(pick,st,9,true));
+    assert(!mobile_media::valid(pick,st,8,true) && !mobile_media::valid(pick,st,9,false));
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for i in 10 {
+        chat_state::set128(st.attachment_name,str("资料 ",i,".txt"));
+        st.attachment_bytes.append("abc");
+        let ok = chat_state::queue_attachment(st);
+        assert(ok == (i < 9));
+    }
+    assert(chat_state::draft_attachment_count(st) == 9);
+    ui.kb_height = 274;
+    for side in 2 {
+        st.rtl = side == 1;
+        ui.attachment_ordinal = 8;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var n: i32 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_REMOVE_ATTACHMENT || h.action == mobile_theme::ACT_NEXT_ATTACHMENT ||
+               h.action == mobile_theme::ACT_SEND_MSG || h.action == mobile_theme::ACT_TOGGLE_PLUS {
+                assert(h.x >= 0 && h.x+h.w <= 320 && h.y >= 0 && h.y+h.h <= 294);
+                n += 1;
+            }
+        }
+        assert(n == 4);
+    }
+    let original = st.active_target;
+    chat_state::set128(st.active_target,"other");
+    assert(!mobile_media::valid(pick,st,9,true) && chat_state::draft_attachment_count(st) == 0);
+    assert(!chat_state::remove_draft_attachment(st,0));
+    st.active_target = original;
+    assert(chat_state::remove_draft_attachment(st,8));
+    assert(mobile_media::selected(8,8) == 0);
+    assert(!chat_state::send_composer(st,ws));
+    assert(chat_state::draft_attachment_count(st) == 8 && !chat_state::draft_attachment_busy(st));
+    ws.connected = true;
+    assert(chat_state::send_composer(st,ws) && !chat_state::send_composer(st,ws));
+    assert(!chat_state::remove_draft_attachment(st,0));
+    assert(chat_state::begin_draft_upload(st) == 0);
+    st.draft_upload_seq = 11;
+    var r = async_net::AttResp { kind: async_net::RESP_ATT_PROGRESS, seq: 11, progress_pct: 64, .. };
+    assert(draft_transfer::receive(st,ws,r) && st.att_upload_pct == 64);
+    r.kind = async_net::RESP_ATT_UPLOAD;
+    r.seq = 10;
+    assert(!draft_transfer::receive(st,ws,r) && st.draft_upload_seq == 11);
+    r.seq = 11;
+    assert(draft_transfer::receive(st,ws,r) && !chat_state::draft_attachment_busy(st));
+    assert(st.draft_attachments[0].failed && chat_state::draft_attachment_bytes(st,0) == "abc");
+    assert(!draft_transfer::receive(st,ws,r));
+    ui.voice_uploads.push(12);
+    assert(!mobile_media::consume_voice(ui.voice_uploads,11));
+    assert(mobile_media::consume_voice(ui.voice_uploads,12) && !mobile_media::consume_voice(ui.voice_uploads,12));
 }
 
 fn test_feedback() {
@@ -1550,6 +1615,7 @@ fn main() {
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_attachment_draft();
     test_feedback();
     test_document_actions();
     test_individual_forward();

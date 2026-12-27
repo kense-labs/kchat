@@ -11,6 +11,7 @@ import std;
 import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
+import src.application.mobile_media;
 import src.application.chat_state;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
@@ -65,6 +66,8 @@ const ACT_TRANSLATION_BILINGUAL: i32 = 202;
 const ACT_MENTION_ONLY: i32 = 203;
 const ACT_FEED_SETTING: i32 = 204;
 const ACT_DOCUMENT_RETRY: i32 = 210;
+const ACT_REMOVE_ATTACHMENT: i32 = 214;
+const ACT_NEXT_ATTACHMENT: i32 = 215;
 const ACT_OPEN_FEEDBACK: i32 = 212;
 const ACT_SUBMIT_FEEDBACK: i32 = 213;
 const ACT_DOCUMENT_USE: i32 = 211;
@@ -359,7 +362,9 @@ root struct MobileUiState {
     sandbox_dir:        u8[..256]            = "",
     deep_link:          u8[..256]            = "",
     next_media_req_id:  i32                  = 1,
-    pending_media_kind: i32                  = 0,
+    media_selection: mobile_media::Selection = mobile_media::Selection { .. },
+    attachment_ordinal: i64 = 0,
+    voice_uploads: i64[>..] = [],
     motion:             mobile_motion::MotionState = mobile_motion::MotionState { .. },
     intro_active:       bool                 = false,
     intro_leaving:      bool                 = false,
