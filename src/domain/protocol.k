@@ -508,6 +508,7 @@ fn decode_sync_msgs_resp(raw: const u8[:], out: DownMsgPb[>..]&, max_t_out: i64&
 }
 
 struct ConversationPb {
+    read_seq: i64 = 0,
     target_id:      u8[..128]  = "",
     channel_type:   i32        = 1,
     sort_time:      i64        = 0,
@@ -545,7 +546,8 @@ fn decode_conversation(raw: const u8[:], out: ConversationPb&) {
                 set_s64(out.latest_type, dm.msg_type[..]);
                 set_s4096(out.latest_content, dm.msg_content[..]);
             }
-        } else if fnm == 9 && wt == WIRE_VARINT { let v, ok = read_varint(raw, pos); if ok { out.is_top = v != 0; } }
+        } else if fnm == 7 && wt == WIRE_VARINT { let v, ok = read_varint(raw, pos); if ok { out.read_seq = v as! i64; } }
+        else if fnm == 9 && wt == WIRE_VARINT { let v, ok = read_varint(raw, pos); if ok { out.is_top = v != 0; } }
         else if fnm == 11 && wt == WIRE_VARINT { let v, ok = read_varint(raw, pos); if ok { out.undisturb = v != 0; } }
         else if fnm == 12 && wt == WIRE_LEN {
             let sl, ok = read_len_slice(raw, pos);

@@ -140,6 +140,7 @@ struct ConversationItem {
     preview:      u8[..256] = "",
     sort_time:    i64       = 0,
     unread_count: i64       = 0,
+    read_seq: i64 = 0,
     is_top:       bool      = false,
     undisturb:    bool      = false,
     unread_tag:   bool      = false,
@@ -263,7 +264,17 @@ struct DraftAttachment {
     reply_id: u8[..128] = "",
 }
 
+struct MentionSeek {
+    kind: i32 = 0,
+    read_seq: i64 = 0,
+    before: i64 = -1,
+    pages: i32 = 4,
+    tag: u8[..128] = "",
+    deadline: i64 = 0,
+}
+
 root struct KChatState {
+    mention_seek: MentionSeek = MentionSeek { .. },
     // Session & navigation
     session:         Session = Session { .. },
     modified_return: bool = false,
@@ -2647,7 +2658,77 @@ fn accept_search(st: KChatState&, tag: const u8[:], code: i32, data: const u8[:]
     st.finding = false;
 }
 
+// Scan authorized pages separately so intermediate rows cannot send read receipts.
+fn mention_candidate(kind: i32, wanted: i32, incoming: bool, recalled: bool, seq: i64, read_seq: i64) -> bool
+    ensures exact: result == (incoming && !recalled && seq > read_seq && (kind == 2 || (wanted == 1 && kind == 1)))
+{
+    return incoming && !recalled && seq > read_seq && (kind == 2 || (wanted == 1 && kind == 1));
+}
+
+fn more_mentions(before: i64, next: i64, read_seq: i64, count: i64) -> bool
+    ensures progress: !result || (next > 1 && next < before && next > read_seq)
+    ensures complete_page: result == (count == 50 && next > 1 && next < before && next > read_seq)
+{
+    return count == HISTORY_PAGE && next > 1 && next < before && next > read_seq;
+}
+
+fn remaining_pages(pages: i32) -> i32
+    requires valid: pages >= 1 && pages <= 4
+    ensures step: result == pages - 1
+    ensures bounded: result >= 0 && result < 4
+{
+    return pages - 1;
+}
+
+fn stop_mention_seek(st: KChatState&, missing: bool) {
+    st.mention_seek = MentionSeek { .. };
+    if missing { notify_toast(st,message::tr(st.zh,"Mention unavailable","未找到未读提醒")); }
+}
+
+fn accept_mention_page(st: KChatState&, tag: const u8[:], code: i32, data: const u8[:]) {
+    if st.mention_seek.kind == 0 || tag.len == 0 || st.mention_seek.tag[..] != tag { return; }
+    st.mention_seek.tag.clear();
+    if !st.has_active_conv || st.active_ch_type != 2 || st.nav != NAV_CHATS || st.finding || st.context_open {
+        stop_mention_seek(st,false);
+        return;
+    }
+    if code != 0 { st.mention_seek.pages = 0; return; }
+    var rows: protocol::DownMsgPb[>..] = [];
+    protocol::decode_down_msgs_list(data,rows);
+    var cursor = st.mention_seek.before;
+    var selected: u8[..128] = "";
+    var page: ChatMessage[>..] = [];
+    for dm in rows {
+        if dm.channel_type != 2 || dm.target_id[..] != st.active_target[..] || dm.msg_id.len == 0 ||
+           dm.msg_seq <= 0 || dm.msg_seq >= cursor || dm.msg_seq >= st.history_before { continue; }
+        cursor = dm.msg_seq;
+        var m = ChatMessage { .. };
+        down_msg_to_chat(dm,st.session.user_id[..],m,st.zh);
+        if selected.len == 0 && mention_candidate(mentions_kind(m.raw_content[..],st.session.user_id[..]),
+            st.mention_seek.kind,!m.is_send,m.is_recalled,m.msg_seq,st.mention_seek.read_seq) { selected = m.msg_id; }
+        m.context_only = true;
+        page.push(m);
+    }
+    if selected.len == 0 {
+        if more_mentions(st.mention_seek.before,cursor,st.mention_seek.read_seq,page.len) {
+            st.mention_seek.before = cursor;
+        } else { stop_mention_seek(st,true); }
+        return;
+    }
+    var merged: ChatMessage[>..] = [];
+    for i in page.len { merged.push(page[page.len-1-i]); }
+    merged.append(st.messages[..]);
+    st.messages.clear();
+    st.messages.append(merged[..]);
+    st.context_open = true;
+    st.context_gap = st.mention_seek.before < st.history_before;
+    st.located = selected;
+    st.jump_pending = true;
+    stop_mention_seek(st,false);
+}
+
 fn reset_location(st: KChatState&) {
+    stop_mention_seek(st,false);
     discard_context(st);
     st.located.clear();
     st.seek_id.clear();
@@ -2704,7 +2785,7 @@ fn same_message(a: const ChatMessage&, b: const ChatMessage&) -> bool {
 // were seen. Keep the unread badge until the live tail is visible.
 fn viewing_latest(st: const KChatState&) -> bool {
     return st.window_focused && st.has_active_conv && st.nav == NAV_CHATS &&
-        !st.reading_older && !st.finding && st.located.len == 0 && st.seek_id.len == 0 &&
+        !st.reading_older && st.mention_seek.kind == 0 && !st.finding && st.located.len == 0 && st.seek_id.len == 0 &&
         st.modal == MODAL_NONE;
 }
 
@@ -2748,6 +2829,12 @@ fn resume_reads(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     st.read_pending = false;
     for i in st.conversations.len {
         if st.conversations[i].channel_type == st.active_ch_type && st.conversations[i].target_id[..] == st.active_target[..] {
+            st.conversations[i].mention_type = 0;
+            for m in st.messages {
+                if in_current_chat(st,m) && m.msg_seq > st.conversations[i].read_seq {
+                    st.conversations[i].read_seq = m.msg_seq;
+                }
+            }
             st.conversations[i].mentioned = false;
             st.conversations[i].unread_count = 0;
             st.conversations[i].unread_tag = false;
@@ -4045,6 +4132,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
         return;
     }
     if starts_with(tag,"lookup:") { accept_lookup(st,tag,code,data); return; }
+    if starts_with(tag,"mention:") { accept_mention_page(st,tag,code,data); return; }
     if starts_with(tag,"search:") { accept_search(st,tag,code,data); return; }
     if starts_with(tag,"media:") {
         let _ = media_queue::receive(st.media_requests, st.media_bytes, tag, code, data);
@@ -4083,7 +4171,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
     if recent || older {
         if !st.has_active_conv || !st.history_busy { return; }
         st.history_busy = false;
-        if code != 0 { st.seek_id.clear(); notify_toast(st, message::tr(st.zh, "History unavailable", "历史消息加载失败")); return; }
+        if code != 0 { stop_mention_seek(st,false); st.seek_id.clear(); notify_toast(st, message::tr(st.zh, "History unavailable", "历史消息加载失败")); return; }
         accept_history(st, wsc, data, older);
         if st.seek_id.len > 0 { continue_location(st,wsc); }
         return;
@@ -4112,6 +4200,7 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
                 latest_id:    c.latest_id,
                 sort_time:    c.sort_time,
                 unread_count: c.unread_count,
+                read_seq: c.read_seq,
                 is_top:       c.is_top,
                 undisturb:    c.undisturb,
                 unread_tag:   c.unread_tag,
@@ -4300,6 +4389,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         st.clear_target.clear();
         st.confirm_clear = false;
         st.history_busy = false;
+        stop_mention_seek(st,false);
         st.seek_id.clear();
         for i in st.messages.len {
             if st.messages[i].is_send && st.messages[i].msg_id.len == 0 && !st.messages[i].rejected {

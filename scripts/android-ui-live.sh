@@ -81,6 +81,7 @@ mapped=1
 if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
+adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread
 adb -e shell am instrument -w -r -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
 probe_pid=$!
 for ((n=0; n<150; n++)); do
@@ -92,6 +93,22 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
 [[ -n "$id" ]]
 # Pass the two later, single-use challenges through the private run directory.
 (
+    while kill -0 "$probe_pid" 2>/dev/null; do
+        if grep -q '105 messages after direct mention published' "$dir/peer.log"; then
+            adb -e shell run-as com.kense_labs.kchat touch cache/probe_history_ready
+            break
+        fi
+        sleep 0.5
+    done
+    while kill -0 "$probe_pid" 2>/dev/null; do
+        if grep -q '^INSTRUMENTATION_STATUS: stage=verify mention still unread' "$log"; then
+            count=$(sqlite3 -readonly -cmd '.timeout 5000' "$test_dir/kchat.db" "SELECT count(*) FROM conversations WHERE channel_type=2 AND mention_type=2 AND unread_count>0 AND user_id=(SELECT sender_id FROM messages WHERE instr(msg_content,'Newer message 104')>0 LIMIT 1);")
+            [[ "$count" == 1 ]] || { echo 'Mention was cleared before returning to the tail' >&2; exit 1; }
+            adb -e shell run-as com.kense_labs.kchat touch cache/probe_history_unread
+            break
+        fi
+        sleep 0.25
+    done
     for field in alternateChallenge returnChallenge; do
         while kill -0 "$probe_pid" 2>/dev/null; do
             value=$(sed -n "s/^INSTRUMENTATION_STATUS: $field=//p" "$log" | tr -d '\r')
@@ -138,6 +155,8 @@ grep -q 'INSTRUMENTATION_RESULT: symbols=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: delivery=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM messages WHERE instr(msg_content,'delivery-failure aa 你好') > 0;")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM conversations WHERE channel_type=2 AND mention_type=0 AND user_id=(SELECT sender_id FROM messages WHERE instr(msg_content,'Newer message 104')>0 LIMIT 1);")" == "1" ]]
+grep -q 'INSTRUMENTATION_RESULT: mention_history=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: mentions=passed' "$log"
 for field in user_id login_account; do
     label=peer_id_digest

@@ -937,7 +937,15 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     fb.hit_bottom = fb.h;
 
     let unseen = chat_state::pending_count(st);
-    if (st.located.len > 0 || ui.chat_scroll_y > 2 && (unseen > 0 || ui.chat_scroll_y >= list_h)) && list_h >= 60 {
+    if st.mention_seek.kind > 0 && list_h >= 60 {
+        let more = st.mention_seek.pages == 0 && st.mention_seek.tag.len == 0;
+        let label = if more { message::tr(zh,"Find earlier @","继续查找提醒") } else { message::tr(zh,"Finding @ · Cancel","查找提醒中 · 取消") };
+        let x = if rtl { 10 } else { ui.w - 154 };
+        mobile_kmob::rect(fb,x,lay.composer_y-46,144,38,19,p.surface);
+        mobile_kmob::text(fb,x,lay.composer_y-46,144,38,label,13,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,if more { mobile_theme::ACT_MORE_MENTIONS } else { mobile_theme::ACT_SEARCH_LATEST },
+            0,x,lay.composer_y-48,144,44,mobile_kmob::ROLE_BUTTON,"chat_mention_seek",label);
+    } else if (st.located.len > 0 || ui.chat_scroll_y > 2 && (unseen > 0 || ui.chat_scroll_y >= list_h)) && list_h >= 60 {
         var caption: u8[>..] = [];
         if unseen > 0 {
             if unseen > 99 { caption.append("99+"); } else { format(caption,unseen); }

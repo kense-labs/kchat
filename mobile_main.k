@@ -721,13 +721,8 @@ fn latest_mobile_messages() {
 }
 
 fn tick_mobile_search() {
-    if g_ui.mention_jump > 0 && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && !g_st.history_busy {
-        let idx = mobile_mentions::latest(g_st,g_ui.mention_jump == 2);
-        g_ui.mention_jump = 0;
-        if idx >= 0 {
-            let mid = g_st.messages[idx].msg_id;
-            chat_state::locate(g_st,g_wsc,mid[..]);
-        }
+    if g_st.mention_seek.kind > 0 && !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT {
+        mobile_mentions::tick(g_st,g_wsc,ws_client::mono_ms());
     }
     if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && g_st.jump_pending { show_mobile_result(); }
     if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_SEARCH { return; }
@@ -873,7 +868,7 @@ fn logout_mobile() {
     mobile_document::close(g_ui.document);
     clear_mobile_images();
     mobile_mentions::close(g_ui.picker);
-    g_ui.mention_jump = 0;
+    chat_state::stop_mention_seek(g_st,false);
     g_ui.viewer_mid.clear();
     g_voice_dl_mid.clear();
     g_voice_dl_msg_idx = -1;
@@ -1069,6 +1064,11 @@ fn forward_mobile(target: const u8[:], channel: i32) -> bool {
 fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
     if action == mobile_theme::ACT_NONE { return; }
+    if action == mobile_theme::ACT_MORE_MENTIONS {
+        if g_st.mention_seek.kind > 0 && g_st.mention_seek.tag.len == 0 { g_st.mention_seek.pages = 4; }
+        return;
+    }
+    if g_st.mention_seek.kind > 0 { chat_state::stop_mention_seek(g_st,false); }
 
     if action == mobile_theme::ACT_DISMISS_CONFIRM { dismiss_mobile_confirmation(); return; }
     if action == mobile_theme::ACT_CONFIRM { confirm_mobile_action(); return; }
@@ -1451,9 +1451,11 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_OPEN_CONV {
         if arg_i >= 0 && arg_i < (g_st.conversations.len as! i32) {
             let cv = g_st.conversations[arg_i];
-            g_ui.mention_jump = if cv.channel_type == 2 && cv.mentioned { cv.mention_type } else { 0 };
+            let seek = cv.channel_type == 2 && cv.mentioned && cv.mention_type > 0;
+            if seek { g_st.window_focused = false; }
             g_ui.mention_bar_open = false;
             chat_state::select_conversation(g_st, g_wsc, cv.target_id[..], cv.channel_type, false);
+            if seek { g_st.mention_seek = chat_state::MentionSeek { kind:cv.mention_type,read_seq:cv.read_seq,.. }; }
             g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0;
             g_ui.plus_sheet_open = false; g_ui.emoji_sheet_open = false; g_ui.voice_mode = false;
             g_ui.quick_menu_open = false; g_ui.msg_menu_idx = -1; g_ui.multi_select_mode = false;
@@ -2849,7 +2851,7 @@ fn update_mobile_visibility() {
         g_ui.lang_sheet_open || g_ui.voice_recording || g_ui.intro_active || g_ui.multi_select_mode ||
         g_ui.motion.edge_drag_active || g_ui.motion.edge_drag_settling;
     mobile_session::update_visibility(g_st,mobile_nav::nav_current(g_ui.nav),g_in_bg,covered,
-        g_ui.chat_scroll_y,g_ui.jump_id.len > 0);
+        g_ui.chat_scroll_y,g_ui.jump_id.len > 0 || g_st.mention_seek.kind > 0);
 }
 
 fn pump_runtime() {
@@ -3394,7 +3396,7 @@ fn pump_runtime() {
             g_st.notify_event_pending = false;
         }
         if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && g_wsc.connected &&
-           g_st.located.len == 0 && !g_st.history_busy && g_st.history_before > 0 && g_ui.chat_scroll_max > 0 &&
+           g_st.located.len == 0 && g_st.mention_seek.kind == 0 && !g_st.history_busy && g_st.history_before > 0 && g_ui.chat_scroll_max > 0 &&
            g_ui.chat_scroll_y >= g_ui.chat_scroll_max - 16 {
             let _ = chat_state::request_history(g_st, g_wsc, true);
         }
@@ -3597,6 +3599,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.pressed_action = mobile_theme::ACT_NONE;
             g_ui.pressed_arg = -1;
             if screen == mobile_nav::SCREEN_CHAT {
+                if g_st.mention_seek.kind > 0 { chat_state::stop_mention_seek(g_st,false); }
                 g_ui.chat_scroll_y = mobile_nav::clamp_scroll(g_ui.chat_scroll_y + dy, g_ui.chat_scroll_max);
             } else if screen == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS {
                 g_ui.conv_scroll_y = mobile_nav::clamp_scroll(g_ui.conv_scroll_y - dy, g_ui.conv_scroll_max);
@@ -3938,7 +3941,7 @@ fn pop_mobile_screen() -> i32 {
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }
     if cur == mobile_nav::SCREEN_CHAT {
-        g_ui.mention_jump = 0;
+        chat_state::stop_mention_seek(g_st,false);
         g_ui.mention_bar_open = false;
         let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true);
         chat_state::reset_location(g_st);

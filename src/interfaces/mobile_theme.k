@@ -91,6 +91,7 @@ const ACT_MENTIONS: i32 = 233;
 const ACT_MENTION_CLEAR: i32 = 234;
 const ACT_COPY_PEER_ID: i32 = 235;
 const ACT_COPY_PEER_WALLET: i32 = 236;
+const ACT_MORE_MENTIONS: i32 = 237;
 const MFLD_MENTION: i32 = 18;
 const ACT_REFRESH_DEVICES: i32 = 226;
 const PORTRAIT_PREVIEW: i32 = 207;
@@ -336,7 +337,6 @@ root struct MobileUiState {
     update_sheet_open:  bool                 = false,
     quick_menu_open:    bool                 = false,
     picker: mobile_mentions::Picker = mobile_mentions::Picker { .. },
-    mention_jump: i32 = 0,
     mention_bar_open:   bool                 = false,
     multi_select_mode:  bool                 = false,
     forward_each: bool = false,

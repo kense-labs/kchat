@@ -273,6 +273,15 @@ fn main() {
     defer ws_client::disconnect(tablet);
     assert(ws_client::connect(tablet,origin,"kchat",extra.kchat_token[..],"apk-tablet",err));
     assert(wait_for(tablet,ws_client::EV_CONNECTED,"",ev));
+    // A second device of the recipient advances the tail without flooding Android notifications.
+    for i in 105 {
+        payload.clear();
+        message::build_text_payload(str("Newer message ",i),false,"","",false,payload);
+        let uid = str("apk-newer-",i);
+        assert(ws_client::publish(tablet,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,uid[..]));
+        assert(wait_for(tablet,ws_client::EV_PUBLISH_ACK,uid[..],ev) && ev.code == 0);
+    }
+    write_stdout("android_ui_live: 105 messages after direct mention published by tablet\n");
     check_chat_list(tablet,peer.user_id[..],group.group_id[..],true);
     // The isolated database rejects this update. Existing clients use the unversioned request.
     protocol::enc_conver_action(group.group_id[..],2,false,false,q);
@@ -296,6 +305,7 @@ fn main() {
             if incoming.kind != ws_client::EV_INCOMING_MSG || incoming.down_msg.channel_type != 2 ||
                incoming.down_msg.sender_id[..] != user.user_id[..] || incoming.down_msg.msg_type[..] != message::MSG_TEXT { continue; }
             let raw = incoming.down_msg.msg_content[..];
+            if starts_with(incoming.down_msg.client_uid[..],"apk-newer-") { continue; }
             assert(!got_mention && find(raw,str("\"mention_ids\":[\"",peer.user_id[..],"\"]")[..]) >= 0);
             assert(!json_codec::body_bool(raw,"mention_all",false));
             var body: u8[>..] = [];

@@ -2,6 +2,7 @@
 
 import std;
 import kense_plugin_protocol;
+import src.domain.protocol;
 import os;
 import src.application.mobile_media;
 import src.application.draft_transfer;
@@ -2081,6 +2082,89 @@ fn test_message_links() {
     for hz in fb.hits { assert(hz.action != mobile_theme::ACT_OPEN_LINK); }
 }
 
+fn add_seek_row(out: u8[>..]&, seq: i64, target: const u8[:], sender: const u8[:], raw: const u8[:], recalled: bool = false) {
+    var row: u8[>..] = [];
+    protocol::put_bytes(row,1,target);
+    protocol::put_i32(row,2,2);
+    protocol::put_bytes(row,3,if recalled { message::MSG_RECALL } else { message::MSG_TEXT });
+    protocol::put_bytes(row,4,sender);
+    protocol::put_bytes(row,5,str("row",seq));
+    protocol::put_i64(row,6,seq);
+    protocol::put_bytes(row,7,raw);
+    protocol::put_bytes(out,1,row[..]);
+}
+
+fn test_mention_history() {
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.nav = chat_state::NAV_CHATS;
+    st.window_focused = true;
+    st.active_ch_type = 2;
+    st.has_active_conv = true;
+    st.active_target.append("group");
+    st.messages.push(chat_state::ChatMessage { conv_target:"group",channel_type:2,msg_seq:120,msg_id:"tail",.. });
+    st.history_before = 120;
+    st.read_pending = true;
+    var wire: u8[>..] = [];
+    protocol::put_i64(wire,7,10);
+    var cv = protocol::ConversationPb { .. };
+    protocol::decode_conversation(wire[..],cv);
+    assert(cv.read_seq == 10);
+    st.mention_seek = chat_state::MentionSeek { kind:2,read_seq:cv.read_seq,before:120,tag:"mention:1",.. };
+    assert(!chat_state::viewing_latest(st) && !chat_state::resume_reads(st,ws));
+    wire.clear();
+    for i in 50 { add_seek_row(wire,119-i,"group","peer","{}",false); }
+    chat_state::handle_query_ack(st,ws,"mention:old",0,wire[..]);
+    assert(st.mention_seek.before == 120 && st.mention_seek.tag[..] == "mention:1");
+    chat_state::handle_query_ack(st,ws,"mention:1",0,wire[..]);
+    assert(st.mention_seek.before == 70 && st.history_before == 120 && st.messages.len == 1);
+    let direct = "{\"mention_ids\":[\"me\"],\"text\":\"target\"}";
+    wire.clear();
+    add_seek_row(wire,70,"group","peer",direct);
+    add_seek_row(wire,69,"other","peer",direct);
+    add_seek_row(wire,68,"group","me",direct);
+    add_seek_row(wire,67,"group","peer",direct,true);
+    add_seek_row(wire,66,"group","peer","{\"mention_all\":true}");
+    add_seek_row(wire,65,"group","peer",direct);
+    add_seek_row(wire,64,"group","peer",direct);
+    st.mention_seek.tag.append("mention:2");
+    chat_state::handle_query_ack(st,ws,"mention:2",0,wire[..]);
+    assert(st.located[..] == "row65" && st.jump_pending && st.context_gap && st.context_open && st.read_pending);
+    assert(st.messages.len == 6 && st.messages[0].msg_id[..] == "row64" && st.messages[1].context_only);
+    chat_state::reset_location(st);
+    assert(!st.context_open && !st.context_gap && st.messages.len == 1 && st.messages[0].msg_id[..] == "tail");
+    st.mention_seek = chat_state::MentionSeek { kind:2,before:70,read_seq:65,tag:"mention:3",.. };
+    chat_state::handle_query_ack(st,ws,"mention:3",0,wire[..]);
+    assert(st.mention_seek.kind == 0 && !st.jump_pending && st.messages.len == 1);
+    st.mention_seek = chat_state::MentionSeek { kind:2,before:70,deadline:12000,tag:"mention:4",.. };
+    mobile_mentions::tick(st,ws,11999);
+    assert(st.mention_seek.tag.len > 0);
+    mobile_mentions::tick(st,ws,12000);
+    assert(st.mention_seek.tag.len == 0 && st.mention_seek.pages == 0 && st.mention_seek.before == 70);
+    chat_state::handle_query_ack(st,ws,"mention:4",0,wire[..]);
+    assert(st.messages.len == 1 && !st.jump_pending);
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,frame);
+        var more = false;
+        for h in fb.hits { if h.action == mobile_theme::ACT_MORE_MENTIONS { more = true; assert(h.h >= 44 && h.x >= 0 && h.x+h.w <= 320); } }
+        assert(more);
+    }
+    st.mention_seek.tag.append("mention:5");
+    chat_state::handle_query_ack(st,ws,"mention:5",12001,wire[..]);
+    assert(st.mention_seek.pages == 0 && st.mention_seek.before == 70);
+    st.mention_seek.tag.append("mention:6");
+    chat_state::select_conversation(st,ws,"next",2);
+    chat_state::handle_query_ack(st,ws,"mention:6",0,wire[..]);
+    assert(!st.jump_pending && st.mention_seek.kind == 0 && st.active_target[..] == "next");
+}
+
 fn test_mention_picker() {
     var st = chat_state::KChatState { .. };
     st.session.active = true;
@@ -2166,6 +2250,7 @@ fn test_mention_picker() {
 
 fn main() {
     test_mention_picker();
+    test_mention_history();
     test_message_links();
     test_mobile_store();
     test_mobile_logout();
