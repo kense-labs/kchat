@@ -613,18 +613,25 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var pdev: u8[>..] = []; var plbl: u8[>..] = [];
         let _ = kboot_http::req_query(req, "device_id", pdev);
         let _ = kboot_http::req_query(req, "label", plbl);
+        var platform: u8[>..] = [];
+        let _ = kboot_http::req_query(req,"platform",platform);
+        // Display metadata only. The verifying browser can be on a different device.
+        if platform[..] == "android" { plbl.clear(); plbl.append("KChat Android"); }
+        else { platform.clear(); }
         if pdev.len > 0 || plbl.len > 0 {
             var thash: u8[>..] = [];
             token::sha1_hex(tok[..], thash);
             let sdu, edu = kboot_orm::db_prepare(db,
-                "UPDATE user_sessions SET device_id = CASE WHEN ? != '' THEN ? ELSE device_id END, label = CASE WHEN ? != '' THEN ? ELSE label END WHERE app_key = ? AND token_hash = ?");
+                "UPDATE user_sessions SET device_id = CASE WHEN ? != '' THEN ? ELSE device_id END, label = CASE WHEN ? != '' THEN ? ELSE label END, platform = CASE WHEN ? != '' THEN ? ELSE platform END WHERE app_key = ? AND token_hash = ?");
             if edu.is_ok() {
                 let _ = kboot_orm::sqlite_bind_text(sdu, 1, pdev[..]);
                 let _ = kboot_orm::sqlite_bind_text(sdu, 2, pdev[..]);
                 let _ = kboot_orm::sqlite_bind_text(sdu, 3, plbl[..]);
                 let _ = kboot_orm::sqlite_bind_text(sdu, 4, plbl[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 5, appkey);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 6, thash[..]);
+                let _ = kboot_orm::sqlite_bind_text(sdu, 5, platform[..]);
+                let _ = kboot_orm::sqlite_bind_text(sdu, 6, platform[..]);
+                let _ = kboot_orm::sqlite_bind_text(sdu, 7, appkey);
+                let _ = kboot_orm::sqlite_bind_text(sdu, 8, thash[..]);
                 let _ = kboot_orm::sqlite_step(sdu);
                 kboot_orm::sqlite_finalize(sdu);
             }

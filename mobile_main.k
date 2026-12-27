@@ -31,6 +31,7 @@ import src.application.mobile_trade;
 import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_devices;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
 import src.application.ordered_forward;
@@ -758,6 +759,13 @@ fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_REVOKE_SESSION {
+        if !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_SESSIONS {
+            mobile_devices::request(g_ui.devices,g_st,g_net,true);
+        }
+        mobile_devices::cancel(g_ui.devices);
+        return;
+    }
     if a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR {
         let pick = g_ui.portrait;
         let ok = !g_in_bg && pick.seq == 0 && pick.group == (a == mobile_theme::ACT_PICK_GROUP_AVATAR) &&
@@ -858,7 +866,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
     if action == mobile_theme::ACT_NONE { return; }
 
-    if action == mobile_theme::ACT_DISMISS_CONFIRM { clear_portrait_preview(); g_ui.confirm_action = 0; return; }
+    if action == mobile_theme::ACT_DISMISS_CONFIRM { clear_portrait_preview(); mobile_devices::cancel(g_ui.devices); g_ui.confirm_action = 0; return; }
     if action == mobile_theme::ACT_CONFIRM { confirm_mobile_action(); return; }
     if g_ui.confirm_action != 0 { return; }
     if action == mobile_theme::ACT_MEMBER_MUTE { manage_mobile_member(action,arg_i); return; }
@@ -1869,11 +1877,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_FAVORITES);
         return;
     }
-    if action == mobile_theme::ACT_OPEN_SESSIONS {
-        if !g_st.demo {
-            let _ = async_net::request_sessions(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]);
+    if action == mobile_theme::ACT_OPEN_SESSIONS || action == mobile_theme::ACT_REFRESH_DEVICES {
+        if action == mobile_theme::ACT_OPEN_SESSIONS {
+            let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_SESSIONS);
         }
-        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_SESSIONS);
+        if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_SESSIONS {
+            g_ui.list_scroll_y = 0;
+            mobile_devices::request(g_ui.devices,g_st,g_net,false);
+        }
         return;
     }
     if action == mobile_theme::ACT_OPEN_QR_CARD {
@@ -2075,12 +2086,15 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_REVOKE_SESSION {
-        if !g_st.demo {
-            if arg_i < 0 { let _ = chat_state::revoke_user_session(g_st, "", true); }
-            else if arg_i < (g_st.sessions.len as! i32) { let _ = chat_state::revoke_user_session(g_st, g_st.sessions[arg_i].session_id[..], false); }
-            let _ = async_net::request_sessions(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]);
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_SESSIONS ||
+           !mobile_devices::choose(g_ui.devices,g_st,arg_i) { return; }
+        g_ui.confirm_action = action;
+        if arg_i == -1 {
+            chat_state::set128(g_ui.confirm_name,message::tr(g_st.zh,"This device stays signed in","当前设备将保持登录"));
+        } else {
+            let row = g_st.sessions[arg_i];
+            chat_state::set128(g_ui.confirm_name,if row.label.len > 0 { row.label[..] } else { row.device_id[..] });
         }
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Session revoked", "已下线该设备"));
         return;
     }
     if action == mobile_theme::ACT_FAV_COPY && arg_i >= 0 && arg_i < (g_st.favorites.len as! i32) {
@@ -2634,6 +2648,12 @@ fn update_mobile_visibility() {
 }
 
 fn pump_runtime() {
+    if g_ui.devices.owner.len > 0 && !mobile_devices::current(g_ui.devices,g_st) {
+        if g_ui.confirm_action == mobile_theme::ACT_REVOKE_SESSION { g_ui.confirm_action = 0; g_ui.confirm_name.clear(); }
+        g_ui.devices = mobile_devices::Page { .. };
+        g_staged_sessions.clear();
+        g_st.sessions.clear();
+    }
     if g_ui.feedback.owner.len > 0 && !mobile_feedback::current(g_ui.feedback,g_st) {
         if g_ui.focused_field == mobile_theme::MFLD_FEEDBACK { focus_field(mobile_theme::MFLD_NONE); }
         g_ui.feedback = mobile_feedback::Form { .. };
@@ -2858,7 +2878,7 @@ fn pump_runtime() {
             g_st.wallet_next_poll = now_mono + 900;
             let _ = async_net::request_wallet_poll(
                 g_net, trim(g_st.in_server[..]), g_st.wallet_app_key[..],
-                g_st.wallet_challenge_id[..], g_st.wallet_poll_secret[..], g_st.device_id[..]
+                g_st.wallet_challenge_id[..], g_st.wallet_poll_secret[..], g_st.device_id[..], true
             );
         }
     }
@@ -2987,10 +3007,9 @@ fn pump_runtime() {
             if !nresp.done { g_staged_blocked.push(nresp.user); }
             else if nresp.ok { g_st.blocked_users.clear(); g_st.blocked_users.append(g_staged_blocked[..]); }
         } else if nresp.kind == async_net::RESP_SESSION_ITEM &&
-                  nresp.seq == g_net.sessions_seq {
+                  nresp.seq == g_ui.devices.seq {
             if nresp.seq != g_staged_sessions_seq { g_staged_sessions.clear(); g_staged_sessions_seq = nresp.seq; }
-            if !nresp.done { g_staged_sessions.push(nresp.session); }
-            else if nresp.ok { g_st.sessions.clear(); g_st.sessions.append(g_staged_sessions[..]); }
+            mobile_devices::receive(g_ui.devices,g_st,g_staged_sessions,nresp);
         } else if nresp.kind == async_net::RESP_ACTIVITY_ITEM &&
                   nresp.seq >= g_st.activity_request_floor && g_st.activity_loading {
             if g_st.activity_pending_items.len < 32 {
@@ -3583,7 +3602,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
 }
 
 export fn kmobile_back_pressed() -> i32 {
-    if g_ui.confirm_action != 0 { clear_portrait_preview(); g_ui.confirm_action = 0; return 1; }
+    if g_ui.confirm_action != 0 { clear_portrait_preview(); mobile_devices::cancel(g_ui.devices); g_ui.confirm_action = 0; return 1; }
     if g_ui.update_sheet_open { g_ui.update_sheet_open = false; return 1; }
     if g_ui.msg_menu_idx >= 0 { g_ui.msg_menu_idx = -1; return 1; }
     if g_ui.lang_sheet_open { g_ui.lang_sheet_open = false; return 1; }

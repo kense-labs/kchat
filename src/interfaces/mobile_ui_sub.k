@@ -12,6 +12,7 @@ import src.domain.mobile_motion;
 import src.application.chat_state;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_devices;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
@@ -803,46 +804,77 @@ fn render_sessions_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme:
     let rtl = st.rtl;
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
     var y = mobile_theme::draw_nav_header(fb, p, ui, message::tr(zh, "Active Devices", "登录设备管理"), rtl);
-    y += 12;
-
-    if st.sessions.len == 0 {
-        mobile_kmob::rect(fb, 0, y, ui.w, 66, 0, p.surface);
-        mobile_theme::draw_devices_icon(fb, 28, y + 33, p.primary);
-        mobile_kmob::text(fb, 54, y + 12, ui.w - 70, 22, message::tr(zh, "This Device (KChat Mobile)", "当前设备 (KChat Mobile)"), 15, 600, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-        mobile_kmob::text(fb, 54, y + 36, ui.w - 70, 18, if st.demo { message::tr(zh, "Offline Preview", "离线预览会话") } else { message::tr(zh, "Active Now", "当前在线") }, 12, 400, p.green, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+    if st.demo {
+        mobile_kmob::text(fb,16,y,ui.w-32,66,message::tr(zh,"Offline preview","离线预览会话"),15,500,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
         return;
     }
-
+    let busy = ui.devices.seq > 0;
+    let ready = mobile_devices::ready(ui.devices,st);
+    if !busy {
+        let rx = if rtl { 0 } else { ui.w-60 };
+        let refresh = message::tr(zh,"Refresh","刷新");
+        mobile_kmob::text(fb,rx,y-48,60,48,refresh,14,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_REFRESH_DEVICES,0,rx,y-48,60,48,mobile_kmob::ROLE_BUTTON,"ses_refresh",refresh);
+    }
+    let status = if busy && ui.devices.current_id.len > 0 { message::tr(zh,"Signing out…","正在下线…") }
+        else if busy { message::tr(zh,"Loading devices…","正在加载设备…") }
+        else if ui.devices.unconfirmed { message::tr(zh,"Sign-out unconfirmed. Refresh to check.","未能确认下线结果，请刷新核对") }
+        else if !ready { message::tr(zh,"Cannot load devices. Tap Refresh.","设备加载失败，请点刷新重试") }
+        else if ui.devices.completed { message::tr(zh,"Signed out","已下线") }
+        else { "" };
+    if status.len > 0 {
+        mobile_kmob::text(fb,8,y,ui.w-16,44,status,13,500,if busy { p.muted } else if ui.devices.completed { p.green } else { p.danger },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_NONE,0,8,y,ui.w-16,44,mobile_kmob::ROLE_LABEL,"ses_status",status);
+        y += 44;
+    } else { y += 12; }
+    if !ready {
+        ui.list_scroll_max = 0;
+        ui.list_scroll_y = 0;
+        return;
+    }
     let boundary = fb.hit_top;
     fb.hit_top = y;
-    mobile_kmob::clip_push(fb, 0, y, ui.w, ui.h - y);
-    let excess = y + (st.sessions.len as! i32) * 66 + ui.safe_bottom + 74 - ui.h;
+    mobile_kmob::clip_push(fb,0,y,ui.w,ui.h-y);
+    let excess = y + (st.sessions.len as! i32)*72 + ui.safe_bottom + 78 - ui.h;
     ui.list_scroll_max = if excess > 0 { excess } else { 0 };
-    ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
+    ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max);
     y -= ui.list_scroll_y;
+    let align = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
+    let tx: i32 = if rtl { 84 } else { 54 };
     for i in st.sessions.len {
-        if y + 66 <= fb.hit_top { y += 66; continue; }
-        if y >= ui.h { y += 66; continue; }
+        if y + 72 <= fb.hit_top { y += 72; continue; }
+        if y >= ui.h { break; }
         let s = st.sessions[i];
-        mobile_kmob::rect(fb, 0, y, ui.w, 66, 0, p.surface);
-        mobile_theme::draw_devices_icon(fb, 28, y + 33, if s.is_current { p.primary } else { p.muted });
-        let lbl = if s.label.len > 0 { s.label[..] } else { s.device_id[..] };
-        mobile_kmob::text(fb, 54, y + 12, ui.w - 140, 22, lbl, 15, 500, p.strong, mobile_kmob::ALIGN_LEFT, true, false, true);
-        mobile_kmob::text(fb, 54, y + 36, ui.w - 140, 18, if s.is_current { message::tr(zh, "Current device", "当前设备") } else { s.platform[..] }, 12, 400, if s.is_current { p.green } else { p.muted }, mobile_kmob::ALIGN_LEFT, true, false, true);
+        mobile_kmob::rect(fb,0,y,ui.w,72,0,p.surface);
+        mobile_theme::draw_devices_icon(fb,if rtl { ui.w-28 } else { 28 },y+36,if s.is_current { p.primary } else { p.muted });
+        let lbl = if s.label.len > 0 { s.label[..] } else if s.device_id.len > 0 { s.device_id[..] } else { "KChat" };
+        var sub: u8[>..] = [];
+        if s.is_current { sub.append(message::tr(zh,"Current device","当前设备")); }
+        else if s.last_active_ms > 0 {
+            var stamp: u8[>..] = [];
+            chat_state::format_chat_time(s.last_active_ms,ui.now_ms,zh,true,stamp);
+            format(sub,message::tr(zh,"Last active · ","最近活跃 · "),stamp[..]);
+        } else { sub.append(s.platform[..]); }
+        mobile_kmob::text(fb,tx,y+12,ui.w-138,24,lbl,15,500,p.strong,align,true,rtl,true);
+        mobile_kmob::text(fb,tx,y+38,ui.w-138,20,sub[..],12,400,if s.is_current { p.green } else { p.muted },align,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_NONE,0,tx,y,ui.w-138,72,mobile_kmob::ROLE_LABEL,if s.is_current { "ses_current" } else { "ses_other" },lbl);
         if !s.is_current {
-            let rv = message::tr(zh, "Revoke", "下线");
-            mobile_kmob::rect(fb, ui.w - 74, y + 18, 58, 30, 6, p.danger_bg);
-            mobile_kmob::text(fb, ui.w - 74, y + 18, 58, 30, rv, 12, 600, p.danger, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_REVOKE_SESSION, i as! i32, ui.w - 78, y + 12, 66, 42, mobile_kmob::ROLE_BUTTON, "ses_rv", rv);
+            let rv = message::tr(zh,"Sign out","下线");
+            let x = if rtl { 10 } else { ui.w-78 };
+            mobile_kmob::rect(fb,x,y+18,68,36,8,p.danger_bg);
+            mobile_kmob::text(fb,x,y+18,68,36,rv,13,600,p.danger,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_REVOKE_SESSION,i as! i32,x,y+12,68,48,mobile_kmob::ROLE_BUTTON,"ses_rv",rv);
         }
-        mobile_kmob::line(fb, 54, y + 65, ui.w, y + 65, 6, p.divider);
-        y += 66;
+        mobile_kmob::line(fb,16,y+71,ui.w-16,y+71,6,p.divider);
+        y += 72;
     }
-    y += 12;
-    mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface);
-    let rva = message::tr(zh, "Sign Out All Other Devices", "一键下线其他全部设备");
-    mobile_kmob::text(fb, 0, y, ui.w, 54, rva, 15, 500, p.danger, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_REVOKE_SESSION, -1, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "ses_rva", rva);
+    if st.sessions.len > 1 && y+12 < ui.h {
+        y += 12;
+        mobile_kmob::rect(fb,0,y,ui.w,54,0,p.surface);
+        let rva = message::tr(zh,"Sign out all other devices","下线其他全部设备");
+        mobile_kmob::text(fb,0,y,ui.w,54,rva,15,500,p.danger,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_REVOKE_SESSION,-1,0,y,ui.w,54,mobile_kmob::ROLE_BUTTON,"ses_rva",rva);
+    }
     fb.hit_top = boundary;
     mobile_kmob::clip_pop(fb);
 }
@@ -1137,7 +1169,9 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     let zh = st.zh;
     let a = ui.confirm_action;
     let portrait = a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR;
-    let label = if a == mobile_theme::ACT_PICK_GROUP_AVATAR { message::tr(zh,"Set group avatar","设为群头像") }
+    let label = if a == mobile_theme::ACT_REVOKE_SESSION && ui.devices.others { message::tr(zh,"Sign out all other devices","下线其他全部设备") }
+        else if a == mobile_theme::ACT_REVOKE_SESSION { message::tr(zh,"Sign out this device","下线该设备") }
+        else if a == mobile_theme::ACT_PICK_GROUP_AVATAR { message::tr(zh,"Set group avatar","设为群头像") }
         else if a == mobile_theme::ACT_PICK_MY_AVATAR { message::tr(zh,"Set avatar","设为头像") }
         else if a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { message::tr(zh,"Send","发送") }
         else if a == mobile_theme::ACT_MSG_RECALL { message::tr(zh,"Recall message","撤回消息") }

@@ -37,6 +37,17 @@ sleep 2
 kill -0 "$supervisor"
 kact wait --port "$port" --timeout 120
 test -s "$test_dir/kchat.db"
+# Fail exactly one single-device update in the disposable test database.
+sqlite3 -bail -cmd '.timeout 5000' "$test_dir/kchat.db" <<'SQL'
+CREATE TABLE device_test_failures (attempt INTEGER PRIMARY KEY);
+CREATE TRIGGER reject_first_signout BEFORE UPDATE OF revoked ON user_sessions
+WHEN NEW.revoked = 1 AND OLD.device_id IN ('apk-laptop','apk-tablet')
+     AND NOT EXISTS (SELECT 1 FROM device_test_failures)
+BEGIN
+    INSERT INTO device_test_failures VALUES (1);
+    SELECT RAISE(IGNORE);
+END;
+SQL
 # Do not interrupt another instrumentation run on this AVD.
 for ((n=0; n<120; n++)); do
     if ! adb -e shell pidof com.kense_labs.kchat >/dev/null; then break; fi
@@ -67,6 +78,8 @@ grep -q 'INSTRUMENTATION_RESULT: trade_chart=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: draft_files=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: devices=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM device_test_failures;")" == "1" ]]
 expected="hello aa 你好"
 for ((n=0; n<100; n++)); do expected+="测试"; done
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]

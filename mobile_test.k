@@ -28,6 +28,7 @@ import src.application.mobile_trade;
 import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_devices;
 import src.infrastructure.http_bridge;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
@@ -261,6 +262,90 @@ fn test_attachment_draft() {
     ui.voice_uploads.push(12);
     assert(!mobile_media::consume_voice(ui.voice_uploads,11));
     assert(mobile_media::consume_voice(ui.voice_uploads,12) && !mobile_media::consume_voice(ui.voice_uploads,12));
+}
+
+fn test_devices() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.demo = false;
+    var w = async_net::Worker { .. };
+    var ui = mobile_theme::MobileUiState { w:320, h:568, scale:2, .. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_SESSIONS);
+    mobile_devices::request(ui.devices,st,w,false);
+    assert(ui.devices.failed && ui.devices.seq == 0 && !ui.devices.completed);
+    var staged: api_client::SessionItem[>..] = [];
+    let here = api_client::SessionItem { session_id:"phone", label:"KChat Android", is_current:true, .. };
+    let laptop = api_client::SessionItem { session_id:"laptop", label:"Desktop", .. };
+    let tablet = api_client::SessionItem { session_id:"tablet", label:"Tablet", .. };
+    staged.push(here);
+    staged.push(laptop);
+    staged.push(tablet);
+    ui.devices.seq = 10;
+    var reply = async_net::NetResp { kind:async_net::RESP_SESSION_ITEM, seq:9, done:true, ok:true, .. };
+    mobile_devices::receive(ui.devices,st,staged,reply);
+    assert(ui.devices.seq == 10 && st.sessions.len == 0 && staged.len == 3);
+    reply.seq = 10;
+    mobile_devices::receive(ui.devices,st,staged,reply);
+    assert(mobile_devices::ready(ui.devices,st) && st.sessions.len == 3 && staged.len == 0);
+    assert(!mobile_devices::choose(ui.devices,st,0));
+    assert(!mobile_devices::choose(ui.devices,st,-2));
+    assert(!mobile_devices::choose(ui.devices,st,3));
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var hits: i32 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_REVOKE_SESSION {
+                assert(h.arg_i != 0 && h.h >= 48 && h.x >= 0 && h.x+h.w <= 320);
+                if h.arg_i >= 0 { assert((h.x < 160) == st.rtl); }
+                hits += 1;
+            }
+        }
+        assert(hits == 3);
+    }
+    assert(mobile_devices::choose(ui.devices,st,-1) && ui.devices.others);
+    mobile_devices::cancel(ui.devices);
+    assert(!ui.devices.others && ui.devices.target.len == 0);
+    assert(mobile_devices::choose(ui.devices,st,1));
+    st.sessions[1] = tablet;
+    st.sessions[2] = laptop;
+    assert(ui.devices.target[..] == "laptop");
+    ui.devices.seq = 11;
+    assert(!mobile_devices::choose(ui.devices,st,1));
+    mobile_devices::request(ui.devices,st,w,true);
+    assert(ui.devices.seq == 11 && !ui.devices.failed);
+    reply.seq = 11;
+    reply.flag_a = true;
+    staged.append(st.sessions[..]);
+    mobile_devices::receive(ui.devices,st,staged,reply);
+    assert(ui.devices.unconfirmed && !ui.devices.completed && st.sessions.len == 3);
+    assert(mobile_devices::choose(ui.devices,st,2));
+    ui.devices.seq = 12;
+    reply.seq = 12;
+    reply.flag_a = false;
+    staged.push(here);
+    staged.push(tablet);
+    mobile_devices::receive(ui.devices,st,staged,reply);
+    assert(ui.devices.unconfirmed && !ui.devices.completed && st.sessions.len == 2);
+    assert(mobile_devices::choose(ui.devices,st,-1));
+    ui.devices.seq = 13;
+    reply.seq = 13;
+    reply.flag_a = true;
+    staged.push(here);
+    mobile_devices::receive(ui.devices,st,staged,reply);
+    assert(ui.devices.completed && !ui.devices.failed && !mobile_devices::choose(ui.devices,st,-1));
+    let _ = mobile_ui::render_frame(fb,st,ui,data);
+    for h in fb.hits { assert(h.action != mobile_theme::ACT_REVOKE_SESSION); }
+    staged.push(here);
+    staged.push(here);
+    assert(mobile_devices::current_index(staged[..]) == -1);
+    ui.devices.seq = 14;
+    reply.seq = 14;
+    st.session.user_id.clear();
+    mobile_devices::receive(ui.devices,st,staged,reply);
+    assert(staged.len == 2 && ui.devices.seq == 14 && !mobile_devices::ready(ui.devices,st));
 }
 
 fn test_feedback() {
@@ -1690,6 +1775,7 @@ fn main() {
     test_emoji_catalog_search();
     test_trade_chart();
     test_attachment_draft();
+    test_devices();
     test_feedback();
     test_document_actions();
     test_individual_forward();

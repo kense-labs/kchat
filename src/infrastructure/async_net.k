@@ -46,6 +46,8 @@ const REQ_TRANSLATE:     i32 = 18;
 const REQ_VOICE_ASR:     i32 = 19;
 const REQ_VOICE_DL:      i32 = 20;
 const REQ_FEEDBACK: i32 = 22;
+const REQ_SIGN_OUT_DEVICE: i32 = 23;
+const REQ_SIGN_OUT_OTHERS: i32 = 24;
 const REQ_ACTIVITY_FEED: i32 = 21;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
@@ -362,7 +364,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var resp = NetResp { kind: RESP_WALLET_POLL, seq: req.seq, done: true, server_url: req.server_url, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], "");
             var status: u8[>..] = [];
-            resp.ok = api_client::wallet_poll(c, req.arg1[..], req.arg2[..], status, resp.auth, err, req.arg3[..]);
+            resp.ok = api_client::wallet_poll(c, req.arg1[..], req.arg2[..], status, resp.auth, err, req.arg3[..],req.payload[..] == "android");
             cpy64(resp.status, status[..]);
             cpy256(resp.err, err[..]);
             // Resolve navigator WS server off the UI thread as soon as wallet authorizes!
@@ -424,8 +426,14 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             }
             if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_BLOCKED_ITEM, seq: req.seq, ok: ok_b, done: true, .. }) { return; }
 
-        } else if req.kind == REQ_SESSIONS {
+        } else if req.kind == REQ_SESSIONS || req.kind == REQ_SIGN_OUT_DEVICE || req.kind == REQ_SIGN_OUT_OTHERS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            // Refresh even after a lost response. Never infer success solely from a list change.
+            var signed_out = false;
+            if req.kind != REQ_SESSIONS {
+                signed_out = api_client::revoke_session(c,req.arg3[..],req.kind == REQ_SIGN_OUT_OTHERS,err);
+                err.clear();
+            }
             var sess: api_client::SessionItem[>..] = [];
             let ok_s = api_client::list_sessions(c, sess, err);
             if ok_s {
@@ -433,7 +441,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                     if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: true, done: false, session: s, .. }) { return; }
                 }
             }
-            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: ok_s, done: true, .. }) { return; }
+            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_SESSION_ITEM, seq: req.seq, ok: ok_s, done: true, flag_a: signed_out, .. }) { return; }
 
         } else if req.kind == REQ_CONTACTS {
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -1027,7 +1035,7 @@ fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:]) -> 
 }
 
 fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
-                       challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "") -> bool {
+                       challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "", android: bool = false) -> bool {
     if !w.started || w.poll_inflight || challenge_id.len == 0 { return false; }
     var req = NetReq { kind: REQ_WALLET_POLL, .. };
     cpy256(req.server_url, server_url);
@@ -1035,6 +1043,7 @@ fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:]
     cpy128(req.arg1, challenge_id);
     cpy128(req.arg2, poll_secret);
     cpy64(req.arg3, device_id);
+    if android { req.payload.append("android"); }
     if channel::try_send<NetReq>(w.req_ch, req) > 0 {
         w.poll_inflight = true;
         return true;
@@ -1075,10 +1084,14 @@ fn request_blocked(w: Worker&, server_url: const u8[:], app_key: const u8[:], au
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 
-fn request_sessions(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 { return false; }
+fn request_sessions(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
+                    target: const u8[:] = "", others: bool = false) -> bool {
+    if !w.started || auth_token.len == 0 || w.sessions_seq == 9223372036854775807 ||
+       target.len > 64 || (others && target.len != 0) { return false; }
     w.sessions_seq += 1;
-    var req = NetReq { kind: REQ_SESSIONS, seq: w.sessions_seq, .. };
+    let kind = if others { REQ_SIGN_OUT_OTHERS } else if target.len > 0 { REQ_SIGN_OUT_DEVICE } else { REQ_SESSIONS };
+    var req = NetReq { kind: kind, seq: w.sessions_seq, .. };
+    cpy64(req.arg3,target);
     cpy256(req.server_url, server_url);
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);

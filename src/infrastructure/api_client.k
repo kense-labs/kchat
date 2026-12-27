@@ -353,12 +353,13 @@ fn wallet_verify(c: const ApiClient&, challenge_id: const u8[:], address: const 
     return true;
 }
 
-fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: const u8[:], status_out: u8[>..]&, out: AuthResult&, err: u8[>..]&, device_id: const u8[:] = "") -> bool {
+fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: const u8[:], status_out: u8[>..]&, out: AuthResult&, err: u8[>..]&, device_id: const u8[:] = "", android: bool = false) -> bool {
     status_out.clear();
     out = AuthResult { .. };
     var body: u8[>..] = [];
     var path: u8[>..] = [];
     format(path, "/kchat/v1/auth/wallet/poll?id=", challenge_id, "&secret=", poll_secret);
+    if android { path.append("&platform=android"); }
     if device_id.len > 0 {
         path.append("&device_id=");
         path.append(device_id);

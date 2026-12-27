@@ -16,6 +16,7 @@ import src.application.mobile_trade;
 import src.application.chat_state;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_devices;
 import src.application.ordered_forward;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
@@ -77,6 +78,7 @@ const ACT_TRADE_STUDIO: i32 = 222;
 const ACT_TRADE_SHARE: i32 = 223;
 const ACT_TRADE_COPY: i32 = 224;
 const ACT_PICK_GROUP_AVATAR: i32 = 225;
+const ACT_REFRESH_DEVICES: i32 = 226;
 const PORTRAIT_PREVIEW: i32 = 207;
 const ACT_REMOVE_ATTACHMENT: i32 = 214;
 const ACT_NEXT_ATTACHMENT: i32 = 215;
@@ -340,6 +342,7 @@ root struct MobileUiState {
     search_key: u8[..128] = "",
     local_hits: i32[>..] = [],
     searched_tab: i64 = -1,
+    devices: mobile_devices::Page = mobile_devices::Page { .. },
     feedback: mobile_feedback::Form = mobile_feedback::Form { .. },
     document: mobile_document::Document = mobile_document::Document { .. },
     viewer_mid: u8[..128] = "",

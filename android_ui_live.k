@@ -203,6 +203,21 @@ fn main() {
         reply.source_badge[..] == "DEMO FIXTURE" && reply.recipe.indicator_count == 4 &&
         reply.metric_count == 4 && reply.action_count == 2 && starts_with(reply.summary[..],"EMA 9/21:"));
     write_stdout("android_ui_live: chart recipe, indicators, backtest and source verified\n");
+    // Two independent test installations of the same account, in this disposable workspace.
+    var extra = api_client::AuthResult { .. };
+    assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],extra,err,"apk-laptop"));
+    assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],extra,err,"apk-tablet"));
+    var sessions: api_client::SessionItem[>..] = [];
+    assert(api_client::list_sessions(user_api,sessions,err) && sessions.len == 3);
+    var android_id: u8[..64] = "";
+    for item in sessions {
+        if item.is_current {
+            assert(item.platform[..] == "android" && item.label[..] == "KChat Android");
+            android_id = item.session_id;
+        }
+    }
+    assert(android_id.len > 0);
+    write_stdout("android_ui_live: verified Android device identity among three sessions\n");
     var members: api_client::StrItem[>..] = [];
     members.push(api_client::make_str_item(peer.user_id[..]));
     var group = api_client::GroupItem { .. };
@@ -226,5 +241,15 @@ fn main() {
     check_portrait(ws,user.user_id[..],profile.avatar[..],102);
     check_portrait(ws,group.group_id[..],updated.group_portrait[..],128);
     write_stdout("android_ui_live: peer verified both portrait crops and unchanged group name\n");
+    var single_seen = false;
+    let devices_start = ws_client::mono_ms();
+    while ws_client::mono_ms()-devices_start < 90000 {
+        sleep_ms(150);
+        assert(api_client::list_sessions(user_api,sessions,err));
+        if sessions.len == 2 { single_seen = true; }
+        if sessions.len == 1 { break; }
+    }
+    assert(single_seen && sessions.len == 1 && sessions[0].is_current && sessions[0].session_id[..] == android_id[..]);
+    write_stdout("android_ui_live: verified single and bulk sign-out with current Android device retained\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }
