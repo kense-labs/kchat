@@ -110,6 +110,18 @@ fn is_valid_screen(s: i32) -> bool
 // - Slide up >= 48dp -> Cancel zone
 // - Slide right >= 64dp -> Voice-to-Text / Translate (ASR) zone
 // - Otherwise -> Normal voice clip recording
+// Explicit targets take precedence over the direction of the drag.
+fn voice_target(zone: i32, left: bool, right: bool) -> i32
+    requires valid: zone >= VOICE_HOLD_RECORD && zone <= VOICE_HOLD_ASR
+    ensures cancel: !left || result == VOICE_HOLD_CANCEL
+    ensures text: left || !right || result == VOICE_HOLD_ASR
+    ensures gesture: left || right || result == zone
+{
+    if left { return VOICE_HOLD_CANCEL; }
+    if right { return VOICE_HOLD_ASR; }
+    return zone;
+}
+
 fn classify_voice_hold_zone(dx: i32, dy: i32) -> i32
     requires bounded_d: dx >= -4096 && dx <= 4096 && dy >= -4096 && dy <= 4096
     ensures valid_zone: result >= VOICE_HOLD_RECORD && result <= VOICE_HOLD_ASR

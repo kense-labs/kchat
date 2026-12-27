@@ -5107,7 +5107,7 @@ fn compact_draft_bytes(st: KChatState&) {
     st.draft_attachment_data.resize(cursor, 0);
 }
 
-fn queue_attachment(st: KChatState&) -> bool {
+fn queue_attachment(st: KChatState&, send_now: bool = false) -> bool {
     if !st.session.active || !st.has_active_conv || st.active_target.len == 0 ||
        st.choosing_avatar || st.choosing_group_avatar || st.attachment_mid.len != 0 ||
        !attachments::valid_name(st.attachment_name[..]) || st.attachment_loading {
@@ -5124,7 +5124,7 @@ fn queue_attachment(st: KChatState&) -> bool {
         st.draft_attachment_seq += 1;
         var item = DraftAttachment {
             id: st.draft_attachment_seq, owner: st.session.user_id, target: st.active_target, channel: st.active_ch_type,
-            name: st.attachment_name, image: st.attachment_image, start: st.draft_attachment_data.len,
+            name: st.attachment_name, image: st.attachment_image, start: st.draft_attachment_data.len, sending: send_now,
             size: st.attachment_bytes.len, thumb_size: st.attachment_thumb.len, ..
         };
         set128(item.client_uid, str("kc-att-", time::wall_ns(), "-", item.id));

@@ -508,5 +508,27 @@ fn main() {
     var digest: u8[>..] = [];
     updater::compute_sha256_hex(received[..],digest);
     write_stdout(str("android_ui_live: capture_digest=",digest[..],"\n")[..]);
+    var virtual_audio: u8[>..] = [];
+    if env("KCHAT_TEST_VIRTUAL_AUDIO",virtual_audio) && virtual_audio[..] == "1" {
+        let voice_start = ws_client::mono_ms();
+        while ws_client::mono_ms()-voice_start < 60000 {
+            sleep_ms(500);
+            q.clear();
+            protocol::enc_qry_hismsgs(user.user_id[..],1,0,20,q);
+            assert(ws_client::query(other_ws,"voice-history","qry_hismsgs","",q[..]));
+            assert(wait_for(other_ws,ws_client::EV_QUERY_ACK,"voice-history",ev) && ev.code == 0);
+            hist.clear();
+            protocol::decode_down_msgs_list(ws_client::reply_data(other_ws,ev),hist);
+            if hist.len >= 2 && hist[0].msg_type[..] == message::MSG_FILE { break; }
+        }
+        assert(hist.len >= 2 && hist[0].sender_id[..] == user.user_id[..] && hist[1].msg_type[..] == message::MSG_IMG);
+        label.clear();
+        assert(json_codec::body_str(hist[0].msg_content[..],"name",label) && starts_with(label[..],"kchat_voice_") && ends_with(label[..],".m4a"));
+        let audio_size = json_codec::body_i64(hist[0].msg_content[..],"size",0);
+        assert(attachments::download(peer_api,hist[0].msg_id[..],audio_size,received));
+        assert(received.len > 8 && received[4..8] == "ftyp");
+        assert(write_file(str(dir[..],"/voice.m4a"),received[..]));
+        write_stdout("android_ui_live: voice received after screenshot\n");
+    }
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

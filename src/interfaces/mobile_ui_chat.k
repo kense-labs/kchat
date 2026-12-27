@@ -806,9 +806,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 if align_right { mobile_kmob::triangle(fb, bx + bw - 1, by + 13, 6, 12, 4, bfill); }
                 else { mobile_kmob::triangle(fb, bx - 5, by + 13, 6, 12, 3, bfill); }
                 mobile_kmob::rect(fb, bx, by, bw, bub_h, 10, bfill);
-                let playing = ui.playing_msg_idx == mi;
+                let playing = ui.voice_playback.mid.len > 0 && ui.voice_playback.mid[..] == m.msg_id[..];
                 mobile_theme::draw_voice_wave_icon(fb, bx + 22, by + bub_h / 2, bcol);
-                let vlbl = if playing { message::tr(zh, "Playing…", "播放中…") } else { message::tr(zh, "Voice clip", "语音消息") };
+                let vlbl = if playing && ui.voice_playback.seq > 0 { message::tr(zh,"Loading…","加载中…") } else if playing { message::tr(zh, "Playing…", "播放中…") } else { message::tr(zh, "Voice clip", "语音消息") };
                 mobile_kmob::text(fb, bx + 42, by, bw - 52, bub_h, vlbl, 14, 500, bcol, mobile_kmob::ALIGN_LEFT, true, rtl, true);
                 if !ui.multi_select_mode {
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_PLAY_VOICE, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_voice", vlbl, mobile_theme::ACT_MSG_ACTION_MENU);
@@ -1240,7 +1240,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 message::tr(zh, "Album", "相册"),
                 message::tr(zh, "Camera", "拍摄"),
                 message::tr(zh, "File", "文件"),
-                message::tr(zh, "Voice", "语音输入"),
+                message::tr(zh, "Voice", "语音消息"),
                 message::tr(zh, "Translate", "实时翻译"),
                 message::tr(zh, "Favorites", "我的收藏"),
                 message::tr(zh, "Search", "查聊天记录"), "KTrade"
@@ -1249,7 +1249,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 mobile_theme::ACT_PICK_PHOTO,
                 mobile_theme::ACT_PICK_CAMERA,
                 mobile_theme::ACT_PICK_FILE,
-                mobile_theme::ACT_VOICE_REC_TOGGLE,
+                mobile_theme::ACT_TOGGLE_VOICE,
                 mobile_theme::ACT_TOGGLE_DRAFT_TR,
                 mobile_theme::ACT_OPEN_FAVORITES,
                 mobile_theme::ACT_OPEN_SEARCH, mobile_theme::ACT_OPEN_TRADE
@@ -1316,6 +1316,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             let hint_t = if cancel_act { message::tr(zh, "Release to cancel", "松开手指，取消发送") }
                 else if asr_act { message::tr(zh, "Release to transcribe", "松开转文字并可翻译") }
                 else { message::tr(zh, "Slide up to cancel · Right for text", "上滑取消 · 右滑转文字") };
+            mobile_kmob::text(fb, card_x, card_y + 70, card_w, 22, str(ui.voice_seconds," / 60 s"), 14, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
+            mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,24,card_y + 114,ui.w - 48,24,"voice_hint",hint_t);
             mobile_kmob::text(fb, 24, card_y + 114, ui.w - 48, 24, hint_t, 14, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
             mobile_kmob::layer_end(fb);
 

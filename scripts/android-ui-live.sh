@@ -32,6 +32,7 @@ cleanup() {
     if [[ -n "${mapped:-}" ]]; then adb -e reverse --remove tcp:9000 || true; fi
     if kill -0 "$supervisor" 2>/dev/null; then kact down --port "$port" || kill "$supervisor" || true; fi
     wait "$supervisor" || true
+    if [[ "${voice:-false}" == true ]]; then adb -e shell pm revoke com.kense_labs.kchat android.permission.RECORD_AUDIO || true; fi
     rm -r "$test_dir"
 }
 KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL="$test_dir/kchat.db" kact up --port "$port" --arg db_path="$test_dir/kchat.db" >"$dir/kact.log" 2>&1 &
@@ -82,7 +83,14 @@ if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
 adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
-adb -e shell am instrument -w -r -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
+# Opt in only on a disposable emulator started with -no-audio.
+voice=false
+if [[ "${KCHAT_TEST_VIRTUAL_AUDIO:-0}" == 1 ]]; then
+    command -v afinfo >/dev/null
+    adb -e shell pm grant com.kense_labs.kchat android.permission.RECORD_AUDIO
+    voice=true
+fi
+adb -e shell am instrument -w -r -e voice "$voice" -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
 probe_pid=$!
 for ((n=0; n<150; n++)); do
     if grep -q '^INSTRUMENTATION_STATUS: localChallenge=' "$log"; then break; fi
@@ -146,6 +154,14 @@ wait "$probe_pid"
 probe_pid=
 tail -5 "$log"
 cat "$dir/peer.log"
+if [[ "$voice" == true ]]; then
+    grep -q 'INSTRUMENTATION_RESULT: voice=passed' "$log"
+    [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'kchat_voice_')>0;")" == 1 ]]
+    [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'keep aa')>0;")" == 0 ]]
+    afinfo "$test_dir/voice.m4a" >"$dir/audio.log"
+    grep -qi aac "$dir/audio.log"
+    awk '/estimated duration:/ && $3 >= 2 && $3 < 10 { ok=1 } END { exit !ok }' "$dir/audio.log"
+fi
 grep -q 'INSTRUMENTATION_CODE: -1' "$log"
 grep -q 'INSTRUMENTATION_RESULT: screenshot=passed' "$log"
 digest=$(sed -n 's/^INSTRUMENTATION_RESULT: capture_digest=//p' "$log" | tr -d '\r')

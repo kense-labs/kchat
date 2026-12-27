@@ -97,11 +97,9 @@ var g_contacts_inflight:  bool                     = false;
 var g_img_dl_mid:       u8[..128]               = "";
 var g_img_dl_active:    bool                    = false;
 var g_last_img_bytes:   u8[>..]                 = [];
-var g_voice_hold_active: bool                   = false;
-var g_pending_perm_action: i32                  = 0; // 1=camera, 2=voice_tap, 3=voice_hold
+var g_pending_perm_action: i32                  = 0; // 1=camera, 3=voice_hold
 var g_pending_perm_req_id: i32                  = 0;
-var g_voice_dl_mid:     u8[..128]               = "";
-var g_voice_dl_msg_idx: i32                     = -1;
+var g_record_selection = mobile_media::Selection { .. };
 var g_upd_dl_start_ms:  i64                     = 0;
 
 // Route & tab transition change detectors (guarantees 100% of 18 screens animate automatically!)
@@ -630,19 +628,70 @@ fn basename_of(path: const u8[:]) -> const u8[:] {
     return path;
 }
 
+fn stop_voice_playback() {
+    if g_ui.voice_playback.mid.len > 0 {
+        mobile_host::audio_stop();
+        mobile_document::close(g_ui.voice_playback);
+    }
+}
+
+fn recording_zone(x: i32, y: i32) -> i32 {
+    let zone = mobile_nav::classify_voice_hold_zone(x - g_ui.touch_down_x, y - g_ui.touch_down_y);
+    let top = g_ui.h - g_ui.safe_bottom - 138;
+    let row = y >= top && y <= top + 64;
+    return mobile_nav::voice_target(zone,row && x >= 54 && x <= 118,row && x >= g_ui.w-118 && x <= g_ui.w-54);
+}
+
+fn start_mobile_recording() {
+    if g_in_bg || g_ui.voice_recording || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
+    if !mobile_media::can_record(g_st) {
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Finish editing or clear space for a voice note","请先完成编辑或腾出附件位置"));
+        return;
+    }
+    stop_voice_playback();
+    let base = if g_ui.sandbox_dir.len > 0 { g_ui.sandbox_dir[..] } else { "/tmp" };
+    chat_state::set256(g_ui.voice_rec_path,str(base,"/kchat_voice_",ws_client::now_ms(),".m4a"));
+    // Give the UI time to finalize before the recorder's hard stop.
+    if mobile_host::audio_record_start(g_ui.voice_rec_path[..],62) {
+        g_record_selection = mobile_media::begin(g_st,1,false);
+        g_ui.voice_recording = true;
+        g_ui.voice_rec_ms = ws_client::mono_ms();
+        g_ui.voice_seconds = 0;
+        g_ui.voice_hold_zone = mobile_nav::VOICE_HOLD_RECORD;
+        mobile_host::haptic(2);
+    } else {
+        let _ = os::delete_file(g_ui.voice_rec_path[..]);
+        g_ui.voice_rec_path.clear();
+        if mobile_host::is_mobile_host() {
+            g_pending_perm_action = 3;
+            mobile_host::request_permission(mobile_host::PERM_MICROPHONE);
+        } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Microphone unavailable","当前宿主不支持录音")); }
+    }
+}
+
+fn recording_current() -> bool {
+    return mobile_media::valid(g_record_selection,g_st,1,!g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT);
+}
+
 fn stop_voice_recording_and_finish(zone: i32) {
-    let _ = mobile_host::audio_record_stop();
+    if !g_ui.voice_recording { return; }
+    let duration = mobile_media::elapsed(g_ui.voice_rec_ms,ws_client::mono_ms());
+    let stopped = mobile_host::audio_record_stop();
     g_ui.voice_recording = false;
     defer {
         if g_ui.voice_rec_path.len > 0 { let _ = os::delete_file(g_ui.voice_rec_path[..]); }
         g_ui.voice_rec_path.clear();
     }
     g_ui.voice_hold_zone = mobile_nav::VOICE_HOLD_IDLE;
-    g_voice_hold_active = false;
     g_ui.voice_level = 0;
     mobile_host::haptic(1);
     if zone == mobile_nav::VOICE_HOLD_CANCEL {
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice cancelled", "已取消发送"));
+        return;
+    }
+    if !mobile_media::usable(stopped,recording_current(),duration) {
+        chat_state::notify_toast(g_st,if duration < 600 { message::tr(g_st.zh,"Voice too short","录音时间太短") }
+            else { message::tr(g_st.zh,"Recording failed","录音失败") });
         return;
     }
     var vbytes: u8[>..] = [];
@@ -662,16 +711,13 @@ fn stop_voice_recording_and_finish(zone: i32) {
         }
         return;
     }
-    if has_audio && !g_st.demo && g_wsc.connected {
-        let vname = basename_of(g_ui.voice_rec_path[..]);
-        if async_net::request_att_upload(
-            g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
-            g_st.active_target[..], g_st.active_ch_type, vname, false, vbytes[..], []
-        ) {
-            g_ui.voice_uploads.push(g_net.att_up_seq);
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Sending voice…", "正在发送语音…"));
-        } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Voice upload failed","语音发送失败")); }
-    }
+    let online = !g_st.demo && g_wsc.connected && g_st.async_net_enabled;
+    if has_audio && mobile_media::stage_voice(g_st,basename_of(g_ui.voice_rec_path[..]),vbytes[..],online) {
+        g_ui.attachment_ordinal = chat_state::draft_attachment_count(g_st)-1;
+        if !online { g_ui.voice_mode = false; }
+        chat_state::notify_toast(g_st,if online { message::tr(g_st.zh,"Sending voice…","正在发送语音…") }
+            else { message::tr(g_st.zh,"Voice kept. Send when online","语音已保留，联网后请发送") });
+    } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not save voice","语音保存失败")); }
 }
 
 fn step_viewer_image(dir: i32) {
@@ -847,7 +893,6 @@ fn logout_mobile() {
     g_ui.media_selection = mobile_media::Selection { .. };
     clear_portrait_preview();
     g_ui.portrait = mobile_media::Selection { .. };
-    g_ui.voice_uploads.clear();
     g_ui.feedback = mobile_feedback::Form { .. };
     g_ui.contact_change = mobile_contacts::Change { .. };
     g_ui.devices = mobile_devices::Page { .. };
@@ -892,8 +937,7 @@ fn logout_mobile() {
     mobile_mentions::close(g_ui.picker);
     chat_state::stop_mention_seek(g_st,false);
     g_ui.viewer_mid.clear();
-    g_voice_dl_mid.clear();
-    g_voice_dl_msg_idx = -1;
+    stop_voice_playback();
     chat_state::logout_local(g_st,g_wsc);
     g_last_sess_active = false;
     g_last_sess_tok.clear();
@@ -1648,61 +1692,18 @@ fn dispatch_action(action: i32, arg_i: i32) {
         mobile_host::pick_media(req_id, kind);
         return;
     }
-    if action == mobile_theme::ACT_VOICE_REC_TOGGLE {
-        // A failed hold (e.g. while asking for permission) must never fall
-        // through to tap-to-record on finger-up.
-        if g_ui.voice_mode || g_in_bg || !g_st.has_active_conv || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
-        if !g_ui.voice_recording {
-            let base = if g_ui.sandbox_dir.len > 0 { g_ui.sandbox_dir[..] } else { "/tmp" };
-            let rec_p = str(base, "/kchat_voice_", ws_client::now_ms(), ".m4a");
-            chat_state::set256(g_ui.voice_rec_path, rec_p[..]);
-            if mobile_host::audio_record_start(g_ui.voice_rec_path[..], 60) {
-                g_ui.voice_recording = true;
-                g_ui.voice_rec_ms = ws_client::now_ms();
-                mobile_host::haptic(2);
-                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Recording… tap again to send", "正在录音… 再次点击发送"));
-            } else if mobile_host::is_mobile_host() {
-                g_pending_perm_action = 2;
-                mobile_host::request_permission(mobile_host::PERM_MICROPHONE);
-            } else {
-                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone unavailable", "当前宿主不支持录音"));
-            }
-        } else {
-            stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_RECORD);
-        }
-        return;
-    }
     if action == mobile_theme::ACT_PLAY_VOICE {
-        if g_ui.playing_msg_idx == arg_i {
-            mobile_host::audio_stop();
-            g_ui.playing_msg_idx = -1;
-        } else if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
-            let vurl = g_st.messages[arg_i].file_url[..];
-            let vmid = g_st.messages[arg_i].msg_id[..];
-            if starts_with(vurl, "/") {
-                g_ui.playing_msg_idx = if mobile_host::audio_play(vurl) { arg_i } else { -1 };
-            } else if vmid.len > 0 && g_ui.sandbox_dir.len > 0 {
-                let cached_p = str(g_ui.sandbox_dir[..], "/voice_", vmid, ".m4a");
-                var chk_v: u8[>..] = [];
-                if read_file(cached_p[..], chk_v) && chk_v.len > 0 {
-                    g_ui.playing_msg_idx = if mobile_host::audio_play(cached_p[..]) { arg_i } else { -1 };
-                } else if g_st.session.active && g_net_started && vurl.len > 0 {
-                    if !async_net::request_att_download(
-                        g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
-                        vmid, vurl, g_st.messages[arg_i].file_size, false
-                    ) {
-                        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Voice download failed","语音加载失败"));
-                        return;
-                    }
-                    g_ui.voice_seq = g_net.att_dl_seq;
-                    chat_state::set128(g_voice_dl_mid, vmid);
-                    g_voice_dl_msg_idx = arg_i;
-                    chat_state::notify_toast(g_st, message::tr(g_st.zh, "Loading voice…", "正在加载语音…"));
-                }
-            } else if vurl.len > 0 {
-                g_ui.playing_msg_idx = if mobile_host::audio_play(vurl) { arg_i } else { -1 };
-            }
+        if g_ui.voice_recording || g_in_bg || arg_i < 0 || arg_i >= g_st.messages.len ||
+            !attachments::is_audio_file(g_st.messages[arg_i].file_name[..]) { return; }
+        let same = g_ui.voice_playback.mid[..] == g_st.messages[arg_i].msg_id[..];
+        stop_voice_playback();
+        if same { return; }
+        if g_net_started && mobile_document::select(g_ui.voice_playback,g_st,arg_i) {
+            mobile_document::download(g_ui.voice_playback,g_st,g_net);
+            if g_ui.voice_playback.seq > 0 { return; }
         }
+        stop_voice_playback();
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Voice download failed","语音加载失败"));
         return;
     }
     if action == mobile_theme::ACT_MSG_COPY || action == mobile_theme::ACT_MSG_REPLY || action == mobile_theme::ACT_MSG_FORWARD ||
@@ -2908,11 +2909,17 @@ fn pump_runtime() {
         if g_ui.focused_field == mobile_theme::MFLD_FEEDBACK { focus_field(mobile_theme::MFLD_NONE); }
         g_ui.feedback = mobile_feedback::Form { .. };
     }
-    if g_ui.playing_msg_idx >= 0 {
-        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT {
-            mobile_host::audio_stop();
-            g_ui.playing_msg_idx = -1;
-        } else if mobile_host::audio_finished() { g_ui.playing_msg_idx = -1; }
+    if g_ui.voice_playback.mid.len > 0 && (g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT ||
+        !mobile_document::current(g_ui.voice_playback,g_st) || (g_ui.voice_playback.seq == 0 && mobile_host::audio_finished())) {
+        stop_voice_playback();
+    }
+    if g_ui.voice_recording {
+        let ms = mobile_media::elapsed(g_ui.voice_rec_ms,ws_client::mono_ms());
+        g_ui.voice_seconds = ms / 1000;
+        if !recording_current() || ms >= 60000 {
+            g_ui.touch_active = false;
+            stop_voice_recording_and_finish(if recording_current() { g_ui.voice_hold_zone } else { mobile_nav::VOICE_HOLD_CANCEL });
+        }
     }
     g_ui.now_ms = ws_client::now_ms();
     tick_mobile_motion();
@@ -3319,29 +3326,20 @@ fn pump_runtime() {
         if draft_transfer::receive(g_st,g_wsc,aresp) { continue; }
         if aresp.kind == async_net::RESP_ATT_DOWNLOAD {
             if mobile_document::receive(g_ui.document,g_st,aresp) { continue; }
-            if !aresp.image && aresp.seq != g_ui.voice_seq {
-                if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
+            if !aresp.image {
+                if mobile_document::receive(g_ui.voice_playback,g_st,aresp) {
+                    if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || g_ui.voice_playback.path.len == 0 ||
+                       !mobile_host::audio_play(g_ui.voice_playback.path[..]) {
+                        stop_voice_playback();
+                        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Playback failed","语音播放失败"));
+                    }
+                } else if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
                 continue;
             }
             var dl_bytes: u8[>..] = [];
             let got = aresp.ok && aresp.out_path.len > 0 && read_file(aresp.out_path[..], dl_bytes) && dl_bytes.len > 0;
             if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
-            if !aresp.image && aresp.seq == g_ui.voice_seq && g_voice_dl_mid.len > 0 && aresp.mid[..] == g_voice_dl_mid[..] {
-                let v_idx = g_voice_dl_msg_idx;
-                g_voice_dl_mid.clear();
-                g_voice_dl_msg_idx = -1;
-                if g_in_bg || v_idx < 0 || v_idx >= g_st.messages.len || g_st.messages[v_idx].msg_id[..] != aresp.mid[..] ||
-                   g_st.messages[v_idx].is_recalled || !chat_state::in_current_chat(g_st,g_st.messages[v_idx]) ||
-                   mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { continue; }
-                if got && g_ui.sandbox_dir.len > 0 {
-                    let cached_p = str(g_ui.sandbox_dir[..], "/voice_", aresp.mid[..], ".m4a");
-                    if write_file(cached_p[..], dl_bytes[..]) {
-                        g_ui.playing_msg_idx = if mobile_host::audio_play(cached_p[..]) { v_idx } else { -1 };
-                    }
-                } else {
-                    chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice download failed", "语音加载失败"));
-                }
-            } else if aresp.image && g_img_dl_active && aresp.seq == g_ui.photo_seq && aresp.mid[..] == g_img_dl_mid[..] {
+            if g_img_dl_active && aresp.seq == g_ui.photo_seq && aresp.mid[..] == g_img_dl_mid[..] {
                 g_img_dl_active = false;
                 if !g_st.session.active { continue; }
                 var evicted_id: i32 = 0;
@@ -3361,16 +3359,6 @@ fn pump_runtime() {
             }
         } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.mid.len > 0 {
             ordered_forward::upload_result(g_ui.forward_batch,g_st,g_wsc,aresp);
-        } else if aresp.kind == async_net::RESP_ATT_UPLOAD && mobile_media::consume_voice(g_ui.voice_uploads,aresp.seq) {
-            if aresp.ok && g_st.session.active {
-                var kind: u8[>..] = []; var content: u8[>..] = [];
-                message::build_file_payload(aresp.name[..], aresp.file_ref[..], aresp.size, aresp.image, kind, content, aresp.thumb_ref[..], aresp.thumb_w, aresp.thumb_h);
-                if chat_state::publish_message(g_st, g_wsc, aresp.target[..], aresp.channel, kind[..], content[..]) {
-                    chat_state::notify_toast(g_st, message::tr(g_st.zh, "Sent", "已发送"));
-                }
-            } else {
-                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Upload failed", "上传失败"));
-            }
         } else if aresp.kind == async_net::RESP_ATT_PORTRAIT {
             let pending = g_ui.portrait;
             if mobile_media::portrait_reply(pending.seq,aresp.seq,g_st.session.active && pending.owner[..] == g_st.session.user_id[..],
@@ -3531,19 +3519,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             }
             // Physical Hold-to-Talk engagement on "按住 说话" bar
             if hz0.action == mobile_theme::ACT_VOICE_REC_TOGGLE && g_ui.voice_mode {
-                let base = if g_ui.sandbox_dir.len > 0 { g_ui.sandbox_dir[..] } else { "/tmp" };
-                let rec_p = str(base, "/kchat_voice_", ws_client::now_ms(), ".m4a");
-                chat_state::set256(g_ui.voice_rec_path, rec_p[..]);
-                if mobile_host::audio_record_start(g_ui.voice_rec_path[..], 60) {
-                    g_ui.voice_recording = true;
-                    g_ui.voice_rec_ms = ws_client::now_ms();
-                    g_voice_hold_active = true;
-                    g_ui.voice_hold_zone = mobile_nav::VOICE_HOLD_RECORD;
-                    mobile_host::haptic(2);
-                } else if mobile_host::is_mobile_host() {
-                    g_pending_perm_action = 3;
-                    mobile_host::request_permission(mobile_host::PERM_MICROPHONE);
-                }
+                start_mobile_recording();
             }
         } else {
             g_ui.pressed_action = mobile_theme::ACT_NONE;
@@ -3564,8 +3540,8 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             }
         }
         // Live Hold-to-Talk 3-zone drag feedback
-        if g_voice_hold_active {
-            g_ui.voice_hold_zone = mobile_nav::classify_voice_hold_zone(x - g_ui.touch_down_x, y - g_ui.touch_down_y);
+        if g_ui.voice_recording {
+            g_ui.voice_hold_zone = recording_zone(x,y);
             return g_ui.tap_counter;
         }
         let dx_tot = if x >= g_ui.touch_down_x { x - g_ui.touch_down_x } else { g_ui.touch_down_x - x };
@@ -3699,8 +3675,8 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.pressed_arg = -1;
             return g_ui.tap_counter;
         }
-        if g_voice_hold_active {
-            let z = mobile_nav::classify_voice_hold_zone(x - g_ui.touch_down_x, y - g_ui.touch_down_y);
+        if g_ui.voice_recording {
+            let z = recording_zone(x,y);
             stop_voice_recording_and_finish(z);
             return g_ui.tap_counter;
         }
@@ -3777,7 +3753,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
     }
     g_ui.motion.sheet_dragging = false;
     g_ui.motion.viewer_dragging = false;
-    if g_voice_hold_active { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
+    if g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
     g_ui.pressed_action = mobile_theme::ACT_NONE;
     g_ui.pressed_arg = -1;
     g_ui.scroll_vel = 0;
@@ -3968,6 +3944,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
         if g_st.wallet_pending { g_st.wallet_next_poll = 0; }
         return 1;
     }
+    if ev == 2 || ev == 4 { stop_voice_playback(); }
     if (ev == 2 || ev == 4) && g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
     if ev == 2 { g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
     if ev == 3 { mobile_nav::lru_clear(g_ui.img_lru); return 1; }
@@ -4112,8 +4089,6 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     }
     if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id > 0 {
         mobile_host::pick_media(req_id, mobile_host::MEDIA_CAMERA);
-    } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 2 {
-        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Microphone ready · tap to record","麦克风已授权，请点击录音"));
     } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 3 {
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone ready · hold to talk", "麦克风已授权，请按住说话"));
     }

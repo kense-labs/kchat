@@ -86,6 +86,8 @@ fn test_nav_and_new_contracts() {
     assert(mobile_nav::nav_current(nav) == mobile_nav::SCREEN_FAVORITES);
 
     // Hold-to-Talk 3-zone classifier
+    assert(mobile_nav::voice_target(mobile_nav::VOICE_HOLD_CANCEL,false,true) == mobile_nav::VOICE_HOLD_ASR);
+    assert(mobile_nav::voice_target(mobile_nav::VOICE_HOLD_RECORD,true,false) == mobile_nav::VOICE_HOLD_CANCEL);
     assert(mobile_nav::classify_voice_hold_zone(0, 0) == mobile_nav::VOICE_HOLD_RECORD);
     assert(mobile_nav::classify_voice_hold_zone(0, -60) == mobile_nav::VOICE_HOLD_CANCEL);
     assert(mobile_nav::classify_voice_hold_zone(80, -10) == mobile_nav::VOICE_HOLD_ASR);
@@ -322,9 +324,22 @@ fn test_attachment_draft() {
     assert(draft_transfer::receive(st,ws,r) && !chat_state::draft_attachment_busy(st));
     assert(st.draft_attachments[0].failed && chat_state::draft_attachment_bytes(st,0) == "abc");
     assert(!draft_transfer::receive(st,ws,r));
-    ui.voice_uploads.push(12);
-    assert(!mobile_media::consume_voice(ui.voice_uploads,11));
-    assert(mobile_media::consume_voice(ui.voice_uploads,12) && !mobile_media::consume_voice(ui.voice_uploads,12));
+    assert(mobile_media::elapsed(1,0) == 0 && mobile_media::elapsed(50,60500) == 60000);
+    assert(!mobile_media::usable(true,true,599) && mobile_media::usable(true,true,600));
+    assert(!mobile_media::usable(false,true,2000) && !mobile_media::usable(true,false,2000));
+    assert(!mobile_media::can_record(st)); // Tenth file is still in the picker buffer.
+    chat_state::clear_attachment(st);
+    st.in_composer.clear(); st.in_composer.append("keep aa");
+    assert(mobile_media::stage_voice(st,"voice.m4a","clip",true));
+    assert(chat_state::begin_draft_upload(st) == 8 && !st.draft_attachments[0].sending);
+    assert(st.draft_attachments[8].caption.len == 0 && st.in_composer[..] == "keep aa");
+    let uid = st.draft_attachments[8].client_uid;
+    chat_state::fail_draft_upload(st);
+    assert(st.draft_attachments[8].client_uid[..] == uid[..] && chat_state::draft_attachment_bytes(st,8) == "clip");
+    assert(!mobile_media::stage_voice(st,"overflow.m4a","clip",true));
+    assert(chat_state::remove_draft_attachment(st,8));
+    assert(mobile_media::stage_voice(st,"offline.m4a","saved",false));
+    assert(chat_state::begin_draft_upload(st) == -1 && chat_state::draft_attachment_bytes(st,8) == "saved");
 }
 
 fn test_chat_removal() {
