@@ -13,6 +13,7 @@ import src.application.chat_state;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_devices;
+import src.infrastructure.async_net;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
@@ -323,10 +324,22 @@ fn render_add_friend_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
         mobile_theme::draw_avatar(fb, p, st, ui, 16, y + 10, 40, u.user_id[..], nm, false);
         mobile_kmob::text(fb, 68, y + 10, ui.w - 156, 20, nm, 15, 500, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
         mobile_kmob::text(fb, 68, y + 32, ui.w - 156, 18, u.user_id[..], 12, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, false, true);
-        let albl = message::tr(zh, "Add", "添加");
-        mobile_kmob::rect(fb, ui.w - 76, y + 15, 62, 30, 8, p.primary);
-        mobile_kmob::text(fb, ui.w - 76, y + 15, 62, 30, albl, 13, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_SEARCH_USER_APPLY, i as! i32, ui.w - 80, y + 8, 70, 44, mobile_kmob::ROLE_BUTTON, "af_add", albl);
+        let ri = chat_state::request_index(st,u.user_id[..]);
+        let status = if u.user_id[..] == st.session.user_id[..] { message::tr(zh,"Me","我") }
+            else if chat_state::is_blocked_user(st,u.user_id[..]) { message::tr(zh,"Blocked","已拉黑") }
+            else if chat_state::friend_index(st,u.user_id[..]) >= 0 { message::tr(zh,"Added","已添加") }
+            else if ri >= 0 && st.requests[ri].outgoing { message::tr(zh,"Sent","已发送") }
+            else if ri >= 0 { message::tr(zh,"Pending","待处理") }
+            else if ui.contact_change.seq != 0 { "…" } else { "" };
+        if status.len > 0 {
+            mobile_kmob::text(fb,ui.w-84,y+6,80,48,status,13,500,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,ui.w-84,y+6,80,48,"af_status",status);
+        } else {
+            let albl = message::tr(zh,"Add","添加");
+            mobile_kmob::rect(fb,ui.w-76,y+15,62,30,8,p.primary);
+            mobile_kmob::text(fb,ui.w-76,y+15,62,30,albl,13,600,0xffffffff,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_SEARCH_USER_APPLY,i as! i32,ui.w-80,y+6,70,48,mobile_kmob::ROLE_BUTTON,"af_add",albl);
+        }
         mobile_kmob::line(fb, 68, y + 59, ui.w, y + 59, 6, p.divider);
         y += 60;
     }
@@ -527,12 +540,12 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
     mobile_kmob::rect(fb, 0, y, ui.w, if is_friend { 108 } else { 54 }, 0, p.surface);
     let bl_lbl = if blocked { message::tr(zh, "Unblock User", "移出黑名单") } else { message::tr(zh, "Block User", "加入黑名单") };
     mobile_kmob::text(fb, 0, y, ui.w, 54, bl_lbl, 15, 400, if blocked { p.primary_fg } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_PROFILE_BLOCK, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "prof_blk", bl_lbl);
+    if ui.contact_change.seq == 0 { mobile_kmob::add_hit(fb, mobile_theme::ACT_PROFILE_BLOCK, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "prof_blk", bl_lbl); }
     if is_friend {
         mobile_kmob::line(fb, 16, y + 53, ui.w, y + 53, 6, p.divider);
         let df_lbl = message::tr(zh, "Delete Contact", "删除好友");
         mobile_kmob::text(fb, 0, y + 54, ui.w, 54, df_lbl, 15, 500, p.danger, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_PROFILE_DEL_FR, 0, 0, y + 54, ui.w, 54, mobile_kmob::ROLE_BUTTON, "prof_del", df_lbl);
+        if ui.contact_change.seq == 0 { mobile_kmob::add_hit(fb, mobile_theme::ACT_PROFILE_DEL_FR, 0, 0, y + 54, ui.w, 54, mobile_kmob::ROLE_BUTTON, "prof_del", df_lbl); }
     }
 }
 
@@ -917,23 +930,40 @@ fn render_blocked_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
     var y = mobile_theme::draw_nav_header(fb, p, ui, message::tr(zh, "Blocked Users", "通讯录黑名单"), rtl);
     y += 10;
-    if st.blocked_users.len == 0 {
-        mobile_kmob::text(fb, 24, y + 60, ui.w - 48, 24, message::tr(zh, "No blocked users", "黑名单为空"), 14, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    let overflow = (st.blocked_users.len as! i32)*58 - (ui.h-ui.safe_bottom-y);
+    ui.list_scroll_max = if overflow > 0 { overflow } else { 0 };
+    ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max);
+    if ui.blocked_failed || st.blocked_users.len == 0 {
+        let status = if ui.blocked_failed { message::tr(zh,"Could not load. Tap to retry","加载失败，点击重试") }
+            else if ui.blocked_loading { message::tr(zh,"Loading…","加载中…") }
+            else { message::tr(zh,"No blocked users","黑名单为空") };
+        mobile_kmob::text(fb,24,y+60,ui.w-48,48,status,14,400,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        if ui.blocked_failed { mobile_kmob::add_hit(fb,mobile_theme::ACT_OPEN_BLOCKED,0,24,y+60,ui.w-48,48,mobile_kmob::ROLE_BUTTON,"blk_retry",status); }
+        else { mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,24,y+60,ui.w-48,48,"blk_status",status); }
         return;
     }
+    let top = fb.hit_top;
+    fb.hit_top = y;
+    mobile_kmob::clip_push(fb,0,y,ui.w,ui.h-y,0);
+    y -= ui.list_scroll_y;
     for i in st.blocked_users.len {
+        if y >= ui.h { break; }
+        if y+58 <= fb.hit_top { y += 58; continue; }
         let u = st.blocked_users[i];
-        let nm = chat_state::resolve_user_name(st, u.user_id[..], u.nickname[..], false);
-        mobile_kmob::rect(fb, 0, y, ui.w, 58, 0, p.surface);
-        mobile_theme::draw_avatar(fb, p, st, ui, 16, y + 9, 40, u.user_id[..], nm, false);
-        mobile_kmob::text(fb, 68, y, ui.w - 154, 58, nm, 15, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-        let ul = message::tr(zh, "Unblock", "移出");
-        mobile_kmob::rect(fb, ui.w - 74, y + 14, 58, 30, 6, p.tonal);
-        mobile_kmob::text(fb, ui.w - 74, y + 14, 58, 30, ul, 12, 500, p.primary_fg, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_UNBLOCK_USER, i as! i32, ui.w - 78, y + 8, 66, 42, mobile_kmob::ROLE_BUTTON, "unblk", ul);
-        mobile_kmob::line(fb, 68, y + 57, ui.w, y + 57, 6, p.divider);
+        let nm = chat_state::resolve_user_name(st,u.user_id[..],u.nickname[..],false);
+        mobile_kmob::rect(fb,0,y,ui.w,58,0,p.surface);
+        mobile_theme::draw_avatar(fb,p,st,ui,if rtl { ui.w-56 } else { 16 },y+9,40,u.user_id[..],nm,false);
+        mobile_kmob::text(fb,if rtl { 86 } else { 68 },y,ui.w-154,58,nm,15,400,p.strong,if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,rtl,true);
+        let ul = message::tr(zh,"Unblock","移出");
+        let x = if rtl { 10 } else { ui.w-78 };
+        mobile_kmob::rect(fb,x,y+14,68,30,6,p.tonal);
+        mobile_kmob::text(fb,x,y+14,68,30,ul,12,500,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        if ui.contact_change.seq == 0 { mobile_kmob::add_hit(fb,mobile_theme::ACT_UNBLOCK_USER,i as! i32,x,y+5,68,48,mobile_kmob::ROLE_BUTTON,"unblk",ul); }
+        mobile_kmob::line(fb,16,y+57,ui.w-16,y+57,6,p.divider);
         y += 58;
     }
+    mobile_kmob::clip_pop(fb);
+    fb.hit_top = top;
 }
 
 // =========================================================================
@@ -1170,6 +1200,10 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     let a = ui.confirm_action;
     let portrait = a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR;
     let label = if a == mobile_theme::ACT_CONV_DELETE { message::tr(zh,"Delete chat","删除会话") }
+        else if a == mobile_theme::ACT_CONFIRM_CONTACT && ui.contact_change.kind == async_net::REQ_FRIEND_CANCEL { message::tr(zh,"Withdraw request","撤回好友申请") }
+        else if a == mobile_theme::ACT_CONFIRM_CONTACT && ui.contact_change.kind == async_net::REQ_FRIEND_DECLINE { message::tr(zh,"Decline request","拒绝好友申请") }
+        else if a == mobile_theme::ACT_CONFIRM_CONTACT && ui.contact_change.kind == async_net::REQ_USER_BLOCK { message::tr(zh,"Block user","加入黑名单") }
+        else if a == mobile_theme::ACT_CONFIRM_CONTACT { message::tr(zh,"Delete contact","删除好友") }
         else if a == mobile_theme::ACT_REVOKE_SESSION && ui.devices.others { message::tr(zh,"Sign out all other devices","下线其他全部设备") }
         else if a == mobile_theme::ACT_REVOKE_SESSION { message::tr(zh,"Sign out this device","下线该设备") }
         else if a == mobile_theme::ACT_PICK_GROUP_AVATAR { message::tr(zh,"Set group avatar","设为群头像") }
@@ -1200,6 +1234,7 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::text(fb,10,y-38,ui.w-20,32,note,13,400,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_NONE,0,16,y-extra+4,ui.w-32,38,mobile_kmob::ROLE_LABEL,"remove_name",ui.confirm_name[..]);
     } else if extra > 0 { mobile_kmob::text(fb,16,y-extra,ui.w-32,extra,ui.confirm_name[..],14,500,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true); }
+    if a == mobile_theme::ACT_CONFIRM_CONTACT { mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y-extra,ui.w-32,extra,"contact_name",ui.confirm_name[..]); }
     mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if portrait || a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_CONFIRM, 0, 0, y, ui.w, 58, mobile_kmob::ROLE_BUTTON, "confirm", label);
     mobile_kmob::rect(fb, 0, y + 58, ui.w, 8, 0, p.bg);

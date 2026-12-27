@@ -314,5 +314,50 @@ fn main() {
     }
     assert(single_seen && sessions.len == 1 && sessions[0].is_current && sessions[0].session_id[..] == android_id[..]);
     write_stdout("android_ui_live: verified single and bulk sign-out with current Android device retained\n");
+    var rows: api_client::UserItem[>..] = [];
+    let contacts_start = ws_client::mono_ms();
+    var blocked_seen = false;
+    var deleted = false;
+    var applied = false;
+    while ws_client::mono_ms()-contacts_start < 90000 {
+        sleep_ms(200);
+        if !deleted {
+            assert(api_client::list_blocked_users(user_api,rows,err));
+            if rows.len > 0 {
+                assert(rows.len == 1 && rows[0].user_id[..] == peer.user_id[..]);
+                blocked_seen = true;
+                assert(api_client::list_friends(peer_api,rows,err) && rows.len == 1);
+                continue;
+            }
+            assert(api_client::list_friends(peer_api,rows,err));
+            if rows.len > 0 { continue; }
+            assert(blocked_seen);
+            deleted = true;
+            write_stdout("android_ui_live: verified block, unblock and removal\n");
+        }
+        assert(api_client::list_requests(peer_api,rows,err));
+        if rows.len == 1 {
+            assert(!rows[0].outgoing && rows[0].user_id[..] == user.user_id[..]);
+            applied = true;
+        } else if applied && rows.len == 0 { break; }
+    }
+    assert(deleted && applied && rows.len == 0);
+    write_stdout("android_ui_live: verified application and withdrawal\n");
+    for attempt in 2 {
+        let greeting = if attempt == 0 { "第一次申请" } else { "再次申请" };
+        assert(api_client::apply_friend(peer_api,user.user_id[..],err,greeting));
+        let start_request = ws_client::mono_ms();
+        while ws_client::mono_ms()-start_request < 60000 {
+            sleep_ms(250);
+            assert(api_client::list_requests(peer_api,rows,err));
+            if rows.len == 0 { break; }
+        }
+        assert(rows.len == 0);
+        assert(api_client::list_friends(peer_api,rows,err));
+        if attempt == 0 { assert(rows.len == 0); }
+        else { assert(rows.len == 1 && rows[0].user_id[..] == user.user_id[..]); }
+    }
+    assert(api_client::list_friends(user_api,rows,err) && rows.len == 1 && rows[0].user_id[..] == peer.user_id[..]);
+    write_stdout("android_ui_live: verified rejection and both friend lists after acceptance\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

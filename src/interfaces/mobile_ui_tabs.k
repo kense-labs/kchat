@@ -372,31 +372,56 @@ fn render_contacts_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
             }
         }
     } else if st.contacts_tab == chat_state::TAB_REQUESTS {
-        ui.list_scroll_max = if (st.requests.len as! i32) * row_h > list_h { (st.requests.len as! i32) * row_h - list_h } else { 0 };
-        ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
+        let height: i32 = 72;
+        let overflow = (st.requests.len as! i32) * height - list_h;
+        ui.list_scroll_max = if overflow > 0 { overflow } else { 0 };
+        ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max);
+        let old_top = fb.hit_top;
+        let old_bottom = fb.hit_bottom;
+        fb.hit_top = y0;
+        fb.hit_bottom = tab_y;
         if st.requests.len == 0 {
-            mobile_kmob::text(fb, 32, y0 + list_h / 3, ui.w - 64, 24, message::tr(zh, "No friend requests", "暂无好友申请"), 15, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        } else {
-            for i in st.requests.len {
-                let r = st.requests[i];
-                let ry = y0 + (i as! i32) * row_h - ui.list_scroll_y;
-                if ry + row_h >= y0 && ry <= tab_y {
-                    mobile_kmob::rect(fb, 0, ry, ui.w, row_h, 0, p.surface);
-                    let rname = chat_state::resolve_user_name(st, r.user_id[..], r.nickname[..], false);
-                    mobile_theme::draw_avatar(fb, p, st, ui, mgn, ry + 8, 40, r.user_id[..], rname, false);
-                    mobile_kmob::text(fb, mgn + 52, ry, ui.w - 200, row_h, rname, 16, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                    let ok_l = message::tr(zh, "Accept", "接受");
-                    let no_l = message::tr(zh, "Decline", "拒绝");
-                    mobile_kmob::rect(fb, ui.w - 134, ry + 13, 58, 30, 6, p.primary);
-                    mobile_kmob::text(fb, ui.w - 134, ry + 13, 58, 30, ok_l, 13, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-                    mobile_kmob::add_hit(fb, mobile_theme::ACT_ACCEPT_REQ, i as! i32, ui.w - 136, ry + 8, 62, 40, mobile_kmob::ROLE_BUTTON, "req_ok", ok_l);
-                    mobile_kmob::rect(fb, ui.w - 70, ry + 13, 54, 30, 6, p.tonal);
-                    mobile_kmob::text(fb, ui.w - 70, ry + 13, 54, 30, no_l, 13, 500, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-                    mobile_kmob::add_hit(fb, mobile_theme::ACT_REJECT_REQ, i as! i32, ui.w - 72, ry + 8, 58, 40, mobile_kmob::ROLE_BUTTON, "req_no", no_l);
-                    mobile_kmob::line(fb, mgn + 52, ry + row_h - 1, ui.w, ry + row_h - 1, 6, p.divider);
-                }
-            }
+            let empty = message::tr(zh,"No friend requests","暂无好友申请");
+            mobile_kmob::text(fb,32,y0+list_h/3,ui.w-64,24,empty,15,400,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,32,y0+list_h/3,ui.w-64,24,"req_empty",empty);
         }
+        for i in st.requests.len {
+            let ry = y0 + (i as! i32)*height - ui.list_scroll_y;
+            if ry+height <= y0 || ry >= tab_y { continue; }
+            let r = st.requests[i];
+            let nm = chat_state::resolve_user_name(st,r.user_id[..],r.nickname[..],false);
+            let note = if r.outgoing { message::tr(zh,"Pending approval","等待对方验证") }
+                else if r.greeting.len > 0 { r.greeting[..] } else { message::tr(zh,"Friend request","请求添加你为好友") };
+            let side: i32 = if r.outgoing { 100 } else { 148 };
+            let tx = if rtl { side } else { 68 };
+            let tw = ui.w-68-side;
+            mobile_kmob::rect(fb,0,ry,ui.w,height,0,p.surface);
+            mobile_theme::draw_avatar(fb,p,st,ui,if rtl { ui.w-56 } else { 16 },ry+16,40,r.user_id[..],nm,false);
+            mobile_kmob::text(fb,tx,ry+11,tw,24,nm,16,500,p.strong,al,true,rtl,true);
+            mobile_kmob::text(fb,tx,ry+37,tw,22,note,13,400,p.muted,al,true,rtl,true);
+            mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,tx,ry+11,tw,24,"req_name",nm);
+            mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,tx,ry+37,tw,22,"req_note",note);
+            let ready = ui.contact_change.seq == 0;
+            let w: i32 = if r.outgoing { 84 } else { 64 };
+            let x = if rtl { 12 } else { ui.w-12-w };
+            let label = if r.outgoing { message::tr(zh,"Withdraw","撤回") } else { message::tr(zh,"Decline","拒绝") };
+            mobile_kmob::rect(fb,x,ry+19,w,34,7,p.tonal);
+            mobile_kmob::text(fb,x,ry+19,w,34,label,13,500,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            if ready {
+                mobile_kmob::add_hit(fb,if r.outgoing { mobile_theme::ACT_CANCEL_REQ } else { mobile_theme::ACT_REJECT_REQ },
+                    i as! i32,x,ry+12,w,48,mobile_kmob::ROLE_BUTTON,if r.outgoing { "req_cancel" } else { "req_no" },label);
+            }
+            if !r.outgoing {
+                let ax = if rtl { 82 } else { ui.w-146 };
+                let ok = message::tr(zh,"Accept","接受");
+                mobile_kmob::rect(fb,ax,ry+19,64,34,7,if ready { p.primary } else { p.muted });
+                mobile_kmob::text(fb,ax,ry+19,64,34,ok,13,600,0xffffffff,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+                if ready { mobile_kmob::add_hit(fb,mobile_theme::ACT_ACCEPT_REQ,i as! i32,ax,ry+12,64,48,mobile_kmob::ROLE_BUTTON,"req_ok",ok); }
+            }
+            mobile_kmob::line(fb,0,ry+71,ui.w,ry+71,6,p.divider);
+        }
+        fb.hit_top = old_top;
+        fb.hit_bottom = old_bottom;
     } else {
         // 3 Function Entry Tiles: New Friends / Group Chats / Blocked List
         var sec_cnt: i32 = 0;

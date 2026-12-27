@@ -37,8 +37,15 @@ sleep 2
 kill -0 "$supervisor"
 kact wait --port "$port" --timeout 120
 test -s "$test_dir/kchat.db"
-# Fail exactly one single-device update in the disposable test database.
+# Inject failures only in this run’s disposable database.
 sqlite3 -bail -cmd '.timeout 5000' "$test_dir/kchat.db" <<'SQL'
+CREATE TRIGGER reject_blocked_removal BEFORE DELETE ON friends
+WHEN EXISTS (SELECT 1 FROM block_users WHERE app_key=OLD.app_key AND
+    ((user_id=OLD.user_id AND block_user_id=OLD.friend_id) OR
+     (user_id=OLD.friend_id AND block_user_id=OLD.user_id)))
+BEGIN
+    SELECT RAISE(ABORT, 'simulated contact removal failure');
+END;
 CREATE TRIGGER reject_group_removal BEFORE UPDATE OF is_delete ON conversations
 WHEN NEW.channel_type = 2 AND NEW.is_delete = 1
 BEGIN
@@ -83,6 +90,7 @@ grep -q 'INSTRUMENTATION_RESULT: trade_chart=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: draft_files=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: contacts=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: devices=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM device_test_failures;")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: chat_removal=passed' "$log"

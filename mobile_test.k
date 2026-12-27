@@ -29,6 +29,7 @@ import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_devices;
+import src.application.mobile_contacts;
 import src.infrastructure.http_bridge;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
@@ -328,6 +329,84 @@ fn test_chat_removal() {
     st.demo = true;
     let last = chat_state::removal_snapshot(st,0);
     assert(chat_state::request_removal(st,ws,last) && st.conversations.len == 0);
+}
+
+fn test_contacts() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.requests.clear();
+    st.friends.clear();
+    st.blocked_users.clear();
+    var ui = mobile_theme::MobileUiState { w:320, h:568, scale:2, .. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TABS);
+    ui.tab = mobile_nav::TAB_CONTACTS;
+    st.contacts_tab = chat_state::TAB_REQUESTS;
+    var w = async_net::Worker { .. };
+    var c = mobile_contacts::Change { .. };
+    let uid = "peer";
+    assert(!mobile_contacts::available(st,async_net::REQ_FRIEND_APPLY,st.session.user_id[..]));
+    assert(mobile_contacts::select(c,st,async_net::REQ_FRIEND_APPLY,uid,"Peer","Hello"));
+    mobile_contacts::submit(c,st,w);
+    assert(st.requests.len == 1 && st.requests[0].outgoing && st.requests[0].greeting[..] == "Hello");
+    assert(chat_state::incoming_count(st) == 0 && !mobile_contacts::available(st,async_net::REQ_FRIEND_APPLY,uid));
+    assert(!mobile_contacts::available(st,async_net::REQ_FRIEND_ACCEPT,uid));
+    assert(!mobile_contacts::available(st,async_net::REQ_FRIEND_DECLINE,uid));
+    st.requests.push(api_client::UserItem { user_id:"other",nickname:"Other",greeting:"Hi",.. });
+    assert(chat_state::incoming_count(st) == 1);
+    assert(!mobile_contacts::available(st,async_net::REQ_FRIEND_CANCEL,"other"));
+    assert(mobile_contacts::available(st,async_net::REQ_FRIEND_DECLINE,"other"));
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var hits: i32 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_CANCEL_REQ || h.action == mobile_theme::ACT_REJECT_REQ || h.action == mobile_theme::ACT_ACCEPT_REQ {
+                assert(h.h >= 48 && h.x >= 0 && h.x+h.w <= 320 && (h.x < 160) == st.rtl);
+                assert((h.arg_i == 0) == (h.action == mobile_theme::ACT_CANCEL_REQ));
+                hits += 1;
+            }
+        }
+        assert(hits == 3);
+    }
+    assert(mobile_contacts::select(c,st,async_net::REQ_FRIEND_CANCEL,uid,"Peer"));
+    st.requests[0].outgoing = false;
+    mobile_contacts::submit(c,st,w);
+    assert(st.requests.len == 2 && c.owner.len == 0);
+    st.requests[0].outgoing = true;
+    assert(mobile_contacts::select(c,st,async_net::REQ_FRIEND_CANCEL,uid,"Peer"));
+    mobile_contacts::submit(c,st,w);
+    assert(st.requests.len == 1 && st.requests[0].user_id[..] == "other");
+    assert(mobile_contacts::select(c,st,async_net::REQ_FRIEND_ACCEPT,"other","Other"));
+    mobile_contacts::submit(c,st,w);
+    assert(st.requests.len == 0 && st.friends.len == 1);
+    assert(mobile_contacts::select(c,st,async_net::REQ_USER_BLOCK,"other","Other"));
+    mobile_contacts::submit(c,st,w);
+    assert(st.blocked_users.len == 1 && !mobile_contacts::available(st,async_net::REQ_USER_BLOCK,"other"));
+    assert(mobile_contacts::select(c,st,async_net::REQ_USER_UNBLOCK,"other","Other"));
+    mobile_contacts::submit(c,st,w);
+    assert(st.blocked_users.len == 0);
+    st.demo = false;
+    assert(mobile_contacts::select(c,st,async_net::REQ_FRIEND_REMOVE,"other","Other"));
+    mobile_contacts::submit(c,st,w);
+    assert(st.friends.len == 1 && st.async_contacts_pending && c.owner.len == 0);
+    assert(mobile_contacts::select(c,st,async_net::REQ_FRIEND_REMOVE,"other","Other"));
+    c.seq = 5;
+    assert(!mobile_contacts::select(c,st,async_net::REQ_USER_BLOCK,"other","Other"));
+    var r = async_net::NetResp { kind:async_net::RESP_CONTACT_CHANGE,seq:4,ok:true,done:true,int_a:async_net::REQ_FRIEND_REMOVE,arg1:"other",.. };
+    assert(!mobile_contacts::receive(c,st,r));
+    r.seq = 5;
+    let owner = st.session.user_id;
+    st.session.user_id = "another";
+    assert(!mobile_contacts::receive(c,st,r));
+    st.session.user_id = owner;
+    r.arg1 = "wrong";
+    assert(!mobile_contacts::receive(c,st,r) && st.friends.len == 1);
+    r.arg1 = "other";
+    r.ok = false;
+    assert(mobile_contacts::receive(c,st,r) && st.friends.len == 1);
+    assert(!mobile_contacts::receive(c,st,r));
 }
 
 fn test_devices() {
@@ -1842,6 +1921,7 @@ fn main() {
     test_trade_chart();
     test_attachment_draft();
     test_chat_removal();
+    test_contacts();
     test_devices();
     test_feedback();
     test_document_actions();

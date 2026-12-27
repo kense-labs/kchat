@@ -49,6 +49,7 @@ fn render_toast(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
     let sc = 920 + (80 * e) / 1000;
     mobile_kmob::layer_begin(fb, tx - 12, ty - 12, pw + 24, 68, a_u8);
     if sc != 1000 { mobile_kmob::layer_scale_pivot(fb, ui.w / 2, ui.h / 2, sc); }
+    if live_toast { mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,tx,ty,pw,44,"toast",txt); }
     mobile_kmob::rect(fb, tx, ty, pw, 44, 10, mobile_kmob::rgba(0x111318, 224));
     mobile_kmob::text(fb, tx + 16, ty, pw - 32, 44, txt, 14, 500, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
     mobile_kmob::layer_end(fb);

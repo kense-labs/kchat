@@ -48,6 +48,13 @@ const REQ_VOICE_DL:      i32 = 20;
 const REQ_FEEDBACK: i32 = 22;
 const REQ_SIGN_OUT_DEVICE: i32 = 23;
 const REQ_SIGN_OUT_OTHERS: i32 = 24;
+const REQ_FRIEND_APPLY: i32 = 25;
+const REQ_FRIEND_CANCEL: i32 = 26;
+const REQ_FRIEND_ACCEPT: i32 = 27;
+const REQ_FRIEND_DECLINE: i32 = 28;
+const REQ_FRIEND_REMOVE: i32 = 29;
+const REQ_USER_BLOCK: i32 = 30;
+const REQ_USER_UNBLOCK: i32 = 31;
 const REQ_ACTIVITY_FEED: i32 = 21;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
@@ -79,6 +86,7 @@ const RESP_LINK_PREVIEW:    i32 = 25;
 const RESP_TRANSLATE:       i32 = 26;
 const RESP_ACTIVITY_ITEM:   i32 = 30;
 const RESP_FEEDBACK: i32 = 32;
+const RESP_CONTACT_CHANGE: i32 = 33;
 const RESP_ACTIVITY_DONE:   i32 = 31;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
@@ -275,6 +283,7 @@ struct Worker {
     sessions_seq:    i64                          = 0,
     search_seq:      i64                          = 0,
     feedback_seq: i64 = 0,
+    contact_change_seq: i64 = 0,
     activity_seq:    i64                          = 0,
     update_seq:      i64                          = 0,
     att_up_seq:      i64                          = 0,
@@ -378,6 +387,18 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             }
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
+        } else if req.kind >= REQ_FRIEND_APPLY && req.kind <= REQ_USER_UNBLOCK {
+            let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
+            let uid = req.arg1[..];
+            var resp = NetResp { kind:RESP_CONTACT_CHANGE, seq:req.seq, done:true, int_a:req.kind, arg1:req.arg1, .. };
+            if req.kind == REQ_FRIEND_APPLY { resp.ok = api_client::apply_friend(c,uid,err,req.payload[..]); }
+            else if req.kind == REQ_FRIEND_CANCEL { resp.ok = api_client::cancel_friend_apply(c,uid,err); }
+            else if req.kind == REQ_FRIEND_ACCEPT || req.kind == REQ_FRIEND_DECLINE {
+                resp.ok = api_client::confirm_friend(c,uid,req.kind == REQ_FRIEND_ACCEPT,err);
+            } else if req.kind == REQ_FRIEND_REMOVE { resp.ok = api_client::delete_friend(c,uid,err); }
+            else if req.kind == REQ_USER_BLOCK { resp.ok = api_client::block_user(c,uid,err); }
+            else if req.kind == REQ_USER_UNBLOCK { resp.ok = api_client::unblock_user(c,uid,err); }
+            if !deliver<NetResp>(resp_ch,resp) { return; }
         } else if req.kind == REQ_FEEDBACK {
             var resp = NetResp { kind: RESP_FEEDBACK, seq: req.seq, done: true, server_url: req.server_url, arg1: req.arg1, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -449,7 +470,8 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var pending: api_client::UserItem[>..] = [];
             let ok_f = api_client::list_friends(c, friends, err);
             let ok_r = api_client::list_requests(c, pending, err);
-            let ok_c = ok_f;
+            // An unavailable request list must not replace the last successful snapshot with an empty one.
+            let ok_c = ok_f && ok_r;
             if ok_f {
                 for f in friends {
                     if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_FRIEND_ITEM, seq: req.seq, ok: true, done: false, user: f, .. }) { return; }
@@ -1106,6 +1128,21 @@ fn request_contacts(w: Worker&, server_url: const u8[:], app_key: const u8[:], a
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
+fn request_contact_change(w: Worker&, server: const u8[:], app: const u8[:], token: const u8[:],
+                          kind: i32, uid: const u8[:], greeting: const u8[:]) -> bool {
+    if !w.started || token.len == 0 || server.len > 256 || uid.len == 0 || uid.len > 128 ||
+       kind < REQ_FRIEND_APPLY || kind > REQ_USER_UNBLOCK || greeting.len > 128 ||
+       w.contact_change_seq == 9223372036854775807 { return false; }
+    w.contact_change_seq += 1;
+    var req = NetReq { kind:kind, seq:w.contact_change_seq, .. };
+    cpy256(req.server_url,server);
+    cpy128(req.app_key,app);
+    cpy512(req.auth_token,token);
+    cpy128(req.arg1,uid);
+    if kind == REQ_FRIEND_APPLY { req.payload.append(greeting); }
+    return channel::try_send<NetReq>(w.req_ch,req) > 0;
 }
 
 fn request_feedback(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],

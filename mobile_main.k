@@ -32,6 +32,7 @@ import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_devices;
+import src.application.mobile_contacts;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
 import src.application.ordered_forward;
@@ -755,7 +756,17 @@ fn clear_portrait_preview() {
     if g_ui.portrait.seq == 0 { g_ui.portrait = mobile_media::Selection { .. }; }
 }
 
+fn start_contact_change(kind: i32, uid: const u8[:], name: const u8[:], confirm: bool, greeting: const u8[:] = "") {
+    if !mobile_contacts::select(g_ui.contact_change,g_st,kind,uid,name,greeting) { return; }
+    focus_field(mobile_theme::MFLD_NONE);
+    if confirm {
+        g_ui.confirm_name = g_ui.contact_change.name;
+        g_ui.confirm_action = mobile_theme::ACT_CONFIRM_CONTACT;
+    } else { mobile_contacts::submit(g_ui.contact_change,g_st,g_net); }
+}
+
 fn dismiss_mobile_confirmation() {
+    mobile_contacts::discard(g_ui.contact_change);
     clear_portrait_preview();
     mobile_devices::cancel(g_ui.devices);
     if g_ui.confirm_action == mobile_theme::ACT_CONV_DELETE { g_ui.swipe_row = chat_state::Removal { .. }; }
@@ -766,6 +777,16 @@ fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_CONFIRM_CONTACT {
+        let page = mobile_nav::nav_current(g_ui.nav);
+        let kind = g_ui.contact_change.kind;
+        let valid = if kind == async_net::REQ_FRIEND_CANCEL || kind == async_net::REQ_FRIEND_DECLINE {
+            page == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CONTACTS && g_st.contacts_tab == chat_state::TAB_REQUESTS
+        } else { page == mobile_nav::SCREEN_PROFILE_CARD && g_ui.profile_uid[..] == g_ui.contact_change.target[..] };
+        if valid && !g_in_bg { mobile_contacts::submit(g_ui.contact_change,g_st,g_net); }
+        else { mobile_contacts::discard(g_ui.contact_change); }
+        return;
+    }
     if a == mobile_theme::ACT_CONV_DELETE {
         if !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS {
             let _ = chat_state::request_removal(g_st,g_wsc,g_ui.swipe_row);
@@ -1137,6 +1158,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_ui.list_scroll_y = 0;
         focus_field(mobile_theme::MFLD_NONE);
         if g_ui.tab == mobile_nav::TAB_CONTACTS && !g_st.demo {
+            if !g_ui.blocked_loading { g_st.async_blocked_pending = true; }
             if !g_contacts_inflight { g_st.async_contacts_pending = true; }
             g_st.async_groups_pending = true;
         } else if g_ui.tab == mobile_nav::TAB_ACTIVITY {
@@ -1875,6 +1897,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_OPEN_ADD_FRIEND {
+        g_ui.greet_text.clear();
         g_ui.quick_menu_open = false;
         g_st.in_search.clear();
         g_st.search_results.clear();
@@ -1913,10 +1936,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_OPEN_BLOCKED {
-        if !g_st.demo {
-            let _ = async_net::request_blocked(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]);
-        }
-        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_BLOCKED);
+        g_ui.list_scroll_y = 0;
+        g_st.async_blocked_pending = !g_st.demo;
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_BLOCKED { let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_BLOCKED); }
         return;
     }
     if action == mobile_theme::ACT_OPEN_SETTINGS_SUB {
@@ -1930,6 +1952,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_SEARCH_SUBMIT {
+        focus_field(mobile_theme::MFLD_NONE);
         if g_st.in_search.len > 0 && !g_st.demo {
             let _ = async_net::request_search_users(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.in_search[..]);
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Searching…", "正在搜索用户…"));
@@ -1960,12 +1983,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_SEARCH_USER_APPLY && arg_i >= 0 && arg_i < (g_st.search_results.len as! i32) {
         let u = g_st.search_results[arg_i];
-        var err: u8[>..] = [];
-        if api_client::apply_friend(chat_state::make_api(g_st), u.user_id[..], err, g_ui.greet_text[..]) {
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Friend request sent", "已发送好友申请"));
-        } else {
-            chat_state::notify_toast(g_st, if err.len > 0 { err[..] } else { message::tr(g_st.zh, "Failed to send request", "申请发送失败") });
-        }
+        start_contact_change(async_net::REQ_FRIEND_APPLY,u.user_id[..],u.nickname[..],false,g_ui.greet_text[..]);
         return;
     }
     if action == mobile_theme::ACT_CREATE_GRP_TOGGLE && arg_i >= 0 && arg_i < (g_st.friends.len as! i32) {
@@ -2079,30 +2097,16 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         return;
     }
-    if action == mobile_theme::ACT_PROFILE_BLOCK {
-        var err: u8[>..] = [];
-        let blk = chat_state::is_blocked_user(g_st, g_ui.profile_uid[..]);
-        if !g_st.demo {
-            if blk { let _ = api_client::unblock_user(chat_state::make_api(g_st), g_ui.profile_uid[..], err); }
-            else { let _ = api_client::block_user(chat_state::make_api(g_st), g_ui.profile_uid[..], err); }
-            let _ = async_net::request_blocked(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]);
-        }
-        chat_state::notify_toast(g_st, if blk { message::tr(g_st.zh, "Unblocked", "已移出黑名单") } else { message::tr(g_st.zh, "Blocked", "已加入黑名单") });
+    if action == mobile_theme::ACT_PROFILE_BLOCK || action == mobile_theme::ACT_PROFILE_DEL_FR {
+        let kind = if action == mobile_theme::ACT_PROFILE_DEL_FR { async_net::REQ_FRIEND_REMOVE }
+            else if chat_state::is_blocked_user(g_st,g_ui.profile_uid[..]) { async_net::REQ_USER_UNBLOCK }
+            else { async_net::REQ_USER_BLOCK };
+        start_contact_change(kind,g_ui.profile_uid[..],g_ui.profile_name[..],kind != async_net::REQ_USER_UNBLOCK);
         return;
     }
-    if action == mobile_theme::ACT_PROFILE_DEL_FR {
-        var err: u8[>..] = [];
-        if !g_st.demo { let _ = api_client::delete_friend(chat_state::make_api(g_st), g_ui.profile_uid[..], err); g_st.async_contacts_pending = true; }
-        let _ = mobile_nav::nav_pop(g_ui.nav);
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Contact removed", "已删除好友"));
-        return;
-    }
-    if action == mobile_theme::ACT_UNBLOCK_USER && arg_i >= 0 && arg_i < (g_st.blocked_users.len as! i32) {
-        var err: u8[>..] = [];
-        if !g_st.demo {
-            let _ = api_client::unblock_user(chat_state::make_api(g_st), g_st.blocked_users[arg_i].user_id[..], err);
-            let _ = async_net::request_blocked(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]);
-        }
+    if action == mobile_theme::ACT_UNBLOCK_USER && arg_i >= 0 && arg_i < g_st.blocked_users.len {
+        let u = g_st.blocked_users[arg_i];
+        start_contact_change(async_net::REQ_USER_UNBLOCK,u.user_id[..],u.nickname[..],false);
         return;
     }
     if action == mobile_theme::ACT_REVOKE_SESSION {
@@ -2153,6 +2157,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     // Contacts Tab Actions
     if action >= mobile_theme::ACT_CONTACTS_TAB_BASE && action < mobile_theme::ACT_CONTACTS_TAB_BASE + 3 {
         g_st.contacts_tab = arg_i;
+        if arg_i == chat_state::TAB_REQUESTS && !g_st.demo { g_st.async_contacts_pending = true; }
         g_ui.list_scroll_y = 0;
         return;
     }
@@ -2171,11 +2176,13 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         return;
     }
-    if action == mobile_theme::ACT_ACCEPT_REQ || action == mobile_theme::ACT_REJECT_REQ {
-        if chat_state::decide_request(g_st, arg_i, action == mobile_theme::ACT_ACCEPT_REQ) {
-            g_st.async_contacts_pending = true;
-            mobile_host::haptic(1);
-        }
+    if action == mobile_theme::ACT_ACCEPT_REQ || action == mobile_theme::ACT_REJECT_REQ || action == mobile_theme::ACT_CANCEL_REQ {
+        if arg_i < 0 || arg_i >= g_st.requests.len { return; }
+        let r = g_st.requests[arg_i];
+        let kind = if action == mobile_theme::ACT_ACCEPT_REQ { async_net::REQ_FRIEND_ACCEPT }
+            else if action == mobile_theme::ACT_CANCEL_REQ { async_net::REQ_FRIEND_CANCEL }
+            else { async_net::REQ_FRIEND_DECLINE };
+        start_contact_change(kind,r.user_id[..],r.nickname[..],kind != async_net::REQ_FRIEND_ACCEPT);
         return;
     }
 
@@ -2674,6 +2681,10 @@ fn update_mobile_visibility() {
 }
 
 fn pump_runtime() {
+    if g_ui.contact_change.owner.len > 0 && !mobile_contacts::current(g_ui.contact_change,g_st) {
+        if g_ui.confirm_action == mobile_theme::ACT_CONFIRM_CONTACT { dismiss_mobile_confirmation(); }
+        g_ui.contact_change = mobile_contacts::Change { .. };
+    }
     if g_ui.devices.owner.len > 0 && !mobile_devices::current(g_ui.devices,g_st) {
         if g_ui.confirm_action == mobile_theme::ACT_REVOKE_SESSION { g_ui.confirm_action = 0; g_ui.confirm_name.clear(); }
         g_ui.devices = mobile_devices::Page { .. };
@@ -2941,6 +2952,11 @@ fn pump_runtime() {
         }
     }
     if g_st.session.active {
+        if g_st.async_blocked_pending {
+            g_st.async_blocked_pending = false;
+            g_ui.blocked_loading = !g_st.demo && async_net::request_blocked(g_net,g_st.session.server_url[..],g_st.session.app_key[..],g_st.session.authorization[..]);
+            g_ui.blocked_failed = !g_st.demo && !g_ui.blocked_loading;
+        }
         if g_st.async_contacts_pending {
             g_st.async_contacts_pending = false;
             if async_net::request_contacts(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) {
@@ -2963,7 +2979,12 @@ fn pump_runtime() {
     var n_done: i32 = 0;
     while n_done < 96 && async_net::poll(g_net, nresp) {
         n_done += 1;
-        if nresp.kind == async_net::RESP_FEEDBACK {
+        if nresp.kind == async_net::RESP_CONTACT_CHANGE {
+            if mobile_contacts::receive(g_ui.contact_change,g_st,nresp) && nresp.ok && nresp.int_a == async_net::REQ_FRIEND_REMOVE &&
+               mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_PROFILE_CARD && g_ui.profile_uid[..] == nresp.arg1[..] {
+                let _ = mobile_nav::nav_pop(g_ui.nav);
+            }
+        } else if nresp.kind == async_net::RESP_FEEDBACK {
             mobile_feedback::receive(g_ui.feedback,g_st,nresp);
         } else if nresp.kind == async_net::RESP_HEALTH && nresp.seq == g_net.health_seq {
             chat_state::apply_health_result(g_st, nresp.ok);
@@ -3031,7 +3052,11 @@ fn pump_runtime() {
                   nresp.seq == g_net.blocked_seq {
             if nresp.seq != g_staged_blocked_seq { g_staged_blocked.clear(); g_staged_blocked_seq = nresp.seq; }
             if !nresp.done { g_staged_blocked.push(nresp.user); }
-            else if nresp.ok { g_st.blocked_users.clear(); g_st.blocked_users.append(g_staged_blocked[..]); }
+            else {
+                g_ui.blocked_loading = false;
+                g_ui.blocked_failed = !nresp.ok;
+                if nresp.ok && g_st.session.active { g_st.blocked_users.clear(); g_st.blocked_users.append(g_staged_blocked[..]); }
+            }
         } else if nresp.kind == async_net::RESP_SESSION_ITEM &&
                   nresp.seq == g_ui.devices.seq {
             if nresp.seq != g_staged_sessions_seq { g_staged_sessions.clear(); g_staged_sessions_seq = nresp.seq; }
