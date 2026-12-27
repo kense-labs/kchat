@@ -3,9 +3,11 @@
 import std;
 import os;
 import src.application.mobile_drafts;
+import src.application.mobile_session;
 import src.infrastructure.draft_writer;
 import src.domain.message;
 import src.domain.chat_links;
+import src.domain.link_preview;
 import src.domain.emoji_catalog;
 import src.domain.activity;
 import src.domain.translator;
@@ -20,6 +22,7 @@ import src.application.chat_state;
 import src.infrastructure.http_bridge;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
+import src.infrastructure.api_client;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_aurora;
@@ -117,6 +120,101 @@ fn test_emoji_catalog_search() {
     let en_n = emoji_catalog::search("FIRE", hits, 50);
     assert(en_n >= 1);
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
+}
+
+fn test_mobile_visibility() {
+    var st = chat_state::KChatState { demo:true, has_active_conv:true, active_target:"peer", active_ch_type:1, read_pending:true, .. };
+    st.session.active = true;
+    st.conversations.push(chat_state::ConversationItem { target_id:"peer", channel_type:1, unread_count:3, .. });
+    var ws = ws_client::WsClient { .. };
+    for sc in [mobile_nav::SCREEN_TABS,mobile_nav::SCREEN_CHAT_INFO,mobile_nav::SCREEN_IMAGE_VIEWER,mobile_nav::SCREEN_SEARCH] {
+        mobile_session::update_visibility(st,sc,false,false,0,false);
+        assert(!chat_state::resume_reads(st,ws) && chat_state::pending_count(st) == 3);
+    }
+    for phase in 4 {
+        mobile_session::update_visibility(st,mobile_nav::SCREEN_CHAT,phase == 0,phase == 1,if phase == 2 { 100 } else { 0 },phase == 3);
+        assert(!chat_state::resume_reads(st,ws) && chat_state::pending_count(st) == 3);
+    }
+    assert(mobile_session::notify_outside_chat(false,true,false,true));
+    assert(!mobile_session::notify_outside_chat(true,true,false,true));
+    assert(!mobile_session::notify_outside_chat(false,false,true,true));
+    assert(!mobile_session::notify_outside_chat(false,false,false,false));
+    assert(mobile_nav::anchored_scroll(0,100,300) == 0);
+    assert(mobile_nav::anchored_scroll(2147483640,100,2147483647) == 2147483647);
+    assert(mobile_nav::anchored_scroll(205,35,600) == 240);
+    var ui = mobile_theme::MobileUiState { w:393, h:852, scale:3, chat_scroll_y:260, .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    for i in 48 {
+        var row = chat_state::ChatMessage { conv_target:"peer", channel_type:1, text:"anchor", .. };
+        row.msg_id.append(str("row-",i));
+        row.msg_type.append(message::MSG_TEXT);
+        st.messages.push(row);
+    }
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var anchor: i32 = -1;
+    var anchor_y: i32 = -1;
+    for h in fb.hits {
+        if h.long_action == mobile_theme::ACT_MSG_ACTION_MENU && h.y > 200 && h.y < 500 { anchor = h.arg_i; anchor_y = h.y; }
+    }
+    assert(anchor >= 0 && anchor_y > 0);
+    for i in 55 {
+        var row = chat_state::ChatMessage { conv_target:"peer", channel_type:1, text:"batch", .. };
+        row.msg_id.append(str("new-",i));
+        row.msg_type.append(message::MSG_TEXT);
+        st.messages.push(row);
+    }
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var found = false;
+    var chip = false;
+    for h in fb.hits {
+        if h.long_action == mobile_theme::ACT_MSG_ACTION_MENU && h.arg_i == anchor { assert(h.y == anchor_y); found = true; }
+        if h.action == mobile_theme::ACT_SEARCH_LATEST { chip = true; }
+    }
+    assert(found && chip && ui.chat_scroll_y > 260);
+    let kept = ui.chat_scroll_y;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.chat_scroll_y == kept);
+    ui.chat_scroll_y = 0;
+    mobile_session::update_visibility(st,mobile_nav::SCREEN_CHAT,false,false,0,false);
+    assert(chat_state::resume_reads(st,ws) && !chat_state::resume_reads(st,ws));
+    assert(st.conversations[0].unread_count == 0);
+    st.demo = false;
+    for screen in [mobile_nav::SCREEN_CHAT,mobile_nav::SCREEN_TABS] {
+        mobile_nav::nav_reset(ui.nav,screen);
+        ui.redial_busy = false;
+        let _ = mobile_ui::render_frame(fb,st,ui,frame);
+        var retry = false;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_RECONNECT { retry = true; }
+            assert(h.action != mobile_theme::ACT_OPEN_SERVER_CFG);
+        }
+        assert(retry);
+        ui.redial_busy = true;
+        let _ = mobile_ui::render_frame(fb,st,ui,frame);
+        for h in fb.hits { assert(h.action != mobile_theme::ACT_RECONNECT); }
+    }
+    st.friends.push(api_client::UserItem { user_id:"friend", nickname:"Friend", .. });
+    st.groups.push(api_client::GroupItem { group_id:"group", group_name:"Group", .. });
+    chat_state::prepare_recipients(st);
+    assert(st.recipients.len == 3 && st.recipients[0].target_id[..] == "peer");
+    st.conversations[0].target_id.clear();
+    st.conversations[0].target_id.append("replacement");
+    assert(st.recipients[0].target_id[..] == "peer");
+    assert(!mobile_session::recipient_available(st,"peer",1));
+    assert(mobile_session::recipient_available(st,"friend",1));
+    assert(!mobile_session::recipient_available(st,"friend",2));
+    assert(mobile_session::recipient_available(st,"group",2));
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_FORWARD_PICK);
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    var recipients: i32 = 0;
+    for h in fb.hits { if h.action == mobile_theme::ACT_FWD_PICK_TARGET { recipients += 1; } }
+    assert(recipients == 3);
+    assert(mobile_session::may_redial(true,false,false,false,false));
+    assert(!mobile_session::may_redial(true,false,false,true,false));
+    assert(!mobile_session::may_redial(true,false,false,false,true));
+    assert(!mobile_session::may_redial(true,false,true,false,false));
 }
 
 fn test_mobile_reconnect() {
@@ -1131,6 +1229,13 @@ fn test_mobile_history() {
 }
 
 fn test_message_links() {
+    // Preview truncation may land in the middle of a CJK character or emoji.
+    let prefix = "https://example.com/";
+    let path = "https://example.com/文😀";
+    for i in 8 {
+        let end = link_preview::utf8_safe_prefix(path,prefix.len+i);
+        assert(end == prefix.len + (if i < 3 { 0 } else if i < 7 { 3 } else { 7 }));
+    }
     let url = "https://github.com/kense-labs/kbrowser";
     let mixed = "先看 http://example.org/a(b)?q=1&n=2#top，然后看 https://example.com/test。";
     var a: i64 = 0;
@@ -1196,6 +1301,7 @@ fn main() {
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_mobile_visibility();
     test_mobile_reconnect();
     test_android_text_input();
     test_chat_layout_and_gestures();

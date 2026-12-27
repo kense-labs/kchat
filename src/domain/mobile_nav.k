@@ -487,3 +487,17 @@ fn strip_room(available: i32, input_h: i32) -> i32
     if available > COMPOSER_MAX_PT { return COMPOSER_MAX_PT - input_h - 20; }
     return available - input_h - 20;
 }
+
+// The chat offset counts points from the bottom. Compensate only for
+// newly appended rows behind the reader, using wide math before clamping.
+fn anchored_scroll(offset: i32, added: i32, limit: i32) -> i32
+    requires offsets: offset >= 0 && added >= 0 && limit >= 0
+    ensures bounded: result >= 0 && result <= limit
+    ensures tail: offset > 2 || result == 0
+    ensures anchored: !(offset > 2 && offset <= limit && added <= limit - offset) || result == offset + added
+    ensures capped: !(offset > 2 && (offset > limit || added > limit - offset)) || result == limit
+{
+    if offset <= 2 { return 0; }
+    if offset > limit || added > limit - offset { return limit; }
+    return offset + added;
+}

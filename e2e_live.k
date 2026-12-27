@@ -3,6 +3,7 @@
 // and UI-driven Auth -> WS -> Send -> Receive -> Render flow.
 
 import std;
+import tests.live_wallet;
 import os;
 import time;
 import json;
@@ -18,6 +19,8 @@ import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
 import src.application.chat_state;
+import src.application.mobile_session;
+import src.domain.mobile_nav;
 import src.interfaces.ui;
 
 fn wait_event_kind(wsc: ws_client::WsClient&, kind: i32, tag_match: const u8[:], out: ws_client::WsEvent&) -> bool {
@@ -37,31 +40,6 @@ fn wait_event_kind(wsc: ws_client::WsClient&, kind: i32, tag_match: const u8[:],
         sleep_ms(10);
     }
     return false;
-}
-
-fn make_test_privkey(ts: i64, label: const u8[:], priv_out: u8[>..]&, addr_out: u8[>..]&) {
-    var seed: u8[>..] = [];
-    seed.append("kchat-e2e-");
-    seed.append(label);
-    seed.push(':');
-    format(seed, ts);
-    var h: u8[32] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
-    eth_wallet::keccak256(seed[..], h);
-    priv_out.clear();
-    priv_out.append(h[..]);
-    assert(eth_wallet::address_from_privkey(priv_out[..], addr_out));
-}
-
-fn wallet_login_e2e(api: const api_client::ApiClient&, priv_be: const u8[:], addr: const u8[:],
-                    auth_out: api_client::AuthResult&, err: u8[>..]&, device_id: const u8[:] = "") -> bool {
-    var ch = api_client::WalletChallenge { .. };
-    if !api_client::wallet_challenge(api, ch, err) { return false; }
-    var sig: u8[>..] = [];
-    if !eth_wallet::sign_personal(priv_be, ch.message[..], sig) {
-        err.clear(); err.append("sign_personal failed");
-        return false;
-    }
-    return api_client::wallet_verify(api, ch.challenge_id[..], addr, sig[..], auth_out, err, device_id);
 }
 
 fn extract_js_msg(html: const u8[:], out: u8[>..]&) -> bool {
@@ -345,17 +323,17 @@ fn main() {
     let ts = time::wall_ns() / 1000000;
     var a_priv: u8[>..] = []; var a_addr: u8[>..] = [];
     var b_priv: u8[>..] = []; var b_addr: u8[>..] = [];
-    make_test_privkey(ts, "alice", a_priv, a_addr);
-    make_test_privkey(ts, "bob", b_priv, b_addr);
+    live_wallet::make_test_privkey(ts, "alice", a_priv, a_addr);
+    live_wallet::make_test_privkey(ts, "bob", b_priv, b_addr);
 
     let base_api = api_client::make_client(server[..], setting.app_key[..], "");
     var a_auth = api_client::AuthResult { .. };
     var b_auth = api_client::AuthResult { .. };
     assert(!api_client::register(base_api, "legacy_disabled", "pass1234", a_auth, err));
     assert(!api_client::login(base_api, "legacy_disabled", "pass1234", a_auth, err));
-    assert(wallet_login_e2e(base_api, a_priv[..], a_addr[..], a_auth, err));
+    assert(live_wallet::wallet_login_e2e(base_api, a_priv[..], a_addr[..], a_auth, err));
     assert(a_auth.address[..] == a_addr[..]);
-    assert(wallet_login_e2e(base_api, b_priv[..], b_addr[..], b_auth, err));
+    assert(live_wallet::wallet_login_e2e(base_api, b_priv[..], b_addr[..], b_auth, err));
     assert(b_auth.address[..] == b_addr[..]);
 
     let a_api = api_client::make_client(server[..], setting.app_key[..], a_auth.authorization[..]);
@@ -605,7 +583,7 @@ fn main() {
     var active_field: i32 = kchat_ui::FLD_NONE;
 
     var c_priv: u8[>..] = []; var c_addr: u8[>..] = [];
-    make_test_privkey(ts, "charlie", c_priv, c_addr);
+    live_wallet::make_test_privkey(ts, "charlie", c_priv, c_addr);
     chat_state::set256(ui_st.in_server, server[..]);
     chat_state::set64(ui_st.in_org, "100001");
     assert(kchat_ui::handle_action(ui_st, ui_ws, active_field, kchat_ui::ACT_AUTH_SUBMIT));
@@ -698,8 +676,12 @@ fn main() {
     // post-CONNECT bootstrap queries before the next cycle so later requests
     // cannot race an otherwise healthy socket.
     for cycle in 3 {
-        let _ = cycle;
         ws_client::disconnect(ui_ws);
+        if cycle == 1 {
+            assert(chat_state::pump_ws(ui_st,ui_ws,0));
+            assert(mobile_session::retry_now(ui_st,ui_ws));
+            assert(!mobile_session::retry_now(ui_st,ui_ws));
+        }
         let reconnect_until = time::monotonic_ns() + 12000000000;
         while time::monotonic_ns() < reconnect_until {
             let _ = chat_state::pump_ws(ui_st, ui_ws, 20);
@@ -1388,6 +1370,39 @@ fn main() {
         assert(hist.len > 0 && hist[0].msg_id[..] == unseen[..] && hist[0].read_count == round);
     }
 
+    // Mobile foreground transitions must gate both ends of the receipt,
+    // even though the conversation remains selected underneath the list.
+    mobile_session::update_visibility(ui_st,mobile_nav::SCREEN_TABS,false,false,0,false);
+    message::build_text_payload("Mobile visibility",false,"","",false,payload);
+    assert(ws_client::publish(ws_b,"p_msg",cid[..],message::MSG_TEXT,payload[..],3,"mobile-visible"));
+    assert(wait_event_kind(ws_b,ws_client::EV_PUBLISH_ACK,"mobile-visible",ev) && ev.code == 0);
+    let mobile_mid = ev.msg_id;
+    for attempt in 120 {
+        let _ = chat_state::pump_ws(ui_st,ui_ws,20);
+        if ui_st.messages.len > 0 && ui_st.messages[ui_st.messages.len-1].msg_id[..] == mobile_mid[..] { break; }
+    }
+    assert(ui_st.messages[ui_st.messages.len-1].msg_id[..] == mobile_mid[..]);
+    assert(chat_state::pending_count(ui_st) > 0 && !chat_state::resume_reads(ui_st,ui_ws));
+    for step in 4 {
+        mobile_session::update_visibility(ui_st,mobile_nav::SCREEN_CHAT,step == 0,step == 1,if step == 2 { 240 } else { 0 },false);
+        assert(chat_state::resume_reads(ui_st,ui_ws) == (step == 3));
+        assert(!chat_state::resume_reads(ui_st,ui_ws));
+        protocol::enc_qry_convers(50,q);
+        assert(ws_client::query(ui_ws,"mobile-count","qry_convers","",q[..]));
+        assert(wait_event_kind(ui_ws,ws_client::EV_QUERY_ACK,"mobile-count",ev) && ev.code == 0);
+        protocol::decode_conversations_list(ws_client::reply_data(ui_ws,ev),convs);
+        var count: i64 = -1;
+        for c in convs { if c.channel_type == 1 && c.target_id[..] == bid[..] { count = c.unread_count; } }
+        assert(count >= 0 && (count > 0) == (step < 3));
+        protocol::enc_qry_hismsgs(cid[..],1,0,10,q);
+        assert(ws_client::query(ws_b,"mobile-read","qry_hismsgs","",q[..]));
+        assert(wait_event_kind(ws_b,ws_client::EV_QUERY_ACK,"mobile-read",ev) && ev.code == 0);
+        protocol::decode_down_msgs_list(ws_client::reply_data(ws_b,ev),hist);
+        assert(hist.len > 0 && hist[0].msg_id[..] == mobile_mid[..]);
+        assert(hist[0].read_count == (if step == 3 { 1 } else { 0 }));
+    }
+    print("mobile visibility: list, background, overlay, history, tail and reconnect passed\n");
+
     // 30. Staging, removing and editing stay local. One send publishes the
     // image, file and text in order, gated by each preceding attachment ACK.
     var pasted = kgpui::ClipboardItem { .. };
@@ -1836,11 +1851,11 @@ fn main() {
 
     // 54. Multi-session /auth/sessions lists 2 active devices with is_current marker.
     var d_priv: u8[>..] = []; var d_addr: u8[>..] = [];
-    make_test_privkey(ts, "dave", d_priv, d_addr);
+    live_wallet::make_test_privkey(ts, "dave", d_priv, d_addr);
     var d_auth1 = api_client::AuthResult { .. };
     var d_auth2 = api_client::AuthResult { .. };
-    assert(wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth1, err, "dev-d1"));
-    assert(wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth2, err, "dev-d2"));
+    assert(live_wallet::wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth1, err, "dev-d1"));
+    assert(live_wallet::wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth2, err, "dev-d2"));
     let d_api1 = api_client::make_client(server[..], setting.app_key[..], d_auth1.authorization[..]);
     let d_api2 = api_client::make_client(server[..], setting.app_key[..], d_auth2.authorization[..]);
     var d_sess: api_client::SessionItem[>..] = [];
@@ -1862,7 +1877,7 @@ fn main() {
     assert(!api_client::list_sessions(d_api2, d_sess, err));
     ws_client::disconnect(ws_d2);
     var d_auth3 = api_client::AuthResult { .. };
-    assert(wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth3, err, "dev-d3"));
+    assert(live_wallet::wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth3, err, "dev-d3"));
     let d_api3 = api_client::make_client(server[..], setting.app_key[..], d_auth3.authorization[..]);
     assert(api_client::revoke_session(d_api1, "", true, err));
     assert(api_client::list_sessions(d_api1, d_sess, err) && d_sess.len == 1 && d_sess[0].is_current);
@@ -1918,9 +1933,9 @@ fn main() {
 
     // 59. Rate limiter returns 429 when dedicated fresh user bursts >120 requests within 60s.
     var e_priv: u8[>..] = []; var e_addr: u8[>..] = [];
-    make_test_privkey(ts, "eve", e_priv, e_addr);
+    live_wallet::make_test_privkey(ts, "eve", e_priv, e_addr);
     var e_auth = api_client::AuthResult { .. };
-    assert(wallet_login_e2e(base_api, e_priv[..], e_addr[..], e_auth, err, "dev-e1"));
+    assert(live_wallet::wallet_login_e2e(base_api, e_priv[..], e_addr[..], e_auth, err, "dev-e1"));
     let e_api = api_client::make_client(server[..], setting.app_key[..], e_auth.authorization[..]);
     var ws_e = ws_client::WsClient { .. };
     defer ws_client::disconnect(ws_e);
@@ -1964,7 +1979,7 @@ fn main() {
 
     // 61. Multi-device conv_sync pushes top_convers / clear_unread / del_msg to Dave's second session.
     var d_auth4 = api_client::AuthResult { .. };
-    assert(wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth4, err, "dev-d4"));
+    assert(live_wallet::wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth4, err, "dev-d4"));
     var ws_d4 = ws_client::WsClient { .. };
     defer ws_client::disconnect(ws_d4);
     assert(ws_client::connect(ws_d4, nav[0].val[..], setting.app_key[..], d_auth4.kchat_token[..], "dev-d4", err));
@@ -2195,7 +2210,7 @@ fn main() {
     // 74. Live WebSocket Push Notification Matrix on KChatState (DM, Privacy Hide, DND, Group @all vs normal, Click-to-Jump).
     {
         var d_auth5 = api_client::AuthResult { .. };
-        assert(wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth5, err, "dev-notify"));
+        assert(live_wallet::wallet_login_e2e(base_api, d_priv[..], d_addr[..], d_auth5, err, "dev-notify"));
         var n_st = chat_state::KChatState { .. };
         var n_ws = ws_client::WsClient { .. };
         defer ws_client::disconnect(n_ws);
@@ -2263,12 +2278,12 @@ fn main() {
     {
         var fr_e_pk: u8[>..] = []; var fr_e_ad: u8[>..] = [];
         var fr_f_pk: u8[>..] = []; var fr_f_ad: u8[>..] = [];
-        make_test_privkey(ts, "ntf-req1", fr_e_pk, fr_e_ad);
-        make_test_privkey(ts, "ntf-req2", fr_f_pk, fr_f_ad);
+        live_wallet::make_test_privkey(ts, "ntf-req1", fr_e_pk, fr_e_ad);
+        live_wallet::make_test_privkey(ts, "ntf-req2", fr_f_pk, fr_f_ad);
         var fr_e = api_client::AuthResult { .. };
         var fr_f = api_client::AuthResult { .. };
-        assert(wallet_login_e2e(base_api, fr_e_pk[..], fr_e_ad[..], fr_e, err));
-        assert(wallet_login_e2e(base_api, fr_f_pk[..], fr_f_ad[..], fr_f, err));
+        assert(live_wallet::wallet_login_e2e(base_api, fr_e_pk[..], fr_e_ad[..], fr_e, err));
+        assert(live_wallet::wallet_login_e2e(base_api, fr_f_pk[..], fr_f_ad[..], fr_f, err));
         let api_e = api_client::make_client(server[..], setting.app_key[..], fr_e.authorization[..]);
         var fr_st = chat_state::KChatState { .. };
         var fr_ws = ws_client::WsClient { .. };

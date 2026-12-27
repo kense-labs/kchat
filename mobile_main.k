@@ -26,6 +26,7 @@ import src.infrastructure.ws_client;
 import src.infrastructure.async_net;
 import src.application.chat_state;
 import src.application.mobile_drafts;
+import src.application.mobile_session;
 import src.infrastructure.draft_writer;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_kmob;
@@ -57,7 +58,6 @@ var g_last_sess_active: bool                    = false;
 var g_last_sess_tok:    u8[..512]               = "";
 var g_last_sess_nick:   u8[..128]               = "";
 var g_last_sess_avatar: u8[..512]               = "";
-var g_last_msg_count:   i64                     = 0;
 var g_last_badge_cnt:   i64                     = -1;
 var g_notify_seq:       i32                     = 1;
 
@@ -645,6 +645,7 @@ fn latest_mobile_messages() {
     g_ui.chat_scroll_y = 0;
     g_ui.scroll_vel = 0;
     g_ui.jump_id.clear();
+    update_mobile_visibility();
     let _ = chat_state::resume_reads(g_st, g_wsc);
 }
 
@@ -720,6 +721,22 @@ fn confirm_mobile_action() {
     let a = g_ui.confirm_action;
     let mid = g_ui.confirm_id;
     g_ui.confirm_action = 0;
+    if a == mobile_theme::ACT_FWD_PICK_TARGET {
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_FORWARD_PICK { return; }
+        let target = g_ui.confirm_target;
+        let channel = g_ui.confirm_channel;
+        if !mobile_session::recipient_available(g_st,target[..],channel) || !forward_mobile(target[..],channel) {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forward failed","转发失败"));
+            return;
+        }
+        if g_ui.forward_is_merge {
+            g_ui.multi_select_mode = false;
+            chat_state::exit_multi_select(g_st);
+        }
+        g_st.recipients.clear();
+        let _ = mobile_nav::nav_pop(g_ui.nav);
+        return;
+    }
     if a == mobile_theme::ACT_FAV_DELETE {
         if chat_state::favorite_index(g_st,mid[..]) >= 0 { chat_state::favorite_message(g_st,g_wsc,mid[..]); }
         return;
@@ -758,6 +775,14 @@ fn confirm_mobile_action() {
             return;
         }
     }
+}
+
+fn open_mobile_recipients() {
+    focus_field(mobile_theme::MFLD_NONE);
+    chat_state::prepare_recipients(g_st);
+    g_ui.list_scroll_y = 0;
+    g_ui.scroll_vel = 0;
+    let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_FORWARD_PICK);
 }
 
 fn forward_mobile(target: const u8[:], channel: i32) -> bool {
@@ -870,7 +895,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             g_ui.forward_source = chat_state::ChatMessage { .. };
             chat_state::down_msg_to_chat(fav,g_st.session.user_id[..],g_ui.forward_source,g_st.zh);
             g_ui.list_scroll_y = 0;
-            let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_FORWARD_PICK);
+            open_mobile_recipients();
         } else if fav.target_id.len > 0 {
             chat_state::open_or_create_conversation(g_st,g_wsc,fav.target_id[..],fav.channel_type,fav.target_name[..],true);
             mobile_nav::nav_reset(g_ui.nav,mobile_nav::SCREEN_TABS);
@@ -911,6 +936,10 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_OPEN_LANG_SHEET { g_ui.lang_sheet_open = true; return; }
     if action == mobile_theme::ACT_OPEN_QUICK_MENU { g_ui.quick_menu_open = !g_ui.quick_menu_open; return; }
     if action == mobile_theme::ACT_SEARCH_CANCEL { end_mobile_search(); return; }
+    if action == mobile_theme::ACT_RECONNECT {
+        let _ = mobile_session::retry_now(g_st,g_wsc);
+        return;
+    }
     if action == mobile_theme::ACT_SEARCH_LATEST { latest_mobile_messages(); return; }
     if action == mobile_theme::ACT_SEARCH_MORE {
         if g_ui.history_search { let _ = chat_state::request_search(g_st, g_wsc); }
@@ -1423,7 +1452,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if arg_i < 0 || arg_i >= g_st.messages.len { return; }
         g_ui.forward_source = g_st.messages[arg_i];
         g_ui.list_scroll_y = 0;
-        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_FORWARD_PICK);
+        open_mobile_recipients();
         return;
     }
     if action == mobile_theme::ACT_MSG_MULTI_START {
@@ -1448,7 +1477,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_MULTI_MERGE_FWD {
         g_ui.forward_is_merge = true;
-        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_FORWARD_PICK);
+        open_mobile_recipients();
         return;
     }
     if action == mobile_theme::ACT_MULTI_FAVORITE {
@@ -1788,6 +1817,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::set128(g.group_name, gname);
             g_st.groups.push(g);
             chat_state::open_or_create_conversation(g_st, g_wsc, gid[..], 2, gname, false);
+            g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
             let _ = mobile_nav::nav_pop(g_ui.nav);
             let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         } else {
@@ -1796,6 +1826,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             if api_client::create_group(chat_state::make_api(g_st), gname, g_st.picked[..], out_g, err) {
                 g_st.groups.push(out_g);
                 chat_state::open_or_create_conversation(g_st, g_wsc, out_g.group_id[..], 2, out_g.group_name[..], false);
+                g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
                 let _ = mobile_nav::nav_pop(g_ui.nav);
                 let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
             } else {
@@ -1804,17 +1835,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
         }
         return;
     }
-    if action == mobile_theme::ACT_FWD_PICK_TARGET && arg_i >= 0 && arg_i < (g_st.conversations.len as! i32) {
-        let c = g_st.conversations[arg_i];
-        if !forward_mobile(c.target_id[..],c.channel_type) {
-            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forward failed","转发失败"));
-            return;
-        }
-        if g_ui.forward_is_merge {
-            g_ui.multi_select_mode = false;
-            chat_state::exit_multi_select(g_st);
-        }
-        let _ = mobile_nav::nav_pop(g_ui.nav);
+    if action == mobile_theme::ACT_FWD_PICK_TARGET {
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_FORWARD_PICK ||
+           arg_i < 0 || arg_i >= g_st.recipients.len { return; }
+        let recipient = g_st.recipients[arg_i];
+        g_ui.confirm_target = recipient.target_id;
+        g_ui.confirm_channel = recipient.channel_type;
+        g_ui.confirm_name = if recipient.title.len > 0 { recipient.title } else { recipient.target_id };
+        g_ui.confirm_action = action;
         return;
     }
     if action == mobile_theme::ACT_GRP_PIN_TOGGLE { chat_state::toggle_conv_top(g_st, g_wsc, g_st.active_target[..], g_st.active_ch_type); return; }
@@ -1848,6 +1876,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_PROFILE_CHAT {
         let nm = chat_state::resolve_user_name(g_st, g_ui.profile_uid[..], g_ui.profile_name[..], false);
         chat_state::open_or_create_conversation(g_st, g_wsc, g_ui.profile_uid[..], 1, nm, false);
+        g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
         mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         return;
@@ -1930,7 +1959,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let gr = g_st.groups[arg_i];
         let title = if gr.group_name.len > 0 { gr.group_name[..] } else { gr.group_id[..] };
         chat_state::open_or_create_conversation(g_st, g_wsc, gr.group_id[..], 2, title, false);
-        g_ui.chat_scroll_y = 0;
+        g_ui.chat_scroll_y = 0; g_ui.scroll_vel = 0; g_ui.jump_id.clear();
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
         return;
     }
@@ -2381,6 +2410,14 @@ fn tick_mobile_motion() {
     }
 }
 
+fn update_mobile_visibility() {
+    let covered = g_ui.msg_menu_idx >= 0 || g_ui.confirm_action != 0 || g_ui.update_sheet_open ||
+        g_ui.lang_sheet_open || g_ui.voice_recording || g_ui.intro_active || g_ui.multi_select_mode ||
+        g_ui.motion.edge_drag_active || g_ui.motion.edge_drag_settling;
+    mobile_session::update_visibility(g_st,mobile_nav::nav_current(g_ui.nav),g_in_bg,covered,
+        g_ui.chat_scroll_y,g_ui.jump_id.len > 0);
+}
+
 fn pump_runtime() {
     g_ui.now_ms = ws_client::now_ms();
     tick_mobile_motion();
@@ -2812,38 +2849,29 @@ fn pump_runtime() {
 
     // 6. WebSocket pump, reconnect & OS notifications
     if g_st.session.active {
-        let prev_n = g_st.messages.len;
+        update_mobile_visibility();
         if chat_state::pump_ws(g_st, g_wsc, 0) && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_SEARCH {
             g_ui.searched_count = -1;
         }
         tick_mobile_search();
         let _ = chat_state::tick_reconnect(g_st, g_wsc);
-        if g_st.messages.len > prev_n && !g_st.notify_dnd {
-            let newest = g_st.messages[g_st.messages.len - 1];
-            var muted = false;
-            for c in g_st.conversations {
-                if c.channel_type == newest.channel_type && c.target_id[..] == newest.conv_target[..] { muted = c.undisturb; break; }
+        g_ui.redial_busy = g_wsc.dial_thread >= 0 || g_wsc.handshaken;
+        let _ = chat_state::tick_typing(g_st);
+        let _ = chat_state::resume_reads(g_st,g_wsc);
+        // History pagination and reconnect snapshots also grow messages.
+        // Only live events queued by the shared notification policy may alert.
+        if g_st.notify_event_pending {
+            let current = g_st.has_active_conv && g_st.active_ch_type == g_st.notify_channel &&
+                g_st.active_target[..] == g_st.notify_target[..];
+            if mobile_session::notify_outside_chat(g_st.window_focused,current,g_st.notify_dnd,g_st.notify_event_pending) {
+                var title: u8[>..] = [];
+                title.append(g_st.notify_title[..]);
+                if g_st.notify_subtitle.len > 0 { title.append(" · "); title.append(g_st.notify_subtitle[..]); }
+                mobile_host::notify(g_notify_seq,title[..],g_st.notify_body[..]);
+                g_notify_seq = if g_notify_seq >= 2147483647 { 1 } else { g_notify_seq + 1 };
             }
-            let allowed = !g_st.notify_mention_only || newest.channel_type != 2 || chat_state::mentions_user(newest.raw_content[..],g_st.session.user_id[..]);
-            if !newest.is_send && !muted && allowed && (g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || !chat_state::in_current_chat(g_st,newest)) {
-                let sname = chat_state::resolve_user_name(g_st, newest.sender_id[..], newest.sender_name[..], newest.channel_type == 2);
-                var ntitle: u8[>..] = [];
-                if newest.channel_type == 2 {
-                    let gt = chat_state::resolve_conv_title(g_st, newest.conv_target[..], 2, "");
-                    if gt.len > 0 && sname.len > 0 { ntitle.append(gt); ntitle.append(" · "); ntitle.append(sname); }
-                    else if gt.len > 0 { ntitle.append(gt); }
-                    else if sname.len > 0 { ntitle.append(sname); }
-                    else { ntitle.append("KChat"); }
-                } else {
-                    ntitle.append(if sname.len > 0 { sname } else { "KChat" });
-                }
-                let body = if g_st.notify_preview && newest.text.len > 0 { newest.text[..] }
-                    else { message::tr(g_st.zh, "New message", "收到一条新消息") };
-                mobile_host::notify(g_notify_seq, ntitle[..], body);
-                g_notify_seq += 1;
-            }
+            g_st.notify_event_pending = false;
         }
-        g_last_msg_count = g_st.messages.len;
         if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && g_wsc.connected &&
            g_st.located.len == 0 && !g_st.history_busy && g_st.history_before > 0 && g_ui.chat_scroll_max > 0 &&
            g_ui.chat_scroll_y >= g_ui.chat_scroll_max - 16 {
@@ -3268,7 +3296,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
         if g_st.wallet_pending { g_st.wallet_next_poll = 0; }
         return 1;
     }
-    if ev == 2 { g_in_bg = true; let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
+    if ev == 2 { g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
     if ev == 3 { mobile_nav::lru_clear(g_ui.img_lru); return 1; }
     if ev == 4 {
         let _ = mobile_drafts::close(g_store, g_writer, g_st, ws_client::mono_ms());
@@ -3300,6 +3328,7 @@ export fn kmobile_back_pressed() -> i32 {
 
 fn pop_mobile_screen() -> i32 {
     let cur = mobile_nav::nav_current(g_ui.nav);
+    if cur == mobile_nav::SCREEN_FORWARD_PICK { g_st.recipients.clear(); }
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }
     if cur == mobile_nav::SCREEN_CHAT {

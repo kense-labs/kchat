@@ -83,15 +83,20 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
         mobile_kmob::rect(fb, 0, y, ui.w, 36, 0, p.bg);
         let banner_txt = if st.demo {
             message::tr(zh, "Offline Preview · Tap to configure gateway", "离线预览模式 · 点击配置服务网关")
+        } else if ui.redial_busy {
+            message::tr(zh, "Reconnecting…", "正在重连…")
         } else {
-            message::tr(zh, "Connecting to gateway…", "正在连接服务网关…")
+            message::tr(zh, "Offline · Tap to reconnect", "网络已断开 · 点击立即重连")
         };
         let ic_x = if rtl { ui.w - 26 } else { 26 };
         mobile_theme::draw_server_icon(fb, ic_x, y + 18, p.muted);
         mobile_kmob::text(fb, 46, y, ui.w - 82, 36, banner_txt, 12, 400, p.muted, if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
-        mobile_theme::draw_chevron_small(fb, if rtl { 20 } else { ui.w - 20 }, y + 18, p.faint, false);
+        if st.demo || !ui.redial_busy {
+            mobile_theme::draw_chevron_small(fb, if rtl { 20 } else { ui.w - 20 }, y + 18, p.faint, false);
+            mobile_kmob::add_hit(fb, if st.demo { mobile_theme::ACT_OPEN_SERVER_CFG } else { mobile_theme::ACT_RECONNECT },
+                0, 0, y, ui.w, 36, mobile_kmob::ROLE_BUTTON, "chats_banner", banner_txt);
+        }
         mobile_kmob::line(fb, 0, y + 35, ui.w, y + 35, 6, p.divider);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_SERVER_CFG, 0, 0, y, ui.w, 36, mobile_kmob::ROLE_BUTTON, "chats_banner", banner_txt);
         y += 36;
     }
 

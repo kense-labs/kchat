@@ -620,15 +620,15 @@ fn render_forward_pick_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
     let boundary = fb.hit_top;
     fb.hit_top = y;
     mobile_kmob::clip_push(fb, 0, y, ui.w, ui.h - y);
-    let excess = y + (st.conversations.len as! i32) * 58 + ui.safe_bottom + 12 - ui.h;
+    let excess = y + (st.recipients.len as! i32) * 58 + ui.safe_bottom + 12 - ui.h;
     ui.list_scroll_max = if excess > 0 { excess } else { 0 };
     ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
     y -= ui.list_scroll_y;
-    for i in st.conversations.len {
+    for i in st.recipients.len {
         if y + 58 <= fb.hit_top { y += 58; continue; }
         if y >= ui.h { break; }
-        let c = st.conversations[i];
-        let nm = chat_state::resolve_conv_title(st, c.target_id[..], c.channel_type, c.title[..]);
+        let c = st.recipients[i];
+        let nm = if c.title.len > 0 { c.title[..] } else { c.target_id[..] };
         mobile_kmob::rect(fb, 0, y, ui.w, 58, 0, p.surface);
         mobile_theme::draw_avatar(fb, p, st, ui, 16, y + 9, 40, c.target_id[..], nm, c.channel_type == 2);
         mobile_kmob::text(fb, 68, y, ui.w - 84, 58, nm, 16, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
@@ -1055,7 +1055,8 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
                        st: const chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
     let zh = st.zh;
     let a = ui.confirm_action;
-    let label = if a == mobile_theme::ACT_MSG_RECALL { message::tr(zh,"Recall message","撤回消息") }
+    let label = if a == mobile_theme::ACT_FWD_PICK_TARGET { message::tr(zh,"Send","发送") }
+        else if a == mobile_theme::ACT_MSG_RECALL { message::tr(zh,"Recall message","撤回消息") }
         else if a == mobile_theme::ACT_MULTI_DELETE { message::tr(zh,"Delete selected messages","删除所选消息") }
         else if a == mobile_theme::ACT_GRP_CLEAR_HIST { message::tr(zh,"Clear chat history","清空聊天记录") }
         else if a == mobile_theme::ACT_ADMIN && ui.confirm_role == 1 { message::tr(zh,"Remove admin","取消管理员") }
@@ -1073,7 +1074,7 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     mobile_kmob::add_hit(fb, mobile_theme::ACT_DISMISS_CONFIRM, 0, 0, 0, ui.w, ui.h);
     mobile_kmob::rect_asym(fb, 0, y-extra, ui.w, ui.h-y+extra, 16,16,0,0,p.surface);
     if extra > 0 { mobile_kmob::text(fb,16,y-extra,ui.w-32,extra,ui.confirm_name[..],14,500,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true); }
-    mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, p.danger, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
+    mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_CONFIRM, 0, 0, y, ui.w, 58, mobile_kmob::ROLE_BUTTON, "confirm", label);
     mobile_kmob::rect(fb, 0, y + 58, ui.w, 8, 0, p.bg);
     mobile_kmob::text(fb, 0, y + 66, ui.w, 56, cancel, 16, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);

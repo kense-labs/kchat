@@ -320,12 +320,20 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         } else {
             let ct = chat_state::resolve_conv_title(st, st.active_target[..], st.active_ch_type, st.active_title[..]);
             hdr_name.append(ct);
-            if st.active_ch_type == 2 {
-                let mc = if st.group_members.len > 0 { st.group_members.len } else { 4 };
-                hdr_name.append(" ("); format(hdr_name, mc); hdr_name.push(')');
+            if st.active_ch_type == 2 && st.group_members.len > 0 {
+                hdr_name.append(" ("); format(hdr_name, st.group_members.len); hdr_name.push(')');
             }
         }
-        mobile_kmob::text(fb, 56, lay.header_y, ui.w - 112, hh, hdr_name[..], 17, 600, if is_typing { p.primary_fg } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        let offline = !st.demo && !st.ws_connected;
+        mobile_kmob::text(fb, 56, lay.header_y, ui.w - 112, if offline { hh - 16 } else { hh }, hdr_name[..], 17, 600, if is_typing { p.primary_fg } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        if offline {
+            let status = if ui.redial_busy { message::tr(zh,"Reconnecting…","正在重连…") }
+                else { message::tr(zh,"Offline · Tap to retry","已断开 · 点击重连") };
+            mobile_kmob::text(fb,56,lay.header_y+hh-21,ui.w-112,18,status,11,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            if !ui.redial_busy {
+                mobile_kmob::add_hit(fb,mobile_theme::ACT_RECONNECT,0,56,lay.header_y,ui.w-112,hh,mobile_kmob::ROLE_BUTTON,"chat_reconnect",status);
+            }
+        }
 
         let more_cx = if rtl { 26 } else { ui.w - 26 };
         mobile_theme::draw_more_dots(fb, more_cx, lay.header_y + hh / 2, p.strong);
@@ -356,7 +364,11 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let msg_cnt: i32 = st.messages.len as! i32;
     var scan_i: i32 = msg_cnt - 1;
     var looking = seek;
+    let preserve = !seek && ui.chat_scroll_y > 2 && ui.chat_tail_id.len > 0 &&
+        ui.chat_tail_channel == st.active_ch_type && ui.chat_tail_target[..] == st.active_target[..];
+    // Include a batch arriving between two frames even if it exceeds the overscan.
     var remaining = row_limit;
+    if preserve && st.messages.len > ui.chat_tail_count { remaining += st.messages.len - ui.chat_tail_count; }
     while scan_i >= 0 && (vis_cnt < remaining || looking) {
         let m = st.messages[scan_i];
         if m.channel_type == st.active_ch_type && m.conv_target[..] == st.active_target[..] {
@@ -495,6 +507,22 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     if top_skel_h > 0 { total_h += top_skel_h; }
 
     ui.chat_scroll_max = if total_h > list_h { total_h - list_h } else { 0 };
+    if preserve && span > 0 && st.messages[vis_idx[span-1]].msg_id[..] != ui.chat_tail_id[..] {
+        var appended: i32 = 0;
+        for pos in span {
+            let idx = span - 1 - pos;
+            if st.messages[vis_idx[idx]].msg_id[..] == ui.chat_tail_id[..] {
+                ui.chat_scroll_y = mobile_nav::anchored_scroll(ui.chat_scroll_y,appended,ui.chat_scroll_max);
+                break;
+            }
+            appended += row_hs[idx];
+        }
+    }
+    ui.chat_tail_count = st.messages.len;
+    ui.chat_tail_target = st.active_target;
+    ui.chat_tail_channel = st.active_ch_type;
+    if span > 0 { ui.chat_tail_id = st.messages[vis_idx[span-1]].msg_id; }
+    else { ui.chat_tail_id.clear(); }
     if seek && !looking && list_h > 0 {
         var below: i32 = 8;
         for pos in span {
@@ -829,8 +857,14 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     fb.hit_top = 0;
     fb.hit_bottom = fb.h;
 
-    if st.located.len > 0 && list_h >= 60 {
-        let label = message::tr(zh, "Latest ↓", "回到最新 ↓");
+    let unseen = chat_state::pending_count(st);
+    if (st.located.len > 0 || ui.chat_scroll_y > 2 && (unseen > 0 || ui.chat_scroll_y >= list_h)) && list_h >= 60 {
+        var caption: u8[>..] = [];
+        if unseen > 0 {
+            if unseen > 99 { caption.append("99+"); } else { format(caption,unseen); }
+            caption.append(message::tr(zh," new ↓"," 条新消息 ↓"));
+        } else { caption.append(message::tr(zh, "Latest ↓", "回到最新 ↓")); }
+        let label = caption[..];
         let x = if rtl { 10 } else { ui.w - 114 };
         mobile_kmob::rect(fb, x, lay.composer_y - 46, 104, 38, 19, p.surface);
         mobile_kmob::text(fb, x, lay.composer_y - 46, 104, 38, label, 13, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
