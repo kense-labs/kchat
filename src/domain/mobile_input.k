@@ -52,3 +52,20 @@ fn decode_ime(raw: const u8[:], out: u8[>..]&) {
         }
     }
 }
+
+// A final commit replaces the preview. Only a separate finish callback
+// promotes the current preview, and consuming it makes retries harmless.
+fn finish_pending(kind: i32, focused: bool, pending: bool) -> bool
+    ensures once: result == (kind == 6 && focused && pending)
+{
+    return kind == 6 && focused && pending;
+}
+
+fn keyboard_inset(height: i32, viewport: i32) -> i32
+    requires screen: viewport >= 0
+    ensures visible: result >= 0 && result <= viewport
+    ensures hidden: height > 0 || result == 0
+    ensures exact: height < 0 || height > viewport || result == height
+{
+    return if height < 0 { 0 } else if height > viewport { viewport } else { height };
+}

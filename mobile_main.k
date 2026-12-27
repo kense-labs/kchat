@@ -1980,8 +1980,8 @@ fn tick_mobile_motion() {
         g_ui.motion.tray_h_cur = target_tray_h;
         g_ui.motion.tray_h_vel = 0;
     } else if g_ui.kb_height > 0 && !g_ui.plus_sheet_open && !g_ui.emoji_sheet_open {
-        // Android 11+ WindowInsetsAnimation already interpolates kb_height frame-by-frame: follow tightly!
-        g_ui.motion.tray_h_cur = mobile_motion::step_spring_dp(g_ui.motion.tray_h_cur, g_ui.motion.tray_h_vel, target_tray_h, dt_ms, 520, 44);
+        g_ui.motion.tray_h_cur = target_tray_h;
+        g_ui.motion.tray_h_vel = 0;
     } else {
         g_ui.motion.tray_h_cur = mobile_motion::step_spring_dp(g_ui.motion.tray_h_cur, g_ui.motion.tray_h_vel, target_tray_h, dt_ms, 320, 36);
     }
@@ -2826,6 +2826,15 @@ export fn kact_mobile_commit_url() -> i32 {
 }
 
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if kind == 6 {
+        if mobile_input::finish_pending(kind, g_ui.focused_field != mobile_theme::MFLD_NONE, g_ui.ime_composing.len > 0) {
+            let pending = g_ui.ime_composing;
+            g_ui.ime_composing.clear();
+            commit_text_to_focused(pending[..]);
+            return pending.len as! i32;
+        }
+        return 0;
+    }
     if kind == 1 || kind == 2 {
         var raw: u8[>..] = [];
         copy_c_utf8(utf8_ptr, len, raw);
@@ -2835,7 +2844,8 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
             g_ui.ime_composing.clear();
             commit_text_to_focused(s[..]);
         } else {
-            chat_state::set256(g_ui.ime_composing, s[..]);
+            g_ui.ime_composing.clear();
+            append_fixed256(g_ui.ime_composing, s[..]);
         }
         return s.len as! i32;
     }
@@ -2852,7 +2862,13 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
 }
 
 export fn kmobile_set_keyboard_height(kb_pt: i32) -> i32 {
-    g_ui.kb_height = if kb_pt < 0 { 0 } else if kb_pt > 600 { 600 } else { kb_pt };
+    let previous = g_ui.kb_height;
+    g_ui.kb_height = mobile_input::keyboard_inset(kb_pt, g_ui.h);
+    if previous != g_ui.kb_height && !g_ui.emoji_sheet_open && !g_ui.plus_sheet_open {
+        // The OS already animates keyboard insets, including the last zero.
+        g_ui.motion.tray_h_cur = g_ui.kb_height;
+        g_ui.motion.tray_h_vel = 0;
+    }
     if g_ui.kb_height > 0 { g_ui.plus_sheet_open = false; }
     return g_ui.kb_height;
 }

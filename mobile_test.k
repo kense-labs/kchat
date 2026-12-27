@@ -130,6 +130,13 @@ fn test_mobile_reconnect() {
 }
 
 fn test_android_text_input() {
+    assert(mobile_input::finish_pending(6,true,true));
+    assert(!mobile_input::finish_pending(1,true,true));
+    assert(!mobile_input::finish_pending(6,false,true));
+    assert(!mobile_input::finish_pending(6,true,false));
+    assert(mobile_input::keyboard_inset(0,852) == 0);
+    assert(mobile_input::keyboard_inset(650,852) == 650);
+    assert(mobile_input::keyboard_inset(650,393) == 393);
     // JNI encodes U+1F600 as a pair of three-byte surrogate sequences.
     let jni: u8[8] = [65, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80, 66];
     var decoded: u8[>..] = [];
