@@ -6,9 +6,11 @@ import time;
 import tests.live_wallet;
 import server.domain.eth_wallet;
 import src.infrastructure.api_client;
+import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
 import src.domain.protocol;
 import src.domain.message;
+import src.domain.voice;
 
 fn safe_length(n: i64) -> bool
     ensures exact: result == (n >= 1 && n <= 64)
@@ -93,5 +95,23 @@ fn main() {
         if i > 0 { assert(row.sender_id[..] == user.user_id[..] && row.msg_seq > hist[4-i].msg_seq); }
     }
     assert(hist[3].read_count == 1);
+    let photo = embed_file("assets/brand/hn-128.png");
+    var ref: u8[>..] = [];
+    var kind: u8[>..] = [];
+    assert(attachments::upload(peer_api,photo,ref));
+    message::build_file_payload("history-photo.png",ref[..],photo.len,true,kind,payload);
+    assert(ws_client::publish(ws,"p_msg",user.user_id[..],kind[..],payload[..],3,"apk-photo"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-photo",ev) && ev.code == 0);
+    write_stdout("android_ui_live: test photo published\n");
+    var pcm: u8[>..] = [];
+    pcm.resize(64000,0);
+    var wav: u8[>..] = [];
+    voice::encode_wav(pcm[..],16000,wav);
+    ref.clear();
+    assert(attachments::upload(peer_api,wav[..],ref));
+    message::build_file_payload("history-silence.wav",ref[..],wav.len,false,kind,payload);
+    assert(ws_client::publish(ws,"p_msg",user.user_id[..],kind[..],payload[..],3,"apk-voice"));
+    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-voice",ev) && ev.code == 0);
+    write_stdout("android_ui_live: silent voice clip published\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

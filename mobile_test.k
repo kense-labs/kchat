@@ -1231,11 +1231,64 @@ fn test_mobile_history() {
     var found = false;
     for hz in fb.hits {
         if hz.action == mobile_theme::ACT_SEARCH_OPEN_HIT {
-            assert(hz.y >= 52 && hz.y+hz.h <= 552);
+            assert(hz.y >= 98 && hz.y+hz.h <= 552);
             found = true;
         }
     }
     assert(found);
+    assert(mobile_nav::history_scope(true,false,true) && mobile_nav::history_scope(false,true,true));
+    assert(!mobile_nav::history_scope(false,false,true) && !mobile_nav::history_scope(true,false,false));
+    assert(mobile_nav::can_export_photo(true,true,true,256));
+    assert(!mobile_nav::can_export_photo(true,true,false,256) && !mobile_nav::can_export_photo(true,false,true,256));
+    st.messages[1].msg_type.clear();
+    st.messages[1].msg_type.append(message::MSG_FILE);
+    st.messages[1].file_name.append("Find.pdf");
+    st.messages[2].text.clear();
+    st.messages[2].text.append("HTTPS://example.org/find");
+    st.messages[3].msg_type.clear();
+    st.messages[3].msg_type.append(message::MSG_IMG);
+    st.messages[3].file_name.append("Find.png");
+    st.messages[90].msg_type.clear();
+    st.messages[90].msg_type.append(message::MSG_IMG);
+    st.find_tab = 2;
+    ui.list_scroll_y = 400;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.local_hits.len == 1 && ui.local_hits[0] == 1 && ui.list_scroll_y == 0);
+    st.find_tab = 3;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.local_hits.len == 1 && ui.local_hits[0] == 2);
+    st.find_tab = 1;
+    st.in_search.clear();
+    var older = st.messages[3];
+    older.msg_id.clear(); older.msg_id.append("older");
+    st.search_hits.push(older);
+    st.rtl = true;
+    let _ = mobile_ui::render_frame(fb,st,ui,frame);
+    assert(ui.local_hits.len == 1 && ui.local_hits[0] == 3);
+    var tabs: i64 = 0;
+    var local_x: i32 = -1;
+    var older_x: i32 = -1;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_HISTORY_TAB { tabs += 1; }
+        if hz.action == mobile_theme::ACT_SEARCH_OPEN_HIT { local_x = hz.x; assert(hz.arg_i == 3); }
+        if hz.action == mobile_theme::ACT_SEARCH_REMOTE { older_x = hz.x; assert(hz.arg_i == 0); }
+    }
+    assert(tabs == 4 && local_x > older_x && older_x > 0);
+    st.finding = true;
+    st.search_tag.append("obsolete");
+    chat_state::invalidate_search(st);
+    assert(st.search_hits.len == 0 && st.search_due > 0);
+    chat_state::accept_search(st,"obsolete",1,"");
+    assert(!st.search_error);
+    st.finding = false;
+    st.find_tab = 0;
+    st.rtl = false;
+    chat_state::invalidate_search(st);
+    for i in 1..4 {
+        st.messages[i].msg_type.clear(); st.messages[i].msg_type.append(message::MSG_TEXT);
+        st.messages[i].file_name.clear();
+        st.messages[i].text.clear(); st.messages[i].text.append("Find Me");
+    }
     mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
     ui.kb_height = 0;
     st.located.append("id2");

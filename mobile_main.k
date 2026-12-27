@@ -595,7 +595,8 @@ fn step_viewer_image(dir: i32) {
     var cur = g_ui.viewer_msg_idx + dir;
     while cur >= 0 && cur < (g_st.messages.len as! i32) {
         let m = g_st.messages[cur];
-        if m.msg_type[..] == message::MSG_IMG && m.conv_target[..] == g_st.active_target[..] {
+        if !m.is_recalled && m.msg_type[..] == message::MSG_IMG && chat_state::in_current_chat(g_st,m) {
+            g_ui.viewer_mid = m.msg_id;
             g_ui.viewer_msg_idx = cur;
             g_ui.viewer_scale_m = 1000;
             return;
@@ -612,6 +613,7 @@ fn in_chat_details() -> bool {
 fn end_mobile_search() {
     g_st.seek_id.clear();
     g_st.finding = false;
+    g_st.find_tab = 0;
     g_st.find_query.clear();
     g_st.in_search.clear();
     chat_state::invalidate_search(g_st);
@@ -910,13 +912,35 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_SEARCH_LATEST { latest_mobile_messages(); return; }
+    if action == mobile_theme::ACT_SEARCH_CLEAR || action == mobile_theme::ACT_HISTORY_TAB {
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_SEARCH { return; }
+        if action == mobile_theme::ACT_HISTORY_TAB {
+            if !g_ui.history_search || arg_i < 0 || arg_i > 3 { return; }
+            if g_ui.ime_composing.len > 0 { append_fixed128(g_st.in_search,g_ui.ime_composing[..]); }
+            focus_field(mobile_theme::MFLD_NONE);
+            g_st.find_tab = arg_i;
+        } else {
+            g_ui.ime_composing.clear();
+            g_st.in_search.clear();
+            g_ui.restart_input = true;
+            focus_field(mobile_theme::MFLD_SEARCH);
+        }
+        g_ui.list_scroll_y = 0;
+        g_ui.scroll_vel = 0;
+        g_ui.searched_count = -1;
+        g_st.find_query = g_st.in_search;
+        chat_state::invalidate_search(g_st);
+        chat_state::reset_lookup(g_st);
+        return;
+    }
     if action == mobile_theme::ACT_SEARCH_MORE {
         if g_ui.history_search { let _ = chat_state::request_search(g_st, g_wsc); }
         else { chat_state::reset_lookup(g_st); }
         return;
     }
     if action == mobile_theme::ACT_OPEN_SEARCH {
-        g_ui.history_search = in_chat_details() && g_st.has_active_conv;
+        g_ui.history_search = mobile_nav::history_scope(mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT,in_chat_details(),g_st.has_active_conv);
+        g_st.find_tab = 0;
         g_ui.list_scroll_y = 0;
         g_ui.scroll_vel = 0;
         g_ui.searched_count = -1;
@@ -1296,26 +1320,27 @@ fn dispatch_action(action: i32, arg_i: i32) {
             let vurl = g_st.messages[arg_i].file_url[..];
             let vmid = g_st.messages[arg_i].msg_id[..];
             if starts_with(vurl, "/") {
-                g_ui.playing_msg_idx = arg_i;
-                let _ = mobile_host::audio_play(vurl);
+                g_ui.playing_msg_idx = if mobile_host::audio_play(vurl) { arg_i } else { -1 };
             } else if vmid.len > 0 && g_ui.sandbox_dir.len > 0 {
                 let cached_p = str(g_ui.sandbox_dir[..], "/voice_", vmid, ".m4a");
                 var chk_v: u8[>..] = [];
                 if read_file(cached_p[..], chk_v) && chk_v.len > 0 {
-                    g_ui.playing_msg_idx = arg_i;
-                    let _ = mobile_host::audio_play(cached_p[..]);
+                    g_ui.playing_msg_idx = if mobile_host::audio_play(cached_p[..]) { arg_i } else { -1 };
                 } else if g_st.session.active && g_net_started && vurl.len > 0 {
+                    if !async_net::request_att_download(
+                        g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
+                        vmid, vurl, g_st.messages[arg_i].file_size, false
+                    ) {
+                        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Voice download failed","语音加载失败"));
+                        return;
+                    }
+                    g_ui.voice_seq = g_net.att_dl_seq;
                     chat_state::set128(g_voice_dl_mid, vmid);
                     g_voice_dl_msg_idx = arg_i;
-                    let _ = async_net::request_att_download(
-                        g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
-                        vmid, vurl, 8388608, false
-                    );
                     chat_state::notify_toast(g_st, message::tr(g_st.zh, "Loading voice…", "正在加载语音…"));
                 }
             } else if vurl.len > 0 {
-                g_ui.playing_msg_idx = arg_i;
-                let _ = mobile_host::audio_play(vurl);
+                g_ui.playing_msg_idx = if mobile_host::audio_play(vurl) { arg_i } else { -1 };
             }
         }
         return;
@@ -1464,6 +1489,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_OPEN_IMAGE {
         if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
+            let photo = g_st.messages[arg_i];
+            if photo.is_recalled || photo.msg_type[..] != message::MSG_IMG || !chat_state::in_current_chat(g_st,photo) { return; }
+            g_ui.viewer_mid = photo.msg_id;
             g_ui.viewer_msg_idx = arg_i; g_ui.viewer_scale_m = 1000;
             let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_IMAGE_VIEWER);
         }
@@ -1558,6 +1586,16 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_VIEWER_PREV { step_viewer_image(-1); return; }
     if action == mobile_theme::ACT_VIEWER_NEXT { step_viewer_image(1); return; }
+    if action == mobile_theme::ACT_VIEWER_SAVE || action == mobile_theme::ACT_VIEWER_SHARE {
+        let vi = g_ui.viewer_msg_idx;
+        let visible = vi >= 0 && vi < g_st.messages.len && !g_st.messages[vi].is_recalled &&
+            g_st.messages[vi].msg_id[..] == g_ui.viewer_mid[..] && chat_state::in_current_chat(g_st,g_st.messages[vi]);
+        if !mobile_nav::can_export_photo(mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_IMAGE_VIEWER,
+            visible,g_ui.viewer_mid.len > 0 && g_ui.viewer_mid[..] == g_ui.cached_photo[..],g_last_img_bytes.len) {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Photo not ready","当前图片尚未加载完成"));
+            return;
+        }
+    }
     if action == mobile_theme::ACT_VIEWER_SAVE {
         if g_last_img_bytes.len > 0 && mobile_host::save_image(g_last_img_bytes[..]) {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Saved to Photos", "已保存到系统相册"));
@@ -1985,8 +2023,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_CLEAR_CACHE {
-        mobile_nav::lru_clear(g_ui.img_lru);
-        g_last_img_bytes.clear();
+        clear_mobile_images();
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cache cleared", "已清理本地媒体缓存"));
         return;
     }
@@ -2012,6 +2049,10 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::notify_toast(g_st,message::tr(g_st.zh,"Draft save failed","草稿保存失败"));
         }
         ordered_forward::reset(g_ui.forward_batch);
+        clear_mobile_images();
+        g_ui.viewer_mid.clear();
+        g_voice_dl_mid.clear();
+        g_voice_dl_msg_idx = -1;
         chat_state::logout(g_st, g_wsc);
         g_st.demo = false;
         save_mobile_session_if_changed();
@@ -2092,28 +2133,56 @@ fn pump_mobile_portraits() {
     }
 }
 
+fn clear_mobile_images() {
+    for i in g_ui.img_lru.count {
+        let id = g_ui.img_lru.slots[i].image_id;
+        if id > 0 { mobile_host::evict_image(id); }
+    }
+    mobile_nav::lru_clear(g_ui.img_lru);
+    g_img_dl_active = false;
+    g_ui.cached_photo.clear();
+    g_last_img_bytes.clear();
+}
+
+fn fetch_mobile_image(m: const chat_state::ChatMessage&, viewer: bool) -> bool {
+    if m.is_recalled || m.msg_type[..] != message::MSG_IMG || m.msg_id.len == 0 || m.file_url.len == 0 ||
+       m.file_size <= 0 || m.file_size > attachments::LIMIT || !chat_state::in_current_chat(g_st,m) { return false; }
+    let slot = mobile_nav::lru_find(g_ui.img_lru,m.msg_id[..]);
+    if slot >= 0 && ws_client::mono_ms() < g_ui.img_lru.slots[slot].retry_ms { return false; }
+    if slot >= 0 && g_ui.img_lru.slots[slot].ready && (!viewer || g_ui.cached_photo[..] == m.msg_id[..]) { return false; }
+    if !async_net::request_att_download(g_net,g_st.session.server_url[..],g_st.session.app_key[..],
+        g_st.session.authorization[..],m.msg_id[..],m.file_url[..],m.file_size,true) { return false; }
+    g_img_dl_mid = m.msg_id;
+    g_ui.photo_seq = g_net.att_dl_seq;
+    g_img_dl_active = true;
+    return true;
+}
+
 fn pump_mobile_images() {
-    if !g_st.session.active || g_st.demo || g_img_dl_active { return; }
+    if !g_st.session.active || g_st.demo { return; }
     let sc = mobile_nav::nav_current(g_ui.nav);
-    if sc != mobile_nav::SCREEN_CHAT && sc != mobile_nav::SCREEN_IMAGE_VIEWER { return; }
-    var i = g_st.messages.len - 1;
-    var scanned: i64 = 0;
-    while i >= 0 && scanned < 20 {
-        let m = g_st.messages[i];
-        if m.msg_type[..] == message::MSG_IMG && m.file_url.len > 0 && m.msg_id.len > 0 {
-            if mobile_nav::lru_find(g_ui.img_lru, m.msg_id[..]) < 0 {
-                if async_net::request_att_download(
-                    g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..],
-                    m.msg_id[..], m.file_url[..], 4194304, true
-                ) {
-                    chat_state::set128(g_img_dl_mid, m.msg_id[..]);
-                    g_img_dl_active = true;
-                }
-                break;
+    if sc == mobile_nav::SCREEN_IMAGE_VIEWER {
+        let vi = g_ui.viewer_msg_idx;
+        if vi < 0 || vi >= g_st.messages.len || g_st.messages[vi].msg_id[..] != g_ui.viewer_mid[..] {
+            g_ui.viewer_msg_idx = -1;
+            for i in g_st.messages.len {
+                if g_st.messages[i].msg_id[..] == g_ui.viewer_mid[..] { g_ui.viewer_msg_idx = i as! i32; break; }
             }
         }
-        scanned += 1;
-        i -= 1;
+        if !g_img_dl_active && g_ui.viewer_msg_idx >= 0 { let _ = fetch_mobile_image(g_st.messages[g_ui.viewer_msg_idx],true); }
+        return;
+    }
+    if g_img_dl_active || (sc != mobile_nav::SCREEN_CHAT && !(sc == mobile_nav::SCREEN_SEARCH && g_ui.history_search)) { return; }
+    // The previous frame contains only visible message and gallery targets.
+    for h in g_fb.hits {
+        let i = h.arg_i;
+        if i < 0 { continue; }
+        if sc == mobile_nav::SCREEN_SEARCH && h.action == mobile_theme::ACT_SEARCH_REMOTE && i < g_st.search_hits.len {
+            if fetch_mobile_image(g_st.search_hits[i],false) { return; }
+        } else if ((sc == mobile_nav::SCREEN_CHAT && h.action == mobile_theme::ACT_OPEN_IMAGE) ||
+            (sc == mobile_nav::SCREEN_SEARCH && h.action == mobile_theme::ACT_SEARCH_OPEN_HIT)) && i < g_st.messages.len {
+            if fetch_mobile_image(g_st.messages[i],false) { return; }
+        }
     }
 }
 
@@ -2392,6 +2461,12 @@ fn update_mobile_visibility() {
 }
 
 fn pump_runtime() {
+    if g_ui.playing_msg_idx >= 0 {
+        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT {
+            mobile_host::audio_stop();
+            g_ui.playing_msg_idx = -1;
+        } else if mobile_host::audio_finished() { g_ui.playing_msg_idx = -1; }
+    }
     g_ui.now_ms = ws_client::now_ms();
     tick_mobile_motion();
     pump_aurora_shaders();
@@ -2768,28 +2843,37 @@ fn pump_runtime() {
             var dl_bytes: u8[>..] = [];
             let got = aresp.ok && aresp.out_path.len > 0 && read_file(aresp.out_path[..], dl_bytes) && dl_bytes.len > 0;
             if aresp.out_path.len > 0 { let _ = os::delete_file(aresp.out_path[..]); }
-            if !aresp.image && g_voice_dl_mid.len > 0 && aresp.mid[..] == g_voice_dl_mid[..] {
+            if !aresp.image && aresp.seq == g_ui.voice_seq && g_voice_dl_mid.len > 0 && aresp.mid[..] == g_voice_dl_mid[..] {
                 let v_idx = g_voice_dl_msg_idx;
                 g_voice_dl_mid.clear();
                 g_voice_dl_msg_idx = -1;
+                if g_in_bg || v_idx < 0 || v_idx >= g_st.messages.len || g_st.messages[v_idx].msg_id[..] != aresp.mid[..] ||
+                   g_st.messages[v_idx].is_recalled || !chat_state::in_current_chat(g_st,g_st.messages[v_idx]) ||
+                   mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { continue; }
                 if got && g_ui.sandbox_dir.len > 0 {
                     let cached_p = str(g_ui.sandbox_dir[..], "/voice_", aresp.mid[..], ".m4a");
                     if write_file(cached_p[..], dl_bytes[..]) {
-                        g_ui.playing_msg_idx = v_idx;
-                        let _ = mobile_host::audio_play(cached_p[..]);
+                        g_ui.playing_msg_idx = if mobile_host::audio_play(cached_p[..]) { v_idx } else { -1 };
                     }
                 } else {
                     chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice download failed", "语音加载失败"));
                 }
-            } else {
+            } else if aresp.image && g_img_dl_active && aresp.seq == g_ui.photo_seq && aresp.mid[..] == g_img_dl_mid[..] {
                 g_img_dl_active = false;
-                if got {
+                if !g_st.session.active { continue; }
+                var evicted_id: i32 = 0;
+                let slot = mobile_nav::lru_touch_or_alloc(g_ui.img_lru,aresp.mid[..],evicted_id);
+                if evicted_id > 0 { mobile_host::evict_image(evicted_id); }
+                if slot < 0 { continue; }
+                let id = g_ui.img_lru.slots[slot].image_id;
+                if got && mobile_host::upload_image_encoded(id,dl_bytes[..],1024) {
+                    g_ui.img_lru.slots[slot].ready = true;
+                    g_ui.img_lru.slots[slot].retry_ms = 0;
+                    g_ui.cached_photo = aresp.mid;
                     g_last_img_bytes.clear();
                     g_last_img_bytes.append(dl_bytes[..]);
-                    var evicted_id: i32 = 0;
-                    let img_id = mobile_nav::lru_insert(g_ui.img_lru, aresp.mid[..], true, evicted_id);
-                    if evicted_id > 0 { mobile_host::evict_image(evicted_id); }
-                    if img_id > 0 { let _ = mobile_host::upload_image_encoded(img_id, dl_bytes[..], 1024); }
+                } else {
+                    g_ui.img_lru.slots[slot].retry_ms = ws_client::mono_ms()+30000;
                 }
             }
         } else if aresp.kind == async_net::RESP_ATT_UPLOAD && aresp.mid.len > 0 {
@@ -3256,7 +3340,8 @@ export fn kmobile_set_keyboard_height(kb_pt: i32) -> i32 {
         g_ui.motion.tray_h_cur = g_ui.kb_height;
         g_ui.motion.tray_h_vel = 0;
     }
-    if g_ui.kb_height > 0 { g_ui.plus_sheet_open = false; }
+    // Focus changes close the tray. Positive insets can arrive while the
+    // outgoing keyboard is still animating after a tap on the plus button.
     return g_ui.kb_height;
 }
 
@@ -3314,7 +3399,7 @@ fn pop_mobile_screen() -> i32 {
         g_ui.jump_id.clear();
     }
     if mobile_nav::nav_pop(g_ui.nav) {
-        if cur == mobile_nav::SCREEN_IMAGE_VIEWER { g_ui.viewer_msg_idx = -1; g_ui.viewer_scale_m = 1000; }
+        if cur == mobile_nav::SCREEN_IMAGE_VIEWER { g_ui.viewer_mid.clear(); g_ui.viewer_msg_idx = -1; g_ui.viewer_scale_m = 1000; }
         return 1;
     }
     return 0;

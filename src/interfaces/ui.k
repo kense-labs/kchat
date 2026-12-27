@@ -10292,44 +10292,11 @@ fn chat_picker(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatSta
 }
 
 fn history_match(st: const chat_state::KChatState&, m: const chat_state::ChatMessage&) -> bool {
-    if m.is_recalled || m.msg_id.len == 0 || !chat_state::in_current_chat(st,m) { return false; }
-    if st.find_tab == 1 && m.msg_type[..] != message::MSG_IMG { return false; }
-    if st.find_tab == 2 && m.msg_type[..] != message::MSG_FILE { return false; }
-    let q = trim(st.find_query[..]);
-    if st.find_tab != 3 && q.len == 0 { return true; }
-    if st.find_tab != 3 && (matches_query(m.sender_name[..],q) || matches_query(m.file_name[..],q) ||
-       (m.is_send && matches_query(st.session.nickname[..],q)) ||
-       (!m.is_send && m.channel_type == 1 && matches_query(st.active_title[..],q))) { return true; }
-    var text = m.text;
-    to_lower(text[..]);
-    if st.find_tab == 3 && find(text[..],"https://") < 0 && find(text[..],"http://") < 0 { return false; }
-    if q.len == 0 || matches_query(m.sender_name[..],q) || matches_query(m.file_name[..],q) ||
-       (m.is_send && matches_query(st.session.nickname[..],q)) ||
-       (!m.is_send && m.channel_type == 1 && matches_query(st.active_title[..],q)) { return true; }
-    var term: u8[..128] = "";
-    chat_state::set128(term,q);
-    to_lower(term[..]);
-    return find(text[..],term[..]) >= 0;
+    return chat_state::history_match(st,m,trim(st.find_query[..]));
 }
 
-// Show the matching part of a long message and keep UTF-8 boundaries intact.
 fn history_excerpt(m: const chat_state::ChatMessage&, query: const u8[:], out: u8[>..]&) {
-    var start: i64 = 0;
-    if query.len > 0 {
-        var text = m.text;
-        var term: u8[..128] = "";
-        chat_state::set128(term,query);
-        to_lower(text[..]);
-        to_lower(term[..]);
-        let pos = find(text[..],term[..]);
-        if pos > 24 {
-            start = pos-18;
-            while start < pos && (m.text[start] & 192) == 128 { start += 1; }
-            out.append("…");
-        }
-    }
-    let end = start+chat_state::text_prefix(m.text[start..],320);
-    for b in m.text[start..end] { out.push(if b == 10 || b == 13 || b == 9 { 32 } else { b }); }
+    chat_state::history_excerpt(m,query,out);
 }
 
 fn highlight_match(ui: kgpui::Elements&, index: i64, query: const u8[:], color: kgpui::Color) {

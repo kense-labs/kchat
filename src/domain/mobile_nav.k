@@ -84,6 +84,7 @@ struct ImgSlot {
     last_seq: i64       = 0,
     ready:    bool      = false,
     loading:  bool      = false,
+    retry_ms: i64       = 0,
 }
 
 struct ImgLru {
@@ -500,4 +501,17 @@ fn anchored_scroll(offset: i32, added: i32, limit: i32) -> i32
     if offset <= 2 { return 0; }
     if offset > limit || added > limit - offset { return limit; }
     return offset + added;
+}
+
+fn history_scope(chat: bool, details: bool, active: bool) -> bool
+    ensures exact: result == (active && (chat || details))
+{
+    return active && (chat || details);
+}
+
+fn can_export_photo(viewer: bool, visible: bool, same: bool, bytes: i64) -> bool
+    ensures exact: result == (viewer && visible && same && bytes > 0)
+    ensures identity: !same || !result || visible
+{
+    return viewer && visible && same && bytes > 0;
 }

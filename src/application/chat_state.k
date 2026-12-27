@@ -2397,6 +2397,46 @@ fn accept_lookup(st: KChatState&, tag: const u8[:], code: i32, data: const u8[:]
     }
 }
 
+fn history_category(tab: i64, photo: bool, file: bool, link: bool) -> bool
+    ensures all: tab != 0 || result
+    ensures photos: tab != 1 || result == photo
+    ensures files: tab != 2 || result == file
+    ensures links: tab != 3 || result == link
+    ensures valid: !result || (tab >= 0 && tab <= 3)
+{
+    return tab == 0 || (tab == 1 && photo) || (tab == 2 && file) || (tab == 3 && link);
+}
+
+// Only loaded rows need local matching. The gateway filters older pages.
+fn history_match(st: const KChatState&, m: const ChatMessage&, q: const u8[:]) -> bool {
+    if m.is_recalled || m.msg_id.len == 0 || !in_current_chat(st,m) { return false; }
+    let link = st.find_tab == 3 && (matches_ci(m.text[..],"https://") || matches_ci(m.text[..],"http://"));
+    if !history_category(st.find_tab,m.msg_type[..] == message::MSG_IMG,m.msg_type[..] == message::MSG_FILE,link) { return false; }
+    return q.len == 0 || matches_ci(m.sender_name[..],q) || matches_ci(m.file_name[..],q) ||
+        (m.is_send && matches_ci(st.session.nickname[..],q)) ||
+        (!m.is_send && m.channel_type == 1 && matches_ci(st.active_title[..],q)) || matches_ci(m.text[..],q);
+}
+
+// Show the matching part of a long message and keep UTF-8 boundaries intact.
+fn history_excerpt(m: const ChatMessage&, query: const u8[:], out: u8[>..]&) {
+    var start: i64 = 0;
+    if query.len > 0 {
+        var text = m.text;
+        var term: u8[..128] = "";
+        set128(term,query);
+        to_lower(text[..]);
+        to_lower(term[..]);
+        let pos = find(text[..],term[..]);
+        if pos > 24 {
+            start = pos-18;
+            while start < pos && (m.text[start] & 192) == 128 { start += 1; }
+            out.append("…");
+        }
+    }
+    let end = start+text_prefix(m.text[start..],320);
+    for b in m.text[start..end] { out.push(if b == 10 || b == 13 || b == 9 { 32 } else { b }); }
+}
+
 fn invalidate_search(st: KChatState&) {
     st.find_focus.clear();
     st.find_reveal = false;

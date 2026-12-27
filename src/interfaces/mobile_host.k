@@ -48,6 +48,7 @@ var g_fp_pick_media:   u64  = 0;
 var g_fp_rec_start:    u64  = 0;
 var g_fp_rec_stop:     u64  = 0;
 var g_fp_audio_play:   u64  = 0;
+var g_fp_audio_active: u64 = 0;
 var g_fp_audio_stop:   u64  = 0;
 var g_fp_audio_level:  u64  = 0;
 var g_fp_save_image:   u64  = 0;
@@ -92,6 +93,7 @@ fn ensure_loaded() {
     g_fp_rec_start   = ffi::dlsym(h, "kmobile_host_audio_record_start");
     g_fp_rec_stop    = ffi::dlsym(h, "kmobile_host_audio_record_stop");
     g_fp_audio_play  = ffi::dlsym(h, "kmobile_host_audio_play");
+    g_fp_audio_active = ffi::dlsym(h, "kmobile_host_audio_active");
     g_fp_audio_stop  = ffi::dlsym(h, "kmobile_host_audio_stop");
     g_fp_audio_level = ffi::dlsym(h, "kmobile_host_audio_level");
     g_fp_save_image  = ffi::dlsym(h, "kmobile_host_save_image");
@@ -223,6 +225,11 @@ fn audio_play(path: const u8[:]) -> bool {
     ensure_loaded();
     if g_fp_audio_play == 0 || path.len == 0 || path.len > 512 { return false; }
     return fn_ptr_len_i32(g_fp_audio_play, ffi::slice_ptr(path), path.len as! i32) != 0;
+}
+
+fn audio_finished() -> bool {
+    ensure_loaded();
+    return g_fp_audio_active != 0 && fn_i32_ret(g_fp_audio_active) == 0;
 }
 
 fn audio_stop() {
