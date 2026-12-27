@@ -1899,6 +1899,14 @@ fn test_mobile_history() {
     assert(found);
     assert(mobile_nav::history_scope(true,false,true) && mobile_nav::history_scope(false,true,true));
     assert(!mobile_nav::history_scope(false,false,true) && !mobile_nav::history_scope(true,false,false));
+    var turns: i32 = 0;
+    for i in 8 {
+        turns = mobile_nav::rotate_photo(turns);
+        assert(turns == (i+1)%4);
+    }
+    assert(mobile_nav::valid_photo_action(1,1) && mobile_nav::valid_photo_action(2,16777216));
+    assert(mobile_nav::valid_photo_action(3,1024) && !mobile_nav::valid_photo_action(4,1024));
+    assert(!mobile_nav::valid_photo_action(1,0) && !mobile_nav::valid_photo_action(3,16777217));
     assert(mobile_nav::can_export_photo(true,true,true,256));
     assert(!mobile_nav::can_export_photo(true,true,false,256) && !mobile_nav::can_export_photo(true,false,true,256));
     st.messages[1].msg_type.clear();

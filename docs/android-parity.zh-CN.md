@@ -7,6 +7,8 @@
 | 操作 | 证据 | 范围 |
 | --- | --- | --- |
 | 输入与发送 | KMobile EditorProbe 的 input 及 KChat android_ui_live.k | 组合输入、重复字母、旧连接迟到回调、实际软键盘边界、对端正文 |
+| 图片查看和导出 | EditorProbe 的 photos 和 keyboard_photo、独立测试接收页面 | PNG、JPEG、四次旋转、切图重置、只读分享、系统相册、复制、键盘贴图仅进入草稿 |
+| 导入系统截图 | EditorProbe 的 screenshot、android_ui_live.k 和临时数据库 | Android 16 真实系统选择器导入与移除，另通过选择器测试替身重新选择并发送，接收端下载后比较摘要 |
 | 发送失败和待发送 | EditorProbe 的 delivery、android_ui_live.k、android_live.k 和 mobile_test.k | 离线消息冷启动恢复、重连后关闭旧操作、拒收与取消、保护已有草稿、恢复文字、确认重发及数据库条数核对 |
 | 编辑与逐条转发 | scripts/android-ui-live.sh 和 android_ui_live.k | 发送后编辑、取消、按时间线转发、对端历史顺序 |
 | 断线恢复 | scripts/android-network-live.sh | 模拟器原生网络探针、离线队列、恢复后的投递次数、草稿和已读状态 |
@@ -27,5 +29,6 @@
 
 | 操作 | 当前差异 | 验收场景 |
 | --- | --- | --- |
-| 图片查看 | 桌面可旋转与复制。Android 有保存和分享，但分享固定使用 PNG 名称与类型 | 横竖图、JPEG 与 PNG、旋转后重置、复制粘贴及分享接收方读取 |
-| 截图 | 桌面有截图入口与隐藏窗口选项，移动端尚未核对等效路径 | 系统截图导入、预览、取消和发送，验证权限与隐私边界 |
+| 群聊提及 | Android 的 ACT_PICK_MENTION 直接追加昵称。服务端消息的 mention_ids 从 st.mentions 生成，桌面通过 insert_mention 记录成员。现有横条只列出屏幕放得下的成员 | 同名成员、搜索、编辑删除、群昵称、非当前群、收到提及后定位。对端检查实际 ID 和通知 |
+| 联系人资料 | 桌面可复制联系人 ID 与钱包地址。Android 资料页展示 ID，仅本人资料提供钱包复制入口 | 区分 ID 和钱包地址。测试切换联系人、无钱包、复制与提示 |
+| 截图交互 | Android 通过系统截图和相册导入。没有桌面端的应用内隐藏窗口截图模式 | 检查切换应用后返回聊天的草稿恢复，避免跨应用自动截屏 |

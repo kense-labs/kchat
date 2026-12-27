@@ -84,6 +84,8 @@ const ACT_CANCEL_REQ: i32 = 227;
 const ACT_CONFIRM_CONTACT: i32 = 228;
 const ACT_CASHTAG: i32 = 229;
 const ACT_RESTORE_FAILED: i32 = 230;
+const ACT_VIEWER_ROTATE: i32 = 231;
+const ACT_VIEWER_COPY: i32 = 232;
 const ACT_REFRESH_DEVICES: i32 = 226;
 const PORTRAIT_PREVIEW: i32 = 207;
 const ACT_REMOVE_ATTACHMENT: i32 = 214;
@@ -357,6 +359,7 @@ root struct MobileUiState {
     devices: mobile_devices::Page = mobile_devices::Page { .. },
     feedback: mobile_feedback::Form = mobile_feedback::Form { .. },
     document: mobile_document::Document = mobile_document::Document { .. },
+    viewer_turns: i32 = 0,
     viewer_mid: u8[..128] = "",
     cached_photo: u8[..128] = "",
     voice_seq: i64 = 0,

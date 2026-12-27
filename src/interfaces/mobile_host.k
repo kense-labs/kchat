@@ -53,6 +53,7 @@ var g_fp_audio_play:   u64  = 0;
 var g_fp_audio_active: u64 = 0;
 var g_fp_audio_stop:   u64  = 0;
 var g_fp_audio_level:  u64  = 0;
+var g_fp_photo: u64 = 0;
 var g_fp_save_image:   u64  = 0;
 var g_fp_document: u64 = 0;
 var g_fp_share_file:   u64  = 0;
@@ -99,6 +100,7 @@ fn ensure_loaded() {
     g_fp_audio_active = ffi::dlsym(h, "kmobile_host_audio_active");
     g_fp_audio_stop  = ffi::dlsym(h, "kmobile_host_audio_stop");
     g_fp_audio_level = ffi::dlsym(h, "kmobile_host_audio_level");
+    g_fp_photo = ffi::dlsym(h, "kmobile_host_photo");
     g_fp_save_image  = ffi::dlsym(h, "kmobile_host_save_image");
     g_fp_document = ffi::dlsym(h, "kmobile_host_document");
     g_fp_share_file  = ffi::dlsym(h, "kmobile_host_share_file");
@@ -291,6 +293,18 @@ fn audio_level() -> i32 {
     ensure_loaded();
     if g_fp_audio_level == 0 { return 0; }
     return fn_i32_ret(g_fp_audio_level);
+}
+
+const PHOTO_SAVE: i32 = 1;
+const PHOTO_COPY: i32 = 2;
+const PHOTO_SHARE: i32 = 3;
+
+extern ptr fn fn_photo(fp: u64, data: u64, size: i32, action: i32) -> i32;
+
+fn export_photo(bytes: const u8[:], action: i32) -> bool {
+    ensure_loaded();
+    if !mobile_nav::valid_photo_action(action,bytes.len) || g_fp_photo == 0 { return false; }
+    return fn_photo(g_fp_photo,ffi::slice_ptr(bytes),bytes.len as! i32,action) != 0;
 }
 
 fn save_image(bytes: const u8[:]) -> bool {

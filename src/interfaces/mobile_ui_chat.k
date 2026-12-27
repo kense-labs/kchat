@@ -734,7 +734,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                     mobile_kmob::rect(fb, bx + 16, by + bub_h - 16, fill_w, 6, 3, p.primary);
                 }
                 if !ui.multi_select_mode {
-                    mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_IMAGE, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_img", "Image", mobile_theme::ACT_MSG_ACTION_MENU);
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_IMAGE, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_img", if m.file_name.len > 0 { m.file_name[..] } else { "Image" }, mobile_theme::ACT_MSG_ACTION_MENU);
                 }
             } else if m.msg_type[..] == message::MSG_FILE && is_audio_file(m.file_name[..]) {
                 let bfill = if m.is_send { p.bubble_out } else { p.bubble_in };

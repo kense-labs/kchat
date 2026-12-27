@@ -1160,10 +1160,10 @@ fn render_image_viewer(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
                 mobile_kmob::layer_begin(fb, 0, 0, ui.w, ui.h, 255);
                 mobile_kmob::layer_translate(fb, 0, drag_y);
                 mobile_kmob::layer_scale_pivot(fb, ui.w / 2, ui.h / 2, img_sc);
-                mobile_kmob::image(fb, (ui.w - sw) / 2, (ui.h - sh) / 2, sw, sh, 0, ui.img_lru.slots[slot_i].image_id, mobile_kmob::FIT_CONTAIN);
+                mobile_kmob::image(fb, (ui.w - sw) / 2, (ui.h - sh) / 2, sw, sh, 0, ui.img_lru.slots[slot_i].image_id, mobile_kmob::FIT_CONTAIN,ui.viewer_turns);
                 mobile_kmob::layer_end(fb);
             } else {
-                mobile_kmob::image(fb, (ui.w - sw) / 2, (ui.h - sh) / 2, sw, sh, 0, ui.img_lru.slots[slot_i].image_id, mobile_kmob::FIT_CONTAIN);
+                mobile_kmob::image(fb, (ui.w - sw) / 2, (ui.h - sh) / 2, sw, sh, 0, ui.img_lru.slots[slot_i].image_id, mobile_kmob::FIT_CONTAIN,ui.viewer_turns);
             }
         }
     }
@@ -1175,19 +1175,38 @@ fn render_image_viewer(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::text(fb, 16, by, 68, 34, message::tr(zh, "Close", "关闭"), 14, 500, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, 12, by - 4, 76, 42, mobile_kmob::ROLE_BUTTON, "viewer_close", "Close");
 
-        let bw4 = (ui.w - 32) / 4;
-        let vlabels: const u8[:][4] = [
-            message::tr(zh, "Prev", "上一张"),
-            message::tr(zh, "Save", "保存相册"),
-            message::tr(zh, "Share", "分享"),
-            message::tr(zh, "Next", "下一张")
-        ];
-        let vacts: i32[4] = [mobile_theme::ACT_VIEWER_PREV, mobile_theme::ACT_VIEWER_SAVE, mobile_theme::ACT_VIEWER_SHARE, mobile_theme::ACT_VIEWER_NEXT];
-        for vi in 4 {
-            let vx = 16 + (vi as! i32) * bw4;
-            mobile_kmob::rect(fb, vx + 4, bar_y, bw4 - 8, 36, 18, mobile_kmob::rgba(0xffffff, 34));
-            mobile_kmob::text(fb, vx + 4, bar_y, bw4 - 8, 36, vlabels[vi], 13, 500, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
-            mobile_kmob::add_hit(fb, vacts[vi], 0, vx, bar_y - 4, bw4, 44, mobile_kmob::ROLE_BUTTON, "vbtn", vlabels[vi]);
+        for i in 2 {
+            let cx = ui.w-82+(i as! i32)*50;
+            let dir: i32 = if i == 0 { -1 } else { 1 };
+            let label = if i == 0 { message::tr(zh,"Previous","上一张") } else { message::tr(zh,"Next","下一张") };
+            mobile_kmob::rect(fb,cx-17,by,34,34,17,mobile_kmob::rgba(0xffffff,40));
+            mobile_kmob::line(fb,cx-3*dir,by+10,cx+4*dir,by+17,20,0xffffffff);
+            mobile_kmob::line(fb,cx-3*dir,by+24,cx+4*dir,by+17,20,0xffffffff);
+            mobile_kmob::add_hit(fb,if i == 0 { mobile_theme::ACT_VIEWER_PREV } else { mobile_theme::ACT_VIEWER_NEXT },
+                0,cx-24,by-7,48,48,mobile_kmob::ROLE_BUTTON,"vbtn",label);
+        }
+        let cell = (ui.w-24)/4;
+        let labels: const u8[:][4] = [message::tr(zh,"Rotate","旋转"),message::tr(zh,"Copy","复制"),
+            message::tr(zh,"Save","保存"),message::tr(zh,"Share","分享")];
+        let actions: i32[4] = [mobile_theme::ACT_VIEWER_ROTATE,mobile_theme::ACT_VIEWER_COPY,
+            mobile_theme::ACT_VIEWER_SAVE,mobile_theme::ACT_VIEWER_SHARE];
+        mobile_kmob::rect(fb,12,bar_y-8,cell*4,60,18,0x242424ff);
+        for i in 4 {
+            let x = 12+(i as! i32)*cell;
+            let cx = x+cell/2;
+            let cy = bar_y+10;
+            if i == 0 { mobile_theme::draw_refresh_icon(fb,cx,cy,0xffffffff); }
+            else if i == 2 {
+                mobile_kmob::line(fb,cx,cy-10,cx,cy+4,18,0xffffffff);
+                mobile_kmob::line(fb,cx-6,cy-2,cx,cy+4,18,0xffffffff);
+                mobile_kmob::line(fb,cx+6,cy-2,cx,cy+4,18,0xffffffff);
+                mobile_kmob::line(fb,cx-9,cy+9,cx+9,cy+9,18,0xffffffff);
+            } else {
+                mobile_theme::draw_message_icon(fb,if i == 1 { mobile_theme::ACT_MSG_COPY } else { mobile_theme::ACT_MSG_FORWARD },
+                    cx,cy,0xffffffff,0x242424ff);
+            }
+            mobile_kmob::text(fb,x,bar_y+23,cell,24,labels[i],12,500,0xffffffff,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+            mobile_kmob::add_hit(fb,actions[i],0,x,bar_y-8,cell,60,mobile_kmob::ROLE_BUTTON,"vbtn",labels[i]);
         }
         mobile_kmob::layer_end(fb);
     }

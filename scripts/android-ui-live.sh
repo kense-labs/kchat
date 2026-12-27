@@ -117,6 +117,13 @@ probe_pid=
 tail -5 "$log"
 cat "$dir/peer.log"
 grep -q 'INSTRUMENTATION_CODE: -1' "$log"
+grep -q 'INSTRUMENTATION_RESULT: screenshot=passed' "$log"
+digest=$(sed -n 's/^INSTRUMENTATION_RESULT: capture_digest=//p' "$log" | tr -d '\r')
+[[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+grep -Fxq "android_ui_live: capture_digest=$digest" "$dir/peer.log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM messages WHERE instr(msg_content,'Screenshot_cancel.png') > 0;")" == "0" ]]
+grep -q 'INSTRUMENTATION_RESULT: keyboard_photo=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: photos=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: document_actions=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: live=passed' "$log"
 grep -q 'android_ui_live: PASS' "$dir/peer.log"

@@ -624,7 +624,7 @@ fn step_viewer_image(dir: i32) {
         if !m.is_recalled && m.msg_type[..] == message::MSG_IMG && chat_state::in_current_chat(g_st,m) {
             g_ui.viewer_mid = m.msg_id;
             g_ui.viewer_msg_idx = cur;
-            g_ui.viewer_scale_m = 1000;
+            g_ui.viewer_scale_m = 1000; g_ui.viewer_turns = 0;
             return;
         }
         cur += dir;
@@ -1521,6 +1521,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let kind = if action == mobile_theme::ACT_PICK_CAMERA { mobile_host::MEDIA_CAMERA }
             else if action == mobile_theme::ACT_PICK_FILE { mobile_host::MEDIA_FILE }
             else { mobile_host::MEDIA_PHOTO };
+        if g_ui.media_selection.id != 0 { return; }
         let req_id = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
         if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || !g_st.has_active_conv || g_in_bg { return; }
         if g_st.has_editing || chat_state::draft_attachment_busy(g_st) {
@@ -1740,7 +1741,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             let photo = g_st.messages[arg_i];
             if photo.is_recalled || photo.msg_type[..] != message::MSG_IMG || !chat_state::in_current_chat(g_st,photo) { return; }
             g_ui.viewer_mid = photo.msg_id;
-            g_ui.viewer_msg_idx = arg_i; g_ui.viewer_scale_m = 1000;
+            g_ui.viewer_msg_idx = arg_i; g_ui.viewer_scale_m = 1000; g_ui.viewer_turns = 0;
             let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_IMAGE_VIEWER);
         }
         return;
@@ -1905,28 +1906,26 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_VIEWER_PREV { step_viewer_image(-1); return; }
     if action == mobile_theme::ACT_VIEWER_NEXT { step_viewer_image(1); return; }
-    if action == mobile_theme::ACT_VIEWER_SAVE || action == mobile_theme::ACT_VIEWER_SHARE {
+    if action == mobile_theme::ACT_VIEWER_ROTATE {
+        if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_IMAGE_VIEWER && !g_in_bg {
+            g_ui.viewer_turns = mobile_nav::rotate_photo(g_ui.viewer_turns);
+            g_ui.viewer_scale_m = 1000;
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_VIEWER_SAVE || action == mobile_theme::ACT_VIEWER_SHARE || action == mobile_theme::ACT_VIEWER_COPY {
         let vi = g_ui.viewer_msg_idx;
-        let visible = vi >= 0 && vi < g_st.messages.len && !g_st.messages[vi].is_recalled &&
+        let visible = !g_in_bg && g_st.session.active && vi >= 0 && vi < g_st.messages.len && !g_st.messages[vi].is_recalled &&
             g_st.messages[vi].msg_id[..] == g_ui.viewer_mid[..] && chat_state::in_current_chat(g_st,g_st.messages[vi]);
         if !mobile_nav::can_export_photo(mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_IMAGE_VIEWER,
             visible,g_ui.viewer_mid.len > 0 && g_ui.viewer_mid[..] == g_ui.cached_photo[..],g_last_img_bytes.len) {
             chat_state::notify_toast(g_st,message::tr(g_st.zh,"Photo not ready","当前图片尚未加载完成"));
             return;
         }
-    }
-    if action == mobile_theme::ACT_VIEWER_SAVE {
-        if g_last_img_bytes.len > 0 && mobile_host::save_image(g_last_img_bytes[..]) {
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Saved to Photos", "已保存到系统相册"));
-        } else {
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Save unavailable", "当前图片尚未缓存到本地"));
-        }
-        return;
-    }
-    if action == mobile_theme::ACT_VIEWER_SHARE {
-        if g_ui.sandbox_dir.len > 0 && g_last_img_bytes.len > 0 {
-            let sp = str(g_ui.sandbox_dir[..], "/share_photo.png");
-            if write_file(sp[..], g_last_img_bytes[..]) { let _ = mobile_host::share_file(sp[..], "image/png"); }
+        let op = if action == mobile_theme::ACT_VIEWER_SAVE { mobile_host::PHOTO_SAVE }
+            else if action == mobile_theme::ACT_VIEWER_COPY { mobile_host::PHOTO_COPY } else { mobile_host::PHOTO_SHARE };
+        if !mobile_host::export_photo(g_last_img_bytes[..],op) {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Photo action unavailable","暂时无法处理图片"));
         }
         return;
     }
@@ -3715,7 +3714,26 @@ export fn kact_mobile_commit_url() -> i32 {
     return g_ui.deep_link.len as! i32;
 }
 
+fn allow_ime_photo(chat: bool, focused: bool, active: bool, busy: bool, editing: bool, pending: i32, next: i32) -> bool
+    ensures eligible: result == (chat && focused && active && !busy && !editing && pending == 0 && next > 0 && next < 2147483647)
+{
+    return chat && focused && active && !busy && !editing && pending == 0 && next > 0 && next < 2147483647;
+}
+
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
+    // 8 advertises rich input only on the chat composer. 9 reserves an import
+    // for the current account and conversation before Android reads the URI.
+    if kind == 8 || kind == 9 {
+        let req_id = g_ui.next_media_req_id;
+        if !allow_ime_photo(mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && !g_in_bg,
+            g_ui.focused_field == mobile_theme::MFLD_COMPOSER && g_ui.confirm_action == 0 && !g_ui.multi_select_mode,
+            g_st.session.active && g_st.has_active_conv && !g_st.demo,chat_state::draft_attachment_busy(g_st),
+            g_st.has_editing || g_st.pending_edit.len > 0,g_ui.media_selection.id,req_id) { return 0; }
+        if kind == 8 { return 1; }
+        g_ui.next_media_req_id += 1;
+        g_ui.media_selection = mobile_media::begin(g_st,req_id,false);
+        return req_id;
+    }
     if kind == 6 {
         if mobile_input::finish_pending(kind, g_ui.focused_field != mobile_theme::MFLD_NONE, g_ui.ime_composing.len > 0) {
             let pending = g_ui.ime_composing;
@@ -3837,7 +3855,7 @@ fn pop_mobile_screen() -> i32 {
         g_ui.jump_id.clear();
     }
     if mobile_nav::nav_pop(g_ui.nav) {
-        if cur == mobile_nav::SCREEN_IMAGE_VIEWER { g_ui.viewer_mid.clear(); g_ui.viewer_msg_idx = -1; g_ui.viewer_scale_m = 1000; }
+        if cur == mobile_nav::SCREEN_IMAGE_VIEWER { g_ui.viewer_mid.clear(); g_ui.viewer_msg_idx = -1; g_ui.viewer_scale_m = 1000; g_ui.viewer_turns = 0; }
         return 1;
     }
     return 0;
@@ -3920,6 +3938,9 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     g_pending_perm_action = 0;
     g_pending_perm_req_id = 0;
     if granted == 0 {
+        if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id == g_ui.media_selection.id {
+            g_ui.media_selection = mobile_media::Selection { .. };
+        }
         if perm_id == mobile_host::PERM_MICROPHONE { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone permission denied", "未授予麦克风权限")); }
         else if perm_id == mobile_host::PERM_CAMERA { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Camera permission denied", "未授予相机权限")); }
         return 0;

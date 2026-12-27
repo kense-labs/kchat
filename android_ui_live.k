@@ -8,6 +8,7 @@ import tests.live_wallet;
 import server.domain.eth_wallet;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
+import src.infrastructure.updater;
 import src.infrastructure.ws_client;
 import src.domain.protocol;
 import src.domain.message;
@@ -207,7 +208,7 @@ fn main() {
             if i == 0 {
                 assert(row.msg_type[..] == message::MSG_FILE && label[..] == "资料 📎.txt" && received[..] == "KChat draft bytes 你好");
             } else {
-                assert(row.msg_type[..] == message::MSG_IMG && label[..] == "图片.png" && starts_with(received[..],"\x89PNG\r\n\x1a\n"));
+                assert(row.msg_type[..] == message::MSG_IMG && label[..] == "图片.jpg" && starts_with(received[..],"\xff\xd8\xff"));
             }
         }
     }
@@ -438,5 +439,25 @@ fn main() {
         assert(text[..] == "delivery-failure aa 你好");
     }
     write_stdout("android_ui_live: verified rejection, draft protection and retry\n");
+    let capture_start = ws_client::mono_ms();
+    while ws_client::mono_ms()-capture_start < 90000 {
+        sleep_ms(500);
+        q.clear();
+        protocol::enc_qry_hismsgs(user.user_id[..],1,0,20,q);
+        assert(ws_client::query(other_ws,"capture-history","qry_hismsgs","",q[..]));
+        assert(wait_for(other_ws,ws_client::EV_QUERY_ACK,"capture-history",ev) && ev.code == 0);
+        hist.clear();
+        protocol::decode_down_msgs_list(ws_client::reply_data(other_ws,ev),hist);
+        if hist.len >= 2 && hist[0].msg_type[..] == message::MSG_IMG { break; }
+    }
+    assert(hist.len >= 2 && hist[0].sender_id[..] == user.user_id[..] && hist[1].client_uid[..] == "delivery-1");
+    label.clear();
+    assert(json_codec::body_str(hist[0].msg_content[..],"name",label) && label[..] == "Screenshot_chat.png");
+    let capture_size = json_codec::body_i64(hist[0].msg_content[..],"size",0);
+    assert(attachments::download(peer_api,hist[0].msg_id[..],capture_size,received));
+    assert(starts_with(received[..],"\x89PNG\r\n\x1a\n"));
+    var digest: u8[>..] = [];
+    updater::compute_sha256_hex(received[..],digest);
+    write_stdout(str("android_ui_live: capture_digest=",digest[..],"\n")[..]);
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

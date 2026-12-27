@@ -229,9 +229,9 @@ fn layer_scale_pivot(fb: FrameBuilder&, px: i32, py: i32, scale_milli: i32) {
     push_op(fb, OP_LAYER_DELTA, 0, 0, sc, 255, cx, cy, 0, 0, 0, 0, 0);
 }
 
-fn image(fb: FrameBuilder&, x: i32, y: i32, w: i32, h: i32, rad: i32, image_id: i32, fit: i32 = FIT_COVER) {
-    if image_id < 1 { return; }
-    push_op(fb, OP_IMAGE, x, y, w, h, rad, image_id, 0xffffffff, 0, fit, 0, 0);
+fn image(fb: FrameBuilder&, x: i32, y: i32, w: i32, h: i32, rad: i32, image_id: i32, fit: i32 = FIT_COVER, turns: i32 = 0) {
+    if turns < 0 || turns > 3 || image_id < 1 { return; }
+    push_op(fb, OP_IMAGE, x, y, w, h, rad, image_id, 0xffffffff, turns as! u32, fit, 0, 0);
 }
 
 fn text(fb: FrameBuilder&, x: i32, y: i32, w: i32, h: i32, s: const u8[:], font_pt: i32, weight: i32,

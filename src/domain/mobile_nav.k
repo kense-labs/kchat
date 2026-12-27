@@ -512,6 +512,22 @@ fn history_scope(chat: bool, details: bool, active: bool) -> bool
     return active && (chat || details);
 }
 
+fn rotate_photo(turns: i32) -> i32
+    requires valid_rotation: turns >= 0 && turns <= 3
+    ensures in_range: result >= 0 && result <= 3
+    ensures clockwise: turns == 3 || result == turns + 1
+    ensures reset: (result == 0) == (turns == 3)
+{
+    if turns == 3 { return 0; }
+    return turns + 1;
+}
+
+fn valid_photo_action(action: i32, size: i64) -> bool
+    ensures allowed: result == ((action == 1 || action == 2 || action == 3) && size > 0 && size <= 16777216)
+{
+    return action >= 1 && action <= 3 && size > 0 && size <= 16777216;
+}
+
 fn can_export_photo(viewer: bool, visible: bool, same: bool, bytes: i64) -> bool
     ensures exact: result == (viewer && visible && same && bytes > 0)
     ensures identity: !same || !result || visible
