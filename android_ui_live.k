@@ -68,6 +68,29 @@ fn check_chat_list(ws: ws_client::WsClient&, peer: const u8[:], group: const u8[
     assert(found_group && found_peer == visible);
 }
 
+fn switch_account(api: const api_client::ApiClient&, field: const u8[:], seed: i64, label: const u8[:],
+                  result_auth: api_client::AuthResult&) {
+    var dir: u8[>..] = [];
+    assert(env("KCHAT_SWITCH_DIR",dir) && dir.len > 0);
+    let path = str(dir[..],"/",field);
+    let start = ws_client::mono_ms();
+    while !file_exists(path[..]) && ws_client::mono_ms()-start < 90000 { sleep_ms(200); }
+    var id: u8[>..] = [];
+    assert(read_file(path[..],id) && safe_length(id.len));
+    for c in id { assert((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'); }
+    var html: u8[>..] = [];
+    var err: u8[>..] = [];
+    var challenge: u8[>..] = [];
+    assert(api_client::do_http(api,"GET",str("/kchat/v1/auth/wallet/connect?id=",id[..])[..],"","","",html,err));
+    assert(live_wallet::extract_js_msg(html[..],challenge));
+    var key: u8[>..] = [];
+    var addr: u8[>..] = [];
+    var sig: u8[>..] = [];
+    live_wallet::make_test_privkey(seed,label,key,addr);
+    assert(eth_wallet::sign_personal(key[..],challenge[..],sig));
+    assert(api_client::wallet_verify(api,id[..],addr[..],sig[..],result_auth,err));
+}
+
 fn main() {
     let origin = "http://127.0.0.1:9000";
     var id: u8[>..] = [];
@@ -359,5 +382,29 @@ fn main() {
     }
     assert(api_client::list_friends(user_api,rows,err) && rows.len == 1 && rows[0].user_id[..] == peer.user_id[..]);
     write_stdout("android_ui_live: verified rejection and both friend lists after acceptance\n");
+    var alternate = api_client::AuthResult { .. };
+    switch_account(api,"alternateChallenge",now,"apk-alternate",alternate);
+    assert(alternate.user_id[..] != user.user_id[..]);
+    assert(!api_client::list_sessions(user_api,sessions,err));
+    let alt_api = api_client::make_client(origin,"kchat",alternate.authorization[..]);
+    assert(api_client::list_sessions(alt_api,sessions,err) && sessions.len == 1);
+    assert(api_client::apply_friend(peer_api,alternate.user_id[..],err));
+    assert(api_client::confirm_friend(alt_api,peer.user_id[..],true,err));
+    var other_ws = ws_client::WsClient { .. };
+    defer ws_client::disconnect(other_ws);
+    assert(ws_client::connect(other_ws,origin,"kchat",peer.kchat_token[..],"logout-peer",err));
+    assert(wait_for(other_ws,ws_client::EV_CONNECTED,"",ev));
+    payload.clear();
+    message::build_text_payload("Alternate account $btc $ETH $BTC https://example.test/$SOL",false,"","",false,payload);
+    assert(ws_client::publish(other_ws,"p_msg",alternate.user_id[..],message::MSG_TEXT,payload[..],3,"alternate-message"));
+    assert(wait_for(other_ws,ws_client::EV_PUBLISH_ACK,"alternate-message",ev) && ev.code == 0);
+    write_stdout("android_ui_live: first session retired and alternate account received its own message\n");
+    var restored = api_client::AuthResult { .. };
+    switch_account(api,"returnChallenge",now,"apk-login",restored);
+    assert(restored.user_id[..] == user.user_id[..]);
+    assert(!api_client::list_sessions(alt_api,sessions,err));
+    let restored_api = api_client::make_client(origin,"kchat",restored.authorization[..]);
+    assert(api_client::list_sessions(restored_api,sessions,err) && sessions.len == 1 && sessions[0].is_current);
+    write_stdout("android_ui_live: verified both revocations and original account login\n");
     write_stdout("android_ui_live: PASS received, read, sent, edited and forwarded two messages in order\n");
 }

@@ -1983,12 +1983,35 @@ fn request_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 }
 
 fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
-    st.removal = Removal { .. };
     if st.session.active && !st.demo && st.session.authorization.len > 0 {
         let c = make_api(st);
         var lerr: u8[>..] = [];
         let _ = api_client::logout_server(c, lerr);
     }
+    logout_local(st,wsc);
+}
+
+// Mobile queues server revocation before clearing the local session.
+fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
+    st.removal = Removal { .. };
+    st.translations.clear();
+    st.pending_tr_idx = -1;
+    st.link_previews.clear();
+    st.activity_items.clear();
+    st.activity_pending_items.clear();
+    st.activity_pending_count = 0;
+    st.activity_loading = false;
+    st.activity_refresh_requested = false;
+    st.activity_last_refresh_ms = 0;
+    st.activity_next_refresh_ms = 0;
+    st.activity_error.clear();
+    st.pending_activity_tr_idx = -1;
+    st.async_group_sync_target.clear();
+    st.async_groups_pending = false;
+    st.async_blocked_pending = false;
+    st.async_contacts_pending = false;
+    st.async_sessions_pending = false;
+    st.voice_serial = 0;
     ws_client::disconnect(wsc);
     wsc.app_key.clear();
     wsc.kchat_token.clear();

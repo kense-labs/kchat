@@ -21,6 +21,10 @@ log="$dir/ui.log"
 : >"$log"
 : >"$dir/peer.log"
 cleanup() {
+    if [[ -n "${relay_pid:-}" ]]; then
+        kill "$relay_pid" 2>/dev/null || true
+        wait "$relay_pid" || true
+    fi
     if [[ -n "${probe_pid:-}" ]]; then
         adb -e shell am force-stop com.kense_labs.kchat || true
         wait "$probe_pid" || true
@@ -51,6 +55,12 @@ WHEN NEW.channel_type = 2 AND NEW.is_delete = 1
 BEGIN
     SELECT RAISE(ABORT, 'simulated list update failure');
 END;
+CREATE TABLE android_signouts (account TEXT NOT NULL);
+CREATE TRIGGER record_android_signout AFTER UPDATE OF revoked ON user_sessions
+WHEN OLD.platform = 'android' AND OLD.revoked = 0 AND NEW.revoked = 1
+BEGIN
+    INSERT INTO android_signouts VALUES (OLD.user_id);
+END;
 CREATE TABLE device_test_failures (attempt INTEGER PRIMARY KEY);
 CREATE TRIGGER reject_first_signout BEFORE UPDATE OF revoked ON user_sessions
 WHEN NEW.revoked = 1 AND OLD.device_id IN ('apk-laptop','apk-tablet')
@@ -77,7 +87,24 @@ for ((n=0; n<150; n++)); do
 done
 id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
 [[ -n "$id" ]]
-KCHAT_LOCAL_CHALLENGE="$id" ./build/android_ui_live >"$dir/peer.log" 2>&1
+# Pass the two later, single-use challenges through the private run directory.
+(
+    for field in alternateChallenge returnChallenge; do
+        while kill -0 "$probe_pid" 2>/dev/null; do
+            value=$(sed -n "s/^INSTRUMENTATION_STATUS: $field=//p" "$log" | tr -d '\r')
+            if [[ "$value" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+                printf '%s' "$value" >"$test_dir/next.tmp"
+                mv "$test_dir/next.tmp" "$test_dir/$field"
+                break
+            fi
+            sleep 0.5
+        done
+    done
+) &
+relay_pid=$!
+KCHAT_LOCAL_CHALLENGE="$id" KCHAT_SWITCH_DIR="$test_dir" ./build/android_ui_live >"$dir/peer.log" 2>&1
+wait "$relay_pid"
+relay_pid=
 wait "$probe_pid"
 probe_pid=
 tail -5 "$log"
@@ -90,10 +117,14 @@ grep -q 'INSTRUMENTATION_RESULT: trade_chart=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: draft_files=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: feedback=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: symbols=passed' "$log"
+grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: contacts=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: devices=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM device_test_failures;")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: chat_removal=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || COUNT(DISTINCT account) FROM android_signouts;")" == "2|2" ]]
+echo "Android logout revoked sessions for both accounts"
 expected="hello aa 你好"
 for ((n=0; n<100; n++)); do expected+="测试"; done
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]

@@ -133,6 +133,61 @@ fn test_emoji_catalog_search() {
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
 }
 
+fn test_message_symbols() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.messages.clear();
+    var m = chat_state::ChatMessage { conv_target:st.active_target,channel_type:st.active_ch_type,msg_id:"symbols",.. };
+    m.msg_type.append(message::MSG_TEXT);
+    m.text.append("$btc $ETH $BTC https://example.test/$SOL `$BNB`");
+    var tags = kplugin::CashtagList { .. };
+    assert(mobile_trade::cashtags(m,tags) == 2);
+    assert(tags.symbols[0][..] == "BTCUSDT" && tags.symbols[1][..] == "ETHUSDT");
+    m.text.append(" $XRP");
+    assert(mobile_trade::cashtags(m,tags) == 3 && tags.symbols[2][..] == "XRPUSDT");
+    st.messages.push(m);
+    var symbol: u8[>..] = [];
+    assert(!mobile_trade::resolve_tag(st,-1,0,false,symbol));
+    assert(!mobile_trade::resolve_tag(st,0,-1,false,symbol));
+    assert(!mobile_trade::resolve_tag(st,0,3,false,symbol));
+    assert(!mobile_trade::resolve_tag(st,0,0,true,symbol));
+    assert(mobile_trade::resolve_tag(st,0,1,false,symbol) && symbol[..] == "ETHUSDT");
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var found: i64 = 0;
+        var links: i32 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_OPEN_LINK { links += 1; }
+            if h.action != mobile_theme::ACT_CASHTAG { continue; }
+            assert(h.long_action == mobile_theme::ACT_MSG_ACTION_MENU && h.link_start == found);
+            assert(h.h == 48 && h.x >= 0 && h.x+h.w <= 320 && h.y >= 0 && h.y+h.h <= 568);
+            found += 1;
+        }
+        assert(found == 3 && links == 1);
+    }
+    st.messages[0].is_recalled = true;
+    assert(!mobile_trade::resolve_tag(st,0,0,false,symbol));
+    let _ = mobile_ui::render_frame(fb,st,ui,data);
+    for h in fb.hits { assert(h.action != mobile_theme::ACT_CASHTAG); }
+    st.messages[0].is_recalled = false;
+    st.active_target = "another";
+    assert(!mobile_trade::resolve_tag(st,0,0,false,symbol));
+    st.trade_ind_macd = true;
+    st.trade_ind_vpvr = true;
+    st.trade_symbol = "ETHUSDT";
+    ui.chart.count = 96;
+    ui.chart.first = 0;
+    ui.chart.owner = st.session.user_id;
+    mobile_trade::reset_account(ui.chart,st);
+    assert(st.trade_dirty && !st.trade_ind_macd && !st.trade_ind_vpvr && st.trade_symbol[..] == "BTCUSDT");
+    assert(ui.chart.owner.len == 0 && ui.chart.first == 192 && ui.chart.count == 48);
+}
+
 fn test_trade_chart() {
     var st = chat_state::KChatState { .. };
     chat_state::seed_demo_state(st);
@@ -1618,6 +1673,56 @@ fn test_activity_feed_wechat_ui_and_i18n() {
     assert(hex_g[..] == "R");
 }
 
+fn test_mobile_logout() {
+    assert(mobile_session::confirm_logout(true,true,true,true,true));
+    assert(!mobile_session::confirm_logout(false,true,true,true,true));
+    assert(!mobile_session::confirm_logout(true,false,true,true,true));
+    assert(!mobile_session::confirm_logout(true,true,false,true,true));
+    assert(!mobile_session::confirm_logout(true,true,true,false,true));
+    assert(!mobile_session::confirm_logout(true,true,true,true,false));
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,.. };
+    ui.tab = mobile_nav::TAB_ME;
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TABS);
+    ui.confirm_action = mobile_theme::ACT_LOGOUT;
+    ui.confirm_name = st.session.user_id;
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var confirm = false;
+        var cancel = false;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_CONFIRM { confirm = h.h >= 48 && h.y >= 0 && h.y+h.h <= ui.h; }
+            if h.action == mobile_theme::ACT_DISMISS_CONFIRM && h.h < ui.h { cancel = h.h >= 48 && h.y+h.h <= ui.h; }
+        }
+        assert(confirm && cancel);
+    }
+    var worker = async_net::Worker { .. };
+    worker.auth_seq = 4;
+    worker.poll_inflight = true;
+    worker.auth_inflight = true;
+    assert(mobile_session::current_reply(true,4,4));
+    assert(!mobile_session::current_reply(false,4,4));
+    async_net::retire_account(worker);
+    assert(!mobile_session::current_reply(true,worker.auth_seq,4));
+    assert(!worker.poll_inflight && !worker.auth_inflight && worker.contacts_seq == 1 &&
+           worker.groups_seq == 1 && worker.search_seq == 1 && worker.blocked_seq == 1 && worker.group_seq == 1);
+    assert(!async_net::request_logout(worker,"https://example.test","kchat",""));
+    st.translations.push(translator::Translation { msg_key:"old",translated:"private",.. });
+    st.link_previews.push(link_preview::Preview { .. });
+    st.voice_serial = 200;
+    st.async_group_sync_target = "prior-group";
+    st.in_composer = "private";
+    var ws = ws_client::WsClient { .. };
+    chat_state::logout_local(st,ws);
+    assert(!st.session.active && st.session.authorization.len == 0 && st.in_composer.len == 0 && st.drafts.len == 0);
+    assert(st.translations.len == 0 && st.link_previews.len == 0 && st.messages.len == 0 && st.friends.len == 0);
+    assert(st.voice_serial == 0 && st.async_group_sync_target.len == 0 && st.conversations.len == 0);
+}
+
 fn test_mobile_store() {
     var root: u8[>..] = [];
     assert(os::create_temp_dir("kchat-mobile", root));
@@ -1915,10 +2020,12 @@ fn test_message_links() {
 fn main() {
     test_message_links();
     test_mobile_store();
+    test_mobile_logout();
     test_mobile_history();
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
     test_trade_chart();
+    test_message_symbols();
     test_attachment_draft();
     test_chat_removal();
     test_contacts();

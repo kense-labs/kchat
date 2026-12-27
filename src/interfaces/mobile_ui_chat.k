@@ -15,6 +15,8 @@ import src.domain.chat_links;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.mobile_media;
+import src.application.mobile_trade;
+import kense_plugin_protocol;
 import src.application.chat_state;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
@@ -549,7 +551,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             bub_hs[idx] = bh;
         }
         let name_extra: i32 = if !m.is_send && st.active_ch_type == 2 { 18 } else { 0 };
-        row_hs[idx] = bub_hs[idx] + name_extra + react_extra + (if m.is_edited { 18 } else { 0 }) + 14 + time_extra;
+        var tags = kplugin::CashtagList { .. };
+        let tag_extra = if ui.multi_select_mode { 0 } else { mobile_trade::tag_height(mobile_trade::cashtags(m,tags)) };
+        row_hs[idx] = bub_hs[idx] + name_extra + react_extra + tag_extra + (if m.is_edited { 18 } else { 0 }) + 14 + time_extra;
         total_h += row_hs[idx];
     }
 
@@ -879,10 +883,24 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 let label_x = if align_right { bx + bw - 68 } else { bx };
                 mobile_kmob::text(fb, label_x, by + bub_h + 2, 68, 16, message::tr(zh, "Edited", "已编辑"), 11, 400, p.muted, if align_right { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
             }
+            var tags = kplugin::CashtagList { .. };
+            let count = if ui.multi_select_mode { 0 } else { mobile_trade::cashtags(m,tags) };
+            let tag_y = by + bub_h + (if m.is_edited { 18 } else { 0 });
+            for slot in count {
+                let n = slot as! i32;
+                let single = n == 2 || count == 1;
+                let cell = if single { min(172,max_bub_w) } else { min(142,max_bub_w/2) };
+                let x = if align_right { bx+bw-(1+n%2)*cell } else { bx+(n%2)*cell };
+                let y = tag_y + (n/2)*48;
+                let label = str("$",tags.symbols[slot][..]," ↗");
+                mobile_kmob::rect(fb,x+2,y+6,cell-4,36,10,p.primary_bg);
+                mobile_kmob::text(fb,x+6,y+6,cell-12,36,label[..],12,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,false,true);
+                mobile_kmob::add_hit(fb,mobile_theme::ACT_CASHTAG,mi,x,y,cell,48,mobile_kmob::ROLE_BUTTON,"msg_symbol",label[..],mobile_theme::ACT_MSG_ACTION_MENU,slot);
+            }
             // Bubble Reactions Pills below bubble (matching Desktop `👍 1` style!)
             let rcnt = chat_state::count_reactions(st, m.msg_id[..]);
             if rcnt > 0 {
-                let ry_p = by + bub_h + 4 + (if m.is_edited { 18 } else { 0 });
+                let ry_p = tag_y + mobile_trade::tag_height(count) + 4;
                 let pill_count = if rcnt > 3 { 4 } else { rcnt + 1 };
                 let pills_w = (pill_count as! i32) * 46 - 4;
                 var px_r = if align_right { bx + bw - pills_w } else { bx };

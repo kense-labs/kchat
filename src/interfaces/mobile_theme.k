@@ -81,6 +81,7 @@ const ACT_TRADE_COPY: i32 = 224;
 const ACT_PICK_GROUP_AVATAR: i32 = 225;
 const ACT_CANCEL_REQ: i32 = 227;
 const ACT_CONFIRM_CONTACT: i32 = 228;
+const ACT_CASHTAG: i32 = 229;
 const ACT_REFRESH_DEVICES: i32 = 226;
 const PORTRAIT_PREVIEW: i32 = 207;
 const ACT_REMOVE_ATTACHMENT: i32 = 214;
@@ -333,6 +334,7 @@ root struct MobileUiState {
     confirm_name: u8[..128] = "",
     confirm_role: i32 = -1,
     confirm_action: i32 = 0,
+    logout_generation: i64 = -1,
     confirm_id: u8[..128] = "",
     confirm_target: u8[..128] = "",
     confirm_channel: i32 = 0,

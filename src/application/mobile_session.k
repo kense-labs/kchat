@@ -65,3 +65,17 @@ fn recipient_available(st: const chat_state::KChatState&, target: const u8[:], c
     }
     return false;
 }
+
+fn confirm_logout(active: bool, foreground: bool, on_profile_tab: bool, same_account: bool, same_login: bool) -> bool
+    ensures exact: result == (active && foreground && on_profile_tab && same_account && same_login)
+    ensures reject_stale: (same_account && same_login) || !result
+    ensures visible: !result || (foreground && on_profile_tab)
+{
+    return active && foreground && on_profile_tab && same_account && same_login;
+}
+
+fn current_reply(active: bool, generation: i64, reply: i64) -> bool
+    ensures exact: result == (active && generation >= 0 && reply == generation)
+{
+    return active && generation >= 0 && reply == generation;
+}

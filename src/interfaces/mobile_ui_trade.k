@@ -146,6 +146,7 @@ fn render(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&, st: c
         button(fb,p,x,y+152,cell,indicators[i],selected[i],mobile_theme::ACT_TRADE_INDICATOR,n,"trade_indicator");
     }
     y += 46;
+    mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y,w-32,34,"trade_current",st.trade_symbol[..]);
     let price = str(st.trade_symbol[..],"  ",st.trade_last_price[..]);
     mobile_kmob::text(fb,16,y,w-32,34,price[..],20,700,p.strong,mobile_kmob::ALIGN_LEFT,true,false,true);
     let note = str(message::tr(zh,"Simulated","模拟数据"),"  ·  ",st.trade_tf[..],"  ·  RSI ",st.trade_last_rsi[..],"  ·  ",st.trade_last_trend[..]);

@@ -55,6 +55,7 @@ const REQ_FRIEND_DECLINE: i32 = 28;
 const REQ_FRIEND_REMOVE: i32 = 29;
 const REQ_USER_BLOCK: i32 = 30;
 const REQ_USER_UNBLOCK: i32 = 31;
+const REQ_LOGOUT: i32 = 32;
 const REQ_ACTIVITY_FEED: i32 = 21;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
@@ -87,6 +88,7 @@ const RESP_TRANSLATE:       i32 = 26;
 const RESP_ACTIVITY_ITEM:   i32 = 30;
 const RESP_FEEDBACK: i32 = 32;
 const RESP_CONTACT_CHANGE: i32 = 33;
+const RESP_LOGOUT: i32 = 34;
 const RESP_ACTIVITY_DONE:   i32 = 31;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
@@ -200,17 +202,20 @@ struct AttResp {
 }
 
 struct LinkReq {
+    auth_seq: i64 = 0,
     kind:        i32       = 0,
     url:         u8[..512] = "",
     allow_local: bool      = false,
 }
 
 struct LinkResp {
+    auth_seq: i64 = 0,
     kind:    i32                   = 0,
     preview: link_preview::Preview = link_preview::Preview { .. },
 }
 
 struct TranslateReq {
+    auth_seq: i64 = 0,
     kind:        i32       = 0,
     msg_key:     u8[..128] = "",
     text:        u8[..2048] = "",
@@ -219,6 +224,7 @@ struct TranslateReq {
 }
 
 struct TranslateResp {
+    auth_seq: i64 = 0,
     kind:        i32                     = 0,
     translation: translator::Translation = translator::Translation { .. },
 }
@@ -405,6 +411,10 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             resp.ok = api_client::submit_feedback(c, req.payload[..], err);
             cpy256(resp.err, err[..]);
             if !deliver<NetResp>(resp_ch, resp) { return; }
+        } else if req.kind == REQ_LOGOUT {
+            let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
+            let revoked = api_client::logout_server(c,err);
+            if !deliver<NetResp>(resp_ch,NetResp { kind:RESP_LOGOUT,seq:req.seq,ok:revoked,done:true,.. }) { return; }
         } else if req.kind == REQ_SYNC_SETTINGS {
             var resp = NetResp { kind: RESP_SYNC_SETTINGS, seq: req.seq, done: true, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
@@ -846,7 +856,7 @@ thread_fn link_worker(req_ch: channel::Channel<LinkReq>, resp_ch: channel::Chann
         let req, ok = channel::recv_blocking<LinkReq>(req_ch);
         if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<LinkReq>(req_ch) { break; }
         if req.kind == REQ_LINK_PREVIEW {
-            var resp = LinkResp { kind: RESP_LINK_PREVIEW, .. };
+            var resp = LinkResp { auth_seq:req.auth_seq, kind: RESP_LINK_PREVIEW, .. };
             let _ = link_fetcher::fetch(req.url[..], resp.preview, req.allow_local);
             if !deliver<LinkResp>(resp_ch, resp) { return; }
         }
@@ -858,7 +868,7 @@ thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: chan
         let req, ok = channel::recv_blocking<TranslateReq>(req_ch);
         if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<TranslateReq>(req_ch) { break; }
         if req.kind == REQ_TRANSLATE {
-            var resp = TranslateResp { kind: RESP_TRANSLATE, .. };
+            var resp = TranslateResp { auth_seq:req.auth_seq, kind: RESP_TRANSLATE, .. };
             translator::cpy128(resp.translation.msg_key, req.msg_key[..]);
             resp.translation.target_lang = req.target_lang;
             var out_txt: u8[>..] = [];
@@ -1043,6 +1053,27 @@ fn request_health(w: Worker&, server_url: const u8[:]) -> bool {
     return false;
 }
 
+// Retire account-specific list requests before the next frame drains any replies.
+fn retire_account(w: Worker&) {
+    w.auth_seq += 1;
+    w.auth_inflight = false;
+    w.poll_inflight = false;
+    w.contacts_seq += 1;
+    w.groups_seq += 1;
+    w.group_seq += 1;
+    w.blocked_seq += 1;
+    w.search_seq += 1;
+}
+
+fn request_logout(w: Worker&, server: const u8[:], app: const u8[:], token: const u8[:]) -> bool {
+    if !w.started || server.len == 0 || server.len > 256 || app.len > 128 || token.len == 0 || token.len > 512 { return false; }
+    var req = NetReq { kind:REQ_LOGOUT,seq:w.auth_seq,.. };
+    cpy256(req.server_url,server);
+    cpy128(req.app_key,app);
+    cpy512(req.auth_token,token);
+    return channel::try_send<NetReq>(w.req_ch,req) > 0;
+}
+
 fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:]) -> bool {
     if !w.started || w.auth_inflight || server_url.len == 0 { return false; }
     w.auth_seq += 1;
@@ -1059,7 +1090,7 @@ fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:]) -> 
 fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
                        challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "", android: bool = false) -> bool {
     if !w.started || w.poll_inflight || challenge_id.len == 0 { return false; }
-    var req = NetReq { kind: REQ_WALLET_POLL, .. };
+    var req = NetReq { kind: REQ_WALLET_POLL, seq:w.auth_seq, .. };
     cpy256(req.server_url, server_url);
     cpy128(req.app_key, app_key);
     cpy128(req.arg1, challenge_id);
@@ -1324,7 +1355,7 @@ fn poll_att(w: Worker&, out: AttResp&) -> bool {
 
 fn request_link_preview(w: Worker&, url: const u8[:], allow_local: bool = false) -> bool {
     if !w.started || url.len == 0 || url.len > 512 { return false; }
-    var req = LinkReq { kind: REQ_LINK_PREVIEW, allow_local: allow_local, .. };
+    var req = LinkReq { auth_seq:w.auth_seq, kind: REQ_LINK_PREVIEW, allow_local: allow_local, .. };
     cpy512(req.url, url);
     return channel::try_send<LinkReq>(w.link_req_ch, req) > 0;
 }
@@ -1339,7 +1370,7 @@ fn poll_link_preview(w: Worker&, out: LinkResp&) -> bool {
 
 fn request_translate(w: Worker&, msg_key: const u8[:], text: const u8[:], target_lang: i32, api_key: const u8[:]) -> bool {
     if !w.started || msg_key.len == 0 || text.len == 0 { return false; }
-    var req = TranslateReq { kind: REQ_TRANSLATE, target_lang: target_lang, .. };
+    var req = TranslateReq { auth_seq:w.auth_seq, kind: REQ_TRANSLATE, target_lang: target_lang, .. };
     translator::cpy128(req.msg_key, msg_key);
     translator::cpy2048(req.text, text);
     translator::cpy128(req.api_key, api_key);
@@ -1412,7 +1443,7 @@ fn poll(w: Worker&, out: NetResp&) -> bool {
     let r, st = channel::try_recv<NetResp>(w.resp_ch);
     if st <= 0 { return false; }
     if r.kind == RESP_HEALTH && r.seq == w.health_seq { w.health_inflight = false; }
-    if r.kind == RESP_WALLET_POLL { w.poll_inflight = false; }
+    if r.kind == RESP_WALLET_POLL && r.seq == w.auth_seq { w.poll_inflight = false; }
     if r.kind == RESP_AUTH_START && r.seq == w.auth_seq { w.auth_inflight = false; }
     out = r;
     return true;

@@ -4,6 +4,7 @@ import json;
 import ktrade_core;
 import kense_plugin_protocol;
 import src.domain.message;
+import src.domain.chat_links;
 import src.application.chat_state;
 import src.application.trade_analysis;
 
@@ -29,6 +30,26 @@ struct Chart {
     owner: u8[..128] = "",
     target: u8[..128] = "",
     channel: i32 = 0,
+}
+
+fn reset_account(c: Chart&, st: chat_state::KChatState&) {
+    c = Chart { .. };
+    st.trade_symbol = "BTCUSDT";
+    st.trade_tf = "1h";
+    st.trade_source = "DEMO FIXTURE";
+    st.trade_ind_ema = true;
+    st.trade_ind_rsi = true;
+    st.trade_ind_macd = false;
+    st.trade_ind_vpvr = false;
+    st.trade_dirty = true;
+    st.trade_last_price.clear();
+    st.trade_last_rsi.clear();
+    st.trade_last_trend = "NEUTRAL";
+    st.trade_backtest_sum.clear();
+    st.trade_deeplink.clear();
+    st.trade_drawer_open = false;
+    st.trade_share_req = false;
+    st.trade_pine_run_req = false;
 }
 
 fn window_start(requested: i64, count: i64) -> i64
@@ -142,4 +163,51 @@ fn backtest(c: const Chart&, st: chat_state::KChatState&) {
     let diag = kt_script::run_pine_script_sandboxed(trade_analysis::DEFAULT_PINE_STRAT,c.bars[..],
         kt_script::PineLimits { .. },inst,arena,report,inputs,count);
     trade_analysis::summarize(st,diag,report);
+}
+
+// Only ordinary message text is actionable. Exclude dollar signs inside URLs
+// without changing code-span boundaries or token positions in the original.
+fn cashtags(m: const chat_state::ChatMessage&, out: kplugin::CashtagList&) -> i64 {
+    out.count = 0;
+    if m.is_recalled || m.msg_type[..] != message::MSG_TEXT || find(m.text[..],"$") < 0 { return 0; }
+    if find(m.text[..],"http") < 0 { return kplugin::extract_cashtags(m.text[..],out); }
+    var text = m.text;
+    var cursor: i64 = 0;
+    var start: i64 = 0;
+    var end: i64 = 0;
+    while chat_links::next_link(m.text[..],cursor,start,end) {
+        if start < cursor || end <= start || end > text.len { return 0; }
+        for i in start..end { text[i] = ' '; }
+        cursor = end;
+    }
+    return kplugin::extract_cashtags(text[..],out);
+}
+
+fn tag_height(count: i64) -> i32
+    ensures none: (count >= 1 && count <= 3) || result == 0
+    ensures single_row: (count != 1 && count != 2) || result == 48
+    ensures two_rows: count != 3 || result == 96
+    ensures bounded: result >= 0 && result <= 96
+{
+    if count == 3 { return 96; }
+    if count == 1 || count == 2 { return 48; }
+    return 0;
+}
+
+fn valid_tag(slot: i64, count: i64, current: bool, selecting: bool) -> bool
+    ensures exact: result == (current && !selecting && slot >= 0 && slot < count && count <= 3)
+    ensures bounds: !result || (slot >= 0 && slot < 3)
+{
+    return current && !selecting && slot >= 0 && slot < count && count <= 3;
+}
+
+fn resolve_tag(st: const chat_state::KChatState&, index: i64, slot: i64, selecting: bool, symbol: u8[>..]&) -> bool {
+    symbol.clear();
+    if !st.session.active || !st.has_active_conv || index < 0 || index >= st.messages.len { return false; }
+    let m = st.messages[index];
+    var tags = kplugin::CashtagList { .. };
+    let count = cashtags(m,tags);
+    if !valid_tag(slot,count,chat_state::in_current_chat(st,m),selecting) { return false; }
+    symbol.append(tags.symbols[slot][..]);
+    return true;
 }
