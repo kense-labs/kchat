@@ -1,0 +1,15 @@
+workspace {
+    name = "kchat-android"
+    ignore = [".git", ".kact", ".k-state", "build", "dist"]
+}
+
+settings {
+    max_parallel_updates = 1
+    ci_timeout_sec = 3600
+}
+
+local_resource "kchat-android-release" {
+    cmd = "make android-release"
+    deps = ["mobile_main.k", "src", "assets", "k.kcl", "k.lock", "kmobile.kcl", "scripts/ci/build-android.sh"]
+    labels = ["android", "release"]
+}

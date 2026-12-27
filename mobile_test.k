@@ -6,12 +6,16 @@ import src.domain.emoji_catalog;
 import src.domain.activity;
 import src.domain.translator;
 import src.domain.mobile_nav;
+import src.domain.mobile_input;
+import src.interfaces.mobile_ui_chat;
 import src.domain.mobile_motion;
 import src.domain.release_info;
 import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
 import src.infrastructure.http_bridge;
+import src.infrastructure.attachments;
+import src.infrastructure.ws_client;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_aurora;
@@ -88,16 +92,165 @@ fn test_emoji_catalog_search() {
     assert(emoji_catalog::glyph_at(hits[0]) == "🔥");
 }
 
+fn test_mobile_reconnect() {
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { nonblocking_tx: true, .. };
+    let lost = ws_client::WsEvent { kind: ws_client::EV_DISCONNECTED, reason: "offline", .. };
+    let delays: i64[7] = [1000, 2000, 4000, 8000, 15000, 30000, 30000];
+    for i in 7 {
+        st.ws_connected = true;
+        st.ws_rtt_ms = 200;
+        let now = ws_client::mono_ms();
+        st.connected_since_ms = now;
+        chat_state::handle_ws_event(st, ws, lost);
+        assert(!st.ws_connected && st.ws_rtt_ms == 0);
+        assert(st.reconnect_next_ms >= now + delays[i]);
+        assert(st.reconnect_next_ms <= ws_client::mono_ms() + delays[i]);
+    }
+    assert(st.reconnect_attempts == 5);
+    assert(!chat_state::stable_connection(30000, 1));
+    assert(chat_state::stable_connection(30001, 1));
+    st.ws_connected = true;
+    let now = ws_client::mono_ms();
+    if now > 30000 {
+        st.connected_since_ms = now - 30000;
+        chat_state::handle_ws_event(st, ws, lost);
+        assert(st.reconnect_attempts == 1 && st.reconnect_next_ms <= ws_client::mono_ms() + 1000);
+    }
+    st.session.active = true;
+    st.has_active_conv = true;
+    st.active_target.append("peer");
+    ws.connected = true;
+    ws.tx_next.append("pending message");
+    chat_state::send_typing(st, ws);
+    assert(st.last_typing_sent == 0 && ws.pending_qry.len == 0);
+}
+
+fn test_android_text_input() {
+    // JNI encodes U+1F600 as a pair of three-byte surrogate sequences.
+    let jni: u8[8] = [65, 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80, 66];
+    var decoded: u8[>..] = [];
+    mobile_input::decode_ime(jni[..], decoded);
+    assert(decoded[..] == "A😀B");
+    mobile_input::decode_ime("中文😀سلام", decoded);
+    assert(decoded[..] == "中文😀سلام");
+    mobile_input::decode_ime(jni[..4], decoded);
+    assert(decoded[..] == "A�");
+    mobile_input::decode_ime(jni[4..], decoded);
+    assert(decoded[..] == "�B");
+    assert(mobile_input::printable_scalar(0x4e2d) && mobile_input::printable_scalar(0x1f600));
+    assert(!mobile_input::printable_scalar(0xd800) && !mobile_input::printable_scalar(0x110000));
+    assert(mobile_input::combine_surrogates(55296, 56320) == 65536);
+    assert(mobile_input::combine_surrogates(56319, 57343) == 1114111);
+
+    var ui = mobile_theme::MobileUiState { .. };
+    var w: i32 = 0;
+    var h: i32 = 0;
+    mobile_ui_chat::measure_message(ui, 0, "short", 15, 200, w, h);
+    let initial_h = h;
+    mobile_ui_chat::measure_message(ui, 0, "short", 15, 200, w, h);
+    assert(h == initial_h);
+    mobile_ui_chat::measure_message(ui, 0, "a longer edited message", 15, 48, w, h);
+    assert(h > initial_h);
+    mobile_ui_chat::measure_message(ui, 0, "a longer edited message", 15, 320, w, h);
+    assert(h == initial_h);
+    mobile_ui_chat::measure_message(ui, 64, "first\nsecond", 15, 320, w, h);
+    assert(h > initial_h && ui.chat_measures.len == 64);
+    mobile_ui_chat::measure_message(ui, 0, "short", 20, 320, w, h);
+    assert(h > initial_h);
+}
+
 fn test_chat_layout_and_gestures() {
-    let l1 = mobile_nav::compute_chat_layout(852, 44, 24, 0, 58);
+    let l1 = mobile_nav::compute_chat_layout(852, 44, mobile_nav::keyboard_top(852, 24, 0), 58);
     assert(l1.header_y == 44);
     assert(l1.list_y == 96);
     assert(l1.composer_y + l1.composer_h <= 852);
-    let l2 = mobile_nav::compute_chat_layout(852, 44, 24, 310, 90);
+    let l2 = mobile_nav::compute_chat_layout(852, 44, mobile_nav::keyboard_top(852, 24, 310), 90);
     assert(l2.composer_y < l1.composer_y);
     assert(mobile_nav::classify_touch_end(2, -3, 120, false) == mobile_nav::GESTURE_TAP);
     assert(mobile_nav::classify_touch_end(1, 2, 500, false) == mobile_nav::GESTURE_LONG_PRESS);
     assert(mobile_nav::classify_touch_end(0, 40, 200, true) == mobile_nav::GESTURE_SCROLL);
+
+    // Composer input grows with measured wrapped lines and remains bounded.
+    assert(mobile_nav::clamp_composer_input_height(0) == mobile_nav::COMPOSER_INPUT_MIN_PT);
+    assert(mobile_nav::clamp_composer_input_height(23) == 38);
+    assert(mobile_nav::clamp_composer_input_height(46) == 54);
+    assert(mobile_nav::clamp_composer_input_height(2048) == mobile_nav::COMPOSER_INPUT_MAX_PT);
+
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, safe_top: 44, safe_bottom: 24, .. };
+    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_CHAT);
+    ui.focused_field = mobile_theme::MFLD_COMPOSER;
+    st.in_composer.append("first line that wraps\nsecond line");
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    var saw_editor = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_FOCUS_FIELD && hz.arg_i == mobile_theme::MFLD_COMPOSER {
+            saw_editor = true;
+            assert(hz.h > mobile_nav::COMPOSER_INPUT_MIN_PT);
+        }
+    }
+    assert(saw_editor);
+    // Android's renderer treats TEXT_ELLIPSIS as setMaxLines(1), regardless of height.
+    var found_multiline = false;
+    for i in fb.op_cnt {
+        let pos = (i as i64) * 40;
+        if read_u32_le(fb.ops_raw[..], pos) != 2 { continue; }
+        let off = read_u16_le(fb.ops_raw[..], pos + 36);
+        let n = read_u16_le(fb.ops_raw[..], pos + 38);
+        if !starts_with(fb.txt_pool[off..off+n], "first line") { continue; }
+        let flags = read_u16_le(fb.ops_raw[..], pos + 32);
+        assert((flags & mobile_kmob::TEXT_MULTILINE) != 0);
+        assert((flags & mobile_kmob::TEXT_ELLIPSIS) == 0);
+        found_multiline = true;
+    }
+    assert(found_multiline);
+    let compact = mobile_nav::compute_chat_layout(320, 24, mobile_nav::keyboard_top(320, 16, 205), 90);
+    assert(compact.list_h == 0 && compact.composer_y + compact.composer_h == 115);
+    st.in_composer.clear();
+    for j in 150 { st.in_composer.append("中文\n"); }
+    ui.kb_height = 310;
+    ui.ime_composing.append("拼音");
+    ui.mention_bar_open = true;
+    st.active_ch_type = 2;
+    chat_state::set128(st.active_target, "grp_core");
+    st.has_reply = true;
+    st.draft_tr_open = true;
+    let sample = st.messages[2];
+    for j in 16 { st.messages.push(sample); }
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    var list_bottom: i32 = 0;
+    var bubbles: i32 = 0;
+    var editor_h: i32 = 0;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_DISMISS_KB { list_bottom = hz.y + hz.h; }
+        if hz.action == mobile_theme::ACT_MSG_ACTION_MENU {
+            assert(hz.y >= 128 && hz.y + hz.h <= list_bottom);
+            bubbles += 1;
+        }
+        if hz.action == mobile_theme::ACT_FOCUS_FIELD && hz.arg_i == mobile_theme::MFLD_COMPOSER {
+            editor_h = hz.h;
+            assert(hz.y >= list_bottom && hz.y + hz.h <= ui.h - ui.kb_height);
+        }
+    }
+    assert(editor_h == 82 && bubbles > 0);
+    for j in 90 { st.messages.push(sample); }
+    ui.chat_scroll_y = 12000;
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    var reached_first = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_MSG_ACTION_MENU && hz.arg_i == 2 { reached_first = true; }
+    }
+    assert(reached_first);
+    st.in_composer.clear();
+    ui.ime_composing.clear();
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_FOCUS_FIELD { assert(hz.h == 38); }
+    }
 }
 
 fn test_metamask_url_and_lru() {
@@ -292,6 +445,11 @@ fn test_all_18_screens_and_rtl() {
 }
 
 fn test_android_release_updater_and_voice_m4a() {
+    assert(attachments::has_extension("语音.01.M4A", "m4a"));
+    assert(!attachments::has_extension("file.tar.gz", "tar.gz"));
+    assert(!attachments::has_extension("file.", ""));
+    assert(!attachments::has_extension("mp3", "mp3"));
+    assert(!attachments::has_extension("filemp3", "mp3"));
     // 1. Android ABI target normalization + archive suffixes + fallback
     var tgt: u8[>..] = [];
     assert(release_info::normalize_target("android", "arm64-v8a", tgt) && tgt[..] == "android-arm64");
@@ -744,6 +902,8 @@ fn test_activity_feed_wechat_ui_and_i18n() {
 fn main() {
     test_nav_and_new_contracts();
     test_emoji_catalog_search();
+    test_mobile_reconnect();
+    test_android_text_input();
     test_chat_layout_and_gestures();
     test_metamask_url_and_lru();
     test_all_18_screens_and_rtl();

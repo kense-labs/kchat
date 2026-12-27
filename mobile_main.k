@@ -13,6 +13,7 @@ import src.domain.translator;
 import src.domain.link_preview;
 import src.domain.activity;
 import src.domain.mobile_nav;
+import src.domain.mobile_input;
 import src.domain.mobile_motion;
 import src.domain.release_info;
 import src.infrastructure.preferences;
@@ -229,6 +230,7 @@ fn ensure_net_started() {
 fn boot_mobile(demo: bool) {
     if g_booted && !demo { return; }
     g_booted = true;
+    g_wsc.nonblocking_tx = mobile_host::is_android_host();
     // Wire Android/iOS native TLS 1.3 HTTPS + streaming package download + platform target before any network call
     http_bridge::set_mobile_http(mobile_host::http_request_ptr());
     updater::set_mobile_download_fn(mobile_host::download_file_ptr());
@@ -353,8 +355,8 @@ fn boot_mobile(demo: bool) {
 }
 
 fn focus_field(fld: i32) {
+    if fld != g_ui.focused_field { g_ui.ime_composing.clear(); }
     g_ui.focused_field = fld;
-    g_ui.ime_composing.clear();
     if fld != mobile_theme::MFLD_NONE && fld != mobile_theme::MFLD_EMOJI_SEARCH {
         g_ui.plus_sheet_open = false;
         g_ui.emoji_sheet_open = false;
@@ -1537,6 +1539,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_LOGOUT {
+        g_ui.chat_measures.clear();
         chat_state::logout(g_st, g_wsc);
         g_st.demo = false;
         save_mobile_session_if_changed();
@@ -2362,6 +2365,10 @@ fn pump_runtime() {
         }
         pump_mobile_portraits();
         pump_mobile_images();
+    } else if g_wsc.dial_thread >= 0 {
+        // Logout invalidates an in-flight upgrade. Drain it without
+        // adopting the socket or waiting for the next sign-in.
+        let _ = ws_client::poll_reconnect(g_wsc, false);
     }
 
     save_mobile_session_if_changed();
@@ -2627,8 +2634,9 @@ export fn kact_mobile_key(codepoint: i32, backspace: i32) -> i32 {
         else if g_ui.focused_field == mobile_theme::MFLD_CONTACT_REMARK { dispatch_action(mobile_theme::ACT_SAVE_CONTACT_REMARK, 0); }
         return 1;
     }
-    if codepoint >= 32 && codepoint < 127 {
-        var b: u8[1] = [codepoint as! u8];
+    if mobile_input::printable_scalar(codepoint) {
+        var b: u8[>..] = [];
+        link_preview::append_utf8_cp(b, codepoint);
         commit_text_to_focused(b[..]);
     }
     return codepoint;
@@ -2679,15 +2687,17 @@ export fn kact_mobile_commit_url() -> i32 {
 }
 
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
-    if kind == 1 {
-        g_ui.ime_composing.clear();
-        var s: u8[>..] = []; copy_c_utf8(utf8_ptr, len, s);
-        if s.len > 0 { commit_text_to_focused(s[..]); }
-        return s.len as! i32;
-    }
-    if kind == 2 {
-        var s: u8[>..] = []; copy_c_utf8(utf8_ptr, len, s);
-        chat_state::set256(g_ui.ime_composing, s[..]);
+    if kind == 1 || kind == 2 {
+        var raw: u8[>..] = [];
+        copy_c_utf8(utf8_ptr, len, raw);
+        var s: u8[>..] = [];
+        mobile_input::decode_ime(raw[..], s);
+        if kind == 1 {
+            g_ui.ime_composing.clear();
+            commit_text_to_focused(s[..]);
+        } else {
+            chat_state::set256(g_ui.ime_composing, s[..]);
+        }
         return s.len as! i32;
     }
     if kind == 3 { backspace_focused(); return 1; }
@@ -2713,7 +2723,8 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
         let was_bg = g_in_bg;
         g_in_bg = false;
         if was_bg && g_st.session.active && !g_st.demo {
-            let _ = chat_state::tick_reconnect(g_st, g_wsc);
+            // The first foreground tick must drain any queued CONNECT_ACK
+            // before checking the handshake deadline.
             g_st.async_contacts_pending = true;
             g_st.async_groups_pending = true;
         }
@@ -2836,8 +2847,17 @@ export fn kmobile_set_host_handle(h: u64) {
 
 export fn kact_mobile_render_frame() -> i32 {
     if !g_booted { boot_mobile(false); }
-    pump_runtime();
+    // Android drives the runtime from nativeTick. Redraws from IME, touches
+    // and insets must not repeat network polling or advance gesture inertia.
+    if !mobile_host::is_android_host() { pump_runtime(); }
     return mobile_ui::render_frame(g_fb, g_st, g_ui, g_frame_buf);
+}
+
+// KMobile copies the bytes while holding its render lock. The buffer stays
+// owned by KChat and is valid until the next render.
+export fn kact_mobile_frame_ptr() -> u64 {
+    if g_frame_buf.len == 0 { return 0; }
+    return ffi::slice_ptr(g_frame_buf[..]);
 }
 
 export fn kact_mobile_frame_u32(word_idx: i32) -> i32 {

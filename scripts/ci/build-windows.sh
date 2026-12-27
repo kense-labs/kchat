@@ -8,7 +8,7 @@ STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; e
 LLVM="${LLVM_BIN:-/usr/lib/llvm-20/bin}"
 XWIN="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.20}"
+VERSION="${VERSION:-0.2.21}"
 OUT="$STAGE/win32-$ARCH"
 DIST="$STAGE/dist"
 

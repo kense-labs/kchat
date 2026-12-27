@@ -57,7 +57,9 @@ const IMG_MAX_SLOTS:    i32 = 120; // leaves headroom inside Android's 128-entry
 const HEADER_H_PT:      i32 = 52;
 const TABBAR_H_PT:      i32 = 58;
 const COMPOSER_MIN_PT:  i32 = 58;
-const COMPOSER_MAX_PT:  i32 = 140;
+const COMPOSER_MAX_PT:  i32 = 224; // 82 + 20 padding + 32 reply + 48 translation + 42 mentions
+const COMPOSER_INPUT_MIN_PT: i32 = 38;
+const COMPOSER_INPUT_MAX_PT: i32 = 82;
 
 struct NavStack {
     items: i32[8] = [0; 8],
@@ -154,6 +156,20 @@ fn clamp_font_level(level: i32) -> i32
     return level;
 }
 
+// Keep the native message editor large enough for wrapped text while bounding
+// it so a long draft cannot hide the conversation or the send controls.
+fn clamp_composer_input_height(measured_h: i32) -> i32
+    ensures short_input: measured_h >= COMPOSER_INPUT_MIN_PT - 8 || result == COMPOSER_INPUT_MIN_PT
+    ensures long_input: measured_h <= COMPOSER_INPUT_MAX_PT - 8 || result == COMPOSER_INPUT_MAX_PT
+    ensures lower: result >= COMPOSER_INPUT_MIN_PT
+    ensures upper: result <= COMPOSER_INPUT_MAX_PT
+    ensures preserves_in_range: !(measured_h >= COMPOSER_INPUT_MIN_PT - 8 && measured_h <= COMPOSER_INPUT_MAX_PT - 8) || result == measured_h + 8
+{
+    if measured_h < COMPOSER_INPUT_MIN_PT - 8 { return COMPOSER_INPUT_MIN_PT; }
+    if measured_h > COMPOSER_INPUT_MAX_PT - 8 { return COMPOSER_INPUT_MAX_PT; }
+    return measured_h + 8;
+}
+
 fn clamp_tab(t: i32) -> i32
     ensures lower: result >= 0
     ensures upper: result <= 3
@@ -164,8 +180,18 @@ fn clamp_tab(t: i32) -> i32
     return t;
 }
 
+fn chat_row_limit(offset: i64, height: i64) -> i64
+    requires offset_range: offset >= 0 && offset <= 2147483647
+    requires viewport: height >= 0 && height <= 4096
+    ensures overscan: result >= 8
+    ensures covers_viewport: result * 30 >= offset + height
+{
+    let distance = offset;
+    return distance / 30 + height / 30 + 10;
+}
+
 fn clamp_scroll(y: i32, max_y: i32) -> i32
-    requires non_neg_max: max_y >= 0 && max_y <= 200000
+    requires non_neg_max: max_y >= 0
     ensures lower: result >= 0
     ensures upper: result <= max_y
 {
@@ -206,49 +232,65 @@ fn classify_touch_end(dx: i32, dy: i32, held_ms: i32, moved_far: bool) -> i32
 
 // Compute chat room vertical layout guaranteeing zero overlap with top notch/status bar
 // and keeping the composer strictly docked above the live Android IME soft keyboard.
-fn nonnegative_gap(high: i32, low: i32) -> i32 {
+fn nonnegative_gap(high: i32, low: i32) -> i32
+    requires non_negative_inputs: high >= 0 && low >= 0
+    ensures lower: result >= 0
+    ensures within_high: result <= high
+    ensures exact_gap: (high > low && result == high - low) || (high <= low && result == 0)
+{
     if high > low { return high - low; }
     return 0;
 }
 
-fn bounded_composer_y(max_y: i32, list_y: i32, raw_y: i32) -> i32
-    requires valid_max: max_y >= 0
-    ensures lower: result >= 0
-    ensures upper: result <= max_y
+fn keyboard_top(view_h: i32, safe_bottom: i32, kb_h: i32) -> i32
+    requires dimensions: view_h >= 0 && safe_bottom >= 0 && kb_h >= 0
+    ensures bounds: result >= 0 && result <= view_h
+    ensures keyboard: kb_h > view_h || result <= view_h - kb_h
+    ensures dock: result == 0 || result == view_h - kb_h || result == view_h - safe_bottom
 {
-    if raw_y < list_y { return max_y; }
-    if raw_y > max_y { return max_y; }
-    if raw_y < 0 { return 0; }
-    return raw_y;
+    let inset = if kb_h > safe_bottom { kb_h } else { safe_bottom };
+    if inset >= view_h { return 0; }
+    return view_h - inset;
 }
 
-fn compute_chat_layout(view_h: i32, safe_top: i32, safe_bottom: i32, kb_h: i32, composer_h: i32) -> ChatLayout
-    requires valid_vh: view_h >= 240 && view_h <= 4096
+fn composer_origin(bottom: i32, height: i32) -> i32
+    requires available: bottom >= 0 && height >= 0
+    ensures bounded: result >= 0 && result <= bottom
+    ensures fits: bottom < height || result == bottom - height
+    ensures cropped: bottom >= height || result == 0
+{
+    if bottom < height { return 0; }
+    return bottom - height;
+}
+
+fn compute_chat_layout(view_h: i32, safe_top: i32, bottom: i32, composer_h: i32) -> ChatLayout
+    requires valid_vh: view_h >= 160 && view_h <= 4096
     requires valid_st: safe_top >= 0 && safe_top <= 160
-    requires valid_sb: safe_bottom >= 0 && safe_bottom <= 160
-    requires valid_kb: kb_h >= 0 && kb_h <= 2048
+    requires valid_bottom: bottom >= 0 && bottom <= view_h
     requires valid_ch: composer_h >= COMPOSER_MIN_PT && composer_h <= COMPOSER_MAX_PT
     ensures header_below_notch: result.header_y == safe_top
     ensures list_starts_after_header: result.list_y == result.header_y + result.header_h
     ensures list_non_neg: result.list_h >= 0
+    ensures docked: result.composer_y + result.composer_h + result.bottom_pad == view_h
+    ensures respects_keyboard: result.composer_y + result.composer_h == bottom
     ensures composer_above_bottom: result.composer_y + result.composer_h <= view_h
 {
-    let bpad = if kb_h > safe_bottom { kb_h } else { safe_bottom };
     let hy = safe_top;
     let hh = HEADER_H_PT;
     let ly = hy + hh;
-    let max_cy = view_h - composer_h;
-    let raw_cy = view_h - bpad - composer_h;
-    let cy = bounded_composer_y(max_cy, ly, raw_cy);
+    // Keep the editor pinned even when a landscape keyboard leaves no list space.
+    let cy = composer_origin(bottom, composer_h);
     let lh = nonnegative_gap(cy, ly);
+    let actual_h = bottom - cy;
+    let bottom_inset = view_h - bottom;
     return ChatLayout {
         header_y: hy,
         header_h: hh,
         list_y: ly,
         list_h: lh,
         composer_y: cy,
-        composer_h: composer_h,
-        bottom_pad: bpad,
+        composer_h: actual_h,
+        bottom_pad: bottom_inset,
     };
 }
 

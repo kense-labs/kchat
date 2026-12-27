@@ -446,6 +446,7 @@ root struct KChatState {
     settings_sync_dirty:   bool     = false,
     last_sync_ms:          i64      = 0,
     reconnect_attempts:    i32      = 0,
+    connected_since_ms:    i64      = 0,
     reconnect_next_ms:     i64      = 0,
     typing_target:         u8[..128] = "",
     typing_channel:        i32      = 0,
@@ -1911,6 +1912,9 @@ fn submit_auth(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 }
 
 fn reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
+    // The mobile frame loop already polls the dial worker. Keep the
+    // initial TCP connection and WebSocket upgrade off that thread too.
+    if wsc.nonblocking_tx { return request_reconnect(st, wsc); }
     if !st.session.active || st.demo || st.session.kchat_token.len == 0 { return false; }
     var err: u8[>..] = [];
     let dev_id = str("kchat-k-", st.session.user_id[..]);
@@ -1933,6 +1937,7 @@ fn reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 fn request_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !st.session.active || st.demo || st.session.kchat_token.len == 0 { return false; }
 
+    st.connected_since_ms = 0;
     st.ws_connected = false;
     st.reconnect_attempts = 0;
     st.reconnect_next_ms = 0;
@@ -2036,6 +2041,7 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
     st.notify_sender_name.clear();
     st.notify_channel = 0;
     st.notify_banner_until = 0;
+    st.connected_since_ms = 0;
     st.last_sync_ms = 0;
     st.reconnect_attempts = 0;
     st.reconnect_next_ms = 0;
@@ -3161,7 +3167,8 @@ fn retry_message(st: KChatState&, wsc: ws_client::WsClient&, idx: i64) -> bool {
 fn send_typing(st: KChatState&, wsc: ws_client::WsClient&) {
     if !st.session.active || st.demo || !wsc.connected || !st.has_active_conv || st.active_target.len == 0 { return; }
     let now = ws_client::mono_ms();
-    if now - st.last_typing_sent < 2000 { return; }
+    // Ephemeral typing hints must never queue behind messages on a slow link.
+    if now - st.last_typing_sent < 2000 || wsc.tx_active.len > 0 || wsc.tx_next.len > 0 { return; }
     st.last_typing_sent = now;
     var q: u8[>..] = [];
     protocol::enc_typing(st.active_target[..], st.active_ch_type, q);
@@ -3213,6 +3220,19 @@ fn retry_delay_ms(attempts: i32) -> i64
     if attempts == 4 { return 15000; }
     return 30000;
 }
+// A successful upgrade alone does not mean the network has recovered.
+fn stable_connection(now: i64, since: i64) -> bool
+    requires valid_times: now >= 0 && since >= 0
+    ensures stable: result == (since > 0 && now >= since && now - since >= 30000)
+{
+    return since > 0 && now >= since && now - since >= 30000;
+}
+
+fn schedule_retry(st: KChatState&, now: i64) {
+    st.reconnect_next_ms = now + retry_delay_ms(st.reconnect_attempts);
+    if st.reconnect_attempts < 5 { st.reconnect_attempts += 1; }
+}
+
 
 fn tick_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     let active = st.session.active && !st.demo && !st.ws_connected && !wsc.connected;
@@ -3236,9 +3256,7 @@ fn tick_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
             return true;
         }
     }
-    // The backoff starts when a failed attempt finishes, not when it started.
-    st.reconnect_next_ms = now + retry_delay_ms(st.reconnect_attempts);
-    if st.reconnect_attempts < 5 { st.reconnect_attempts += 1; }
+    schedule_retry(st, now);
     set128(st.ws_status_text, message::tr(st.zh, "Offline", "已断开"));
     return true;
 }
@@ -3926,7 +3944,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         let was_reconnect = st.session.ws_session_id.len > 0;
         if was_reconnect { let _ = refresh_contacts(st); }
         st.ws_connected = true;
-        st.reconnect_attempts = 0;
+        st.connected_since_ms = ws_client::mono_ms();
         st.reconnect_next_ms = 0;
         set128(st.ws_status_text, message::tr(st.zh, "Connected", "已连接"));
         set128(st.session.ws_session_id, ev.session[..]);
@@ -3970,10 +3988,13 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                 st.draft_attachments[i].draft.clear();
             }
         }
+        let lost_at = ws_client::mono_ms();
+        if st.ws_connected && stable_connection(lost_at, st.connected_since_ms) { st.reconnect_attempts = 0; }
+        st.connected_since_ms = 0;
         if st.lookup_term.len > 0 { reset_lookup(st); }
         st.ws_connected = false;
-        st.reconnect_attempts = 0;
-        st.reconnect_next_ms = ws_client::mono_ms() + 1000;
+        st.ws_rtt_ms = 0;
+        schedule_retry(st, lost_at);
         invalidate_search(st);
         st.pending_edit.clear();
         st.pending_delete.clear();

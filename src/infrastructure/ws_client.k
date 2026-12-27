@@ -28,6 +28,8 @@ const EV_PUBLISH_ACK:   i32 = 5;
 const EV_READ_RECEIPTS: i32 = 8;
 const EV_MESSAGE_UPDATE: i32 = 7;
 const EV_QUERY_ACK:     i32 = 6;
+const HEARTBEAT_INTERVAL_MS: i64 = 20000;
+const HEARTBEAT_TIMEOUT_MS:  i64 = 10000;
 
 struct WsEvent {
     kind:       i32           = 0,
@@ -93,6 +95,14 @@ root struct WsClient {
     last_ping_ms:      i64              = 0,
     last_ping_sent_ms: i64              = 0,
     last_rtt_ms:       i32              = 0,
+    // The Android frame loop owns both buffers. Never resize tx_active
+    // while TLS may require a retry with the identical buffer and length.
+    nonblocking_tx: bool = false,
+    tx_active: u8[>..] = [],
+    tx_next: u8[>..] = [],
+    tx_offset: i64 = 0,
+    tx_progress_ms: i64 = 0,
+    tx_ping: bool = false,
     last_retry_ms:     i64              = 0,
     // Query bytes live until the next poll. Events carry offsets, never pointers into a growing buffer.
     replies:        u8[>..]          = [],
@@ -111,6 +121,13 @@ fn now_ms() -> i64 {
 
 fn mono_ms() -> i64 {
     return time::monotonic_ns() / 1000000;
+}
+
+fn heartbeat_expired(now: i64, sent: i64) -> bool
+    requires non_negative_clock: now >= 0 && sent >= 0
+    ensures exact_timeout: result == (sent > 0 && now >= sent && now - sent >= HEARTBEAT_TIMEOUT_MS)
+{
+    return sent > 0 && now >= sent && now - sent >= HEARTBEAT_TIMEOUT_MS;
 }
 
 // The navigator can fall back to the HTTP/HTTPS gateway URL. Bare legacy hosts use :9000.
@@ -206,9 +223,48 @@ fn transport_read_chunk(sock: i64, is_tls: bool, tc: tls::Conn, out: u8[>..]&, m
     }
 }
 
-fn write_ws_frame(sock: i64, is_tls: bool, tc: tls::Conn, opcode: u8, payload: const u8[:], seed: u32&) -> bool {
-    if sock <= 0 { return false; }
-    seed = ((seed as u64) + 1) as! u32;
+const TX_LIMIT: i64 = 4194304;
+
+fn tx_fits(used: i64, incoming: i64) -> bool
+    requires valid_sizes: used >= 0 && incoming >= 0
+    ensures capacity: result == (used <= TX_LIMIT && incoming <= TX_LIMIT - used)
+{
+    return used <= TX_LIMIT && incoming <= TX_LIMIT - used;
+}
+
+// One nonblocking syscall per attempt. A slow peer must not hold the UI
+// thread or allow unbounded growth. Fail via the normal disconnect path.
+fn flush_tx(c: WsClient&) -> bool {
+    if c.tx_active.len == 0 {
+        if c.tx_next.len == 0 { return true; }
+        c.tx_active.append(c.tx_next[..]);
+        c.tx_next.clear();
+    }
+    let pending = c.tx_active[c.tx_offset..];
+    let n = if c.is_tls { tls::write_some(c.tls_conn, pending) } else { net::write_some(c.sock, pending) };
+    let now = mono_ms();
+    if (!c.is_tls && n == 0) || (c.is_tls && (n == -2 || n == -3)) {
+        return !heartbeat_expired(now, c.tx_progress_ms);
+    }
+    if n <= 0 || n > pending.len { return false; }
+    c.tx_progress_ms = now;
+    c.tx_offset += n;
+    if c.tx_offset == c.tx_active.len {
+        c.tx_active.clear();
+        c.tx_offset = 0;
+        if c.tx_ping {
+            c.tx_ping = false;
+            c.last_ping_ms = now;
+            c.last_ping_sent_ms = now;
+        }
+    }
+    return true;
+}
+
+fn write_ws_frame(c: WsClient&, opcode: u8, payload: const u8[:]) -> bool {
+    if c.sock <= 0 { return false; }
+    c.mask_seed = ((c.mask_seed as u64) + 1) as! u32;
+    let seed = c.mask_seed;
     var hdr: u8[>..] = [];
     hdr.push(0x80 | (opcode & 0x0f));
     let n = payload.len;
@@ -237,7 +293,13 @@ fn write_ws_frame(sock: i64, is_tls: bool, tc: tls::Conn, opcode: u8, payload: c
     for i in payload.len {
         hdr.push(payload[i] ^ mask[i & 3]);
     }
-    return transport_write_all(sock, is_tls, tc, hdr[..]);
+    if !c.nonblocking_tx { return transport_write_all(c.sock, c.is_tls, c.tls_conn, hdr[..]); }
+    let used = c.tx_active.len - c.tx_offset + c.tx_next.len;
+    if !tx_fits(used, hdr.len) { return false; }
+    c.tx_next.append(hdr[..]);
+    if used > 0 { return true; }
+    c.tx_progress_ms = mono_ms();
+    return flush_tx(c);
 }
 
 fn find_header_end(buf: const u8[:]) -> i64 {
@@ -260,11 +322,18 @@ fn disconnect(c: WsClient&) {
         net::close(c.sock);
         c.sock = -1;
     }
+    c.tx_active.clear();
+    c.tx_next.clear();
+    c.tx_offset = 0;
+    c.tx_progress_ms = 0;
+    c.tx_ping = false;
     c.connected = false;
     c.handshaken = false;
     c.rx_buf.clear();
     c.pending_pub.clear();
     c.pending_qry.clear();
+    c.last_ping_sent_ms = 0;
+    c.last_rtt_ms = 0;
 }
 
 fn prepare_connection(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:]) {
@@ -459,7 +528,7 @@ fn start_session(c: WsClient&, answer: const Upgrade&, err: u8[>..]&) -> bool {
     protocol::encode_connect_body(c.app_key[..], c.kchat_token[..], c.device_id[..], conn_pb);
     var frame_pb: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_CONNECT, protocol::QOS_NEED_ACK, conn_pb[..], true, c.obf, frame_pb);
-    if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, frame_pb[..], c.mask_seed) {
+    if !write_ws_frame(c, 2, frame_pb[..]) {
         disconnect(c);
         err.append("WS connect frame send failed");
         return false;
@@ -501,7 +570,7 @@ fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: c
     protocol::encode_publish_body(idx, topic, target_id, now_ms(), up[..], body);
     var frame: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_PUBLISH, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
-    if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, frame[..], c.mask_seed) {
+    if !write_ws_frame(c, 2, frame[..]) {
         disconnect(c);
         return false;
     }
@@ -520,7 +589,7 @@ fn query(c: WsClient&, tag: const u8[:], topic: const u8[:], target_id: const u8
     protocol::encode_query_body(idx, topic, target_id, now_ms(), data, body);
     var frame: u8[>..] = [];
     protocol::encode_ws_msg(protocol::CMD_QUERY, protocol::QOS_NEED_ACK, body[..], true, c.obf, frame);
-    if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, frame[..], c.mask_seed) {
+    if !write_ws_frame(c, 2, frame[..]) {
         disconnect(c);
         return false;
     }
@@ -669,7 +738,7 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
     } else if wf.cmd == protocol::CMD_PING {
         var pong: u8[>..] = [];
         protocol::encode_ws_msg(protocol::CMD_PONG, protocol::QOS_NO_ACK, "", false, c.obf, pong);
-        let _ = write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, pong[..], c.mask_seed);
+        if !write_ws_frame(c, 2, pong[..]) { fail_write(c, events); }
     } else if wf.cmd == protocol::CMD_PONG {
         if c.last_ping_sent_ms > 0 {
             let rtt = mono_ms() - c.last_ping_sent_ms;
@@ -679,31 +748,60 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
     }
 }
 
+fn fail_write(c: WsClient&, events: WsEvent[>..]&) {
+    var lost = WsEvent { kind: EV_DISCONNECTED, .. };
+    lost.reason.append("socket write stalled or failed");
+    events.push(lost);
+    disconnect(c);
+}
+
 // Non-blocking (timeout_ms == 0) or short-wait poll of the WebSocket connection.
 fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     events.clear();
     c.replies.clear();
     if c.sock <= 0 { return false; }
 
-    // Periodic heartbeat every 20 seconds while connected.
+    if c.nonblocking_tx && !flush_tx(c) {
+        fail_write(c, events);
+        return false;
+    }
+
+    // A pong may already be queued when Android resumes the frame loop.
+    // Consume it before evaluating the deadline, without replacing a pending ping.
+    if !drain_frames(c, events) { return false; }
+    let overdue = c.connected && heartbeat_expired(mono_ms(), c.last_ping_sent_ms);
+    if events.len == 0 || overdue {
+        let wait_ms = if overdue || (c.connected && mono_ms() - c.last_ping_ms >= HEARTBEAT_INTERVAL_MS) { 0 } else { timeout_ms };
+        if !read_available(c, wait_ms, events) { return false; }
+    }
     let now = mono_ms();
-    if c.connected && now - c.last_ping_ms >= 20000 {
+    if c.connected && heartbeat_expired(now, c.last_ping_sent_ms) {
+        var ev = WsEvent { kind: EV_DISCONNECTED, .. };
+        ev.reason.append("heartbeat timeout");
+        events.push(ev);
+        disconnect(c);
+        return false;
+    }
+    if c.connected && c.tx_active.len == 0 && c.tx_next.len == 0 && c.last_ping_sent_ms == 0 && now - c.last_ping_ms >= HEARTBEAT_INTERVAL_MS {
         var ping: u8[>..] = [];
         protocol::encode_ws_msg(protocol::CMD_PING, protocol::QOS_NO_ACK, "", false, c.obf, ping);
-        if !write_ws_frame(c.sock, c.is_tls, c.tls_conn, 2, ping[..], c.mask_seed) {
+        if !write_ws_frame(c, 2, ping[..]) {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("ping write failed");
             events.push(ev);
             disconnect(c);
             return false;
         }
-        c.last_ping_ms = now;
-        c.last_ping_sent_ms = now;
+        // A blocked write has its own stall deadline. Start the pong
+        // deadline only when the entire ping has reached the transport.
+        if c.tx_active.len > 0 { c.tx_ping = true; }
+        else { c.last_ping_ms = now; c.last_ping_sent_ms = now; }
     }
 
-    if !drain_frames(c, events) { return false; }
-    if events.len > 0 { return true; }
+    return true;
+}
 
+fn read_available(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
     let has_tls_pending = c.is_tls && tls::pending(c.tls_conn) > 0;
     if !has_tls_pending {
         let ready = net::poll_read(c.sock, timeout_ms);
@@ -753,7 +851,7 @@ fn drain_frames(c: WsClient&, events: WsEvent[>..]&) -> bool {
             dispatch_im_frame(c, pay[..], events);
             if c.sock <= 0 { return false; }
         } else if op == 9 {
-            let _ = write_ws_frame(c.sock, c.is_tls, c.tls_conn, 10, pay[..], c.mask_seed);
+            if !write_ws_frame(c, 10, pay[..]) { fail_write(c, events); return false; }
         } else if op == 8 {
             var ev = WsEvent { kind: EV_DISCONNECTED, .. };
             ev.reason.append("server closed");

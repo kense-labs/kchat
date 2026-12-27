@@ -1,5 +1,6 @@
 // Local saturation and shutdown tests. All workers use synthetic data and isolated queues.
 import std;
+import src.domain.protocol;
 import os;
 import time;
 import net;
@@ -99,6 +100,11 @@ fn saturate_voice(w: async_net::Worker&) {
 }
 
 fn check_worker_metadata() {
+    let now = ws_client::mono_ms();
+    assert(!ws_client::heartbeat_expired(now, 0));
+    assert(!ws_client::heartbeat_expired(now, now));
+    assert(ws_client::heartbeat_expired(now + ws_client::HEARTBEAT_TIMEOUT_MS, now));
+
     let ch = channel::open<async_net::TranslateResp>(1);
     defer channel::release<async_net::TranslateResp>(ch);
     var response = async_net::TranslateResp { kind: async_net::RESP_TRANSLATE, .. };
@@ -165,7 +171,21 @@ fn check_reconnect() {
         if pass == 0 {
             assert(result == 1 && ws.sock > 0 && ws.handshaken && !ws.connected);
             assert(net::read(peer, buf, 2048) > 0);
-            ws_client::disconnect(ws);
+            ws.connected = true;
+            var events: ws_client::WsEvent[>..] = [];
+            var pong: u8[>..] = [];
+            protocol::encode_ws_msg(protocol::CMD_PONG, protocol::QOS_NO_ACK, "", false, ws.obf, pong);
+            var frame: u8[>..] = [0x82, pong.len as! u8];
+            frame.append(pong[..]);
+            assert(net::write_all(peer, frame[..]));
+            assert(net::poll_read(ws.sock, 1000) > 0);
+            ws.last_ping_sent_ms = ws_client::mono_ms() - ws_client::HEARTBEAT_TIMEOUT_MS;
+            assert(ws_client::poll(ws, 0, events));
+            assert(ws.connected && ws.last_ping_sent_ms == 0 && events.len == 0);
+            ws.last_ping_sent_ms = ws_client::mono_ms() - ws_client::HEARTBEAT_TIMEOUT_MS;
+            assert(!ws_client::poll(ws, 0, events));
+            assert(events.len == 1 && events[0].reason[..] == "heartbeat timeout");
+            assert(!ws.connected && ws.last_ping_sent_ms == 0 && ws.last_rtt_ms == 0);
         } else {
             assert(result == (if pass == 1 { 0 } else { -1 }));
             assert(ws.sock < 0 && !ws.handshaken && net::read(peer, buf, 2048) == 0);
@@ -173,8 +193,93 @@ fn check_reconnect() {
     }
 }
 
+// Stop reading from a real loopback socket until writes would block.
+// The frame loop must stay responsive and preserve complete frame order.
+fn check_slow_reader(stall: bool) {
+    assert(ws_client::tx_fits(ws_client::TX_LIMIT - 1, 1));
+    assert(!ws_client::tx_fits(ws_client::TX_LIMIT, 1));
+    let listener = net::listen_tcp("127.0.0.1", 0);
+    assert(listener > 0);
+    defer net::close(listener);
+    var ws = ws_client::WsClient { connected: true, handshaken: true, nonblocking_tx: true, .. };
+    ws.sock = net::connect_tcp("127.0.0.1", net::local_port(listener), 2000);
+    assert(ws.sock > 0);
+    defer ws_client::disconnect(ws);
+    let peer = net::accept(listener, 2000);
+    assert(peer > 0);
+    defer net::close(peer);
+    assert(net::set_timeout(peer, 2000, 2000));
+    var chunk_bytes: u8[>..] = [];
+    chunk_bytes.resize(65536, 65);
+    var filled: i64 = 0;
+    for _ in 1024 {
+        let n = net::write_some(ws.sock, chunk_bytes[..]);
+        assert(n >= 0);
+        if n == 0 {
+            sleep_ms(10);
+            let more = net::write_some(ws.sock, chunk_bytes[..]);
+            assert(more >= 0);
+            if more == 0 { break; }
+            filled += more;
+        }
+        filled += n;
+    }
+    assert(filled > 0);
+    var events: ws_client::WsEvent[>..] = [];
+    let start = ws_client::mono_ms();
+    ws.last_ping_ms = start - ws_client::HEARTBEAT_INTERVAL_MS;
+    assert(ws_client::poll(ws, 0, events));
+    assert(ws.tx_ping && ws.last_ping_sent_ms == 0);
+    assert(ws_client::write_ws_frame(ws, 2, "second"));
+    assert(ws.tx_next.len > 0);
+    for _ in 32 { assert(ws_client::poll(ws, 0, events)); }
+    let elapsed = ws_client::mono_ms() - start;
+    assert(elapsed < 1000);
+    print("slow reader: 32 polls in ", elapsed, " ms\n");
+    if stall {
+        // Simulate the write progress deadline without sleeping for 10 s.
+        ws.tx_progress_ms = ws_client::mono_ms() - ws_client::HEARTBEAT_TIMEOUT_MS;
+        assert(!ws_client::poll(ws, 0, events));
+        assert(events.len == 1 && events[0].kind == ws_client::EV_DISCONNECTED);
+        assert(!ws.connected && !ws.tx_ping && ws.tx_next.len == 0 && ws.tx_active.len == 0);
+        assert(!ws_client::poll(ws, 0, events) && events.len == 0);
+        return;
+    }
+    var buf: u8[>..] = [];
+    while filled > 0 {
+        buf.clear();
+        let n = net::read(peer, buf, if filled < 65536 { filled } else { 65536 });
+        assert(n > 0);
+        filled -= n;
+    }
+    for _ in 2000 {
+        assert(ws_client::poll(ws, 0, events));
+        if ws.tx_active.len == 0 && ws.tx_next.len == 0 { break; }
+        sleep_ms(1);
+    }
+    assert(!ws.tx_ping && ws.last_ping_sent_ms > 0);
+    buf.clear();
+    var consumed: i64 = 0;
+    var op: u8 = 0;
+    var pay: u8[>..] = [];
+    for i in 2 {
+        while !ws_client::try_decode_frame(buf[consumed..], consumed, op, pay) {
+            assert(net::read(peer, buf, 2048) > 0);
+        }
+        assert(op == 2);
+        if i == 0 { assert(pay.len > 0 && pay[..] != "second"); }
+        else { assert(pay[..] == "second"); }
+    }
+    assert(consumed == buf.len);
+    ws.tx_next.append("stale");
+    ws_client::disconnect(ws);
+    assert(ws.tx_next.len == 0 && ws.tx_active.len == 0 && ws.tx_offset == 0);
+}
+
 fn main() {
     check_reconnect();
+    check_slow_reader(false);
+    check_slow_reader(true);
     check_worker_metadata();
     check_lists();
     var w = async_net::Worker { .. };

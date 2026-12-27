@@ -47,9 +47,11 @@ fn has_extension(name: const u8[:], ext: const u8[:]) -> bool
     ensures empty_extension_rejected: ext.len > 0 || !result
 {
     if ext.len == 0 || name.len <= ext.len { return false; }
-    let dot = rfind(name, ".");
-    if dot < 0 || dot + 1 + ext.len != name.len { return false; }
+    // Only a dot immediately before the final, single extension can match.
+    let dot = name.len - ext.len - 1;
+    if dot < 0 || dot >= name.len || name[dot] != '.' { return false; }
     for i in ext.len {
+        if ext[i] == '.' { return false; }
         let at = dot + 1 + i;
         if at < 0 || at >= name.len || ascii_lower(name[at]) != ascii_lower(ext[i]) { return false; }
     }

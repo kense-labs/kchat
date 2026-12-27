@@ -70,6 +70,8 @@ root struct FrameBuilder {
     wants_keyboard: bool         = false,
     needs_tick:     bool         = false,
     accept_hits:    bool         = true,
+    hit_top: i32 = 0,
+    hit_bottom: i32 = 4096,
     reload_gen:     i32          = 1,
     counter:        i32          = 0,
     clear_rgba:     u32          = 0x0f1117ff,
@@ -112,6 +114,8 @@ fn reset(fb: FrameBuilder&, w: i32, h: i32, scale: i32, dark: bool, clear_c: u32
     fb.wants_keyboard = false;
     fb.needs_tick = false;
     fb.accept_hits = true;
+    fb.hit_top = 0;
+    fb.hit_bottom = fb.h;
     fb.reload_gen = if reload_gen < 1 { 1 } else { reload_gen };
     fb.counter = counter;
     fb.clear_rgba = clear_c;
@@ -259,9 +263,12 @@ fn add_sem(fb: FrameBuilder&, role: i32, x: i32, y: i32, w: i32, h: i32, id_s: c
 fn add_hit(fb: FrameBuilder&, action: i32, arg_i: i32, x: i32, y: i32, w: i32, h: i32,
            role: i32 = ROLE_BUTTON, id_s: const u8[:] = "", label: const u8[:] = "", long_action: i32 = 0) {
     if !fb.accept_hits { return; }
-    fb.hits.push(HitZone { action: action, arg_i: arg_i, x: x, y: y, w: w, h: h, long_action: long_action });
+    let top = if y < fb.hit_top { fb.hit_top } else { y };
+    let bottom = if y + h > fb.hit_bottom { fb.hit_bottom } else { y + h };
+    if bottom <= top || w <= 0 { return; }
+    fb.hits.push(HitZone { action: action, arg_i: arg_i, x: x, y: top, w: w, h: bottom - top, long_action: long_action });
     if id_s.len > 0 || label.len > 0 {
-        add_sem(fb, role, x, y, w, h, id_s, label);
+        add_sem(fb, role, x, top, w, bottom - top, id_s, label);
     }
 }
 

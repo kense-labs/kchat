@@ -198,7 +198,18 @@ struct Palette {
     group_frame:    u32 = 0, // 2x2 / 3x3 group collage frame
 }
 
+// Cache only compact message bodies. Match the bytes as well as geometry
+// because edits and history pagination can reuse the same row index.
+struct ChatMeasure {
+    text: u8[..512] = "",
+    width: i32 = 0,
+    font_pt: i32 = 0,
+    measured_w: i32 = 0,
+    measured_h: i32 = 0,
+}
+
 root struct MobileUiState {
+    chat_measures: ChatMeasure[>..] = [],
     w:                  i32                  = 393,
     h:                  i32                  = 852,
     scale:              i32                  = 3,

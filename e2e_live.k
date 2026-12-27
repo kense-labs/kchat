@@ -599,7 +599,8 @@ fn main() {
     assert(drv.open_test_driver(app, 1120, 740, 1));
 
     var ui_st = chat_state::KChatState { .. };
-    var ui_ws = ws_client::WsClient { .. };
+    // Exercise Android nonblocking writes through the live gateway.
+    var ui_ws = ws_client::WsClient { nonblocking_tx: true, .. };
     defer ws_client::disconnect(ui_ws);
     var active_field: i32 = kchat_ui::FLD_NONE;
 
@@ -622,10 +623,12 @@ fn main() {
     assert(chat_state::tick_wallet_login(ui_st, ui_ws));
     assert(ui_st.session.active && !ui_st.wallet_pending && ui_st.session.wallet_address[..] == c_addr[..]);
 
-    // Pump WS until connected
+    // Android starts the initial upgrade on a worker too.
+    assert(ui_ws.dial_thread >= 0 && !ui_ws.handshaken);
     let wstart = time::monotonic_ns();
     while !ui_st.ws_connected && (time::monotonic_ns() - wstart) < 5000000000 {
         let _ = chat_state::pump_ws(ui_st, ui_ws, 20);
+        let _ = chat_state::tick_reconnect(ui_st, ui_ws);
     }
     assert(ui_st.ws_connected);
 
