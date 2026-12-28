@@ -279,7 +279,9 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // Keep the form column readable on phones and prevent oversized controls on wider windows.
     let form_w: i32 = if cw < 296 { cw } else { 296 };
     let form_x: i32 = (ui.w - form_w) / 2;
-    if st.device_form { cy = ui.safe_top + (if compact { 52 } else { safe_h * 14 / 100 }); }
+    // Keep the password form on the same vertical baseline as the login page.
+    // Only move it into the compact header when the keyboard is actually open.
+    if st.device_form { cy = ui.safe_top + (if compact { 52 } else { safe_h * 29 / 100 }); }
     // Keep the brand mark readable above the password form when the IME is open.
     // The uploaded desktop artwork already contains its own edge treatment.
     let logo_sz: i32 = if compact { 60 } else { 84 };

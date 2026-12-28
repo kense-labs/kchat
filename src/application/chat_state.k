@@ -424,6 +424,9 @@ root struct KChatState {
     server_status:   u8[..128] = "",
     device_form:           bool = false,
     device_setup:          bool = false,
+    // Desktop web-wallet compatibility state. Android never reads or launches this URL.
+    wallet_launch_pending: bool     = false,
+    wallet_connect_url:    u8[..512] = "",
     device_address:        u8[..64] = "",
     wallet_pending:        bool     = false,
     wallet_app_key:        u8[..128] = "",
@@ -1808,6 +1811,8 @@ fn cancel_wallet_login(st: KChatState&) {
     st.device_setup = false;
     st.device_address.clear();
     st.wallet_pending = false;
+    st.wallet_launch_pending = false;
+    st.wallet_connect_url.clear();
     st.wallet_challenge_id.clear();
     st.wallet_poll_secret.clear();
     st.wallet_app_key.clear();
@@ -1949,10 +1954,15 @@ fn apply_auth_start_result(st: KChatState&, ok: bool, app_key: const u8[:], ws_h
     }
     let srv = trim(st.in_server[..]);
     st.wallet_pending = true;
+    st.wallet_launch_pending = true;
     set128(st.wallet_app_key, app_key);
     set256(st.wallet_ws_host, if ws_host.len > 0 { ws_host } else { srv });
     set64(st.wallet_challenge_id, challenge_id);
     set64(st.wallet_poll_secret, poll_secret);
+    var srv_end = srv.len;
+    while srv_end > 0 && srv[srv_end - 1] == '/' { srv_end -= 1; }
+    let connect_url = str(srv[..srv_end], "/kchat/v1/auth/wallet/connect?id=", challenge_id, if st.zh { "&lang=zh" } else { "&lang=en" });
+    set512(st.wallet_connect_url, connect_url[..]);
     set128(st.server_status, message::tr(st.zh, "Waiting for wallet signature…", "请在浏览器中完成钱包签名…"));
     st.wallet_next_poll = ws_client::mono_ms() + 700;
 }
@@ -2064,6 +2074,10 @@ fn tick_wallet_login(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 
 fn submit_auth(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     let _ = wsc;
+    if st.wallet_pending && st.wallet_connect_url.len > 0 {
+        st.wallet_launch_pending = true;
+        return true;
+    }
     return start_wallet_login(st);
 }
 

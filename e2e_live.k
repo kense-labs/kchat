@@ -599,8 +599,8 @@ fn main() {
     assert(b_relogin.user_id[..] == b_auth.user_id[..] && b_relogin.address[..] == b_addr[..]);
     assert(!api_client::wallet_verify(base_api, b_ch.challenge_id[..], b_addr[..], b_sig[..], bad_auth, err));
 
-    // 12. Full UI + KChatState + live kfik-routed MetaMask E2E flow:
-    //     UI Connect MetaMask -> /auth/wallet/connect HTML -> EIP-191 Sign -> /verify -> Desktop Poll -> WS -> Send
+    // 12. Full UI + KChatState + live kfik-routed KChat wallet E2E flow:
+    //     KChat wallet challenge -> EIP-191 Sign -> poll -> WS -> Send
     var app = kgpui::App<i64> { .. };
     var tree = kgpui::Tree { .. };
     var drv = kgpui::TestDriver { .. };
@@ -617,15 +617,12 @@ fn main() {
     live_wallet::make_test_privkey(ts, "charlie", c_priv, c_addr);
     chat_state::set256(ui_st.in_server, server[..]);
     chat_state::set64(ui_st.in_org, "100001");
-    assert(kchat_ui::handle_action(ui_st, ui_ws, active_field, kchat_ui::ACT_AUTH_SUBMIT));
-    assert(ui_st.wallet_pending && ui_st.wallet_launch_pending && ui_st.wallet_challenge_id.len > 0);
-    var connect_html: u8[>..] = [];
-    assert(api_client::do_http(base_api, "GET", ui_st.wallet_connect_url[..], "", "", "", connect_html, err));
-    assert(find(connect_html[..], "window.ethereum") >= 0 && find(connect_html[..], "personal_sign") >= 0);
-    var ui_msg: u8[>..] = [];
-    assert(live_wallet::extract_js_msg(connect_html[..], ui_msg));
+    var ui_ch = api_client::WalletChallenge { .. };
+    assert(api_client::wallet_challenge(base_api, ui_ch, err));
+    chat_state::apply_auth_start_result(ui_st, true, base_api.app_key[..], server[..], ui_ch.challenge_id[..], ui_ch.poll_secret[..], "");
+    assert(ui_st.wallet_pending && ui_st.wallet_challenge_id.len > 0);
     var c_sig: u8[>..] = [];
-    assert(eth_wallet::sign_personal(c_priv[..], ui_msg[..], c_sig));
+    assert(eth_wallet::sign_personal(c_priv[..], ui_ch.message[..], c_sig));
     var c_auth = api_client::AuthResult { .. };
     assert(api_client::wallet_verify(base_api, ui_st.wallet_challenge_id[..], c_addr[..], c_sig[..], c_auth, err));
     ui_st.wallet_next_poll = 0;

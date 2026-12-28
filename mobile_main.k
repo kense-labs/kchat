@@ -2773,7 +2773,9 @@ fn pump_aurora_shaders() {
     let now = ws_client::now_ms();
     g_ui.now_ms = now;
     if !g_ui.logo_uploaded {
-        let logo_bytes = embed_file("assets/kchat-flat-128.png");
+        // Use the high-resolution desktop artwork for both the intro and auth page.
+        // The 128px preview becomes visibly soft when the startup mark is enlarged.
+        let logo_bytes = embed_file("assets/kchat-flat.png");
         if logo_bytes.len > 0 {
             g_ui.logo_uploaded = mobile_host::upload_image_encoded(mobile_kmob::APP_ICON_IMAGE_ID, logo_bytes, 256);
         }
