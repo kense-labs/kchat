@@ -276,6 +276,9 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let editing = st.device_form && !st.wallet_pending;
     let compact = editing && ui.kb_height > 0;
     let local_wallet_exists = device_vault::exists(preferences::directory(), trim(st.in_server[..]), trim(st.in_org[..]), "android");
+    // Keep the form column readable on phones and prevent oversized controls on wider windows.
+    let form_w: i32 = if cw < 296 { cw } else { 296 };
+    let form_x: i32 = (ui.w - form_w) / 2;
     if st.device_form { cy = ui.safe_top + (if compact { 52 } else { safe_h * 14 / 100 }); }
     // Keep the brand mark readable above the password form when the IME is open.
     // The uploaded desktop artwork already contains its own edge treatment.
@@ -315,18 +318,18 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 else { message::tr(zh,"Wallet password","钱包密码") };
             var mask: u8[>..] = [];
             for c in value { if (c & 192) != 128 { mask.append("•"); } }
-            mobile_kmob::rect(fb,mgn,cy,cw,44,14,mobile_kmob::rgba(0x20212b,235),
+            mobile_kmob::rect(fb,form_x,cy,form_w,48,14,mobile_kmob::rgba(0x20212b,235),
                 if ui.focused_field == field { mobile_kmob::rgba(0x89acff) } else { mobile_kmob::rgba(0xffffff,40) },1);
-            mobile_kmob::text(fb,mgn+15,cy,cw-30,44,if value.len == 0 { hint } else { mask[..] },14,400,
+            mobile_kmob::text(fb,form_x+15,cy,form_w-30,48,if value.len == 0 { hint } else { mask[..] },14,400,
                 mobile_kmob::rgba(0xcdd3e2),mobile_kmob::ALIGN_LEFT,true,rtl,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,field,mgn,cy,cw,44,mobile_kmob::ROLE_TEXT_INPUT,
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,field,form_x,cy,form_w,48,mobile_kmob::ROLE_TEXT_INPUT,
                 if ix == 0 { "wallet_password" } else { "wallet_confirm" },hint);
-            cy += 55;
+            cy += 59;
         }
     }
 
     // 4. Desktop-aligned KChat Wallet CTA
-    let pill_w: i32 = if cw < 276 { cw } else { 276 };
+    let pill_w: i32 = form_w;
     let pill_h: i32 = 50;
     let cta_press = mobile_theme::is_pressed(ui, mobile_theme::ACT_LOGIN_WALLET);
     let pdx: i32 = if cta_press { 2 } else { 0 };
