@@ -4418,6 +4418,18 @@ fn handle_query_ack(st: KChatState&, wsc: ws_client::WsClient&, tag: const u8[:]
     }
 }
 
+// The gateway emits a numeric flag. Retain the current state on an
+// invalid value, and accept the old extra field only when flag is absent.
+fn synced_switch(current: bool, flag: i64) -> bool
+    ensures enabled: flag != 1 || result
+    ensures disabled: flag != 0 || !result
+    ensures malformed: flag == 0 || flag == 1 || result == current
+{
+    if flag == 1 { return true; }
+    if flag == 0 { return false; }
+    return current;
+}
+
 fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_client::WsEvent&) {
     if ev.kind == ws_client::EV_CONNECTED {
         if st.lookup_term.len > 0 { reset_lookup(st); }
@@ -4890,14 +4902,27 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         }
     } else if ev.kind == ws_client::EV_CONV_SYNC {
         let raw = ws_client::reply_data(wsc, ev);
-        var kind: u8[>..] = []; var tid: u8[>..] = []; var extra: u8[>..] = [];
-        let _ = json_codec::body_str(raw, "kind", kind);
-        let _ = json_codec::body_str(raw, "target_id", tid);
-        let _ = json_codec::body_str(raw, "extra", extra);
-        let ct = json_codec::body_i64(raw, "channel_type", 1) as! i32;
-        if kind[..] == "del_msg" && extra.len > 0 {
-            remove_message(st, extra[..]);
-        } else if kind[..] == "clear_unread" {
+        var nodes: json::Node[>..] = [];
+        var dec: u8[>..] = [];
+        let root, perr = json::parse(raw,nodes,dec);
+        if perr.len > 0 || !root { return; }
+        var kind: u8[>..] = []; var tid: u8[>..] = [];
+        if !json_codec::j_str(root,"kind",kind) { return; }
+        let _ = json_codec::j_str(root,"target_id",tid);
+        let ct = json_codec::j_i64(root,"channel_type",1);
+        if kind[..] == "del_msg" {
+            // Current gateways send the message ID as target_id on channel 0.
+            if ct == 0 && tid.len > 0 { remove_message(st,tid[..]); }
+            else {
+                var mid: u8[>..] = [];
+                if json_codec::j_str(root,"extra",mid) && mid.len > 0 { remove_message(st,mid[..]); }
+            }
+            return;
+        }
+        if tid.len == 0 || (ct != 1 && ct != 2) { return; }
+        let has_flag = json::member(root,"flag");
+        let flag = if has_flag { json_codec::j_i64(root,"flag",-1) } else { json_codec::j_i64(root,"extra",-1) };
+        if kind[..] == "clear_unread" {
             for ci in st.conversations.len {
                 if st.conversations[ci].target_id[..] == tid[..] && st.conversations[ci].channel_type == ct {
                     st.conversations[ci].unread_count = 0;
@@ -4910,22 +4935,23 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         } else if kind[..] == "mark_unread" {
             for ci in st.conversations.len {
                 if st.conversations[ci].target_id[..] == tid[..] && st.conversations[ci].channel_type == ct {
-                    st.conversations[ci].unread_tag = true;
+                    let mark = if !has_flag && !json::member(root,"extra") { 1 } else { flag };
+                    st.conversations[ci].unread_tag = synced_switch(st.conversations[ci].unread_tag,mark);
                     break;
                 }
             }
         } else if kind[..] == "top_convers" {
             for ci in st.conversations.len {
                 if st.conversations[ci].target_id[..] == tid[..] && st.conversations[ci].channel_type == ct {
-                    st.conversations[ci].is_top = extra[..] == "1";
+                    st.conversations[ci].is_top = synced_switch(st.conversations[ci].is_top,flag);
                     break;
                 }
             }
             sort_conversations(st);
-        } else if kind[..] == "undisturb_convers" {
+        } else if kind[..] == "undisturb" || kind[..] == "undisturb_convers" {
             for ci in st.conversations.len {
                 if st.conversations[ci].target_id[..] == tid[..] && st.conversations[ci].channel_type == ct {
-                    st.conversations[ci].undisturb = extra[..] == "1";
+                    st.conversations[ci].undisturb = synced_switch(st.conversations[ci].undisturb,flag);
                     break;
                 }
             }

@@ -284,6 +284,55 @@ fn check_attachment_group_captions() {
     assert(chat_state::begin_draft_upload(st) == -1 && chat_state::draft_attachment_bytes(st, 0) == "later");
 }
 
+fn check_row_sync(sender: ws_client::WsClient&, receiver: ws_client::WsClient&, target: const u8[:]) {
+    var st = chat_state::KChatState { .. };
+    var row = chat_state::ConversationItem { channel_type:1, .. };
+    chat_state::set128(row.target_id,target);
+    st.conversations.push(row);
+    var q: u8[>..] = [];
+    var ev = ws_client::WsEvent { .. };
+    for round in 2 {
+        let enabled = round == 0;
+        for op in 3 {
+            let topic = if op == 0 { "top_convers" } else if op == 1 { "undisturb_convers" }
+                else if enabled { "mark_unread" } else { "clear_unread" };
+            let kind = if op == 1 { "undisturb" } else { topic };
+            if op == 1 { protocol::enc_undisturb(target,1,enabled,q); }
+            else if op == 2 && enabled { protocol::enc_mark_unread(target,1,q); }
+            else { protocol::enc_conver_action(target,1,op == 0,enabled,q); }
+            assert(ws_client::query(sender,topic,topic,"",q[..]));
+            assert(wait_event_kind(sender,ws_client::EV_QUERY_ACK,topic,ev) && ev.code == 0);
+            assert(wait_event_kind(receiver,ws_client::EV_CONV_SYNC,"",ev));
+            assert(find(ws_client::reply_data(receiver,ev),kind) >= 0);
+            chat_state::handle_ws_event(st,receiver,ev);
+            if op == 0 { assert(st.conversations[0].is_top == enabled); }
+            if op == 1 { assert(st.conversations[0].undisturb == enabled); }
+            if op == 2 { assert(st.conversations[0].unread_tag == enabled && st.conversations[0].unread_count == 0); }
+        }
+    }
+    write_stdout("inbox sync: pin, mute and unread toggled on both devices\n");
+}
+
+fn check_hidden_messages(receiver: ws_client::WsClient&, first: const u8[:], second: const u8[:]) {
+    var st = chat_state::KChatState { .. };
+    var msg = chat_state::ChatMessage { .. };
+    chat_state::set128(msg.msg_id,first);
+    st.messages.push(msg);
+    chat_state::set128(msg.msg_id,second);
+    st.messages.push(msg);
+    st.messages.push(chat_state::ChatMessage { msg_id:"keep",.. });
+    var events: ws_client::WsEvent[>..] = [];
+    let start = time::monotonic_ns();
+    while st.messages.len > 1 && time::monotonic_ns()-start < 6000000000 {
+        let _ = ws_client::poll(receiver,30,events);
+        for event in events {
+            if event.kind == ws_client::EV_CONV_SYNC { chat_state::handle_ws_event(st,receiver,event); }
+        }
+    }
+    assert(st.messages.len == 1 && st.messages[0].msg_id[..] == "keep");
+    write_stdout("inbox sync: second device hid only the two selected messages\n");
+}
+
 fn main() {
     check_login_gateway_migration();
     check_attachment_queue_transitions();
@@ -1972,16 +2021,7 @@ fn main() {
     defer ws_client::disconnect(ws_d4);
     assert(ws_client::connect(ws_d4, nav[0].val[..], setting.app_key[..], d_auth4.kchat_token[..], "dev-d4", err));
     assert(wait_event_kind(ws_d4, ws_client::EV_CONNECTED, "", ev));
-    protocol::enc_conver_action(a_auth.user_id[..], 1, true, true, q);
-    assert(ws_client::query(ws_d, "cs-top", "top_convers", "", q[..]));
-    assert(wait_event_kind(ws_d, ws_client::EV_QUERY_ACK, "cs-top", ev) && ev.code == 0);
-    assert(wait_event_kind(ws_d4, ws_client::EV_CONV_SYNC, "", ev));
-    assert(find(ws_client::reply_data(ws_d4, ev), "top_convers") >= 0);
-    protocol::enc_conver_action(a_auth.user_id[..], 1, false, false, q);
-    assert(ws_client::query(ws_d, "cs-clr", "clear_unread", "", q[..]));
-    assert(wait_event_kind(ws_d, ws_client::EV_QUERY_ACK, "cs-clr", ev) && ev.code == 0);
-    assert(wait_event_kind(ws_d4, ws_client::EV_CONV_SYNC, "", ev));
-    assert(find(ws_client::reply_data(ws_d4, ev), "clear_unread") >= 0);
+    check_row_sync(ws_d,ws_d4,a_auth.user_id[..]);
     ws_client::disconnect(ws_d4);
 
     // 62. Group system timeline kchat:sys persisted on create/rename/announce AND inc_unread=false.
@@ -2118,10 +2158,14 @@ fn main() {
     assert(wait_event_kind(ws_e, ws_client::EV_QUERY_ACK, "mg-deny", ev) && ev.code == 13001);
 
     // 68. Batch del_msg (2 IDs in one frame) hides both for caller only; sender still sees them.
+    assert(ws_client::connect(ws_d4, nav[0].val[..], setting.app_key[..], d_auth4.kchat_token[..], "dev-d4", err));
+    assert(wait_event_kind(ws_d4, ws_client::EV_CONNECTED, "", ev));
     let del_nl = str(p2_m1[..], "\n", p2_m2[..]);
     protocol::enc_del_msgs_nl(del_nl[..], q);
     assert(ws_client::query(ws_d, "bdel-1", "del_msg", "", q[..]));
     assert(wait_event_kind(ws_d, ws_client::EV_QUERY_ACK, "bdel-1", ev) && ev.code == 0);
+    check_hidden_messages(ws_d4,p2_m1[..],p2_m2[..]);
+    ws_client::disconnect(ws_d4);
     protocol::enc_qry_hismsgs(p2_gid[..], 2, 0, 50, q);
     assert(ws_client::query(ws_d, "bdel-chk-d", "qry_hismsgs", "", q[..]));
     assert(wait_event_kind(ws_d, ws_client::EV_QUERY_ACK, "bdel-chk-d", ev) && ev.code == 0);
