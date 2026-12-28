@@ -159,7 +159,7 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
 
     let tab_y = ui.h - 56 - ui.safe_bottom;
     let list_h = if tab_y > y { tab_y - y } else { 0 };
-    let row_h: i32 = 72;
+    let row_h = mobile_nav::conversation_row_height(st.compact_density);
 
     var visible_cnt: i32 = 0;
     for i in st.conversations.len {
@@ -230,7 +230,7 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
 
                 let av_sz: i32 = 48;
                 let av_x = row_x + (if rtl { ui.w - mgn - av_sz } else { mgn });
-                let av_y = ry + 12;
+                let av_y = ry + (row_h - av_sz) / 2;
                 let tname = chat_state::resolve_conv_title(st, c.target_id[..], c.channel_type, c.title[..]);
                 mobile_theme::draw_avatar(fb, p, st, ui, av_x, av_y, av_sz, c.target_id[..], tname, c.channel_type == 2);
 
@@ -257,11 +257,11 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                 if c.sort_time > 0 { chat_state::format_time_short(c.sort_time, tbuf); }
                 let tm_x = row_x + (if rtl { mgn } else { ui.w - mgn - 56 });
                 if tbuf.len > 0 {
-                    mobile_kmob::text(fb, tm_x, ry + 15, 56, 18, tbuf[..], 12, 400, p.faint, if rtl { mobile_kmob::ALIGN_LEFT } else { mobile_kmob::ALIGN_RIGHT }, true, false, true);
+                    mobile_kmob::text(fb, tm_x, av_y + 3, 56, 18, tbuf[..], 12, 400, p.faint, if rtl { mobile_kmob::ALIGN_LEFT } else { mobile_kmob::ALIGN_RIGHT }, true, false, true);
                 }
 
                 let title_pt = mobile_theme::scaled_pt(16, st.font_size_level);
-                mobile_kmob::text(fb, if rtl { tx + 58 } else { tx }, ry + 14, tw - 60, 22, tname, title_pt, 500, p.strong, al, true, rtl, true);
+                mobile_kmob::text(fb, if rtl { tx + 58 } else { tx }, av_y + 2, tw - 60, 22, tname, title_pt, 500, p.strong, al, true, rtl, true);
 
                 // Preview line with red [草稿] / amber [有人@我] prefix + right mute bell
                 let dr_i = find_draft_for(st, c.target_id[..], c.channel_type);
@@ -272,23 +272,23 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                     let dr_tag = message::tr(zh, "[Draft] ", "[草稿] ");
                     var dw: i32 = 0; var dh: i32 = 0;
                     mobile_host::measure_text(dr_tag, 13, 500, 80, dw, dh);
-                    mobile_kmob::text(fb, tx, ry + 41, dw + 4, 19, dr_tag, 13, 500, p.danger, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                    mobile_kmob::text(fb, tx + dw + 2, ry + 41, prev_w - dw - 2, 19, if current_draft { st.in_composer[..] } else { st.drafts[dr_i].text[..] }, 13, 400, p.muted, al, true, rtl, true);
+                    mobile_kmob::text(fb, tx, av_y + 29, dw + 4, 19, dr_tag, 13, 500, p.danger, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                    mobile_kmob::text(fb, tx + dw + 2, av_y + 29, prev_w - dw - 2, 19, if current_draft { st.in_composer[..] } else { st.drafts[dr_i].text[..] }, 13, 400, p.muted, al, true, rtl, true);
                 } else if c.mentioned {
                     let mt_tag = message::tr(zh, "[@You] ", "[有人@我] ");
                     var mw: i32 = 0; var mh: i32 = 0;
                     mobile_host::measure_text(mt_tag, 13, 500, 90, mw, mh);
-                    mobile_kmob::text(fb, tx, ry + 41, mw + 4, 19, mt_tag, 13, 500, p.amber, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                    mobile_kmob::text(fb, tx, av_y + 29, mw + 4, 19, mt_tag, 13, 500, p.amber, mobile_kmob::ALIGN_LEFT, true, rtl, true);
                     let pv = if c.preview.len > 0 { c.preview[..] } else { "" };
-                    mobile_kmob::text(fb, tx + mw + 2, ry + 41, prev_w - mw - 2, 19, pv, 13, 400, p.muted, al, true, rtl, true);
+                    mobile_kmob::text(fb, tx + mw + 2, av_y + 29, prev_w - mw - 2, 19, pv, 13, 400, p.muted, al, true, rtl, true);
                 } else {
                     let prev = if c.preview.len > 0 { c.preview[..] } else { message::tr(zh, "Start chatting", "开始聊天") };
                     let prev_rtl = rtl || message::has_rtl_script(prev);
-                    mobile_kmob::text(fb, tx, ry + 41, prev_w, 19, prev, 13, 400, p.muted, if prev_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, prev_rtl, true);
+                    mobile_kmob::text(fb, tx, av_y + 29, prev_w, 19, prev, 13, 400, p.muted, if prev_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, prev_rtl, true);
                 }
 
                 if c.undisturb {
-                    mobile_theme::draw_mute_bell_icon(fb, row_x + (if rtl { mgn + 8 } else { ui.w - mgn - 8 }), ry + 50, p.faint);
+                    mobile_theme::draw_mute_bell_icon(fb, row_x + (if rtl { mgn + 8 } else { ui.w - mgn - 8 }), av_y + 38, p.faint);
                 }
 
                 let div_l = row_x + (if rtl { 0 } else { mgn + av_sz + 12 });

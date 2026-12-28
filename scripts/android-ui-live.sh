@@ -296,3 +296,7 @@ expected="hello aa 你好"
 for ((n=0; n<100; n++)); do expected+="测试"; done
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]
 echo "Android feedback persisted once with exact UTF-8 content"
+grep -q 'INSTRUMENTATION_RESULT: appearance_saved=passed' "$log"
+adb -e shell am instrument -w -r -e restoredAppearance true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$dir/appearance.log" 2>&1
+grep -q 'INSTRUMENTATION_RESULT: appearance_restored=passed' "$dir/appearance.log"
+echo "Android display options survived process restart and returned to defaults"

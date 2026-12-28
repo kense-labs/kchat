@@ -195,6 +195,7 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Standard" { return "معمولی"; }
     if en == "Large" { return "بزرگ"; }
     if en == "Compact list" { return "فهرست فشرده"; }
+    if en == "Compact density" { return "فاصله کمتر بین پیام‌ها"; }
     if en == "Reduce motion" { return "کاهش انیمیشن"; }
     if en == "Accent color" { return "رنگ اصلی"; }
     if en == "Language" { return "زبان"; }

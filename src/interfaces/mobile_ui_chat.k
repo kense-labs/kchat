@@ -596,7 +596,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         var tags = kplugin::CashtagList { .. };
         let tag_extra = if ui.multi_select_mode { 0 } else { mobile_trade::tag_height(mobile_trade::cashtags(m,tags)) };
         let status_h: i32 = if !ui.multi_select_mode && mobile_delivery::visible(m) { 48 } else { 0 };
-        row_hs[idx] = status_h + bub_hs[idx] + name_extra + react_extra + tag_extra + (if m.is_edited { 18 } else { 0 }) + 14 + time_extra;
+        row_hs[idx] = status_h + bub_hs[idx] + name_extra + react_extra + tag_extra + (if m.is_edited { 18 } else { 0 }) + mobile_nav::message_spacing(st.compact_density) + time_extra;
         total_h += row_hs[idx];
     }
 

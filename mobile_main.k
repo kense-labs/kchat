@@ -319,6 +319,7 @@ fn boot_mobile(demo: bool) {
         g_st.notify_mention_only = prefs.notify_mention_only;
         g_st.voice_auto_translate = prefs.voice_auto_translate;
         g_st.reduced_motion = prefs.reduced_motion;
+        g_st.compact_density = prefs.compact_density;
         g_st.activity_show_hn = prefs.activity_show_hn;
         g_st.notify_dnd = prefs.notify_dnd;
         g_st.notify_preview = prefs.notify_preview;
@@ -375,7 +376,7 @@ fn boot_mobile(demo: bool) {
         let now = ws_client::now_ms();
         g_ui.now_ms = now;
         g_ui.auth_started_ms = now;
-        if dir.len > 0 && !g_st.intro_seen {
+        if dir.len > 0 && !g_st.intro_seen && !g_st.reduced_motion {
             g_ui.intro_active = true;
             g_ui.intro_leaving = false;
             g_ui.intro_started_ms = now;
@@ -2254,6 +2255,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
             g_st.in_activity_github_feed_url = g_st.activity_github_feed_url;
         }
         g_ui.settings_sub = arg_i;
+        g_ui.list_scroll_y = 0;
+        g_ui.scroll_vel = 0;
         if arg_i == 1 && g_st.in_zhipu_key.len == 0 { g_st.in_zhipu_key = g_st.zhipu_api_key; }
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_SETTINGS_DETAIL);
         return;
@@ -2510,6 +2513,15 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
 
     // Settings Actions
+    if action == mobile_theme::ACT_COMPACT_DENSITY || action == mobile_theme::ACT_REDUCE_MOTION {
+        if action == mobile_theme::ACT_COMPACT_DENSITY {
+            g_st.compact_density = !g_st.compact_density;
+        } else {
+            g_st.reduced_motion = !g_st.reduced_motion;
+        }
+        save_mobile_prefs();
+        return;
+    }
     if action >= mobile_theme::ACT_SET_LANG_BASE && action < mobile_theme::ACT_SET_LANG_BASE + 3 {
         let idx = action - mobile_theme::ACT_SET_LANG_BASE;
         let lang = if idx == 0 { message::LANG_ZH } else if idx == 1 { message::LANG_EN } else { message::LANG_FA };
@@ -2751,7 +2763,7 @@ fn pump_aurora_shaders() {
     let bg_period: i64 = if g_ui.intro_active { 33 } else { 48 };
     let dt_bg = if now > g_last_bg_upload_ms { now - g_last_bg_upload_ms } else { 9999 };
     var did_bg = false;
-    if mode_changed || !g_ui.bg_uploaded || dt_bg >= bg_period {
+    if mode_changed || !g_ui.bg_uploaded || (!g_st.reduced_motion && dt_bg >= bg_period) {
         if g_ui.intro_active {
             let it_ms = if now > g_ui.intro_started_ms { now - g_ui.intro_started_ms } else { 0 };
             let it_s = (it_ms as f32) / 1000.0;
@@ -2791,7 +2803,7 @@ fn pump_aurora_shaders() {
         let heat_period: i64 = if pressed || g_ui.heat_hov > 0.04 { 33 } else { 66 };
         let dt_heat = if now > g_last_heat_upload_ms { now - g_last_heat_upload_ms } else { 9999 };
         let force_heat = !g_ui.heat_uploaded || (pressed != g_last_heat_pressed) || mode_changed;
-        if force_heat || (!did_bg && dt_heat >= heat_period) {
+        if force_heat || (!g_st.reduced_motion && !did_bg && dt_heat >= heat_period) {
             let ht = 3.8 + ((if now > g_ui.auth_started_ms { now - g_ui.auth_started_ms } else { 0 }) as f32) / 1000.0;
             mobile_aurora::render_heat_pill(ht, g_ui.heat_px, g_ui.heat_py, g_ui.heat_hov, pressed, cta_alpha, g_heat_pill_buf);
             if mobile_host::upload_image_rgba(mobile_kmob::HEAT_PILL_IMAGE_ID, mobile_aurora::HEAT_W, mobile_aurora::HEAT_H, g_heat_pill_buf[..]) {
@@ -2855,7 +2867,7 @@ fn tick_mobile_motion() {
     // 2. Step active page transition or interactive edge-swipe spring settle
     if g_ui.motion.edge_drag_settling {
         let target_x = if g_ui.motion.edge_drag_pop { g_ui.w } else { 0 };
-        g_ui.motion.edge_drag_x = mobile_motion::step_spring_dp(g_ui.motion.edge_drag_x, g_ui.motion.edge_drag_vel, target_x, dt_ms, 340, 36);
+        g_ui.motion.edge_drag_x = mobile_motion::step_spring_dp(g_ui.motion.edge_drag_x, g_ui.motion.edge_drag_vel, target_x, dt_ms, 340, 36, g_st.reduced_motion);
         if g_ui.motion.edge_drag_x == target_x && g_ui.motion.edge_drag_vel == 0 {
             g_ui.motion.edge_drag_settling = false;
             g_ui.motion.edge_drag_active = false;
@@ -2870,7 +2882,7 @@ fn tick_mobile_motion() {
         }
     } else if g_ui.motion.page_mode != mobile_motion::TRANS_NONE && g_ui.motion.page_p < 1000 {
         let dur = if g_ui.motion.page_dur_ms < 60 { 240 } else { g_ui.motion.page_dur_ms };
-        g_ui.motion.page_p = mobile_motion::step_progress(g_ui.motion.page_p, true, dt_ms, dur, dur);
+        g_ui.motion.page_p = mobile_motion::step_progress(g_ui.motion.page_p, true, dt_ms, dur, dur, g_st.reduced_motion);
         if g_ui.motion.page_p >= 1000 {
             g_ui.motion.page_mode = mobile_motion::TRANS_NONE;
         }
@@ -2878,24 +2890,24 @@ fn tick_mobile_motion() {
 
     // 3. Step tabs & Contacts sub-view
     if g_ui.motion.tab_p < 1000 {
-        g_ui.motion.tab_p = mobile_motion::step_progress(g_ui.motion.tab_p, true, dt_ms, mobile_motion::DUR_TAB_MS, mobile_motion::DUR_TAB_MS);
+        g_ui.motion.tab_p = mobile_motion::step_progress(g_ui.motion.tab_p, true, dt_ms, mobile_motion::DUR_TAB_MS, mobile_motion::DUR_TAB_MS, g_st.reduced_motion);
     }
     if g_ui.motion.tab_bounce_p < 1000 {
-        g_ui.motion.tab_bounce_p = mobile_motion::step_progress(g_ui.motion.tab_bounce_p, true, dt_ms, 230, 230);
+        g_ui.motion.tab_bounce_p = mobile_motion::step_progress(g_ui.motion.tab_bounce_p, true, dt_ms, 230, 230, g_st.reduced_motion);
     }
     if g_ui.motion.contacts_sub_p < 1000 {
-        g_ui.motion.contacts_sub_p = mobile_motion::step_progress(g_ui.motion.contacts_sub_p, true, dt_ms, mobile_motion::DUR_POP_MS, mobile_motion::DUR_POP_MS);
+        g_ui.motion.contacts_sub_p = mobile_motion::step_progress(g_ui.motion.contacts_sub_p, true, dt_ms, mobile_motion::DUR_POP_MS, mobile_motion::DUR_POP_MS, g_st.reduced_motion);
     }
 
     // 4. Step bottom sheets & anchored '+' popover (with exit retention & drag bounce-back)
-    g_ui.motion.update_sheet_p = mobile_motion::step_progress(g_ui.motion.update_sheet_p, g_ui.update_sheet_open, dt_ms, mobile_motion::DUR_SHEET_IN_MS, mobile_motion::DUR_SHEET_OUT_MS);
-    g_ui.motion.lang_sheet_p = mobile_motion::step_progress(g_ui.motion.lang_sheet_p, g_ui.lang_sheet_open, dt_ms, mobile_motion::DUR_SHEET_IN_MS, mobile_motion::DUR_SHEET_OUT_MS);
+    g_ui.motion.update_sheet_p = mobile_motion::step_progress(g_ui.motion.update_sheet_p, g_ui.update_sheet_open, dt_ms, mobile_motion::DUR_SHEET_IN_MS, mobile_motion::DUR_SHEET_OUT_MS, g_st.reduced_motion);
+    g_ui.motion.lang_sheet_p = mobile_motion::step_progress(g_ui.motion.lang_sheet_p, g_ui.lang_sheet_open, dt_ms, mobile_motion::DUR_SHEET_IN_MS, mobile_motion::DUR_SHEET_OUT_MS, g_st.reduced_motion);
     if g_ui.msg_menu_idx >= 0 { g_ui.motion.msg_menu_cached_idx = g_ui.msg_menu_idx; }
-    g_ui.motion.msg_menu_p = mobile_motion::step_progress(g_ui.motion.msg_menu_p, g_ui.msg_menu_idx >= 0, dt_ms, mobile_motion::DUR_SHEET_IN_MS, mobile_motion::DUR_SHEET_OUT_MS);
+    g_ui.motion.msg_menu_p = mobile_motion::step_progress(g_ui.motion.msg_menu_p, g_ui.msg_menu_idx >= 0, dt_ms, mobile_motion::DUR_SHEET_IN_MS, mobile_motion::DUR_SHEET_OUT_MS, g_st.reduced_motion);
     if g_ui.motion.msg_menu_p == 0 && g_ui.msg_menu_idx < 0 { g_ui.motion.msg_menu_cached_idx = -1; }
-    g_ui.motion.quick_menu_p = mobile_motion::step_progress(g_ui.motion.quick_menu_p, g_ui.quick_menu_open, dt_ms, mobile_motion::DUR_POPOVER_IN_MS, mobile_motion::DUR_POPOVER_OUT_MS);
+    g_ui.motion.quick_menu_p = mobile_motion::step_progress(g_ui.motion.quick_menu_p, g_ui.quick_menu_open, dt_ms, mobile_motion::DUR_POPOVER_IN_MS, mobile_motion::DUR_POPOVER_OUT_MS, g_st.reduced_motion);
     if !g_ui.motion.sheet_dragging && (g_ui.motion.sheet_drag_y != 0 || g_ui.motion.sheet_drag_vel != 0) {
-        g_ui.motion.sheet_drag_y = mobile_motion::step_spring_dp(g_ui.motion.sheet_drag_y, g_ui.motion.sheet_drag_vel, 0, dt_ms, 340, 36);
+        g_ui.motion.sheet_drag_y = mobile_motion::step_spring_dp(g_ui.motion.sheet_drag_y, g_ui.motion.sheet_drag_vel, 0, dt_ms, 340, 36, g_st.reduced_motion);
     }
 
     // 5. Step chat composer tray spring height & contextual bars
@@ -2911,33 +2923,33 @@ fn tick_mobile_motion() {
         g_ui.motion.tray_h_cur = target_tray_h;
         g_ui.motion.tray_h_vel = 0;
     } else {
-        g_ui.motion.tray_h_cur = mobile_motion::step_spring_dp(g_ui.motion.tray_h_cur, g_ui.motion.tray_h_vel, target_tray_h, dt_ms, 320, 36);
+        g_ui.motion.tray_h_cur = mobile_motion::step_spring_dp(g_ui.motion.tray_h_cur, g_ui.motion.tray_h_vel, target_tray_h, dt_ms, 320, 36, g_st.reduced_motion);
     }
-    g_ui.motion.plus_p = mobile_motion::step_progress(g_ui.motion.plus_p, g_ui.plus_sheet_open && !g_ui.multi_select_mode, dt_ms, 210, 150);
-    g_ui.motion.emoji_p = mobile_motion::step_progress(g_ui.motion.emoji_p, g_ui.emoji_sheet_open && !g_ui.multi_select_mode, dt_ms, 210, 150);
-    g_ui.motion.reply_p = mobile_motion::step_progress(g_ui.motion.reply_p, g_st.has_reply || g_st.has_editing, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
-    g_ui.motion.draft_tr_p = mobile_motion::step_progress(g_ui.motion.draft_tr_p, g_st.draft_tr_open, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
-    g_ui.motion.mention_p = mobile_motion::step_progress(g_ui.motion.mention_p, g_ui.mention_bar_open && g_st.active_ch_type == 2, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
-    g_ui.motion.multi_p = mobile_motion::step_progress(g_ui.motion.multi_p, g_ui.multi_select_mode, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS);
+    g_ui.motion.plus_p = mobile_motion::step_progress(g_ui.motion.plus_p, g_ui.plus_sheet_open && !g_ui.multi_select_mode, dt_ms, 210, 150, g_st.reduced_motion);
+    g_ui.motion.emoji_p = mobile_motion::step_progress(g_ui.motion.emoji_p, g_ui.emoji_sheet_open && !g_ui.multi_select_mode, dt_ms, 210, 150, g_st.reduced_motion);
+    g_ui.motion.reply_p = mobile_motion::step_progress(g_ui.motion.reply_p, g_st.has_reply || g_st.has_editing, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS, g_st.reduced_motion);
+    g_ui.motion.draft_tr_p = mobile_motion::step_progress(g_ui.motion.draft_tr_p, g_st.draft_tr_open, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS, g_st.reduced_motion);
+    g_ui.motion.mention_p = mobile_motion::step_progress(g_ui.motion.mention_p, g_ui.mention_bar_open && g_st.active_ch_type == 2, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS, g_st.reduced_motion);
+    g_ui.motion.multi_p = mobile_motion::step_progress(g_ui.motion.multi_p, g_ui.multi_select_mode, dt_ms, mobile_motion::DUR_BAR_IN_MS, mobile_motion::DUR_BAR_OUT_MS, g_st.reduced_motion);
     let has_draft_now = chat_state::draft_attachment_count(g_st) > 0 || g_st.in_composer.len > 0 || (g_ui.focused_field == mobile_theme::MFLD_COMPOSER && g_ui.ime_composing.len > 0);
-    g_ui.motion.send_btn_p = mobile_motion::step_progress(g_ui.motion.send_btn_p, has_draft_now, dt_ms, 160, 130);
+    g_ui.motion.send_btn_p = mobile_motion::step_progress(g_ui.motion.send_btn_p, has_draft_now, dt_ms, 160, 130, g_st.reduced_motion);
 
     // 6. Step Hold-to-Talk overlay & target ring emphasis
     let v_open = g_ui.voice_hold_zone != mobile_nav::VOICE_HOLD_IDLE;
     if v_open { g_ui.motion.voice_last_zone = g_ui.voice_hold_zone; }
-    g_ui.motion.voice_ov_p = mobile_motion::step_progress(g_ui.motion.voice_ov_p, v_open, dt_ms, 180, 160);
-    g_ui.motion.voice_cancel_p = mobile_motion::step_progress(g_ui.motion.voice_cancel_p, g_ui.voice_hold_zone == mobile_nav::VOICE_HOLD_CANCEL, dt_ms, 150, 140);
-    g_ui.motion.voice_asr_p = mobile_motion::step_progress(g_ui.motion.voice_asr_p, g_ui.voice_hold_zone == mobile_nav::VOICE_HOLD_ASR, dt_ms, 150, 140);
+    g_ui.motion.voice_ov_p = mobile_motion::step_progress(g_ui.motion.voice_ov_p, v_open, dt_ms, 180, 160, g_st.reduced_motion);
+    g_ui.motion.voice_cancel_p = mobile_motion::step_progress(g_ui.motion.voice_cancel_p, g_ui.voice_hold_zone == mobile_nav::VOICE_HOLD_CANCEL, dt_ms, 150, 140, g_st.reduced_motion);
+    g_ui.motion.voice_asr_p = mobile_motion::step_progress(g_ui.motion.voice_asr_p, g_ui.voice_hold_zone == mobile_nav::VOICE_HOLD_ASR, dt_ms, 150, 140, g_st.reduced_motion);
 
     // 7. Step Image Viewer drag-down bounce-back
     if !g_ui.motion.viewer_dragging && (g_ui.motion.viewer_drag_y != 0 || g_ui.motion.viewer_drag_vel != 0) {
-        g_ui.motion.viewer_drag_y = mobile_motion::step_spring_dp(g_ui.motion.viewer_drag_y, g_ui.motion.viewer_drag_vel, 0, dt_ms, 340, 36);
+        g_ui.motion.viewer_drag_y = mobile_motion::step_spring_dp(g_ui.motion.viewer_drag_y, g_ui.motion.viewer_drag_vel, 0, dt_ms, 340, 36, g_st.reduced_motion);
     }
 
     // 8. Step Toast pop-in & smooth fade-out (with text cache retention)
     let live_toast = g_st.toast_text.len > 0 && (g_st.toast_until == 0 || g_ui.now_ms <= g_st.toast_until);
     if live_toast { chat_state::set128(g_ui.motion.toast_cached, g_st.toast_text[..]); }
-    g_ui.motion.toast_p = mobile_motion::step_progress(g_ui.motion.toast_p, live_toast, dt_ms, mobile_motion::DUR_TOAST_IN_MS, mobile_motion::DUR_TOAST_OUT_MS);
+    g_ui.motion.toast_p = mobile_motion::step_progress(g_ui.motion.toast_p, live_toast, dt_ms, mobile_motion::DUR_TOAST_IN_MS, mobile_motion::DUR_TOAST_OUT_MS, g_st.reduced_motion);
     if g_ui.motion.toast_p == 0 && !live_toast { g_ui.motion.toast_cached.clear(); }
 
     // 9. Step Conversation Swipe-Left spring reveal
@@ -2953,7 +2965,7 @@ fn tick_mobile_motion() {
         g_ui.motion.swipe_x_cur = sw_target;
         g_ui.motion.swipe_x_vel = 0;
     } else if g_ui.motion.swipe_x_cur != sw_target || g_ui.motion.swipe_x_vel != 0 {
-        g_ui.motion.swipe_x_cur = mobile_motion::step_spring_dp(g_ui.motion.swipe_x_cur, g_ui.motion.swipe_x_vel, sw_target, dt_ms, 320, 34);
+        g_ui.motion.swipe_x_cur = mobile_motion::step_spring_dp(g_ui.motion.swipe_x_cur, g_ui.motion.swipe_x_vel, sw_target, dt_ms, 320, 34, g_st.reduced_motion);
         if g_ui.motion.swipe_x_cur == 0 && g_ui.swipe_conv_idx < 0 { g_ui.motion.swipe_cached_idx = -1; }
     }
 
@@ -2971,7 +2983,7 @@ fn tick_mobile_motion() {
         for ti in 6 { g_ui.motion.toggle_p[ti] = if tog_vals[ti] { 1000 } else { 0 }; }
     } else {
         for ti in 6 {
-            g_ui.motion.toggle_p[ti] = mobile_motion::step_progress(g_ui.motion.toggle_p[ti], tog_vals[ti], dt_ms, mobile_motion::DUR_TOGGLE_MS, mobile_motion::DUR_TOGGLE_MS);
+            g_ui.motion.toggle_p[ti] = mobile_motion::step_progress(g_ui.motion.toggle_p[ti], tog_vals[ti], dt_ms, mobile_motion::DUR_TOGGLE_MS, mobile_motion::DUR_TOGGLE_MS, g_st.reduced_motion);
         }
     }
 }

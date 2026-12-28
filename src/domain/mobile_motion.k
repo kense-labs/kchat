@@ -216,7 +216,23 @@ fn fall_progress(cur: i32, step: i32) -> i32
     return cur - step;
 }
 
-fn step_progress(cur: i32, active: bool, dt_ms: i32, dur_in_ms: i32, dur_out_ms: i32) -> i32
+fn resolve_progress(reduced: bool, active: bool, animated: i32) -> i32
+    requires valid_progress: animated >= 0 && animated <= 1000
+    ensures bounded: result >= 0 && result <= 1000
+    ensures instant_open: !reduced || !active || result == 1000
+    ensures instant_close: !reduced || active || result == 0
+    ensures preserve_progress: reduced || result == animated
+{
+    if reduced { return if active { 1000 } else { 0 }; }
+    return animated;
+}
+
+fn step_progress(cur: i32, active: bool, dt_ms: i32, dur_in_ms: i32, dur_out_ms: i32, reduced: bool) -> i32 {
+    let animated = if reduced { cur } else { advance_progress(cur,active,dt_ms,dur_in_ms,dur_out_ms) };
+    return resolve_progress(reduced,active,animated);
+}
+
+fn advance_progress(cur: i32, active: bool, dt_ms: i32, dur_in_ms: i32, dur_out_ms: i32) -> i32
     requires valid_cur: cur >= 0 && cur <= 1000
     requires valid_dt: dt_ms >= 1 && dt_ms <= 32
     requires valid_dur: dur_in_ms >= 16 && dur_in_ms <= 2000 && dur_out_ms >= 16 && dur_out_ms <= 2000
@@ -339,8 +355,22 @@ fn skeleton_sweep_milli(phase_ms: i32) -> i32
     return -300 + (p * 1600) / 1400;
 }
 
+fn resolve_spring(reduced: bool, target: i32, animated: i32) -> i32
+    ensures instant_settle: !reduced || result == target
+    ensures preserve_spring: reduced || result == animated
+{
+    return if reduced { target } else { animated };
+}
+
+fn step_spring_dp(cur: i32, vel: i32&, target: i32, dt_ms: i32, stiffness: i32, damping: i32, reduced: bool) -> i32
+{
+    let animated = if reduced { cur } else { advance_spring(cur,vel,target,dt_ms,stiffness,damping) };
+    vel = resolve_spring(reduced,0,vel);
+    return resolve_spring(reduced,target,animated);
+}
+
 // Critically-damped integer spring stepper (pos in dp, vel in dp/sec, stiffness ~260..360, damping ~28..36)
-fn step_spring_dp(cur: i32, vel: i32&, target: i32, dt_ms: i32, stiffness: i32, damping: i32) -> i32 {
+fn advance_spring(cur: i32, vel: i32&, target: i32, dt_ms: i32, stiffness: i32, damping: i32) -> i32 {
     let d_raw = target - cur;
     let abs_d = if d_raw < 0 { -d_raw } else { d_raw };
     let abs_v = if vel < 0 { -vel } else { vel };

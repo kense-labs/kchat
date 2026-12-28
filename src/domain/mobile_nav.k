@@ -166,6 +166,21 @@ fn group_collage_cols(member_count: i32) -> i32
     return 3;
 }
 
+fn conversation_row_height(compact: bool) -> i32
+    ensures regular_row: compact || result == 72
+    ensures compact_row: !compact || result == 64
+    ensures avatar_and_badge_fit: result >= 60
+{
+    return if compact { 64 } else { 72 };
+}
+
+fn message_spacing(compact: bool) -> i32
+    ensures regular_gap: compact || result == 14
+    ensures compact_gap: !compact || result == 8
+{
+    return if compact { 8 } else { 14 };
+}
+
 // Clamp mobile font scale level (0=small, 1=standard, 2=large).
 fn clamp_font_level(level: i32) -> i32
     ensures valid_lvl: result >= 0 && result <= 2

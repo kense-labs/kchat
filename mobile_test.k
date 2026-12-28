@@ -1450,6 +1450,42 @@ fn test_inbox_sync() {
     assert(st.messages.len == 0);
 }
 
+fn test_appearance() {
+    assert(mobile_motion::step_progress(410,true,16,200,200,true) == 1000);
+    assert(mobile_motion::step_progress(410,false,16,200,200,true) == 0);
+    var vel: i32 = -750;
+    assert(mobile_motion::step_spring_dp(98,vel,320,16,320,36,true) == 320 && vel == 0);
+    vel = 900;
+    assert(mobile_motion::step_spring_dp(98,vel,0,16,320,36,true) == 0 && vel == 0);
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,safe_top:24,safe_bottom:16,.. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var buf: u8[>..] = [];
+    var hit = mobile_kmob::HitZone { .. };
+    for mode in 2 {
+        chat_state::set_language(st,if mode == 0 { message::LANG_ZH } else { message::LANG_FA },false);
+        st.compact_density = mode == 1;
+        st.reduced_motion = mode == 1;
+        mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TABS);
+        ui.tab = mobile_nav::TAB_CHATS;
+        ui.w = 320; ui.h = 568;
+        let _ = mobile_ui::render_frame(fb,st,ui,buf);
+        assert(mobile_kmob::hit_test(fb,160,190,hit) && hit.action == mobile_theme::ACT_OPEN_CONV);
+        assert(hit.h == (if mode == 0 { 72 } else { 64 }));
+        let _ = mobile_nav::nav_push(ui.nav,mobile_nav::SCREEN_SETTINGS_DETAIL);
+        ui.settings_sub = 0;
+        ui.w = 568; ui.h = 320;
+        let _ = mobile_ui::render_frame(fb,st,ui,buf);
+        assert(ui.list_scroll_max > 0);
+        ui.list_scroll_y = ui.list_scroll_max;
+        let _ = mobile_ui::render_frame(fb,st,ui,buf);
+        assert(mobile_kmob::hit_test(fb,40,278,hit) && hit.action == mobile_theme::ACT_REDUCE_MOTION);
+        assert(mobile_kmob::hit_test(fb,40,224,hit) && hit.action == mobile_theme::ACT_COMPACT_DENSITY);
+        assert(!mobile_kmob::hit_test(fb,40,310,hit));
+    }
+}
+
 fn test_inbox_filters() {
     var st = chat_state::KChatState { .. };
     chat_state::seed_demo_state(st);
@@ -1820,18 +1856,18 @@ fn test_motion_engine_and_midframes() {
 
     // Interruptible open -> partial close -> re-open never resets to 0
     var p: i32 = 0;
-    for _ in 10 { p = mobile_motion::step_progress(p, true, 16, 280, 200); }
+    for _ in 10 { p = mobile_motion::step_progress(p, true, 16, 280, 200, false); }
     assert(p > 500 && p < 1000);
     let p_mid = p;
-    p = mobile_motion::step_progress(p, false, 16, 280, 200);
+    p = mobile_motion::step_progress(p, false, 16, 280, 200, false);
     assert(p < p_mid && p > 0);
-    let p_rev = mobile_motion::step_progress(p, true, 16, 280, 200);
+    let p_rev = mobile_motion::step_progress(p, true, 16, 280, 200, false);
     assert(p_rev > p);
 
     // Critically-damped spring converges smoothly to exact target with vel == 0
     var spos: i32 = 0;
     var svel: i32 = 0;
-    for _ in 60 { spos = mobile_motion::step_spring_dp(spos, svel, 240, 16, 320, 36); }
+    for _ in 60 { spos = mobile_motion::step_spring_dp(spos, svel, 240, 16, 320, 36, false); }
     assert(spos == 240 && svel == 0);
 
     // 2. Render mid-frames for ALL transition modes + sheets/popovers/trays and assert balanced OP_LAYER_BEGIN/END!
@@ -2928,6 +2964,7 @@ fn main() {
     test_metamask_url_and_lru();
     test_inbox_sync();
     test_inbox_filters();
+    test_appearance();
     test_all_mobile_screens_and_rtl();
     test_android_release_updater_and_voice_m4a();
     test_motion_engine_and_midframes();

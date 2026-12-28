@@ -1027,12 +1027,21 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
         mobile_kmob::text(fb,0,y,ui.w,50,save,15,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_FEED_SAVE,0,0,y,ui.w,50,mobile_kmob::ROLE_BUTTON,"feed_save",save);
     } else if sub == 0 {
-        let r_right_w: i32 = 226;
+        let top = fb.hit_top;
+        let bottom = fb.hit_bottom;
+        fb.hit_top = y;
+        fb.hit_bottom = ui.h - ui.safe_bottom;
+        let excess = y + 54 * 6 - fb.hit_bottom;
+        ui.list_scroll_max = if excess > 0 { excess } else { 0 };
+        ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
+        mobile_kmob::clip_push(fb, 0, y, ui.w, fb.hit_bottom - y);
+        y -= ui.list_scroll_y;
+        let r_right_w: i32 = if ui.w < 360 { ui.w - 134 } else { 226 };
         let r_rx: i32 = if rtl { 14 } else { ui.w - r_right_w - 14 };
         let lbl_x: i32 = if rtl { r_rx + r_right_w + 10 } else { 16 };
         let lbl_w: i32 = if rtl { ui.w - 16 - lbl_x } else { r_rx - 24 };
         let seg3 = (r_right_w - 8) / 3;
-        mobile_kmob::rect(fb, 0, y, ui.w, 54 * 4, 0, p.surface);
+        mobile_kmob::rect(fb, 0, y, ui.w, 54 * 6, 0, p.surface);
 
         // Language
         mobile_kmob::text(fb, lbl_x, y, lbl_w, 54, message::tr(zh, "Language", "界面语言"), 15, 400, p.strong, al, true, rtl, true);
@@ -1081,6 +1090,20 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
             mobile_kmob::text(fb, bx, y + 11, seg3, 32, fnames[fi], 13, if act { 600 } else { 400 }, if act { p.primary_fg } else { p.ink }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
             mobile_kmob::add_hit(fb, mobile_theme::ACT_SET_FONT_BASE + (fi as! i32), fi as! i32, bx, y + 7, seg3, 40, mobile_kmob::ROLE_BUTTON, "sfont", fnames[fi]);
         }
+        for i in 2 {
+            y += 54;
+            mobile_kmob::line(fb, 16, y - 1, ui.w - 16, y - 1, 6, p.divider);
+            let on = if i == 0 { st.compact_density } else { st.reduced_motion };
+            let label = if i == 0 { message::tr(zh, "Compact density", "紧凑消息间距") } else { message::tr(zh, "Reduce motion", "减少动效") };
+            let act = if i == 0 { mobile_theme::ACT_COMPACT_DENSITY } else { mobile_theme::ACT_REDUCE_MOTION };
+            let id = if i == 0 { if on { "compact_on" } else { "compact_off" } } else if on { "reduce_on" } else { "reduce_off" };
+            mobile_kmob::text(fb, if rtl { 76 } else { 16 }, y, ui.w - 92, 54, label, 15, 400, p.strong, al, true, rtl, true);
+            draw_toggle_pill(fb, p, ui, -1, if rtl { 16 } else { ui.w - 60 }, y + 15, on);
+            mobile_kmob::add_hit(fb, act, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, id, label);
+        }
+        mobile_kmob::clip_pop(fb);
+        fb.hit_top = top;
+        fb.hit_bottom = bottom;
     } else if sub == 1 {
         mobile_kmob::rect(fb, 0, y, ui.w, 128, 0, p.surface);
         mobile_kmob::text(fb, 16, y + 12, ui.w - 32, 20, message::tr(zh, "Zhipu GLM-4-Flash Free API Key (Optional)", "智谱免费翻译 API Key（留空使用免费内置引擎）"), 13, 500, p.muted, al, true, rtl, true);
