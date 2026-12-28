@@ -35,6 +35,7 @@ import src.application.mobile_delivery;
 import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_group_edit;
 import src.application.mobile_devices;
 import src.application.mobile_contacts;
 import src.infrastructure.http_bridge;
@@ -568,6 +569,83 @@ fn test_devices() {
     st.session.user_id.clear();
     mobile_devices::receive(ui.devices,st,staged,reply);
     assert(staged.len == 2 && ui.devices.seq == 14 && !mobile_devices::ready(ui.devices,st));
+}
+
+fn test_group_editor() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.active_ch_type = 2;
+    st.has_active_conv = true;
+    chat_state::set128(st.active_target,"team");
+    st.group_role = 0;
+    st.group_members.clear();
+    st.group_members.push(api_client::UserItem { user_id:st.session.user_id, display_name:"old", .. });
+    chat_state::set128(st.in_group_name,"another group");
+    var e = mobile_group_edit::Editor { .. };
+    assert(mobile_group_edit::begin(e,st,false,4) && e.draft[..] == "old");
+    assert(!mobile_group_edit::can_save(e,st,"old") && mobile_group_edit::can_save(e,st,""));
+    assert(!mobile_group_edit::can_save(e,st,"a\nb"));
+    e.draft.clear();
+    for i in 16 { mobile_group_edit::insert(e,"好"); }
+    assert(mobile_group_edit::can_save(e,st,e.draft[..]));
+    mobile_group_edit::insert(e,"a");
+    assert(!mobile_group_edit::can_save(e,st,e.draft[..]));
+    e.draft.clear();
+    mobile_group_edit::insert(e,"aa你好");
+    e.seq = 17;
+    assert(!mobile_group_edit::begin(e,st,true,4) && !mobile_group_edit::can_save(e,st,""));
+    mobile_group_edit::insert(e,"dropped");
+    var r = async_net::NetResp { kind:async_net::RESP_GROUP_EDIT,seq:16,ok:true,arg1:"team",.. };
+    assert(!mobile_group_edit::receive(e,st,4,r));
+    r.seq = 17;
+    assert(!mobile_group_edit::receive(e,st,5,r));
+    r.flag_a = true;
+    assert(!mobile_group_edit::receive(e,st,4,r));
+    r.flag_a = false;
+    chat_state::set128(st.active_target,"other");
+    assert(!mobile_group_edit::receive(e,st,4,r));
+    chat_state::set128(st.active_target,"team");
+    r.ok = false;
+    assert(!mobile_group_edit::receive(e,st,4,r) && e.failed && e.seq == 0 && e.draft[..] == "aa你好");
+    assert(st.group_members[0].display_name[..] == "old");
+    e.seq = 18;
+    r.seq = 18;
+    r.ok = true;
+    assert(mobile_group_edit::receive(e,st,4,r) && st.group_members[0].display_name[..] == "aa你好");
+    assert(!mobile_group_edit::receive(e,st,4,r) && st.in_group_name[..] == "another group");
+    assert(mobile_group_edit::begin(e,st,true,4));
+    assert(!mobile_group_edit::can_save(e,st,"notice"));
+    st.group_role = 1;
+    assert(mobile_group_edit::can_save(e,st,"notice"));
+    chat_state::set512(st.group_announce,"external");
+    assert(!mobile_group_edit::can_save(e,st,"notice"));
+    assert(mobile_group_edit::begin(e,st,true,4) && e.draft[..] == "external");
+    e.draft.clear();
+    for i in 128 { mobile_group_edit::insert(e,"😀"); }
+    assert(mobile_group_edit::can_save(e,st,e.draft[..]));
+    mobile_group_edit::insert(e,"!");
+    assert(!mobile_group_edit::can_save(e,st,e.draft[..]));
+    e.draft.clear();
+    mobile_group_edit::insert(e,"Hello aa\n你好");
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,.. };
+    ui.group_edit = e;
+    ui.kb_height = 285;
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_GROUP_EDIT);
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        var count: i32 = 0;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_FOCUS_FIELD || h.action == mobile_theme::ACT_CLEAR_GROUP_FIELD ||
+               h.action == mobile_theme::ACT_GRP_SAVE_ANNOUNCE {
+                assert(h.x >= 0 && h.x+h.w <= 320 && h.y >= 0 && h.y+h.h <= 283);
+                count += 1;
+            }
+        }
+        assert(count == 3);
+    }
 }
 
 fn test_feedback() {
@@ -2480,6 +2558,7 @@ fn main() {
     test_chat_removal();
     test_contacts();
     test_devices();
+    test_group_editor();
     test_feedback();
     test_document_actions();
     test_individual_forward();

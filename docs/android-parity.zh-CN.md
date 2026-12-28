@@ -10,6 +10,7 @@
 | 图片查看和导出 | EditorProbe 的 photos 和 keyboard_photo、独立测试接收页面 | PNG、JPEG、四次旋转、切图重置、只读分享、系统相册、复制、键盘贴图仅进入草稿 |
 | 导入系统截图 | EditorProbe 的 screenshot、android_ui_live.k 和临时数据库 | Android 16 真实系统选择器导入与移除，另通过选择器测试替身重新选择并发送，接收端下载后比较摘要 |
 | 发送失败和待发送 | EditorProbe 的 delivery、android_ui_live.k、android_live.k 和 mobile_test.k | 离线消息冷启动恢复、重连后关闭旧操作、拒收与取消、保护已有草稿、恢复文字、确认重发及数据库条数核对 |
+| 群昵称与群公告 | EditorProbe 的 group_fields、android_ui_live.k、mobile_test.k 和临时数据库 | 预填、取消、超长限制、拒绝后保留、重开组词、保存与清空。另一成员核对原文，数据库核对四次变更。普通成员只读公告的权限另由单元测试覆盖 |
 | 群聊提及 | EditorProbe 的 mentions、android_ui_live.k 和 mobile_test.k | 通知、最近一条未读提醒、取消重选、成员搜索、同名成员与草稿恢复、接收端逐字核对正文、成员 ID 和会话标记 |
 | 首条未读与分隔线 | EditorProbe 的 unread_boundary、android_ui_live.k 和 mobile_test.k | 普通来信、@ 提醒和本人另一台设备的 105 条后续消息。验证先定位 @，回到最新后跨页找首条未读，分隔线与两条来信按顺序显示。覆盖系统消息、撤回、手动取消及旧会话回包 |
 | 按住说话和播放 | EditorProbe 的 voice、android_ui_live.k 和 mobile_test.k | 两处入口均按住才录，短按拒发、滑动目标切换、取消、离线附件保留、保护文字草稿、收件方下载及播放停止重播。模拟音频不接通宿主麦克风 |

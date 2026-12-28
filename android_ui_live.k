@@ -339,6 +339,26 @@ fn main() {
     check_portrait(ws,user.user_id[..],profile.avatar[..],102);
     check_portrait(ws,group.group_id[..],updated.group_portrait[..],128);
     write_stdout("android_ui_live: peer verified both portrait crops and unchanged group name\n");
+    for phase in 2 {
+        var confirmed = false;
+        let poll_start = ws_client::mono_ms();
+        while !confirmed && ws_client::mono_ms()-poll_start < 75000 {
+            sleep_ms(300);
+            var notice: u8[>..] = [];
+            assert(api_client::get_group_announcement(peer_api,group.group_id[..],notice,err));
+            if notice[..] != (if phase == 0 { "Meeting aa\n你好 👋" } else { "" }) { continue; }
+            var rows: api_client::UserItem[>..] = [];
+            assert(api_client::list_group_members(peer_api,group.group_id[..],rows,err));
+            for row in rows {
+                if row.user_id[..] == user.user_id[..] && row.display_name[..] == (if phase == 0 { "hello aa 你好" } else { "" }) {
+                    confirmed = true;
+                }
+            }
+        }
+        assert(confirmed);
+        if phase == 0 { write_stdout("android_ui_live: probe_group_saved\n"); }
+        else { write_stdout("android_ui_live: probe_group_cleared\n"); }
+    }
     let sync_start = ws_client::mono_ms();
     var synced = false;
     while !synced && ws_client::mono_ms()-sync_start < 65000 {

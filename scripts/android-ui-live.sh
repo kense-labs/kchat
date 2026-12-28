@@ -44,6 +44,22 @@ kact wait --port "$port" --timeout 120
 test -s "$test_dir/kchat.db"
 # Inject failures only in this run’s disposable database.
 sqlite3 -bail -cmd '.timeout 5000' "$test_dir/kchat.db" <<'SQL'
+CREATE TRIGGER reject_test_alias BEFORE UPDATE OF display_name ON group_members
+WHEN NEW.display_name = 'test-reject'
+BEGIN
+    SELECT RAISE(ABORT, 'simulated group alias rejection');
+END;
+CREATE TABLE group_field_changes (value TEXT NOT NULL);
+CREATE TRIGGER track_alias AFTER UPDATE OF display_name ON group_members
+WHEN NEW.display_name != OLD.display_name
+BEGIN
+    INSERT INTO group_field_changes VALUES ('alias:' || NEW.display_name);
+END;
+CREATE TRIGGER track_notice AFTER UPDATE OF announcement ON groups
+WHEN NEW.announcement != OLD.announcement
+BEGIN
+    INSERT INTO group_field_changes VALUES ('notice:' || NEW.announcement);
+END;
 CREATE TRIGGER reject_blocked_removal BEFORE DELETE ON friends
 WHEN EXISTS (SELECT 1 FROM block_users WHERE app_key=OLD.app_key AND
     ((user_id=OLD.user_id AND block_user_id=OLD.friend_id) OR
@@ -82,7 +98,7 @@ mapped=1
 if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
-adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
+adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
 # Opt in only on a disposable emulator started with -no-audio.
 voice=false
 if [[ "${KCHAT_TEST_VIRTUAL_AUDIO:-0}" == 1 ]]; then
@@ -118,7 +134,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
         sleep 0.25
     done
     # Do not race the peer's polling interval by immediately undoing a change.
-    for marker in probe_single_seen probe_blocked_seen probe_applied_seen; do
+    for marker in probe_group_saved probe_group_cleared probe_single_seen probe_blocked_seen probe_applied_seen; do
         while kill -0 "$probe_pid" 2>/dev/null; do
             if grep -Fxq "android_ui_live: $marker" "$dir/peer.log"; then
                 adb -e shell run-as com.kense_labs.kchat touch "cache/$marker"
@@ -163,6 +179,8 @@ if [[ "$voice" == true ]]; then
     awk '/estimated duration:/ && $3 >= 2 && $3 < 10 { ok=1 } END { exit !ok }' "$dir/audio.log"
 fi
 grep -q 'INSTRUMENTATION_CODE: -1' "$log"
+grep -q 'INSTRUMENTATION_RESULT: group_fields=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT value FROM group_field_changes ORDER BY rowid;")" == $'alias:hello aa 你好\nnotice:Meeting aa\n你好 👋\nalias:\nnotice:' ]]
 grep -q 'INSTRUMENTATION_RESULT: screenshot=passed' "$log"
 digest=$(sed -n 's/^INSTRUMENTATION_RESULT: capture_digest=//p' "$log" | tr -d '\r')
 [[ "$digest" =~ ^[a-f0-9]{64}$ ]]

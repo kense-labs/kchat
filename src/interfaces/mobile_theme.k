@@ -19,6 +19,7 @@ import src.application.mobile_unread;
 import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_group_edit;
 import src.application.mobile_devices;
 import src.application.mobile_contacts;
 import src.application.ordered_forward;
@@ -118,6 +119,8 @@ const ACT_KICK: i32 = 196;
 const ACT_MEMBER_MUTE: i32 = 197;
 const ACT_GROUP_SILENT: i32 = 198;
 const ACT_DISSOLVE: i32 = 199;
+const ACT_EDIT_GROUP_FIELD: i32 = 239;
+const ACT_CLEAR_GROUP_FIELD: i32 = 240;
 const ACT_RENAME_GROUP: i32 = 200;
 const MFLD_GROUP_TITLE: i32 = 14;
 const ACT_MSG_DETAILS: i32 = 191;
@@ -371,6 +374,7 @@ root struct MobileUiState {
     blocked_loading: bool = false,
     blocked_failed: bool = false,
     devices: mobile_devices::Page = mobile_devices::Page { .. },
+    group_edit: mobile_group_edit::Editor = mobile_group_edit::Editor { .. },
     feedback: mobile_feedback::Form = mobile_feedback::Form { .. },
     document: mobile_document::Document = mobile_document::Document { .. },
     viewer_turns: i32 = 0,
