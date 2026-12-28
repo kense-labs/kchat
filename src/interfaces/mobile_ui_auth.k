@@ -300,7 +300,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     cy += 38;
 
     }
-    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password, then approve in MetaMask","设置本机密码，首次使用 MetaMask 授权") }
+    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password, then confirm the one-time migration","设置本机密码，首次迁移需确认原钱包") }
         else if editing { message::tr(zh,"Unlock your device wallet","解锁本机钱包") }
         else { message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") };
     mobile_kmob::text(fb, mgn, cy, cw, 22, tag_l, 14, 400, mobile_kmob::rgba(0xb8bdd0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
@@ -351,10 +351,10 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_METAMASK, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_metamask", cta_lbl);
     cy += pill_h + 18;
 
-    if !st.wallet_pending || st.device_form {
-        let other = if st.device_form { message::tr(zh,"Back","返回") } else { message::tr(zh,"Other wallets or sign up","其他钱包或注册") };
-        mobile_kmob::text(fb,mgn,cy,cw,32,other,13,500,mobile_kmob::rgba(0xc0cff6),mobile_kmob::ALIGN_CENTER,true,rtl,true);
-        mobile_kmob::add_hit(fb,if st.device_form { mobile_theme::ACT_WALLET_BACK } else { mobile_theme::ACT_LOGIN_BROWSER },0,mgn,cy-4,cw,40,mobile_kmob::ROLE_BUTTON,"wallet_other",other);
+    if st.device_form {
+        let back = message::tr(zh,"Back","返回");
+        mobile_kmob::text(fb,mgn,cy,cw,32,back,13,500,mobile_kmob::rgba(0xc0cff6),mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_BACK,0,mgn,cy-4,cw,40,mobile_kmob::ROLE_BUTTON,"wallet_back",back);
         cy += 38;
     }
     if st.device_address.len == 42 && st.wallet_connect_url.len > 0 {
@@ -365,14 +365,14 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // Desktop-aligned inline WalletPending status & compact actions directly beneath the Hero CTA
     if st.wallet_pending {
         let w_st = if st.server_status.len > 0 { st.server_status[..] } else {
-            message::tr(zh, "Waiting for wallet signature…", "请在浏览器中完成钱包签名…")
+            message::tr(zh, "Waiting for one-time migration approval…", "请完成一次性迁移授权…")
         };
         mobile_kmob::text(fb, mgn, cy, cw, 20, w_st, 12, 400, mobile_kmob::rgba(0x9a9aa6), mobile_kmob::ALIGN_CENTER, true, rtl, true);
         cy += 28;
         if st.wallet_connect_url.len > 0 {
             let bw1: i32 = 108; let bw2: i32 = 108; let bgap: i32 = 10;
             let bx = (ui.w - (bw1 + bw2 + bgap)) / 2;
-            let open_b = message::tr(zh, "Open Browser", "浏览器打开");
+            let open_b = message::tr(zh, "Approve Migration", "确认迁移");
             let copy_b = message::tr(zh, "Copy Link", "复制链接");
             mobile_kmob::rect(fb, bx, cy, bw1, 34, 17, mobile_kmob::rgba(0x1b1d28, 224), mobile_kmob::rgba(0xffffff, 34), 1);
             mobile_kmob::text(fb, bx, cy, bw1, 34, open_b, 12, 500, mobile_kmob::rgba(0xe2e4f0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
