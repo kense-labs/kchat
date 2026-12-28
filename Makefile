@@ -94,10 +94,15 @@ test: layers build/ui_test
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
 	./build/update_e2e
 
-e2e: layers build
-	$(K) build --locked --offline e2e_live.k -O0 -o build/e2e_live
-	$(K) build --locked --offline cli_live.k -O0 -o build/cli_live
-	$(K) build --locked --offline session_live.k -O0 -o build/session_live
+# Build the live test clients before the final server/desktop freshness
+# check. A long native build must not consume kact's readiness window.
+LIVE_INPUTS := k.kcl k.lock $(shell find server src -name '*.k')
+build/e2e_live build/cli_live build/session_live: build/%: %.k $(LIVE_INPUTS)
+	@mkdir -p build
+	$(K) build --locked --offline $< -O0 -o $@
+
+e2e: layers build/e2e_live build/cli_live build/session_live
+	$(MAKE) build
 	python3 -B scripts/check_e2e_ports.py "$(KACT_PORT)"
 	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
