@@ -5,7 +5,10 @@ cd "$(dirname "$0")/.."
 K="${K:-k}"
 port="${KACT_PORT:-10482}"
 export PATH="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools:$PATH"
-[[ "$(adb -e shell getprop ro.kernel.qemu)" == 1 ]]
+# Pin setup, probes and cleanup to the same disposable emulator.
+emulator_serial="${KCHAT_TEST_EMULATOR:-$(adb -e get-serialno)}"
+[[ "$emulator_serial" =~ ^emulator-[0-9]+$ ]] || { echo "Select a disposable emulator with KCHAT_TEST_EMULATOR" >&2; exit 1; }
+[[ "$(adb -s "$emulator_serial" shell getprop ro.kernel.qemu)" == 1 ]]
 # Reject the invalid unbounded global copy seen in Android thread startup.
 if grep -q 'K_MEMCPY(.*9223372036854775807' build/mobile/android/jni/kact_app.c; then
     echo 'Unexpected global copy size in generated Android runtime' >&2
@@ -26,13 +29,13 @@ cleanup() {
         wait "$relay_pid" || true
     fi
     if [[ -n "${probe_pid:-}" ]]; then
-        adb -e shell am force-stop com.kense_labs.kchat || true
+        adb -s "$emulator_serial" shell am force-stop com.kense_labs.kchat || true
         wait "$probe_pid" || true
     fi
-    if [[ -n "${mapped:-}" ]]; then adb -e reverse --remove tcp:9000 || true; fi
+    if [[ -n "${mapped:-}" ]]; then adb -s "$emulator_serial" reverse --remove tcp:9000 || true; fi
     if kill -0 "$supervisor" 2>/dev/null; then kact down --port "$port" || kill "$supervisor" || true; fi
     wait "$supervisor" || true
-    if [[ "${voice:-false}" == true ]]; then adb -e shell pm revoke com.kense_labs.kchat android.permission.RECORD_AUDIO || true; fi
+    if [[ "${voice:-false}" == true ]]; then adb -s "$emulator_serial" shell pm revoke com.kense_labs.kchat android.permission.RECORD_AUDIO || true; fi
     rm -r "$test_dir"
 }
 KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL="$test_dir/kchat.db" kact up --port "$port" --arg db_path="$test_dir/kchat.db" >"$dir/kact.log" 2>&1 &
@@ -118,24 +121,24 @@ END;
 SQL
 # Do not interrupt another instrumentation run on this AVD.
 for ((n=0; n<120; n++)); do
-    if ! adb -e shell pidof com.kense_labs.kchat >/dev/null; then break; fi
+    if ! adb -s "$emulator_serial" shell pidof com.kense_labs.kchat >/dev/null; then break; fi
     sleep 1
 done
-if adb -e shell pidof com.kense_labs.kchat >/dev/null; then exit 1; fi
-adb -e reverse --no-rebind tcp:9000 tcp:9000
+if adb -s "$emulator_serial" shell pidof com.kense_labs.kchat >/dev/null; then exit 1; fi
+adb -s "$emulator_serial" reverse --no-rebind tcp:9000 tcp:9000
 mapped=1
-if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
-    adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
+if [[ "$(adb -s "$emulator_serial" shell getprop ro.build.version.sdk)" -ge 33 ]]; then
+    adb -s "$emulator_serial" shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
-adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_favorite_saved cache/probe_favorite_removed cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_group_muted cache/probe_group_unmuted cache/probe_member_muted cache/probe_member_unmuted cache/probe_member_admin cache/probe_member_demoted cache/probe_owner_changed cache/probe_member_returned cache/probe_member_removed cache/probe_inbox_restored cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
+adb -s "$emulator_serial" shell run-as com.kense_labs.kchat rm -f cache/probe_favorite_saved cache/probe_favorite_removed cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_group_muted cache/probe_group_unmuted cache/probe_member_muted cache/probe_member_unmuted cache/probe_member_admin cache/probe_member_demoted cache/probe_owner_changed cache/probe_member_returned cache/probe_member_removed cache/probe_inbox_restored cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
 # Opt in only on a disposable emulator started with -no-audio.
 voice=false
 if [[ "${KCHAT_TEST_VIRTUAL_AUDIO:-0}" == 1 ]]; then
     command -v afinfo >/dev/null
-    adb -e shell pm grant com.kense_labs.kchat android.permission.RECORD_AUDIO
+    adb -s "$emulator_serial" shell pm grant com.kense_labs.kchat android.permission.RECORD_AUDIO
     voice=true
 fi
-adb -e shell am instrument -w -r -e voice "$voice" -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
+adb -s "$emulator_serial" shell am instrument -w -r -e voice "$voice" -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
 probe_pid=$!
 for ((n=0; n<150; n++)); do
     if grep -q '^INSTRUMENTATION_STATUS: localChallenge=' "$log"; then break; fi
@@ -151,7 +154,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
         while kill -0 "$probe_pid" 2>/dev/null; do
             count=$(sqlite3 -readonly -cmd '.timeout 5000' "$test_dir/kchat.db" "SELECT count(*) FROM favorite_msgs f JOIN messages m ON m.app_key=f.app_key AND m.msg_id=f.msg_id WHERE m.channel_type=1 AND f.user_id=m.target_id AND instr(m.msg_content,'APK received')>0;")
             if [[ "$state:$count" == saved:1 || "$state:$count" == removed:0 ]]; then
-                adb -e shell run-as com.kense_labs.kchat touch "cache/probe_favorite_$state"
+                adb -s "$emulator_serial" shell run-as com.kense_labs.kchat touch "cache/probe_favorite_$state"
                 break
             fi
             sleep 0.25
@@ -159,7 +162,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
     done
     while kill -0 "$probe_pid" 2>/dev/null; do
         if grep -q '105 messages after direct mention published' "$dir/peer.log"; then
-            adb -e shell run-as com.kense_labs.kchat touch cache/probe_history_ready
+            adb -s "$emulator_serial" shell run-as com.kense_labs.kchat touch cache/probe_history_ready
             break
         fi
         sleep 0.5
@@ -168,7 +171,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
         if grep -q '^INSTRUMENTATION_STATUS: stage=verify mention still unread' "$log"; then
             count=$(sqlite3 -readonly -cmd '.timeout 5000' "$test_dir/kchat.db" "SELECT count(*) FROM conversations WHERE channel_type=2 AND mention_type=2 AND unread_count>0 AND user_id=(SELECT sender_id FROM messages WHERE instr(msg_content,'Newer message 104')>0 LIMIT 1);")
             [[ "$count" == 1 ]] || { echo 'Mention was cleared before returning to the tail' >&2; exit 1; }
-            adb -e shell run-as com.kense_labs.kchat touch cache/probe_history_unread
+            adb -s "$emulator_serial" shell run-as com.kense_labs.kchat touch cache/probe_history_unread
             break
         fi
         sleep 0.25
@@ -197,7 +200,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
         fi
         while kill -0 "$probe_pid" 2>/dev/null; do
             if grep -Fxq "android_ui_live: $marker" "$dir/peer.log"; then
-                adb -e shell run-as com.kense_labs.kchat touch "cache/$marker"
+                adb -s "$emulator_serial" shell run-as com.kense_labs.kchat touch "cache/$marker"
                 break
             fi
             sleep 0.1
@@ -297,6 +300,6 @@ for ((n=0; n<100; n++)); do expected+="测试"; done
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) || '|' || MAX(content) FROM feedbacks;")" == "1|$expected" ]]
 echo "Android feedback persisted once with exact UTF-8 content"
 grep -q 'INSTRUMENTATION_RESULT: appearance_saved=passed' "$log"
-adb -e shell am instrument -w -r -e restoredAppearance true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$dir/appearance.log" 2>&1
+adb -s "$emulator_serial" shell am instrument -w -r -e restoredAppearance true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$dir/appearance.log" 2>&1
 grep -q 'INSTRUMENTATION_RESULT: appearance_restored=passed' "$dir/appearance.log"
 echo "Android display options survived process restart and returned to defaults"

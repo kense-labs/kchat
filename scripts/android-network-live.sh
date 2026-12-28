@@ -9,10 +9,13 @@ sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$sdk/platform-tools:$PATH"
 ndk="${ANDROID_NDK_HOME:-$sdk/ndk/27.2.12479018}"
 compiler="$ndk/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin/aarch64-linux-android28-clang"
-[[ "$(adb -e shell getprop ro.kernel.qemu)" == 1 && "$(adb -e shell getprop ro.product.cpu.abi)" == arm64-v8a ]]
-[[ "$(adb -e shell cmd connectivity airplane-mode)" == disabled ]]
-[[ "$(adb -e shell settings get global mobile_data)" == 1 ]]
-wifi=$(adb -e shell settings get global wifi_on)
+# Pin setup, probes and cleanup to the same disposable emulator.
+emulator_serial="${KCHAT_TEST_EMULATOR:-$(adb -e get-serialno)}"
+[[ "$emulator_serial" =~ ^emulator-[0-9]+$ ]] || { echo "Select a disposable emulator with KCHAT_TEST_EMULATOR" >&2; exit 1; }
+[[ "$(adb -s "$emulator_serial" shell getprop ro.kernel.qemu)" == 1 && "$(adb -s "$emulator_serial" shell getprop ro.product.cpu.abi)" == arm64-v8a ]]
+[[ "$(adb -s "$emulator_serial" shell cmd connectivity airplane-mode)" == disabled ]]
+[[ "$(adb -s "$emulator_serial" shell settings get global mobile_data)" == 1 ]]
+wifi=$(adb -s "$emulator_serial" shell settings get global wifi_on)
 dir=build/android-live
 mkdir -p "$dir"
 "$K" verify --locked --offline android_live.k --solver builtin --stats >"$dir/verify.log"
@@ -24,10 +27,10 @@ remote="/data/local/tmp/kchat-live-$$"
 log="$dir/result.log"
 : >"$log"
 cleanup() {
-    adb -e shell cmd connectivity airplane-mode disable || true
-    adb -e emu network delay none || true
-    if [[ "$wifi" == 1 ]]; then adb -e shell svc wifi enable || true; fi
-    adb -e shell rm -f "$remote" || true
+    adb -s "$emulator_serial" shell cmd connectivity airplane-mode disable || true
+    adb -s "$emulator_serial" emu network delay none || true
+    if [[ "$wifi" == 1 ]]; then adb -s "$emulator_serial" shell svc wifi enable || true; fi
+    adb -s "$emulator_serial" shell rm -f "$remote" || true
     if [[ -n "${probe_pid:-}" ]]; then kill "$probe_pid" 2>/dev/null || true; fi
     if kill -0 "$supervisor" 2>/dev/null; then kact down --port "$port" || kill "$supervisor" || true; fi
     wait "$supervisor" || true
@@ -40,12 +43,12 @@ sleep 2
 kill -0 "$supervisor"
 kact wait --port "$port" --timeout 120
 test -s "$test_dir/kchat.db"
-adb -e push "$dir/probe" "$remote"
-adb -e shell svc wifi disable
-adb -e emu network delay 150:250
-adb -e emu network status
+adb -s "$emulator_serial" push "$dir/probe" "$remote"
+adb -s "$emulator_serial" shell svc wifi disable
+adb -s "$emulator_serial" emu network delay 150:250
+adb -s "$emulator_serial" emu network status
 sleep 3
-adb -e shell "ulimit -s 65536 && $remote" >"$log" 2>&1 &
+adb -s "$emulator_serial" shell "ulimit -s 65536 && $remote" >"$log" 2>&1 &
 probe_pid=$!
 await_stage() {
     for ((n=0; n<100; n++)); do
@@ -57,12 +60,12 @@ await_stage() {
     return 1
 }
 await_stage 'waiting for emulator network loss'
-adb -e shell cmd connectivity airplane-mode enable
+adb -s "$emulator_serial" shell cmd connectivity airplane-mode enable
 sleep 2
-if adb -e shell ip route get 10.0.2.2; then echo "Emulator still has a route"; exit 1; fi
+if adb -s "$emulator_serial" shell ip route get 10.0.2.2; then echo "Emulator still has a route"; exit 1; fi
 await_stage 'offline message queued'
 sleep 4
-adb -e shell cmd connectivity airplane-mode disable
+adb -s "$emulator_serial" shell cmd connectivity airplane-mode disable
 await_stage 'android_live: PASS'
 wait "$probe_pid"
 probe_pid=
