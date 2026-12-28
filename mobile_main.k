@@ -2773,11 +2773,15 @@ fn pump_aurora_shaders() {
     let now = ws_client::now_ms();
     g_ui.now_ms = now;
     if !g_ui.logo_uploaded {
-        // Use the high-resolution desktop artwork for both the intro and auth page.
-        // The 128px preview becomes visibly soft when the startup mark is enlarged.
-        let logo_bytes = embed_file("assets/kchat-flat.png");
-        if logo_bytes.len > 0 {
-            g_ui.logo_uploaded = mobile_host::upload_image_encoded(mobile_kmob::APP_ICON_IMAGE_ID, logo_bytes, 256);
+        if mobile_host::is_mobile_host() {
+            // Android & iOS hosts preload IMAGES[APP_ICON_IMAGE_ID] from the exact full-bleed
+            // app icon generated from kmobile.kcl, keeping launcher and login artwork identical.
+            g_ui.logo_uploaded = true;
+        } else {
+            let logo_bytes = embed_file("assets/kchat-flat.png");
+            if logo_bytes.len > 0 {
+                g_ui.logo_uploaded = mobile_host::upload_image_encoded(mobile_kmob::APP_ICON_IMAGE_ID, logo_bytes, 256);
+            }
         }
     }
 

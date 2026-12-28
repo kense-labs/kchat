@@ -12,6 +12,22 @@ import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_aurora;
+
+fn inset_shadow_span(sz: i32, inset: i32) -> i32
+    requires bounds: inset >= 0 && inset <= 256 && sz > inset * 2 && sz <= 4096
+    ensures positive: result > 0
+    ensures strictly_inside: inset + result == sz - inset && inset + result <= sz
+{
+    return sz - inset * 2;
+}
+
+fn inset_shadow_rad(rad: i32, inset: i32) -> i32
+    requires non_neg: rad >= 0 && rad <= 4096 && inset >= 0 && inset <= 256
+    ensures non_neg_out: result >= 0
+    ensures concentric: result <= rad && (rad < inset || result + inset == rad)
+{
+    return if rad > inset { rad - inset } else { 0 };
+}
 import src.infrastructure.device_vault;
 import src.infrastructure.preferences;
 
@@ -113,9 +129,12 @@ fn render_intro_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
             let alpha_u = mobile_aurora::clamp_alpha_byte((a * 255.0) as! i32);
 
             if i == 0 {
-                // Hero Official Full-Bleed KChat Logo with subtle cobalt glow & specular rim
-                let sh_a = mobile_aurora::clamp_alpha_byte((a * 120.0) as! i32);
-                mobile_kmob::shadow(fb, tx + 3, ty + 7, sz - 6, sz - 4, rad, 16, mobile_kmob::rgba(0x142c82, sh_a));
+                // Hero Official Full-Bleed KChat Logo with inset soft glow (hidden behind opaque icon) & specular rim
+                let sh_a = mobile_aurora::clamp_alpha_byte((a * 100.0) as! i32);
+                let sh_in: i32 = if sz > 8 { 4 } else { 0 };
+                let sh_sp = inset_shadow_span(sz, sh_in);
+                let sh_rad = inset_shadow_rad(rad, sh_in);
+                mobile_kmob::shadow(fb, tx + sh_in, ty + sh_in, sh_sp, sh_sp, sh_rad, 16, mobile_kmob::rgba(0x142c82, sh_a));
                 if ui.logo_uploaded {
                     mobile_kmob::image(fb, tx, ty, sz, sz, rad, mobile_kmob::APP_ICON_IMAGE_ID, mobile_kmob::FIT_COVER);
                 } else {
@@ -286,17 +305,18 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // The uploaded desktop artwork already contains its own edge treatment.
     let logo_sz: i32 = if compact { 60 } else { 84 };
     let lx = (ui.w - logo_sz) / 2;
-    mobile_kmob::shadow(fb, lx + 4, cy + 8, logo_sz - 8, logo_sz - 4, 20, 20, mobile_kmob::rgba(0x2042b8, 138));
+    // Keep shadow fill strictly inset inside the opaque logo bounds so only the blurred glow shows.
+    let sh_sp = inset_shadow_span(logo_sz, 4);
+    let sh_rad = inset_shadow_rad(20, 4);
+    mobile_kmob::shadow(fb, lx + 4, cy + 4, sh_sp, sh_sp, sh_rad, 20, mobile_kmob::rgba(0x2042b8, 112));
     if ui.logo_uploaded {
         mobile_kmob::image(fb, lx, cy, logo_sz, logo_sz, 20, mobile_kmob::APP_ICON_IMAGE_ID, mobile_kmob::FIT_COVER);
     } else {
         mobile_kmob::rect_grad(fb, lx, cy, logo_sz, logo_sz, 20, p.primary, p.primary_deep);
         mobile_kmob::text(fb, lx, cy, logo_sz, logo_sz, "K", 40, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
     }
-    // The uploaded artwork has a baked-in rim. Draw the fallback rim only for the vector placeholder.
-    if !ui.logo_uploaded {
-        mobile_kmob::rect(fb, lx, cy, logo_sz, logo_sz, 20, 0, mobile_kmob::rgba(0xffffff, 42), 1);
-    }
+    // Crisp 1dp specular rim cleanly separates the full-bleed icon from the obsidian backdrop.
+    mobile_kmob::rect(fb, lx, cy, logo_sz, logo_sz, 20, 0, mobile_kmob::rgba(0xffffff, 42), 1);
     cy += logo_sz + 16;
 
     if !compact {
