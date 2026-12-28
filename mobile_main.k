@@ -575,7 +575,9 @@ fn backspace_focused() {
         g_ui.mention_bar_open = false;
         if g_st.in_composer.len == 0 { g_ui.mention_bar_open = false; chat_state::clear_draft_translation(g_st); }
         else if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st, g_ui.now_ms); }
-    } else if f == mobile_theme::MFLD_SERVER_URL { pop_utf8_fixed256(g_st.in_server); }
+    } else if f == mobile_theme::MFLD_WALLET { pop_utf8_fixed128(g_st.in_password); }
+    else if f == mobile_theme::MFLD_CONFIRM { pop_utf8_fixed128(g_st.in_confirm); }
+    else if f == mobile_theme::MFLD_SERVER_URL { pop_utf8_fixed256(g_st.in_server); }
     else if f == mobile_theme::MFLD_ORG_ID { pop_utf8_fixed64(g_st.in_org); }
     else if f == mobile_theme::MFLD_SEARCH || f == mobile_theme::MFLD_USER_FIND { pop_utf8_fixed128(g_st.in_search); }
     else if f == mobile_theme::MFLD_MENTION { pop_utf8_fixed128(g_ui.picker.query); g_ui.list_scroll_y = 0; g_ui.scroll_vel = 0; }
@@ -1487,9 +1489,17 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_LOGIN_METAMASK {
         g_ui.wallet_open_mode = 0;
         if g_st.wallet_pending && g_st.wallet_connect_url.len > 0 { launch_wallet_url(true); }
-        else { let _ = chat_state::start_wallet_login(g_st); }
+        else {
+            let _ = chat_state::submit_device(g_st,"android");
+            focus_field(mobile_theme::MFLD_NONE);
+        }
         mobile_host::haptic(1);
         return;
+    }
+    if action == mobile_theme::ACT_WALLET_BACK {
+        chat_state::cancel_wallet_login(g_st);
+        g_st.auth_error.clear();
+        focus_field(mobile_theme::MFLD_NONE); return;
     }
     if action == mobile_theme::ACT_LOGIN_BROWSER {
         g_ui.wallet_open_mode = 1;
@@ -3285,7 +3295,11 @@ fn pump_runtime() {
     }
     if g_st.auth_start_pending {
         g_st.auth_start_pending = false;
-        let _ = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]));
+        let wallet_dir = preferences::directory();
+        let sent = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]),
+            if g_st.device_form { "android" } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..]);
+        chat_state::clear_wallet_input(g_st);
+        if !sent { g_st.wallet_pending = false; chat_state::set256(g_st.auth_error, message::tr(g_st.zh,"Please retry.","请稍后重试。")); }
     }
     if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
         g_st.wallet_launch_pending = false;
@@ -3399,7 +3413,7 @@ fn pump_runtime() {
         } else if nresp.kind == async_net::RESP_HEALTH && nresp.seq == g_net.health_seq {
             chat_state::apply_health_result(g_st, nresp.ok);
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
-            chat_state::apply_auth_start_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..]);
+            chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "android");
             if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
                 g_st.wallet_launch_pending = false;
                 launch_wallet_url(g_ui.wallet_open_mode == 0);
@@ -4132,7 +4146,9 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
     }
     if kind == 3 { backspace_focused(); return 1; }
     if kind == 4 || kind == 5 {
-        if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
+        if g_ui.focused_field == mobile_theme::MFLD_WALLET && g_st.device_setup { focus_field(mobile_theme::MFLD_CONFIRM); }
+        else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_METAMASK,0); }
+        else if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
         else if g_ui.focused_field == mobile_theme::MFLD_SERVER_URL || g_ui.focused_field == mobile_theme::MFLD_ORG_ID { dispatch_action(mobile_theme::ACT_SAVE_SERVER, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_USER_FIND { dispatch_action(mobile_theme::ACT_SEARCH_SUBMIT, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_CONTACT_REMARK { dispatch_action(mobile_theme::ACT_SAVE_CONTACT_REMARK, 0); }

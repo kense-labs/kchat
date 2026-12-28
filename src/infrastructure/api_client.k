@@ -228,6 +228,15 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         err.append(herr[..]);
         return false;
     }
+    if resp.status == 403 && (path == "/kchat/v1/auth/wallet/challenge" || starts_with(path, "/kchat/v1/auth/wallet/poll?")) {
+        // Preserve only known admission errors. Never expose a poll secret in a UI error.
+        let code = json_codec::body_i64(resp.body[..], "code", -1);
+        if code >= 18101 && code <= 18104 {
+            resp_body.append(resp.body[..]);
+            let _ = json_codec::check_envelope(resp.body[..], err);
+            return false;
+        }
+    }
     if resp.status < 200 || resp.status >= 300 {
         err.append("HTTP status ");
         format(err, resp.status);
@@ -364,7 +373,14 @@ fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: cons
         path.append("&device_id=");
         path.append(device_id);
     }
-    if !get_envelope(c, path[..], body, err) { return false; }
+    if !get_envelope(c, path[..], body, err) {
+        let code = json_codec::body_i64(body[..], "code", -1);
+        if code == 18101 { status_out.append("login_closed"); }
+        else if code == 18102 { status_out.append("registration_closed"); }
+        else if code == 18103 { status_out.append("review_pending"); }
+        else if code == 18104 { status_out.append("review_rejected"); }
+        return status_out.len > 0;
+    }
     if !json_codec::data_str(body[..], "status", status_out) {
         err.clear(); err.append("missing status in wallet poll response");
         return false;

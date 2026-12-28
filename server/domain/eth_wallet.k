@@ -642,6 +642,8 @@ fn sign_personal(priv_be: const u8[:], message: const u8[:], sig_hex_out: u8[>..
         var kh: u8[32] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
         keccak256(seed[..], kh);
         let k = fn_mod(u256_from_be(kh[..]));
+        secure_zero(seed[..]);
+        secure_zero(kh[..]);
         if u256_is_zero(k) { continue; }
         let r_pt = point_mul(g, k);
         var rx = u256_zero();

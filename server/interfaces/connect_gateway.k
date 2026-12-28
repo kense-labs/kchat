@@ -13,6 +13,9 @@ import server.domain.types;
 import server.domain.json_codec;
 import server.domain.token;
 import server.domain.eth_wallet;
+import server.domain.wallet_link;
+import server.infrastructure.wallet_repo;
+import server.interfaces.wallet_console;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
 import server.infrastructure.directory_cache;
@@ -22,37 +25,12 @@ import server.infrastructure.update_proxy;
 import server.infrastructure.activity_proxy;
 import server.infrastructure.kfs_store;
 import server.application.auth_service;
+import server.domain.admin_policy;
+import server.application.admission_service;
+import server.interfaces.admission_http;
 import server.application.messaging_service;
 import server.interfaces.http_envelope;
 import server.interfaces.nav_gateway;
-
-fn find_user_by_login(db: const kboot_orm::Db&, app_key: const u8[:],
-                      account: const u8[:], phone: const u8[:], email: const u8[:],
-                      out: types::UserRecord&) -> bool {
-    var sql: u8[>..] = [];
-    var key: u8[>..] = [];
-    if account.len > 0 {
-        sql.append("SELECT user_id FROM users WHERE app_key = ? AND login_account = ? LIMIT 1");
-        key.append(account);
-    } else if phone.len > 0 {
-        sql.append("SELECT user_id FROM users WHERE app_key = ? AND phone = ? LIMIT 1");
-        key.append(phone);
-    } else if email.len > 0 {
-        sql.append("SELECT user_id FROM users WHERE app_key = ? AND email = ? LIMIT 1");
-        key.append(email);
-    } else {
-        return false;
-    }
-    let st, e = kboot_orm::db_prepare(db, sql[..]);
-    if !e.is_ok() { return false; }
-    defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 2, key[..]);
-    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
-    var uid: u8[>..] = [];
-    chat_repo::col_str(st, 0, uid);
-    return chat_repo::find_user(db, app_key, uid[..], out);
-}
 
 struct RateBucket {
     key_hash: u64 = 0,
@@ -177,48 +155,6 @@ fn handle_internal(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     http_envelope::err_json(resp, 404, 10000, "not found");
 }
 
-fn build_metamask_connect_html(cid: const u8[:], appkey: const u8[:], message: const u8[:], expired: bool, zh: bool, out: u8[>..]&) {
-    out.clear();
-    out.append(if zh { "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>KChat · MetaMask 钱包登录</title><style>" }
-               else { "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>KChat · Sign in with MetaMask</title><style>" });
-    out.append("*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#121317;color:#e0e0e4;font:14px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;padding:24px}");
-    out.append(".card{width:100%;max-width:440px;background:#1b1d24;border:1px solid #2e313d;border-radius:14px;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,.45)}");
-    out.append(".brand{display:flex;align-items:center;gap:10px;margin-bottom:18px}.badge{width:34px;height:34px;border-radius:9px;background:#336fff;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px}");
-    out.append("h1{margin:0 0 6px;font-size:20px;font-weight:600;color:#fff}.sub{margin:0 0 18px;color:#9a9aa2;font-size:13px}");
-    out.append("pre{margin:0 0 18px;padding:12px 14px;border-radius:8px;background:#121317;border:1px solid #2a2d37;color:#c8c8d0;font:12px/1.5 ui-monospace,SFMono-Regular,monospace;white-space:pre-wrap;word-break:break-all}");
-    out.append("button{width:100%;height:42px;border:0;border-radius:999px;background:#336fff;color:#fff;font-size:14px;font-weight:600;cursor:pointer}button:hover{background:#285fee}button:disabled{opacity:.55;cursor:not-allowed}");
-    out.append(".status{margin-top:14px;padding:10px 12px;border-radius:8px;font-size:13px;background:#121317;border:1px solid #2a2d37;color:#b4b4bc}.ok{border-color:#16a34a;color:#4ade80}.err{border-color:#b42318;color:#f97066}");
-    out.append("a{color:#87afff;text-decoration:none}</style></head><body><div class=\"card\">");
-    out.append(if zh { "<div class=\"brand\"><div class=\"badge\">K</div><div><div style=\"font-weight:600;color:#fff\">KChat</div><div style=\"font-size:12px;color:#8e8e96\">MetaMask 签名认证</div></div></div>" }
-               else { "<div class=\"brand\"><div class=\"badge\">K</div><div><div style=\"font-weight:600;color:#fff\">KChat</div><div style=\"font-size:12px;color:#8e8e96\">MetaMask Sign-In</div></div></div>" });
-    if expired {
-        out.append(if zh { "<h1>登录请求已失效</h1><p class=\"sub\">请返回 KChat 应用重新点击「使用 MetaMask 钱包登录」。</p></div></body></html>" }
-                   else { "<h1>Sign-in request expired</h1><p class=\"sub\">Return to KChat and tap Sign in with MetaMask again.</p></div></body></html>" });
-        return;
-    }
-    out.append(if zh { "<h1>使用 MetaMask 签名登录</h1><p class=\"sub\">仅验证钱包所有权，不会发起链上交易或消耗 Gas。</p><pre id=\"msg\"></pre><button id=\"btn\">连接 MetaMask 并签名</button><a id=\"mmapp\" style=\"display:none;margin-top:10px;width:100%;height:42px;border-radius:999px;background:#f6851b;color:#fff;font-size:14px;font-weight:600;align-items:center;justify-content:center;text-decoration:none\">在 MetaMask App 中打开</a><div id=\"status\" class=\"status\">等待连接 MetaMask 钱包…</div></div><script>" }
-               else { "<h1>Sign in with MetaMask</h1><p class=\"sub\">Verify wallet ownership off-chain. No transaction or gas required.</p><pre id=\"msg\"></pre><button id=\"btn\">Connect MetaMask &amp; Sign</button><a id=\"mmapp\" style=\"display:none;margin-top:10px;width:100%;height:42px;border-radius:999px;background:#f6851b;color:#fff;font-size:14px;font-weight:600;align-items:center;justify-content:center;text-decoration:none\">Open in MetaMask App</a><div id=\"status\" class=\"status\">Waiting for MetaMask…</div></div><script>" });
-    out.append("const CID="); json::format_string(out, cid);
-    out.append(";const APP="); json::format_string(out, appkey);
-    out.append(";const MSG="); json::format_string(out, message);
-    out.append(";document.getElementById('msg').textContent=MSG;const btn=document.getElementById('btn'),st=document.getElementById('status'),mm=document.getElementById('mmapp');");
-    out.append("function set(cls,t){st.className='status'+(cls?' '+cls:'');st.textContent=t;}");
-    out.append(if zh { "const T={noMM:'未检测到 MetaMask 钱包。请点击下方「在 MetaMask App 中打开」或在安装有 MetaMask 扩展的浏览器中打开。',req:'正在请求 MetaMask 授权账号…',noAcc:'未选择钱包地址',sign:'请在 MetaMask 弹窗中确认签名',ver:'正在向 KChat 验证签名…',fail:'签名验证失败',ok:'登录已确认',back:'，请返回 KChat 应用。',done:'已完成签名',hint:'当前浏览器未检测到 MetaMask，请点击下方按钮在 MetaMask App 中打开或使用安装了 MetaMask 扩展的浏览器。'};" }
-               else { "const T={noMM:'MetaMask not detected. Tap Open in MetaMask App below or open in a browser with MetaMask installed.',req:'Requesting MetaMask account…',noAcc:'No wallet address selected',sign:'Confirm signature in MetaMask',ver:'Verifying signature with KChat…',fail:'Signature verification failed',ok:'Signed in',back:'. You may return to KChat.',done:'Signed',hint:'MetaMask was not detected in this browser. Tap Open in MetaMask App below or open in a MetaMask-enabled browser.'};" });
-    out.append("let mmProvider=null;window.addEventListener('eip6963:announceProvider',e=>{const d=e&&e.detail;if(!d||!d.provider)return;const rdns=(d.info&&d.info.rdns)||'';if(rdns==='io.metamask'||rdns.indexOf('metamask')>=0||(!mmProvider&&d.provider.isMetaMask))mmProvider=d.provider;});window.dispatchEvent(new Event('eip6963:requestProvider'));");
-    out.append("function pickEth(){if(mmProvider)return mmProvider;const eth=window.ethereum;if(!eth)return null;if(Array.isArray(eth.providers)&&eth.providers.length){const m=eth.providers.find(p=>p&&p.isMetaMask);if(m)return m;}return eth;}");
-    out.append("function showMobileDeepLink(){if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)){mm.href='https://link.metamask.io/dapp/'+location.host+location.pathname+location.search;mm.style.display='flex';}}");
-    out.append("async function connect(){const eth=pickEth();if(!eth){showMobileDeepLink();set('err',T.noMM);return;}");
-    out.append("btn.disabled=true;try{set('',T.req);const accs=await eth.request({method:'eth_requestAccounts'});const addr=accs&&accs[0];if(!addr)throw new Error(T.noAcc);");
-    out.append("set('',T.sign+' ('+addr.slice(0,6)+'…'+addr.slice(-4)+')…');");
-    out.append("const sig=await eth.request({method:'personal_sign',params:[MSG,addr]});");
-    out.append("set('',T.ver);const r=await fetch('/kchat/v1/auth/wallet/verify',{method:'POST',headers:{'Content-Type':'application/json','x-kchat-app':APP},body:JSON.stringify({challenge_id:CID,address:addr,signature:sig})});");
-    out.append("const j=await r.json();if(j.code!==0)throw new Error(j.msg||T.fail);");
-    out.append("set('ok',T.ok+' ('+addr.slice(0,6)+'…'+addr.slice(-4)+')'+T.back);btn.textContent=T.done;");
-    out.append("}catch(e){set('err',e&&e.message?e.message:String(e));btn.disabled=false;}}");
-    out.append("btn.onclick=connect;setTimeout(()=>{if(pickEth()){connect();}else{showMobileDeepLink();set('err',T.hint);}},220);</script></body></html>");
-}
-
 fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 req: const kboot_http::Request&, resp: kboot_http::Response&) {
     var rid: u8[>..] = [];
@@ -288,6 +224,27 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
+    if sub == "/auth/wallet/kchat.png" || sub == "/auth/wallet/auth-bg.png" {
+        kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+        kboot_http::resp_set_header(resp, "Cache-Control", "public, max-age=3600");
+        if sub == "/auth/wallet/kchat.png" {
+            kboot_http::resp_bytes(resp, 200, "image/png", embed_file("../../assets/kchat-flat-128.png"));
+        } else {
+            kboot_http::resp_bytes(resp, 200, "image/png", embed_file("../../assets/auth-bg.png"));
+        }
+        return;
+    }
+    if sub == "/auth/wallet/ethers.js" {
+        var bytes: u8[>..] = [];
+        if !read_file("build/wallet/ethers.js", bytes) && !read_file("/app/build/wallet/ethers.js", bytes) {
+            http_envelope::err_json(resp, 503, 18000, "wallet component unavailable");
+            return;
+        }
+        kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+        kboot_http::resp_set_header(resp, "Cache-Control", "no-cache");
+        kboot_http::resp_bytes(resp, 200, "text/javascript; charset=utf-8", bytes[..]);
+        return;
+    }
     if sub == "/auth/wallet/connect" {
         var cid: u8[>..] = [];
         let _ = kboot_http::req_query(req, "id", cid);
@@ -311,7 +268,14 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         let _ = kboot_http::req_query(req, "lang", lang);
         let is_zh = lang[..] != "en";
         var html: u8[>..] = [];
-        build_metamask_connect_html(cid[..], ak[..], msg[..], !valid, is_zh, html);
+        var nonce: u8[>..] = [];
+        id_gen::rand_alnum(32, nonce);
+        var device: u8[>..] = []; var platform: u8[>..] = []; var proof: u8[>..] = [];
+        if valid && !wallet_repo::pairing(db, cid[..], ak[..], device, platform, proof) { valid = false; }
+        wallet_console::render(cid[..], ak[..], msg[..], valid, is_zh, nonce[..], html, device[..], platform[..]);
+        kboot_http::resp_set_header(resp, "Content-Security-Policy", str("default-src 'none'; base-uri 'none'; script-src 'nonce-", nonce[..], "'; style-src 'nonce-", nonce[..], "'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"));
+        kboot_http::resp_set_header(resp, "Referrer-Policy", "no-referrer");
+        kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
         kboot_http::resp_bytes(resp, 200, "text/html; charset=utf-8", html[..]);
         kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
         return;
@@ -365,12 +329,22 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    // ---- Auth: MetaMask Wallet-Only Sign-In (EIP-191 personal_sign) ----
+    // ---- Auth: KChat Wallet and MetaMask (EIP-191 personal_sign) ----
+    if sub == "/auth/wallet/challenge" || sub == "/auth/wallet/poll" {
+        let code = admission_service::login_status(db, appkey);
+        if code != admin_policy::ALLOW { admission_http::deny(resp, code); return; }
+    }
     if sub == "/auth/wallet/challenge" {
         let rl_id = trim(kboot_http::req_header(req, "X-Forwarded-For"));
         if !rate_limit_allow("wch", if rl_id.len > 0 { rl_id } else { appkey }, now) {
             http_envelope::err_json(resp, 429, 18029, "too many requests");
             return;
+        }
+        let purge, pe = kboot_orm::db_prepare(db, "DELETE FROM wallet_pairings WHERE expires_time < ?");
+        if pe.is_ok() {
+            let _ = kboot_orm::sqlite_bind_int(purge, 1, now);
+            let _ = kboot_orm::sqlite_step(purge);
+            kboot_orm::sqlite_finalize(purge);
         }
         // Lazy prune expired/consumed challenges
         let dst, de = kboot_orm::db_prepare(db, "DELETE FROM wallet_challenges WHERE expires_time < ? OR status = 2");
@@ -424,7 +398,12 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    if sub == "/auth/wallet/verify" {
+    let native_login = sub == "/auth/wallet/device-logins";
+    let native_link = sub == "/auth/wallet/device-links";
+    if sub == "/auth/wallet/verify" || sub == "/auth/wallet/links" || native_login || native_link {
+        let linking = sub == "/auth/wallet/links" || native_link;
+        let sign_in_only = json_codec::body_bool(body, "existingOnly", false);
+        kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
         var cid: u8[>..] = [];
         var raw_addr: u8[>..] = [];
         var sig: u8[>..] = [];
@@ -438,6 +417,17 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         json_codec::body_str_def(body, "platform", "macos", plat);
         json_codec::body_str_def(body, "label", "KChat Desktop", lbl);
         var addr: u8[>..] = [];
+        var paired: u8[>..] = []; var device_kind: u8[>..] = []; var device_sig: u8[>..] = [];
+        if !wallet_repo::pairing(db, cid[..], appkey, paired, device_kind, device_sig) ||
+           native_link != (paired.len > 0) {
+            http_envelope::err_json(resp, 409, 18021, "wrong challenge type"); return;
+        }
+        if native_link {
+            raw_addr.clear(); raw_addr.append(paired[..]); plat.clear(); plat.append(device_kind[..]); sig.clear(); sig.append(device_sig[..]);
+        }
+        if (native_link || native_login) && plat[..] != "desktop" && plat[..] != "android" {
+            http_envelope::err_json(resp, 400, 18022, "unsupported platform"); return;
+        }
         if !rate_limit_allow("wvf", if raw_addr.len > 0 { raw_addr[..] } else { appkey }, now) {
             http_envelope::err_json(resp, 429, 18029, "too many requests");
             return;
@@ -448,7 +438,9 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         }
         var msg: u8[>..] = [];
         var found = false;
-        let qst, qe = kboot_orm::db_prepare(db, "SELECT message FROM wallet_challenges WHERE challenge_id = ? AND app_key = ? AND status = 0 AND expires_time >= ? LIMIT 1");
+        var secret: u8[>..] = []; var submitted: u8[>..] = [];
+        if native_login { let _ = json_codec::body_str(body, "pollSecret", submitted); }
+        let qst, qe = kboot_orm::db_prepare(db, "SELECT message,poll_secret FROM wallet_challenges WHERE challenge_id = ? AND app_key = ? AND status = 0 AND expires_time >= ? LIMIT 1");
         if qe.is_ok() {
             defer kboot_orm::sqlite_finalize(qst);
             let _ = kboot_orm::sqlite_bind_text(qst, 1, cid[..]);
@@ -456,6 +448,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let _ = kboot_orm::sqlite_bind_int(qst, 3, now);
             if kboot_orm::sqlite_step(qst) == kboot_orm::SQLITE_ROW {
                 chat_repo::col_str(qst, 0, msg);
+                if native_login { chat_repo::col_str(qst, 1, secret); }
                 found = true;
             }
         }
@@ -463,7 +456,28 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 400, 18021, "challenge expired or already used");
             return;
         }
-        if !eth_wallet::verify_personal_sign(msg[..], addr[..], sig[..]) {
+        let owns_challenge = secret.len > 0 && ct_eq(secret[..], submitted[..]);
+        if native_login && !owns_challenge {
+            http_envelope::err_json(resp, 403, 18021, "invalid device challenge"); return;
+        }
+        var source: u8[>..] = [];
+        var proof: u8[>..] = [];
+        var source_signed = false;
+        if linking {
+            var original: u8[>..] = []; var signature: u8[>..] = [];
+            let _ = json_codec::body_str(body, "originalAddress", original);
+            let _ = json_codec::body_str(body, "originalSignature", signature);
+            if !eth_wallet::normalize_address(original[..], source) || source[..] == addr[..] {
+                http_envelope::err_json(resp, 400, 18022, "two distinct addresses required");
+                return;
+            }
+            if native_link { wallet_link::device_consent(msg[..], appkey, source[..], addr[..], plat[..], proof); }
+            else { wallet_link::consent_message(msg[..], appkey, source[..], addr[..], proof); }
+            source_signed = eth_wallet::verify_personal_sign(proof[..], source[..], signature[..]);
+        } else { proof.append(msg[..]); }
+        if native_link || native_login { wallet_link::device_message(msg[..], appkey, addr[..], plat[..], proof); }
+        let target_signed = eth_wallet::verify_personal_sign(proof[..], addr[..], sig[..]);
+        if !target_signed || (linking && !source_signed) {
             http_envelope::err_json(resp, 401, 18023, "wallet signature verification failed");
             return;
         }
@@ -477,7 +491,64 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var committed = false;
         defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
         var u = types::UserRecord { .. };
-        if !find_user_by_login(db, appkey, addr[..], "", "", u) {
+        let owner = wallet_repo::resolve(db, appkey, addr[..], u);
+        if owner < 0 { http_envelope::err_json(resp, 503, 18000, "wallet identity unavailable"); return; }
+        if linking {
+            var original_user = types::UserRecord { .. };
+            let original_owner = wallet_repo::resolve(db, appkey, source[..], original_user);
+            let primary = original_owner == 1 && auth_service::eq_fold(original_user.login_account[..], source[..]);
+            let login = admission_service::login_status(db, appkey);
+            if login != admin_policy::ALLOW { admission_http::deny(resp, login); return; }
+            let banned = primary && chat_repo::is_user_banned(db, appkey, original_user.user_id[..]);
+            if !wallet_link::may_link(source_signed, target_signed, primary, source[..] != addr[..], owner == 0, login == admin_policy::ALLOW, banned) {
+                http_envelope::err_json(resp, 409, 18110, "cannot link these accounts");
+                return;
+            }
+            if !chat_repo::find_user(db, appkey, original_user.user_id[..], u) { http_envelope::err_json(resp, 409, 18110, "original account unavailable"); return; }
+            let reserved = if native_link { wallet_repo::add_device(db, appkey, addr[..], u.user_id[..], plat[..], now) }
+                else { wallet_repo::reserve(db, appkey, addr[..], u.user_id[..], true, now) };
+            if !reserved {
+                http_envelope::err_json(resp, 409, 18110, "wallet already linked");
+                return;
+            }
+        }
+        if native_login && owner == 0 {
+            let policy = admission_service::login_status(db, appkey);
+            if policy != admin_policy::ALLOW { admission_http::deny(resp, policy); return; }
+            if !wallet_link::may_pair(target_signed, owns_challenge, owner == 0, policy == admin_policy::ALLOW) ||
+               !wallet_repo::begin_pairing(db, cid[..], appkey, addr[..], plat[..], sig[..], submitted[..], now) {
+                http_envelope::err_json(resp, 409, 18021, "cannot start pairing"); return;
+            }
+            committed = kboot_orm::db_commit(db).is_ok();
+            if !committed { http_envelope::err_json(resp, 500, 18000, "pairing unavailable"); return; }
+            http_envelope::ok_json(resp, "{\"status\":\"pairing\"}");
+            return;
+        }
+        let member = linking || owner == 1;
+        let enroll = wallet_link::may_create(member, linking, sign_in_only);
+        if !member && !enroll {
+            http_envelope::err_json(resp, 404, 18111, "no account linked to this wallet");
+            return;
+        }
+        let entry = admission_service::check_entry(db, appkey, "wallet", addr[..], member, now);
+        if entry != admin_policy::ALLOW {
+            // Consume the signed challenge and let the polling client see the same decision.
+            if entry == admin_policy::UNAVAILABLE { admission_http::deny(resp, entry); return; }
+            let dst, de = kboot_orm::db_prepare(db,
+                "UPDATE wallet_challenges SET status=? WHERE challenge_id=? AND app_key=? AND status=0 AND expires_time>? RETURNING challenge_id");
+            if !de.is_ok() { admission_http::deny(resp, admin_policy::UNAVAILABLE); return; }
+            let _ = kboot_orm::sqlite_bind_int(dst, 1, entry);
+            let _ = kboot_orm::sqlite_bind_text(dst, 2, cid[..]);
+            let _ = kboot_orm::sqlite_bind_text(dst, 3, appkey);
+            let _ = kboot_orm::sqlite_bind_int(dst, 4, kboot_ddd::now_ms());
+            let consumed = kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_DONE;
+            kboot_orm::sqlite_finalize(dst);
+            if !consumed { http_envelope::err_json(resp, 409, 18021, "challenge expired or already used"); return; }
+            committed = kboot_orm::db_commit(db).is_ok();
+            admission_http::deny(resp, if committed { entry } else { admin_policy::UNAVAILABLE });
+            return;
+        }
+        if enroll {
             var uid: u8[>..] = [];
             id_gen::rand_alnum(11, uid);
             var nick: u8[>..] = [];
@@ -493,13 +564,23 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let _ = kboot_orm::sqlite_bind_int(ist, 6, now);
             let inserted = kboot_orm::sqlite_step(ist) == kboot_orm::SQLITE_DONE;
             kboot_orm::sqlite_finalize(ist);
-            if !inserted || !chat_repo::find_user(db, appkey, uid[..], u) {
+            if !inserted || !wallet_repo::reserve(db, appkey, addr[..], uid[..], false, now) ||
+               !chat_repo::find_user(db, appkey, uid[..], u) {
                 http_envelope::err_json(resp, 500, 18000, "wallet registration failed");
                 return;
             }
         }
-        if chat_repo::is_user_banned(db, appkey, u.user_id[..]) {
+        let account_banned = chat_repo::is_user_banned(db, appkey, u.user_id[..]);
+        if account_banned {
             http_envelope::err_json(resp, 403, 11010, "user banned");
+            return;
+        }
+        let primary_address = if linking { source[..] } else { addr[..] };
+        let primary_signed = if linking { source_signed } else { target_signed };
+        let is_original = auth_service::eq_fold(u.login_account[..], primary_address);
+        if wallet_link::may_adopt_primary(member, is_original, primary_signed, account_banned) &&
+           !wallet_repo::ensure_primary(db, appkey, primary_address, u.user_id[..], now) {
+            http_envelope::err_json(resp, 409, 18110, "wallet identity conflict");
             return;
         }
 
@@ -531,6 +612,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
 
+        if native_link || native_login {
+            http_envelope::ok_json(resp, "{\"status\":\"authorized\"}");
+            return;
+        }
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "user_id", u.user_id[..], false);
@@ -574,6 +659,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         if status == 0 {
             if now > exp { http_envelope::ok_json(resp, "{\"status\":\"expired\"}"); }
             else { http_envelope::ok_json(resp, "{\"status\":\"pending\"}"); }
+            return;
+        }
+        if status >= 18101 && status <= 18104 {
+            admission_http::deny(resp, status as! i32);
             return;
         }
         if status == 2 {

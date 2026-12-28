@@ -9,6 +9,9 @@ import kboot_http;
 import kboot_orm;
 import kense_plugin_protocol;
 import server.domain.types;
+import server.domain.admin_policy;
+import server.application.admission_service;
+import server.interfaces.admission_http;
 import server.domain.json_codec;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
@@ -257,6 +260,17 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
         defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
         var tok: u8[>..] = [];
         var sid: u8[>..] = [];
+        var existing = types::UserRecord { .. };
+        let member = chat_repo::find_user(db, app_key, uid[..], existing);
+        let entry = admission_service::check_entry(db, app_key, "api", uid[..], member, now);
+        if entry != admin_policy::ALLOW {
+            if entry == admin_policy::PENDING {
+                committed = kboot_orm::db_commit(db).is_ok();
+                if !committed { admission_http::deny(resp, admin_policy::UNAVAILABLE); return; }
+            }
+            admission_http::deny(resp, entry);
+            return;
+        }
         if !chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}") ||
            !auth_service::issue_user_session(db, app, uid[..], utype, "", "api", "KChat API", now, tok, sid) ||
            !kboot_orm::db_commit(db).is_ok() {
@@ -283,6 +297,11 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
         var nick: u8[>..] = []; json_codec::body_str_def(body, "nickname", "", nick);
         var portrait: u8[>..] = []; json_codec::body_str_def(body, "user_portrait", "", portrait);
         let utype: i32 = if sub == "/bots/update" { 1 } else { 0 };
+        var existing = types::UserRecord { .. };
+        if !chat_repo::find_user(db, app_key, uid[..], existing) {
+            http_envelope::err_json(resp, 404, 10102, "user not found");
+            return;
+        }
         let _ = chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}");
         http_envelope::ok_null(resp);
         return;
