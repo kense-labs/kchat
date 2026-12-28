@@ -99,6 +99,15 @@ fn main() {
         exit(1);
     }
 
+    if cmd[..] == "reset-admin" {
+        var password: u8[>..] = [];
+        if !env("KCHAT_ADMIN_INITIAL_PASSWORD", password) || !schema::provision_admin(db, password[..], true) {
+            write_stderr("admin reset failed: check database and KCHAT_ADMIN_INITIAL_PASSWORD\n");
+            exit(1);
+        }
+        return;
+    }
+
     if cmd[..] == "init" {
         write_stdout(str("[kchat-server] initialized ", db_dialect::driver_name(db), " database at ", db_label[..], "\n"));
         return;
@@ -161,7 +170,7 @@ fn main() {
     if cmd[..] == "admin" {
         if port <= 0 { port = 9004; }
         write_stdout(str("[kchat-admin] listening on http://", host[..], ":", port,
-                         " (/kchat/admin/*)\n"));
+                         " (/admin/api/*)\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>
             if !is_tick {
                 admin_gateway::dispatch(db, api_port, ws_port, req, resp);

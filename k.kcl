@@ -16,6 +16,7 @@ dependencies {
     ktrade_core           = { git = "kense-labs/ktrade-core" ref = "main" }
     kense_plugin_protocol = { git = "kense-labs/kense-plugin-protocol" ref = "main" }
     ktrade_render         = { git = "kense-labs/ktrade-render" ref = "main" }
+    kcode_core            = { git = "kense-labs/kcode-core" ref = "main" }
     kboot_ddd             = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config          = { git = "kense-labs/kboot-config" ref = "main" }
     kboot_validation      = { git = "kense-labs/kboot-validation" ref = "main" }

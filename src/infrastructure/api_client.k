@@ -151,6 +151,53 @@ fn parse_activity_body(body: const u8[:], source: const u8[:], out: activity::It
     return out.len > 0;
 }
 
+fn parse_radar_body(body: const u8[:], out: activity::Item[>..]&) -> bool {
+    out.clear();
+    var nodes: json::Node[>..] = []; var dec: u8[>..] = [];
+    let root, perr = json::parse(body, nodes, dec);
+    if perr.len > 0 || !root { return false; }
+    let data = json::member(root, "data"); if !data { return false; }
+    let arr = json::member(data, "items"); if !arr { return false; }
+    json::each(arr) { elem =>
+        var title:u8[>..]=[]; var summary:u8[>..]=[]; var url:u8[>..]=[];
+        var author:u8[>..]=[]; var source:u8[>..]=[]; var published:u8[>..]=[];
+        json_codec::j_str_def(elem, "title", "", title);
+        json_codec::j_str_def(elem, "summary", "", summary);
+        json_codec::j_str_def(elem, "url", "", url);
+        json_codec::j_str_def(elem, "author", "", author);
+        json_codec::j_str_def(elem, "source_type", "radar", source);
+        json_codec::j_str_def(elem, "published", "", published);
+        if published.len == 0 { json_codec::j_str_def(elem, "published_time", "", published); }
+        let score = json_codec::j_i64(elem, "score", 0);
+        if title.len > 0 { out.push(activity::make_item(source[..], title[..], summary[..], url[..], published[..], author[..], "", str(score), "", score as! i32)); }
+    };
+    return out.len > 0;
+}
+
+fn get_radar_feed(c: const ApiClient&, user_id: const u8[:], out: activity::Item[>..]&, err: u8[>..]&) -> bool {
+    out.clear(); err.clear();
+    var path:u8[>..]=[]; path.append("/kchat/api/radar/feed?user_id="); path.append(user_id); path.append("&limit=30");
+    var body:u8[>..]=[]; if !get_envelope(c, path[..], body, err) { return false; }
+    if parse_radar_body(body[..], out) { return true; }
+    err.append("radar feed returned no items"); return false;
+}
+
+fn sync_radar(c: const ApiClient&, force: bool, synced: i64&, err: u8[>..]&) -> bool {
+    var body:u8[>..]=[]; body.append(if force { "{\"force\":true}" } else { "{\"force\":false}" });
+    var resp:u8[>..]=[]; if !post_envelope(c, "/kchat/api/radar/sync", body[..], resp, err) { return false; }
+    synced = json_codec::data_i64(resp[..], "synced", 0); return true;
+}
+
+fn set_radar_preferences(c: const ApiClient&, user_id: const u8[:], topics: const u8[:], min_score: i64, max_items: i64, language: const u8[:], err: u8[>..]&) -> bool {
+    var body:u8[>..]=[]; json_codec::jb_str(body, "user_id", user_id, true); json_codec::jb_str(body, "topics", topics, false); json_codec::jb_i64(body, "min_score", min_score, false); json_codec::jb_i64(body, "max_items", max_items, false); json_codec::jb_str(body, "language", language, false);
+    var resp:u8[>..]=[]; return post_envelope(c, "/kchat/api/radar/preferences/set", body[..], resp, err);
+}
+
+fn mark_radar_read(c: const ApiClient&, user_id: const u8[:], item_key: const u8[:], err: u8[>..]&) -> bool {
+    var body:u8[>..]=[]; json_codec::jb_str(body, "user_id", user_id, true); json_codec::jb_str(body, "item_key", item_key, false);
+    var resp:u8[>..]=[]; return post_envelope(c, "/kchat/api/radar/read", body[..], resp, err);
+}
+
 fn get_activity_feed(c: const ApiClient&, source: const u8[:], out: activity::Item[>..]&, err: u8[>..]&) -> bool {
     out.clear(); err.clear();
     if source != "github" && source != "hn" && source != "x" { err.append("invalid activity source"); return false; }
@@ -227,6 +274,15 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         err.append(": ");
         err.append(herr[..]);
         return false;
+    }
+    if resp.status == 403 && (path == "/kchat/v1/auth/wallet/challenge" || starts_with(path, "/kchat/v1/auth/wallet/poll?")) {
+        // Preserve only known admission errors. Never expose a poll secret in a UI error.
+        let code = json_codec::body_i64(resp.body[..], "code", -1);
+        if code >= 18101 && code <= 18104 {
+            resp_body.append(resp.body[..]);
+            let _ = json_codec::check_envelope(resp.body[..], err);
+            return false;
+        }
     }
     if resp.status < 200 || resp.status >= 300 {
         err.append("HTTP status ");
@@ -363,7 +419,14 @@ fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: cons
         path.append("&device_id=");
         path.append(device_id);
     }
-    if !get_envelope(c, path[..], body, err) { return false; }
+    if !get_envelope(c, path[..], body, err) {
+        let code = json_codec::body_i64(body[..], "code", -1);
+        if code == 18101 { status_out.append("login_closed"); }
+        else if code == 18102 { status_out.append("registration_closed"); }
+        else if code == 18103 { status_out.append("review_pending"); }
+        else if code == 18104 { status_out.append("review_rejected"); }
+        return status_out.len > 0;
+    }
     if !json_codec::data_str(body[..], "status", status_out) {
         err.clear(); err.append("missing status in wallet poll response");
         return false;

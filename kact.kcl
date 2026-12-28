@@ -15,7 +15,10 @@ workspace {
 
 settings {
     max_parallel_updates = 4
-    ci_timeout_sec = 120
+    // The native desktop client is a single generated translation unit. A
+    // cold clang -O2 build can exceed two minutes on developer machines while
+    // still making progress, so E2E must not kill a healthy compiler process.
+    ci_timeout_sec = 600
 }
 
 local_resource "kchat-server-build" {

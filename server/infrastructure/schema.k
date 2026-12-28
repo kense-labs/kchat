@@ -3,6 +3,7 @@
 namespace schema;
 
 import std;
+import os;
 import kboot_ddd;
 import kboot_orm;
 import server.domain.types;
@@ -19,6 +20,8 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT UNIQUE NOT NULL, password TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0, role_type INTEGER NOT NULL DEFAULT 0, parent_account TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS apps (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT UNIQUE NOT NULL, app_name TEXT NOT NULL DEFAULT '', app_secret TEXT NOT NULL, app_secure_key TEXT NOT NULL, app_type INTEGER NOT NULL DEFAULT 0, app_status INTEGER NOT NULL DEFAULT 0, alias TEXT NOT NULL DEFAULT '', ws_url TEXT NOT NULL DEFAULT '127.0.0.1:9000', api_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9000', app_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9000', max_user_count INTEGER NOT NULL DEFAULT 100000, created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS account_app_rels (account TEXT NOT NULL, app_key TEXT NOT NULL, created_time INTEGER NOT NULL, PRIMARY KEY (account, app_key));");
+    ddl.append("CREATE TABLE IF NOT EXISTS admission_policies (app_key TEXT PRIMARY KEY, login_enabled INTEGER NOT NULL CHECK(login_enabled IN (0,1)), registration_mode INTEGER NOT NULL CHECK(registration_mode IN (0,1,2)), updated_by TEXT NOT NULL, updated_time INTEGER NOT NULL);");
+    ddl.append("CREATE TABLE IF NOT EXISTS registration_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, source TEXT NOT NULL, subject TEXT NOT NULL, state INTEGER NOT NULL CHECK(state IN (1,2,3)), created_time INTEGER NOT NULL, reviewed_by TEXT NOT NULL DEFAULT '', reviewed_time INTEGER NOT NULL DEFAULT 0, UNIQUE(app_key,source,subject));");
     ddl.append("CREATE TABLE IF NOT EXISTS app_configs (app_key TEXT NOT NULL, conf_key TEXT NOT NULL, conf_value TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, conf_key));");
     ddl.append("CREATE TABLE IF NOT EXISTS global_confs (conf_key TEXT PRIMARY KEY, conf_value TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', user_portrait TEXT NOT NULL DEFAULT '', user_type INTEGER NOT NULL DEFAULT 0, phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', login_account TEXT NOT NULL DEFAULT '', login_pass TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, ext_fields TEXT NOT NULL DEFAULT '{}', settings TEXT NOT NULL DEFAULT '{}', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL, UNIQUE(app_key, user_id));");
@@ -51,6 +54,9 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS user_msg_reads (app_key TEXT NOT NULL, msg_id TEXT NOT NULL, user_id TEXT NOT NULL, read_time INTEGER NOT NULL, PRIMARY KEY (app_key, msg_id, user_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS feedbacks (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, content TEXT NOT NULL, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS qr_logins (qr_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0, user_id TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL);");
+    ddl.append("CREATE TABLE IF NOT EXISTS wallet_address_claims (app_key TEXT NOT NULL, address TEXT NOT NULL, PRIMARY KEY(app_key,address));");
+    ddl.append("CREATE TABLE IF NOT EXISTS wallet_identities (app_key TEXT NOT NULL, address TEXT NOT NULL, user_id TEXT NOT NULL, is_linked INTEGER NOT NULL CHECK(is_linked IN (0,1)), created_time INTEGER NOT NULL, PRIMARY KEY(app_key,address), UNIQUE(app_key,user_id,is_linked));");
+    ddl.append("CREATE INDEX IF NOT EXISTS idx_users_wallet ON users(app_key,lower(login_account));");
     ddl.append("CREATE TABLE IF NOT EXISTS wallet_challenges (challenge_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, nonce TEXT NOT NULL, message TEXT NOT NULL, poll_secret TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, wallet_address TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', auth_token TEXT NOT NULL DEFAULT '', expires_time INTEGER NOT NULL, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS conver_tag_rels (app_key TEXT NOT NULL, user_id TEXT NOT NULL, tag TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, sub_channel TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, tag, target_id, channel_type, sub_channel));");
     ddl.append("CREATE TABLE IF NOT EXISTS global_conver_tags (app_key TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, target_id, channel_type));");
@@ -107,17 +113,10 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
 
     let now = kboot_ddd::now_ms();
 
-    // Seed default superadmin account: admin / 123456 (role_type = 0 = SuperAdmin)
-    var pass_hash: u8[>..] = [];
-    token::sha1_hex("123456", pass_hash);
-    let st_acc, e1 = kboot_orm::db_prepare(db,
-        "INSERT INTO accounts(account, password, state, role_type, parent_account, created_time, updated_time) VALUES('admin', ?, 0, 0, '', ?, ?) ON CONFLICT DO NOTHING");
-    if e1.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st_acc, 1, pass_hash[..]);
-        let _ = kboot_orm::sqlite_bind_int(st_acc, 2, now);
-        let _ = kboot_orm::sqlite_bind_int(st_acc, 3, now);
-        let _ = kboot_orm::sqlite_step(st_acc);
-        kboot_orm::sqlite_finalize(st_acc);
+    // Never install a shared fallback password or override a changed password on boot.
+    var initial: u8[>..] = [];
+    if env("KCHAT_ADMIN_INITIAL_PASSWORD", initial) && initial.len > 0 {
+        let _ = provision_admin(db, initial[..], false);
     }
 
     // Seed default connect_address for Navigator
@@ -193,4 +192,24 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     }
 
     return kboot_ddd::DomainError { .. };
+}
+
+// Explicit rotation is available only to the operator via kchat-server reset-admin.
+fn provision_admin(db: const kboot_orm::Db&, password: const u8[:], rotate: bool) -> bool {
+    if password.len == 0 { return false; }
+    var digest: u8[>..] = [];
+    token::sha1_hex(password, digest);
+    let sql = if rotate {
+        "INSERT INTO accounts(account,password,state,role_type,parent_account,created_time,updated_time) VALUES('admin',?,0,0,'',?,?) ON CONFLICT(account) DO UPDATE SET password=excluded.password,updated_time=excluded.updated_time"
+    } else {
+        "INSERT INTO accounts(account,password,state,role_type,parent_account,created_time,updated_time) VALUES('admin',?,0,0,'',?,?) ON CONFLICT DO NOTHING"
+    };
+    let st, e = kboot_orm::db_prepare(db, sql);
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let now = kboot_ddd::now_ms();
+    let _ = kboot_orm::sqlite_bind_text(st, 1, digest[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 2, now);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, now);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }

@@ -8,6 +8,7 @@ import time;
 import json;
 import kgpui;
 import server.domain.eth_wallet;
+import src.domain.json_codec;
 import src.domain.protocol;
 import src.domain.message;
 import src.domain.thumbnail;
@@ -15,6 +16,7 @@ import src.domain.voice;
 import src.domain.translator;
 import src.domain.link_preview;
 import src.infrastructure.api_client;
+import src.infrastructure.device_vault;
 import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
 import src.application.chat_state;
@@ -62,6 +64,22 @@ fn wallet_login_e2e(api: const api_client::ApiClient&, priv_be: const u8[:], add
         return false;
     }
     return api_client::wallet_verify(api, ch.challenge_id[..], addr, sig[..], auth_out, err, device_id);
+}
+
+fn assert_linked_history(ws: ws_client::WsClient&, target: const u8[:], kind: i32,
+                         expected_id: const u8[:], text: const u8[:]) {
+    var q: u8[>..] = [];
+    protocol::enc_qry_hismsgs(target, kind, 0, 20, q);
+    var ev = ws_client::WsEvent { .. };
+    assert(ws_client::query(ws, "migration", "qry_hismsgs", "", q[..]));
+    assert(wait_event_kind(ws, ws_client::EV_QUERY_ACK, "migration", ev) && ev.code == 0);
+    var history: protocol::DownMsgPb[>..] = [];
+    protocol::decode_down_msgs_list(ws_client::reply_data(ws, ev), history);
+    var matched = false;
+    for row in history {
+        if row.msg_id[..] == expected_id && find(row.msg_content[..], text) >= 0 { matched = true; }
+    }
+    assert(matched);
 }
 
 fn extract_js_msg(html: const u8[:], out: u8[>..]&) -> bool {
@@ -341,7 +359,7 @@ fn main() {
     assert(api_client::resolve_org(server[..], "100001", setting, err));
     assert(setting.app_key[..] == "kchat");
 
-    // 2. MetaMask EIP-191 Wallet Login for Alice & Bob (and verify legacy password routes disabled)
+    // 2. KChat Wallet EIP-191 Wallet Login for Alice & Bob (and verify legacy password routes disabled)
     let ts = time::wall_ns() / 1000000;
     var a_priv: u8[>..] = []; var a_addr: u8[>..] = [];
     var b_priv: u8[>..] = []; var b_addr: u8[>..] = [];
@@ -590,8 +608,8 @@ fn main() {
     assert(b_relogin.user_id[..] == b_auth.user_id[..] && b_relogin.address[..] == b_addr[..]);
     assert(!api_client::wallet_verify(base_api, b_ch.challenge_id[..], b_addr[..], b_sig[..], bad_auth, err));
 
-    // 12. Full UI + KChatState + live kfik-routed MetaMask E2E flow:
-    //     UI Connect MetaMask -> /auth/wallet/connect HTML -> EIP-191 Sign -> /verify -> Desktop Poll -> WS -> Send
+    // 12. Full UI + KChatState + live kfik-routed KChat Wallet E2E flow:
+    //     UI Connect KChat Wallet -> /auth/wallet/connect HTML -> EIP-191 Sign -> /verify -> Desktop Poll -> WS -> Send
     var app = kgpui::App<i64> { .. };
     var tree = kgpui::Tree { .. };
     var drv = kgpui::TestDriver { .. };
@@ -612,7 +630,7 @@ fn main() {
     assert(ui_st.wallet_pending && ui_st.wallet_launch_pending && ui_st.wallet_challenge_id.len > 0);
     var connect_html: u8[>..] = [];
     assert(api_client::do_http(base_api, "GET", ui_st.wallet_connect_url[..], "", "", "", connect_html, err));
-    assert(find(connect_html[..], "window.ethereum") >= 0 && find(connect_html[..], "personal_sign") >= 0);
+    assert(find(connect_html[..], "KChat Wallet") >= 0 && find(connect_html[..], "ethers.js") >= 0);
     var ui_msg: u8[>..] = [];
     assert(extract_js_msg(connect_html[..], ui_msg));
     var c_sig: u8[>..] = [];

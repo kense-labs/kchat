@@ -14,7 +14,40 @@ KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯�
 
 [查看矢量图](docs/kchat-architecture.svg)
 
-全部外部 HTTP 与 WebSocket 流量统一经由 `kfik`（`127.0.0.1:9000`，[`gateway/kchat.acl`](gateway/kchat.acl)）进入。`kfik` 将客户端接口（`/kchat/v1/*`）、二进制 Protobuf3+XOR WebSocket（`/kchat/ws`、`/kchat/ws/bot`）、文件服务（`/kchat/files/*`）、节点导航（`/kchat/nav/*`）、服务端接口（`/kchat/api/*`）与管理接口（`/kchat/admin/*`）路由至后端四个 KBoot 服务（`kchat-connect`、`kchat-api`、`kchat-nav`、`kchat-admin`）。服务间内部调用（`/kchat/internal/*`）仅限本机回环 `:9003`，不通过 `kfik` 对外暴露。
+全部外部 HTTP 与 WebSocket 流量统一经由 `kfik`（`127.0.0.1:9000`，[`gateway/kchat.acl`](gateway/kchat.acl)）进入。`kfik` 将客户端接口（`/kchat/v1/*`）、二进制 Protobuf3+XOR WebSocket（`/kchat/ws`、`/kchat/ws/bot`）、文件服务（`/kchat/files/*`）、节点导航（`/kchat/nav/*`）、服务端接口（`/kchat/api/*`）与管理接口（`/admin`、`/admin/api/*`）路由至后端四个 KBoot 服务（`kchat-connect`、`kchat-api`、`kchat-nav`、`kchat-admin`）。服务间内部调用（`/kchat/internal/*`）仅限本机回环 `:9003`，不通过 `kfik` 对外暴露。
+
+## 管理后台
+
+运行 `k task up` 后访问 [KChat 管理控制台](http://127.0.0.1:9000/admin)。网页与 CLI 均使用 `/admin/api/`，部署时只通过 HTTPS 开放管理路径。使用管理账号登录，刷新网页后需要重新登录。
+
+在应用管理中创建应用或查看用户。顶部应用选择器用于切换用户、群组、机器人和敏感词的管理范围。搜索、排序和分页作用于接口返回的最近 100 条记录（敏感词为 200 条）。只有超级管理员可新增或停启管理账号，当前账号和内置账号不能被停用或删除。
+
+超级管理员可在「系统 → 注册与登录」为当前应用设置访问策略。默认允许登录和直接注册。关闭登录会阻止新登录及首次注册，不会踢出已有会话。关闭注册时，已有用户仍可登录。策略不会影响后台管理账号。
+
+开启审核后，钱包签名验证成功或服务端提交注册时会产生申请。通过后需重新登录或重试注册，批准本身不会创建账号或签发令牌。已在等待或已拒绝的申请不会因切换到直接注册而自动放行。审核列表优先展示待处理申请，最多 100 条。
+
+钱包仍按应用和规范化后的以太坊地址匹配原有账号。后台仅接收签名和地址，不接收助记词或私钥。
+
+首次启动前，从部署密钥注入 `KCHAT_ADMIN_INITIAL_PASSWORD` 以创建 `admin`。常规重启不覆盖已有密码。若需要轮换，使用相同的数据库配置和该环境变量执行 `./build/kchat-server reset-admin`，再同步更新部署密钥。请勿在命令行参数或版本库中填写密码。
+
+## KChat 钱包与账号迁移
+
+### 桌面端与 Android
+
+选择「使用 KChat 钱包登录」，设置并确认至少 12 个字符的本机密码。首次授权时，请核对客户端和授权页的设备地址，使用原 KChat Wallet 地址签名一次。客户端自动登录原账号，保留用户 ID、好友、群组和消息。退出登录后，在同一设备上输入本机密码即可再次登录。
+
+每台设备独立生成并加密保存登录密钥。请保留原 KChat Wallet 钱包，换设备或清除应用数据后需要重新授权。浏览器备份只适用于网页钱包。KChat 不导入原私钥，也不会转移资产。
+
+### 网页钱包（其他钱包或注册）
+
+1. 从 KChat 客户端发起钱包登录。在浏览器中核对站点和签名请求，只批准本人刚刚发起的请求。
+2. 已有用户选择「使用 KChat Wallet 首次授权」，选中原地址，设置至少 12 个字符的本机钱包密码。KChat 在浏览器内自动生成并加密新钱包。核对应用和两个地址后，在 KChat Wallet 中签名一次即可绑定并登录，原账号、好友、群组和聊天记录保持不变。
+3. 登录成功后下载加密 JSON 备份，将密码与文件分开保存。下次在同一浏览器打开授权页时，只需输入钱包密码，不需要 KChat Wallet。换设备或清除站点数据后，选择「从加密备份恢复」。不要向任何人提供助记词、私钥或备份密码。
+4. 原地址仍可登录。每个账号只能关联一个额外的网页钱包地址，已有独立账号不能合并。仅在需要独立账号时选择「注册独立新账号」。两种方式均遵守应用登录开关与封禁限制。
+
+此钱包用于身份授权，没有转账功能。私钥在浏览器内生成，加密后保存在当前站点的本地存储中。服务端无法重置钱包密码。客户端打开的授权页必须通过 HTTPS 提供，开发测试可使用回环地址。
+
+`make build-server` 使用 `scripts/prepare_wallet.py` 校验 ethers 发行包，提取浏览器组件和许可证到 `build/wallet/`。离线构建可设置 `KCHAT_ETHERS_ARCHIVE` 指向已缓存的 `ethers-6.18.0.tgz`。部署时同时发布 `build/kchat-server` 和 `build/wallet/` 下的 `ethers.js`、`LICENSE.md`，从项目目录启动或挂载到 `/app/build/`。浏览器仅从本站加载经完整性校验的脚本。
 
 ## 02　KBoot DDD 分层边界
 
@@ -34,7 +67,7 @@ KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯�
 ## 03　KChat 协议规范与服务拓扑
 
 - **统一网关入口**：`http://127.0.0.1:9000`（`ws://127.0.0.1:9000/kchat/ws`）
-- **接口路由**：`/kchat/ws`、`/kchat/ws/bot`、`/kchat/v1/*`、`/kchat/nav/*`、`/kchat/api/*`、`/kchat/admin/*`、`/kchat/files/*`
+- **接口路由**：`/kchat/ws`、`/kchat/ws/bot`、`/kchat/v1/*`、`/kchat/nav/*`、`/kchat/api/*`、`/admin`、`/admin/api/*`、`/kchat/files/*`
 - **请求头**：`x-kchat-app`、`x-kchat-token`、`Authorization`、`x-kchat-nonce`、`x-kchat-timestamp`、`x-kchat-signature`、`x-kchat-request-id`
 - **传输协议与消息类型**：`protoId = "kchat1v1"`（Protobuf3 + 8 字节 XOR）；`kchat:text`、`kchat:img`、`kchat:file`、`kchat:recall`、`kchat:recallinfo`、`kchat:stream`、`kchat:online`
 - **默认本地工作区**：`app_key = "kchat"`，`alias = "100001"`
@@ -46,7 +79,7 @@ KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯�
 | `kchat-connect` | KChat WebSocket（`/kchat/ws`）、客户端接口（`/kchat/v1/*`）、文件服务（`/kchat/files/*`） | `:9003/health` |
 | `kchat-api` | KChat 服务端接口（`/kchat/api/*`） | `:9001/health` |
 | `kchat-nav` | KChat 接入导航服务（`/kchat/nav/*`） | `:9002/health` |
-| `kchat-admin` | KChat 管理后台接口（`/kchat/admin/*`） | `:9004/health` |
+| `kchat-admin` | KChat 管理后台接口（`/admin`、`/admin/api/*`） | `:9004/health` |
 | `kchat-gateway` | `kfik` 统一边缘网关，路由全部外部流量（`gateway/kchat.acl`） | `:9000/health` |
 
 ## 依赖声明（`k.kcl` / `k.lock`）
@@ -145,3 +178,7 @@ macOS 上运行 `make macos-app` 可生成带图标的本地客户端 `build/KCh
 离线输入需要本地引擎和模型。在装有 Homebrew 的 Mac 上可执行 `brew install whisper.cpp` 后点击「重新检测」。自定义安装可将 `KCHAT_WHISPER_CLI` 设为可执行文件路径，重新启动后选择「自动」。下载 Tiny、Base 或 Small Q5 之一即可，文件通过大小和 SHA-256 校验后才可用。
 
 运行 `k --locked --offline --debug voice_live.k` 可在临时目录测试下载中断、重试、完整性校验、截断检测和删除。此命令的编译依赖离线解析，测试本身需要联网下载约 74 MiB 的 Tiny 模型。
+
+### KCode 工作菜单
+
+左侧 ActivityBar 的“工作”菜单进入内嵌的纯 K **KCode** 工作台。工作台提供对话、工作区、文件、Git、终端、预览、插件和模板分区，使用代码括号图标并运行在 KChat 桌面宿主内。

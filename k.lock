@@ -1,5 +1,5 @@
 KLOCK	1
-project	kchat	.	0.2.22	16548c3dd5f93cacb3eda85b76938fde76e28b2608a7ac871b2fb7a499872223
+project	kchat	.	0.2.22	9a8b59f114905c93f5cd52d71b37a4dcb0e652845a3a6016863bebe43010716e
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe	00f2331b65ebcc6d4ed2144deca8f9deb8753b79e008d8ef83995415b2aacabb	f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe
 git	kgpui	https://github.com/kense-labs/kgpui	1.1.2	1ae1cbded4bf948d2abc89c7b8b7757fe62f85d6	ecf8ba45a5e8a77330c078c9e272dfb67e63c5affc49449d3c952a431152c39d	1ae1cbded4bf948d2abc89c7b8b7757fe62f85d6
 git	gfx	https://github.com/kense-labs/k-gfx	1.0.0	273ba3f0521d2eb3294163b749e7954a71e8a33f	adeb7107be6d3a7fe2e8b98f6435be080936fab9de54ea45f72ff2a63b5543a0	main
@@ -7,6 +7,7 @@ git	ui	https://github.com/kense-labs/k-ui	0.8.3	facf154d92726b506139a4d109bab4f3
 git	ktrade_core	https://github.com/kense-labs/ktrade-core	0.1.0	9ca02787748ee82dd1eb0935199e3e7b20c7463f	bc8eae8981cbfb679b5fff42d7fe8c3626b781df9040590240c81bacf84c14fd	main
 git	kense_plugin_protocol	https://github.com/kense-labs/kense-plugin-protocol	0.1.0	7151b8182657d16c3e3ab4f03ef53b7ae3f54a93	80670fbf6d8a6d3044b79d6065fd1fc92de02d266dcdc948893e4fcc0e0e5156	main
 git	ktrade_render	https://github.com/kense-labs/ktrade-render	0.1.0	fa59e433d72a6be464204cb3404ffb883055a46f	3dcc06e7f43692b7190550971a9a37c6bb4a3f406d2d8eb9a4f77cd96aa4d0a5	main
+git	kcode_core	https://github.com/kense-labs/kcode-core	0.1.0	c1d0c9b4817dd272dcf51d3c82f365cb4f116c53	a1728ad7ba7addf67e103a6fa85cb2f8f998fa2277dc1bd678eadd1fa74e68c6	main
 git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	fd6cc4ade48149ac7c90c40644565f0e8ed1dea4	5d0883cf6ea179fbf90cf0703f1d083715e539495c850b00a78c5e00dc8fc2a4	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	d045b8651fff28010218c74dba079ab8a463c96b	4ed1471c0ab95f88d42230f45ada01c3f7bd05bd8f826cfbf27c3c2fe366c8fb	main
 git	kboot_validation	https://github.com/kense-labs/kboot-validation	0.5.0	c77c8b8439937b89b1c1c955f79a08a3e66813dc	8e7c39028277a3ad82b6014733e1477f8279e172d1f7a292c7f51b902487d61e	main
@@ -26,16 +27,17 @@ edge	0	10	run	main
 edge	0	11	run	main
 edge	0	12	run	main
 edge	0	13	run	main
+edge	0	14	run	main
 edge	6	5	run	main
 edge	7	5	run	main
 edge	7	6	run	main
 edge	7	3	run	main
 edge	7	4	run	main
-edge	10	8	run	main
-edge	11	8	run	main
 edge	11	9	run	main
-edge	11	10	run	main
-edge	12	8	run	main
-edge	13	8	run	main
-edge	13	11	run	main
-checksum	e3d512246a72a83e6cd63f30cc38b08935c9f0f63bbc2a0584a1914f0d581d03
+edge	12	9	run	main
+edge	12	10	run	main
+edge	12	11	run	main
+edge	13	9	run	main
+edge	14	9	run	main
+edge	14	12	run	main
+checksum	85eabb5b6a2fe226ba75f5bc63035b46c3643736aad645e855e86c5b70dfae5f

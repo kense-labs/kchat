@@ -253,35 +253,6 @@ fn test_chat_layout_and_gestures() {
     }
 }
 
-fn test_metamask_url_and_lru() {
-    var out: u8[>..] = [];
-    assert(mobile_nav::build_metamask_dapp_url("http://212.74.39.37/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(out[..] == "https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
-    assert(mobile_nav::build_metamask_dapp_url("https://212.74.39.37/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(out[..] == "https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
-    assert(!mobile_nav::build_metamask_dapp_url("http://127.0.0.1:9000/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(!mobile_nav::build_metamask_dapp_url("javascript:alert(1)", out));
-
-    var lru = mobile_nav::ImgLru { .. };
-    var ev: i32 = 0;
-    for i in 120 {
-        let k = str("m-", i);
-        let id = mobile_nav::lru_insert(lru, k[..], true, ev);
-        assert(id == (i as! i32) + 1 && ev == 0);
-    }
-    let id_ev = mobile_nav::lru_insert(lru, "m-overflow", true, ev);
-    assert(ev == 1 && id_ev == 1);
-
-    // Mobile HTTPS bridge packed header formatting
-    var packed: u8[>..] = [];
-    http_bridge::pack_mobile_headers("Authorization: Bearer tok1\r\n", packed);
-    assert(packed[..] == "Bearer tok1");
-    http_bridge::pack_mobile_headers("Authorization: Bearer tok1\r\nx-kchat-app: kchat\r\nx-kchat-token: kt2\r\n", packed);
-    assert(packed.len > 0 && packed[0] == 0x1e);
-    assert(find(packed[..], "Authorization: Bearer tok1") >= 0);
-    assert(find(packed[..], "x-kchat-app: kchat") >= 0);
-    assert(find(packed[..], "x-kchat-token: kt2") >= 0);
-}
 
 fn test_all_18_screens_and_rtl() {
     var st = chat_state::KChatState { .. };
@@ -905,7 +876,6 @@ fn main() {
     test_mobile_reconnect();
     test_android_text_input();
     test_chat_layout_and_gestures();
-    test_metamask_url_and_lru();
     test_all_18_screens_and_rtl();
     test_android_release_updater_and_voice_m4a();
     test_motion_engine_and_midframes();

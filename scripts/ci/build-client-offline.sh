@@ -17,7 +17,7 @@ NATIVE_ROOT=${KLANG_NATIVE_ROOT:-"$HOME/.klang/build/native"}
 mkdir -p "$ROOT_DIR/build"
 
 run_build() {
-    env "${compiler[@]}" build --locked --offline main.k -O2 -o "$OUTPUT" 2>&1 | tee "$LOG"
+    env "${compiler[@]}" build --locked --offline --debug main.k -O0 -o "$OUTPUT" 2>&1 | tee "$LOG"
 }
 
 if run_build; then

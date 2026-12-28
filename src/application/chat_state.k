@@ -19,6 +19,8 @@ import src.domain.voice;
 import src.domain.release_info;
 import src.domain.activity;
 import src.infrastructure.api_client;
+import src.infrastructure.device_vault;
+import src.domain.device_wallet;
 import src.infrastructure.attachments;
 import src.infrastructure.http_bridge;
 import src.infrastructure.preferences;
@@ -36,6 +38,7 @@ const NAV_CONTACTS:  i32 = 1;
 const NAV_TRADE:     i32 = 2;
 const NAV_ACTIVITY:  i32 = 3;
 const NAV_SETTINGS:  i32 = 4;
+const NAV_KCODE:     i32 = 5;
 
 // Conversation filters
 const FILTER_ALL:    i32 = 0;
@@ -115,6 +118,18 @@ fn set512(dst: u8[..512]&, src: const u8[:]) {
 fn set4096(dst: u8[..4096]&, src: const u8[:]) {
     dst.clear();
     let n = if src.len > 4096 { 4096 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn set2048(dst: u8[..2048]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 2048 { 2048 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn set65536(dst: u8[..65536]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 65536 { 65536 } else { src.len };
     dst.append(src[..n]);
 }
 
@@ -311,6 +326,15 @@ root struct KChatState {
     trade_pine_run_req: bool      = false,
     trade_share_req:    bool      = false,
 
+    kcode_rpc_ok:       bool       = false,
+    kcode_rpc_method:   u8[..64]  = "",
+    kcode_rpc_response: u8[..65536] = "",
+    kcode_workspace_root: u8[..4096] = "",
+    kcode_provider_executable: u8[..4096] = "",
+    kcode_provider_args: u8[..4096] = "",
+    kcode_output_expanded: bool = false,
+    kcode_log_query: u8[..256] = "",
+
     // Appearance & preferences
     dark:            bool    = false,
     accent:          i32     = message::ACCENT_BLUE,
@@ -385,6 +409,9 @@ root struct KChatState {
     toast_text:      u8[..256] = "",
     auth_error:      u8[..256] = "",
     server_status:   u8[..128] = "",
+    device_form:           bool = false,
+    device_setup:          bool = false,
+    device_address:        u8[..64] = "",
     wallet_pending:        bool     = false,
     wallet_launch_pending: bool     = false,
     wallet_app_key:        u8[..128] = "",
@@ -1678,7 +1705,56 @@ fn refresh_ws_bootstrap(st: KChatState&, wsc: ws_client::WsClient&) {
     subscribe_presence(st, wsc);
 }
 
+fn clear_wallet_input(st: KChatState&) {
+    secure_zero(st.in_password[..]);
+    secure_zero(st.in_confirm[..]);
+    st.in_password.clear();
+    st.in_confirm.clear();
+}
+
+fn has_device_key(st: const KChatState&, platform: const u8[:]) -> bool {
+    let dir = preferences::directory();
+    return device_vault::exists(dir[..], trim(st.in_server[..]), trim(st.in_org[..]), platform);
+}
+
+fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
+    if st.session.active { return false; }
+    if st.wallet_pending {
+        if st.wallet_connect_url.len > 0 { st.wallet_launch_pending = true; }
+        return false;
+    }
+    if !validate_server_field(st) || !validate_org_field(st) { return false; }
+    let url = trim(st.in_server[..]);
+    if !starts_with(url,"https://") && !starts_with(url,"http://127.0.0.1:") && !starts_with(url,"http://localhost:") {
+        set256(st.auth_error, message::tr(st.zh,"Wallet sign-in requires HTTPS.","本机钱包登录需要 HTTPS。")); return false;
+    }
+    st.auth_error.clear();
+    let exists = has_device_key(st,platform);
+    if !st.device_form || exists == st.device_setup {
+        clear_wallet_input(st);
+        st.device_form = true;
+        st.device_setup = !exists;
+        return false;
+    }
+    var characters: i64 = 0;
+    let password = trim(st.in_password[..]);
+    for i in password.len {
+        if (password[i] & 192) != 128 { characters += 1; }
+    }
+    if !device_wallet::accept_password(st.device_setup,exists,characters,st.in_password[..] == st.in_confirm[..]) {
+        set256(st.auth_error, if exists { message::tr(st.zh,"Enter your wallet password.","请输入本机钱包密码。") }
+            else { message::tr(st.zh,"Use 12+ characters and match both passwords.","请设置至少 12 位密码，并确认两次输入一致。") });
+        return false;
+    }
+    return start_wallet_login(st);
+}
+
 fn cancel_wallet_login(st: KChatState&) {
+    clear_wallet_input(st);
+    st.auth_start_pending = false;
+    st.device_form = false;
+    st.device_setup = false;
+    st.device_address.clear();
     st.wallet_pending = false;
     st.wallet_launch_pending = false;
     st.wallet_challenge_id.clear();
@@ -1832,8 +1908,35 @@ fn apply_auth_start_result(st: KChatState&, ok: bool, app_key: const u8[:], ws_h
     while srv_end > 0 && srv[srv_end - 1] == '/' { srv_end -= 1; }
     let connect_url = str(srv[..srv_end], "/kchat/v1/auth/wallet/connect?id=", challenge_id, if st.zh { "&lang=zh" } else { "&lang=en" });
     set512(st.wallet_connect_url, connect_url[..]);
-    set128(st.server_status, message::tr(st.zh, "Waiting for MetaMask signature…", "请在浏览器中完成 MetaMask 签名…"));
+    set128(st.server_status, message::tr(st.zh, "Waiting for wallet signature…", "请在浏览器中完成钱包签名…"));
     st.wallet_next_poll = ws_client::mono_ms() + 700;
+}
+
+fn apply_device_result(st: KChatState&, ok: bool, app: const u8[:], ws: const u8[:], cid: const u8[:],
+                       secret: const u8[:], err: const u8[:], address: const u8[:], pairing: bool, platform: const u8[:]) {
+    if !st.wallet_pending || st.session.active { return; }
+    if !st.device_form {
+        apply_auth_start_result(st,ok,app,ws,cid,secret,err);
+        return;
+    }
+    if !ok || address.len != 42 {
+        st.device_setup = !has_device_key(st,platform);
+        st.wallet_pending = false;
+        st.server_status.clear();
+        set256(st.auth_error, if err == "wallet_locked" { message::tr(st.zh,"Check the wallet password and device storage.","请检查钱包密码和本机存储。") }
+            else if err.len > 0 { err } else { message::tr(st.zh,"Wallet unavailable.","钱包暂不可用。") });
+        return;
+    }
+    apply_auth_start_result(st,true,app,ws,cid,secret,"");
+    set64(st.device_address,address);
+    st.wallet_launch_pending = device_wallet::open_provider(ok,st.wallet_pending,pairing);
+    if !st.wallet_launch_pending {
+        st.wallet_connect_url.clear();
+        set128(st.server_status,message::tr(st.zh,"Signing in…","正在登录…"));
+        st.wallet_next_poll = 0;
+    } else {
+        set128(st.server_status,message::tr(st.zh,"Confirm this address in KChat Wallet","请在 KChat Wallet 核对本机地址并授权"));
+    }
 }
 
 fn start_wallet_login(st: KChatState&) -> bool {
@@ -1874,14 +1977,32 @@ fn apply_wallet_poll_result(st: KChatState&, wsc: ws_client::WsClient&, ok: bool
     let srv = trim(st.in_server[..]);
     let org = trim(st.in_org[..]);
     if status == "authorized" {
+        if st.device_form && (st.device_address.len != 42 || st.device_address[..] != auth.address[..]) {
+            cancel_wallet_login(st);
+            set256(st.auth_error,message::tr(st.zh,"Wallet address mismatch.","登录地址与本机钱包不一致。"));
+            return false;
+        }
         let app_key = st.wallet_app_key;
         let ws_host = st.wallet_ws_host;
         activate_wallet_session(st, wsc, srv, org, app_key[..], ws_host[..], auth, resolved_ws);
         return true;
     }
+    if status == "login_closed" || status == "registration_closed" || status == "review_pending" || status == "review_rejected" {
+        cancel_wallet_login(st);
+        if status == "login_closed" {
+            set256(st.auth_error, message::tr(st.zh, "Sign-in is disabled.", "当前应用已关闭登录。"));
+        } else if status == "registration_closed" {
+            set256(st.auth_error, message::tr(st.zh, "Registration is closed.", "当前应用已关闭注册。"));
+        } else if status == "review_pending" {
+            set256(st.auth_error, message::tr(st.zh, "Registration pending. Sign in again after approval.", "注册申请已提交，审核通过后请重新登录。"));
+        } else {
+            set256(st.auth_error, message::tr(st.zh, "Registration declined. Contact your administrator.", "注册申请未通过，请联系管理员。"));
+        }
+        return true;
+    }
     if status == "expired" || status == "consumed" {
         cancel_wallet_login(st);
-        set256(st.auth_error, message::tr(st.zh, "MetaMask sign-in expired. Click Sign in with MetaMask again.", "MetaMask 签名请求已过期，请重新点击「使用 MetaMask 钱包登录」。"));
+        set256(st.auth_error, message::tr(st.zh, "Wallet sign-in expired. Click Sign in with wallet again.", "钱包签名请求已过期，请重新点击「使用钱包登录」。"));
         return true;
     }
     return false;

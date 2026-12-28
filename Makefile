@@ -22,10 +22,13 @@ install-cli: build-cli
 	install -d "$(HOME)/.local/bin"
 	install -m 755 build/cli/kchat "$(HOME)/.local/bin/kchat"
 
-build-server: build/kchat-server
+build/wallet/ethers.js: scripts/prepare_wallet.py
+	python3 -B scripts/prepare_wallet.py
+
+build-server: build/kchat-server build/wallet/ethers.js
 	@mkdir -p data
 
-build/kchat-server: server_main.k k.kcl k.lock Makefile $(shell find server src/domain -name '*.k')
+build/kchat-server: server_main.k assets/kchat-flat-128.png assets/auth-bg.png k.kcl k.lock Makefile $(shell find server src/domain -name '*.k')
 	@mkdir -p build
 	$(K) build --locked --offline server_main.k -O2 -o build/kchat-server
 
@@ -33,7 +36,7 @@ build/kchat-server: server_main.k k.kcl k.lock Makefile $(shell find server src/
 # Build once before starting the supervisor, then let kact track input changes.
 build-client: build/kchat
 
-build/kchat: scripts/ci/build-client-offline.sh main.k k.kcl k.lock Makefile $(shell find src assets -type f ! -name 'cli_*.k' ! -name '*_commands.k' ! -name 'kchat_cli.k')
+build/kchat: server/domain/eth_wallet.k scripts/ci/build-client-offline.sh main.k k.kcl k.lock Makefile $(shell find src assets -type f ! -name 'cli_*.k' ! -name '*_commands.k' ! -name 'kchat_cli.k')
 	@mkdir -p build
 	bash scripts/ci/build-client-offline.sh $(K)
 
@@ -60,14 +63,18 @@ layers:
 	$(KFIK) validate --config gateway/kchat.acl
 
 check: layers
+	$(K) verify --locked --offline device_wallet_test.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/device_wallet.k --solver builtin --stats
 	@set -e; for entry in cli_main.k cli_test.k cli_*_test.k radar_test.k radar_service_test.k cli_live.k async_net_test.k perf_state_test.k server_perf_test.k perf_render_test.k redis_client_test.k redis_directory_test.k; do \
 	  $(K) check --locked --offline "$$entry"; done
+	$(K) check --locked --offline admission_live.k
 	$(K) check --locked --offline server_main.k
 	$(K) check --locked --offline main.k
 	$(K) check --locked --offline pb_test.k
 	$(K) check --locked --offline draft_writer_test.k
 	$(K) check --locked --offline session_test.k
 	$(K) check --locked --offline ui_test.k
+	$(K) check --locked --offline kcode_bridge_test.k
 	$(K) check --locked --offline update_e2e.k
 	$(K) check --locked --offline e2e_live.k
 	$(K) check --locked --offline session_live.k
@@ -75,21 +82,30 @@ check: layers
 	$(K) check --locked --offline mobile_test.k
 	$(K) verify --locked --offline src/domain/unread.k --solver builtin --stats
 	$(K) verify --locked --offline server/domain/radar.k --solver builtin --stats
+	$(K) verify --locked --offline server/domain/admin_policy.k --solver builtin --stats
 
 build/ui_test: scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server -name '*.k')
 	@mkdir -p build
 	$(K) build --locked --offline --debug -O2 --cc "$(CURDIR)/scripts/ci/ui-test-cc.sh" ui_test.k -o build/ui_test
 
 test: layers build/ui_test
+	$(K) build --locked --offline device_wallet_test.k -O2 -o build/device_wallet_test
+	./build/device_wallet_test
 	python3 -B scripts/test_e2e_ports.py
-	@set -e; for entry in cli_test.k cli_*_test.k radar_test.k radar_service_test.k perf_state_test.k server_perf_test.k perf_render_test.k; do \
+	@set -e; for entry in cli_test.k cli_*_test.k radar_test.k radar_service_test.k; do \
 	  $(K) --locked --offline --debug "$$entry"; done
+	# The large client-state fixtures exceed TinyCC's expression stack.
+	@set -e; for name in perf_state_test server_perf_test perf_render_test; do \
+	  $(K) build --locked --offline --debug "$$name.k" -o "build/$$name"; \
+	  "./build/$$name"; done
 	$(K) test --build --locked --offline --debug --timeout 120 async_net_test.k
 	$(K) test --build --locked --offline --debug --timeout 30 draft_writer_test.k
 	$(K) --locked --offline --debug pb_test.k
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_test.k
 	./build/ui_test
+	$(K) build --locked --offline kcode_bridge_test.k -o build/kcode_bridge_test
+	./build/kcode_bridge_test
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
 	./build/update_e2e
@@ -97,21 +113,22 @@ test: layers build/ui_test
 # Build the live test clients before the final server/desktop freshness
 # check. A long native build must not consume kact's readiness window.
 LIVE_INPUTS := k.kcl k.lock $(shell find server src -name '*.k')
-build/e2e_live build/cli_live build/session_live: build/%: %.k $(LIVE_INPUTS)
+build/e2e_live build/cli_live build/session_live build/admission_live: build/%: %.k $(LIVE_INPUTS)
 	@mkdir -p build
 	$(K) build --locked --offline $< -O0 -o $@
 
-e2e: layers build/e2e_live build/cli_live build/session_live
+e2e: layers build/e2e_live build/cli_live build/session_live build/admission_live
 	$(MAKE) build
 	python3 -B scripts/check_e2e_ports.py "$(KACT_PORT)"
-	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); \
+	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); export KCHAT_ADMIN_INITIAL_PASSWORD=$$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))'); \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
 	  trap 'if kill -0 $$up_pid 2>/dev/null; then $(KACT) down --port $(KACT_PORT) >/dev/null 2>&1 || kill $$up_pid; fi; wait $$up_pid || true; rm -r "$$test_dir"' EXIT; \
-	  sleep 2; kill -0 $$up_pid; $(KACT) wait --port $(KACT_PORT) --timeout 120; \
+	  sleep 2; kill -0 $$up_pid; $(KACT) wait --port $(KACT_PORT) --timeout 600; \
 	  test -s "$$test_dir/kchat.db"; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_LIVE_E2E=1 ./build/e2e_live; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/cli_live; \
-	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live
+	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live; \
+	  KCHAT_ADMIN_TEST_DB=isolated python3 -B scripts/test_admin_console.py
 
 .PHONY: test-redis
 test-redis:

@@ -39,6 +39,7 @@ import src.infrastructure.async_net;
 import src.infrastructure.voice_client;
 import src.infrastructure.updater;
 import src.infrastructure.ws_client;
+import src.infrastructure.kcode_bridge;
 import src.interfaces.motion;
 import src.interfaces.ui;
 import ktrade_core;
@@ -357,6 +358,8 @@ fn make_prefs(st: const chat_state::KChatState&) -> preferences::Desktop {
         activity_show_github: st.activity_show_github,
         activity_notify: st.activity_notify,
         activity_refresh_minutes: st.activity_refresh_minutes,
+        kcode_provider_executable: st.kcode_provider_executable,
+        kcode_provider_args: st.kcode_provider_args,
         ..
     };
     p.notify_sound_name = st.notify_sound_name;
@@ -394,6 +397,8 @@ fn prefs_changed(a: const preferences::Desktop&, b: const preferences::Desktop&)
            a.activity_refresh_minutes != b.activity_refresh_minutes ||
            a.activity_x_feed_url[..] != b.activity_x_feed_url[..] ||
            a.activity_github_feed_url[..] != b.activity_github_feed_url[..] ||
+           a.kcode_provider_executable[..] != b.kcode_provider_executable[..] ||
+           a.kcode_provider_args[..] != b.kcode_provider_args[..] ||
            a.notify_sound_name[..] != b.notify_sound_name[..] || a.device_id[..] != b.device_id[..] ||
            a.server_url[..] != b.server_url[..] || a.zhipu_api_key[..] != b.zhipu_api_key[..];
 }
@@ -1101,6 +1106,8 @@ fn main() {
             st.activity_github_feed_url = prefs.activity_github_feed_url;
             st.in_activity_x_feed_url = prefs.activity_x_feed_url;
             st.in_activity_github_feed_url = prefs.activity_github_feed_url;
+            st.kcode_provider_executable = prefs.kcode_provider_executable;
+            st.kcode_provider_args = prefs.kcode_provider_args;
         }
         if !gateway_migrated {
             // Leave any pending migration intact for retry, with no disk-backed session or queue this run.
@@ -1181,6 +1188,14 @@ fn main() {
     if !smoke && (st.session.active || demo) && env("KCHAT_INITIAL_NAV", init_nav_env) && init_nav_env[..] == "activity" {
         chat_state::show_activity(st);
         active_field = kchat_ui::FLD_NONE;
+    }
+    var kcode_host = kcode_bridge::Bridge { .. };
+    var kcode_root: u8[>..] = [];
+    if cwd(kcode_root) && kcode_bridge::init(kcode_host, kcode_root[..]) {
+        chat_state::set4096(st.kcode_workspace_root, kcode_root[..]);
+        if st.kcode_provider_executable.len > 0 {
+            let _ = kcode_bridge::configure_provider(kcode_host, st.kcode_provider_executable[..], st.kcode_provider_args[..]);
+        }
     }
     var net_worker = async_net::Worker { .. };
     if !smoke { async_net::start(net_worker); }
@@ -1532,6 +1547,13 @@ fn main() {
         let old_draft = st.in_composer.len;
         let old_field = active_field;
         var changed = capture_changed;
+        var provider_output: u8[>..] = [];
+        if kcode_bridge::poll_provider(kcode_host, provider_output) {
+            st.kcode_rpc_ok = true;
+            chat_state::set64(st.kcode_rpc_method, "provider.output");
+            chat_state::set65536(st.kcode_rpc_response, provider_output[..]);
+            changed = true;
+        }
         var sent = false;
         if st.toast_text.len > 0 && ws_client::now_ms() >= st.toast_until {
             st.toast_text.clear();
@@ -2511,7 +2533,7 @@ fn main() {
                 let rail = (raw_act == 102 && resolved == kchat_ui::ACT_NAV_CHATS) ||
                            (raw_act == 103 && resolved == kchat_ui::ACT_NAV_CONTACTS) ||
                            (raw_act == 108 && resolved == kchat_ui::ACT_NAV_ACTIVITY) ||
-                           (raw_act == 107 && resolved == kchat_ui::ACT_NAV_TRADE) ||
+                           (raw_act == 107 && resolved == kchat_ui::ACT_NAV_KCODE) ||
                            (raw_act == 105 && resolved == kchat_ui::ACT_NAV_SETTINGS);
                 if !pointer_input::allow_action(suppress_drag_click, rail) { continue; }
                 if !smoke && act == kchat_ui::ACT_REVEAL_DOWNLOADS {
@@ -2674,6 +2696,75 @@ fn main() {
                     motion::cancel_scroll(28013);
                     let _ = kgpui::scroll_handle(28013).scroll_to_top(tree);
                 }
+                if act >= kchat_ui::ACT_KCODE_SCREEN_BASE && act < kchat_ui::ACT_KCODE_SCREEN_BASE + 8 {
+                    let screen = act - kchat_ui::ACT_KCODE_SCREEN_BASE;
+                    let method = if screen == 0 { "rpc.watch_chats" } else if screen == 1 { "rpc.watch_spaces" }
+                        else if screen == 2 { "workspace.list_files" } else if screen == 3 { "rpc.list_repos" }
+                        else if screen == 4 { "terminal.open" } else if screen == 5 { "engine.info" }
+                        else if screen == 6 { "agents.list_harnesses" } else { "themes.list" };
+                    let params = if screen == 2 { "{\"path\":\".\"}" } else { "{}" };
+                    var rpc_out: u8[>..] = [];
+                    let ok = kcode_bridge::dispatch(kcode_host, method, params, rpc_out);
+                    st.kcode_rpc_ok = ok;
+                    chat_state::set64(st.kcode_rpc_method, method);
+                    chat_state::set65536(st.kcode_rpc_response, rpc_out[..]);
+                    changed = true;
+                    continue;
+                }
+                if act == kchat_ui::ACT_KCODE_AGENT_RUN || act == kchat_ui::ACT_KCODE_TERMINAL_WRITE || act == kchat_ui::ACT_KCODE_FILE_SAVE ||
+                    act == kchat_ui::ACT_KCODE_PROVIDER_STOP || act == kchat_ui::ACT_KCODE_PROVIDER_POLL ||
+                    act == kchat_ui::ACT_KCODE_PROVIDER_RETRY || act == kchat_ui::ACT_KCODE_PROVIDER_RESTART ||
+                    act == kchat_ui::ACT_KCODE_PROVIDER_HISTORY || act == kchat_ui::ACT_KCODE_PROVIDER_CLEAR_LOGS ||
+                    act == kchat_ui::ACT_KCODE_PROVIDER_RECOVER || act == kchat_ui::ACT_KCODE_PROVIDER_SEARCH {
+                    let method = if act == kchat_ui::ACT_KCODE_AGENT_RUN { "provider.start" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_STOP { "provider.stop" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_POLL { "provider.output" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_RETRY { "provider.retry" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_RESTART { "provider.restart" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_HISTORY { "provider.history" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_CLEAR_LOGS { "provider.logs.clear" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_RECOVER { "provider.recover" }
+                        else if act == kchat_ui::ACT_KCODE_PROVIDER_SEARCH { "provider.search" }
+                        else if act == kchat_ui::ACT_KCODE_TERMINAL_WRITE { "terminal.write" } else { "workspace.write_file" };
+                    let params = if act == kchat_ui::ACT_KCODE_AGENT_RUN { "{\"text\":\"KCode agent session\",\"commandId\":\"kchat-work-agent\"}" }
+                        else if act == kchat_ui::ACT_KCODE_TERMINAL_WRITE { "{\"text\":\"echo KCode\\n\"}" }
+                        else { "{\"path\":\".kcode-kchat-note\",\"content\":\"KCode workspace\"}" };
+                    var rpc_out: u8[>..] = [];
+                    let ok = if act == kchat_ui::ACT_KCODE_AGENT_RUN {
+                        if !kcode_bridge::configure_provider(kcode_host, st.kcode_provider_executable[..], st.kcode_provider_args[..]) {
+                            rpc_out.append("provider_configuration_invalid");
+                            false
+                        } else { kcode_bridge::run_provider(kcode_host, rpc_out) }
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_STOP {
+                        kcode_bridge::stop_provider(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_POLL {
+                        st.kcode_output_expanded = true;
+                        kcode_bridge::poll_provider(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_RETRY {
+                        kcode_bridge::retry_provider(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_RESTART {
+                        kcode_bridge::restart_provider(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_HISTORY {
+                        st.kcode_output_expanded = true;
+                        kcode_bridge::provider_history(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_CLEAR_LOGS {
+                        st.kcode_log_query.clear();
+                        st.kcode_output_expanded = true;
+                        kcode_bridge::clear_provider_history(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_RECOVER {
+                        kcode_bridge::recover_provider(kcode_host, rpc_out)
+                    } else if act == kchat_ui::ACT_KCODE_PROVIDER_SEARCH {
+                        st.kcode_output_expanded = true;
+                        kcode_bridge::search_provider_history(kcode_host, st.kcode_log_query[..], rpc_out)
+                    } else {
+                        kcode_bridge::dispatch(kcode_host, method, params, rpc_out)
+                    };
+                    st.kcode_rpc_ok = ok;
+                    chat_state::set64(st.kcode_rpc_method, method);
+                    chat_state::set65536(st.kcode_rpc_response, rpc_out[..]);
+                    changed = true;
+                    continue;
+                }
                 if act >= kchat_ui::ACT_FACE_TAB && act <= kchat_ui::ACT_FACE_TAB+3 {
                     motion::cancel_scroll(24010 + st.face_tab);
                     let _ = kgpui::scroll_handle(24010 + st.face_tab).scroll_to_top(tree);
@@ -2824,7 +2915,11 @@ fn main() {
         }
         if !smoke && !demo && st.auth_start_pending {
             st.auth_start_pending = false;
-            let _ = async_net::request_auth_start(net_worker, trim(st.in_server[..]), trim(st.in_org[..]));
+            let wallet_dir = preferences::directory();
+        let sent = async_net::request_auth_start(net_worker, trim(st.in_server[..]), trim(st.in_org[..]),
+            if st.device_form { "desktop" } else { "" }, st.in_password[..], st.device_setup, wallet_dir[..]);
+        chat_state::clear_wallet_input(st);
+        if !sent { st.wallet_pending = false; chat_state::set256(st.auth_error, theme::tr(st.zh,"Please retry.","请稍后重试。")); }
         }
         if !smoke && !demo && st.activity_enabled && st.nav == chat_state::NAV_ACTIVITY &&
            !st.activity_loading && st.activity_next_refresh_ms > 0 && ws_client::now_ms() >= st.activity_next_refresh_ms {
@@ -2974,7 +3069,7 @@ fn main() {
         if !smoke && !st.session.active && st.wallet_launch_pending {
             st.wallet_launch_pending = false;
             if !window_frame::open_url(st.wallet_connect_url[..]) {
-                chat_state::set256(st.auth_error, theme::tr(st.zh, "Could not open browser automatically. Click Copy link and open it in a MetaMask browser.", "未能自动打开浏览器，请点击「复制链接」在装有 MetaMask 的浏览器打开。"));
+                chat_state::set256(st.auth_error, theme::tr(st.zh, "Could not open browser automatically. Click Copy link and open it in a KChat Wallet browser.", "未能自动打开浏览器，请点击「复制链接」在装有 KChat Wallet 的浏览器打开。"));
             }
             changed = true;
         }
@@ -3061,9 +3156,9 @@ fn main() {
                     chat_state::apply_health_result(st, nresp.ok);
                     changed = true;
                 } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == net_worker.auth_seq {
-                    chat_state::apply_auth_start_result(st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..]);
+                    chat_state::apply_device_result(st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "desktop");
                     changed = true;
-                } else if nresp.kind == async_net::RESP_WALLET_POLL {
+                } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == net_worker.auth_seq {
                     if chat_state::apply_wallet_poll_result(st, wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
                         if st.session.active { active_field = kchat_ui::FLD_COMPOSER; }
                         changed = true;
@@ -4272,13 +4367,14 @@ fn main() {
                     let active = (id == 550+st.settings_page) || (id == 102 && st.nav == chat_state::NAV_CHATS) ||
                                  (id == 103 && st.nav == chat_state::NAV_CONTACTS) ||
                                  (id == 108 && st.nav == chat_state::NAV_ACTIVITY) ||
+                                 (id == 107 && st.nav == chat_state::NAV_KCODE) ||
                                  (id == 104) ||
                                  (id == 105 && st.nav == chat_state::NAV_SETTINGS) ||
                                  (id == 106 && !st.dark) ||
                                  (id == 227 && st.inspector_open) ||
                                  (id == 250 && voice::is_active_phase(st.voice_phase));
                     let search = id == 202 || id == 311;
-                    let size = (if search || (id >= 3065 && id <= 3067) { 14.0 } else if id == 3061 { 24.0 } else if id == 2701 { 36.0 } else if id == 103 { 22.0 } else if id == 104 || id == 106 { 20.0 } else if id <= 105 || id == 108 { 24.0 } else { 20.0 }) * ui_dpi;
+                    let size = (if search || (id >= 3065 && id <= 3067) { 14.0 } else if id == 3061 { 24.0 } else if id == 2701 { 36.0 } else if id == 103 { 22.0 } else if id == 104 || id == 106 { 20.0 } else if id <= 105 || id == 107 || id == 108 { 24.0 } else { 20.0 }) * ui_dpi;
                     let sx_off = if st.rtl && search {
                         r.w - size - (if n.id == 3112 { 8.0 } else { 6.0 }) * ui_dpi
                     } else if search {

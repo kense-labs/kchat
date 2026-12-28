@@ -266,7 +266,7 @@ fn app_request(name: const u8[:], root: json::Node?, path: u8[>..]&, body: u8[>.
 fn build_request(name: const u8[:], root: json::Node?, path: u8[>..]&, body: u8[>..]&, err: u8[>..]&) -> bool {
     path.clear();
     body.clear();
-    path.append("/kchat/admin/");
+    path.append("/admin/api/");
     if name == "admin.address" { path.append("common/address"); return true; }
     if name == "admin.nodes" { path.append("apps/monitor/performance/nodes"); return true; }
     if name == "admin.list-accounts" { path.append("accounts/list"); return true; }

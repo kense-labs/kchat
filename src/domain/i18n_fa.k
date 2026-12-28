@@ -76,9 +76,9 @@ fn lookup(en: const u8[:]) -> const u8[:] {
 
     // Auth & Intro
     if en == "Connecting Humans & Intelligence" { return "اتصال انسان‌ها و هوش مصنوعی"; }
-    if en == "Sign in with MetaMask  ›" { return "ورود با کیف‌پول MetaMask"; }
-    if en == "Reopen MetaMask  ›" { return "باز کردن مجدد MetaMask"; }
-    if en == "Waiting for MetaMask signature…" { return "در انتظار امضای MetaMask…"; }
+    if en == "Sign in with KChat Wallet  ›" { return "ورود با کیف‌پول KChat Wallet"; }
+    if en == "Reopen KChat Wallet  ›" { return "باز کردن مجدد KChat Wallet"; }
+    if en == "Waiting for KChat Wallet signature…" { return "در انتظار امضای KChat Wallet…"; }
     if en == "Copy link" { return "کپی لینک"; }
     if en == "Service API Settings" { return "تنظیمات سرویس API"; }
     if en == "Service API URL" { return "آدرس سرویس API"; }

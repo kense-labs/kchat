@@ -16,6 +16,9 @@ import server.infrastructure.ext_repo;
 import server.infrastructure.redis_cache;
 import server.infrastructure.activity_proxy;
 import server.application.auth_service;
+import server.domain.admin_policy;
+import server.application.admission_service;
+import server.interfaces.admission_http;
 import server.application.radar_service;
 import server.interfaces.http_envelope;
 
@@ -95,6 +98,20 @@ fn verify_signature(db: const kboot_orm::Db&, req: const kboot_http::Request&, r
     let nonce = trim(kboot_http::req_header(req, "x-kchat-nonce"));
     let ts_str = trim(kboot_http::req_header(req, "x-kchat-timestamp"));
     let sig = trim(kboot_http::req_header(req, "x-kchat-signature"));
+
+    // Desktop and mobile clients receive a user session token, while the
+    // app-secret signing key remains server-side. Accept a valid session token
+    // as the authenticated API path when signature headers are absent.
+    if nonce.len == 0 || ts_str.len == 0 || sig.len == 0 {
+        if app_key.len > 0 && chat_repo::find_app_by_key(db, app_key, app_out) {
+            var auth = trim(kboot_http::req_header(req, "authorization"));
+            if starts_with(auth, "Bearer ") { auth = auth[7..]; }
+            var uid: u8[>..] = []; var sid: u8[>..] = [];
+            if auth.len > 0 && auth_service::verify_user_session(db, auth[..], app_key, app_out.app_secure_key[..], uid, sid) {
+                return true;
+            }
+        }
+    }
 
     var ecode: i32 = 0;
     var emsg: u8[>..] = [];
@@ -257,6 +274,17 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
         defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
         var tok: u8[>..] = [];
         var sid: u8[>..] = [];
+        var existing = types::UserRecord { .. };
+        let member = chat_repo::find_user(db, app_key, uid[..], existing);
+        let entry = admission_service::check_entry(db, app_key, "api", uid[..], member, now);
+        if entry != admin_policy::ALLOW {
+            if entry == admin_policy::PENDING {
+                committed = kboot_orm::db_commit(db).is_ok();
+                if !committed { admission_http::deny(resp, admin_policy::UNAVAILABLE); return; }
+            }
+            admission_http::deny(resp, entry);
+            return;
+        }
         if !chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}") ||
            !auth_service::issue_user_session(db, app, uid[..], utype, "", "api", "KChat API", now, tok, sid) ||
            !kboot_orm::db_commit(db).is_ok() {
@@ -283,6 +311,11 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
         var nick: u8[>..] = []; json_codec::body_str_def(body, "nickname", "", nick);
         var portrait: u8[>..] = []; json_codec::body_str_def(body, "user_portrait", "", portrait);
         let utype: i32 = if sub == "/bots/update" { 1 } else { 0 };
+        var existing = types::UserRecord { .. };
+        if !chat_repo::find_user(db, app_key, uid[..], existing) {
+            http_envelope::err_json(resp, 404, 10102, "user not found");
+            return;
+        }
         let _ = chat_repo::upsert_user(db, app_key, uid[..], nick[..], portrait[..], utype, "{}");
         http_envelope::ok_null(resp);
         return;

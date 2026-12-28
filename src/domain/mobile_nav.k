@@ -376,33 +376,6 @@ fn estimate_text_size_pt(text: const u8[:], font_pt: i32, max_w: i32, out_w: i32
     out_h = lines * line_h;
 }
 
-// Build MetaMask Mobile universal dApp deep-link from a KChat wallet connect URL.
-// Example: https://212.74.39.37/kchat/v1/auth/wallet/connect?... -> https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?...
-// Rejects plaintext http:// loopback/LAN targets because MetaMask Universal Links force HTTPS.
-fn build_metamask_dapp_url(connect_url: const u8[:], out: u8[>..]&) -> bool {
-    out.clear();
-    let u = trim(connect_url);
-    if u.len < 8 { return false; }
-    var rest = u;
-    var is_plain_http = false;
-    if starts_with(u, "https://") {
-        rest = u[8..];
-    } else if starts_with(u, "http://") {
-        rest = u[7..];
-        is_plain_http = true;
-    } else {
-        return false;
-    }
-    if rest.len == 0 { return false; }
-    if is_plain_http && (starts_with(rest, "localhost") || starts_with(rest, "127.") ||
-                         starts_with(rest, "10.") || starts_with(rest, "192.168.")) {
-        return false;
-    }
-    out.append("https://link.metamask.io/dapp/");
-    out.append(rest);
-    return true;
-}
-
 // Bounded image LRU lookup / allocation (returns image_id 1..120, optionally outputs evicted image_id > 0).
 fn lru_find(lru: const ImgLru&, key: const u8[:]) -> i64 {
     if key.len == 0 { return -1; }

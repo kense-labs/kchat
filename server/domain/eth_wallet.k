@@ -606,7 +606,7 @@ fn ecrecover_address(digest: const u8[:], sig65: const u8[:], out: u8[>..]&) -> 
     return true;
 }
 
-// Verify MetaMask `personal_sign` hex signature (0x + 130 hex chars) against expected address.
+// Verify KChat Wallet `personal_sign` hex signature (0x + 130 hex chars) against expected address.
 fn verify_personal_sign(message: const u8[:], address: const u8[:], sig_hex: const u8[:]) -> bool {
     var norm_addr: u8[>..] = [];
     if !normalize_address(address, norm_addr) { return false; }
@@ -642,6 +642,8 @@ fn sign_personal(priv_be: const u8[:], message: const u8[:], sig_hex_out: u8[>..
         var kh: u8[32] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
         keccak256(seed[..], kh);
         let k = fn_mod(u256_from_be(kh[..]));
+        secure_zero(seed[..]);
+        secure_zero(kh[..]);
         if u256_is_zero(k) { continue; }
         let r_pt = point_mul(g, k);
         var rx = u256_zero();

@@ -274,11 +274,14 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::text(fb, lp_x, gy, lp_w, 34, cur_lang, 12, 500, mobile_kmob::rgba(0xe8ebf5), mobile_kmob::ALIGN_CENTER, true, st.lang == message::LANG_FA, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_LANG_SHEET, 0, lp_x - 6, gy - 7, lp_w + 12, 48, mobile_kmob::ROLE_BUTTON, "auth_lang_btn", cur_lang);
 
-    // 3. Desktop-Unified Hero Brand + Sculpted MetaMask CTA Centerpiece (mobile thumb-zone balanced at 29% safe_h)
+    // 3. Desktop-Unified Hero Brand + Sculpted KChat Wallet CTA Centerpiece (mobile thumb-zone balanced at 29% safe_h)
     let safe_h = ui.h - ui.safe_top - ui.safe_bottom;
     var cy = ui.safe_top + (safe_h * 29) / 100;
     if cy < ui.safe_top + 92 { cy = ui.safe_top + 92; }
-    let logo_sz: i32 = 84;
+    let editing = st.device_form && !st.wallet_pending;
+    let compact = editing && ui.kb_height > 0;
+    if st.device_form { cy = ui.safe_top + (if compact { 52 } else { safe_h * 14 / 100 }); }
+    let logo_sz: i32 = if compact { 44 } else { 84 };
     let lx = (ui.w - logo_sz) / 2;
     mobile_kmob::shadow(fb, lx + 4, cy + 8, logo_sz - 8, logo_sz - 4, 20, 20, mobile_kmob::rgba(0x2042b8, 138));
     if ui.logo_uploaded {
@@ -291,29 +294,52 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::rect(fb, lx, cy, logo_sz, logo_sz, 20, 0, mobile_kmob::rgba(0xffffff, 42), 1);
     cy += logo_sz + 16;
 
+    if !compact {
     mobile_kmob::text(fb, mgn, cy + 1, cw, 36, "KChat", 28, 700, mobile_kmob::rgba(0x000000, 96), mobile_kmob::ALIGN_CENTER, true, false, true);
     mobile_kmob::text(fb, mgn, cy, cw, 36, "KChat", 28, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
     cy += 38;
 
-    let tag_l = message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能");
+    }
+    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password, then approve in KChat Wallet","设置本机密码，首次使用 KChat Wallet 授权") }
+        else if editing { message::tr(zh,"Unlock your device wallet","解锁本机钱包") }
+        else { message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") };
     mobile_kmob::text(fb, mgn, cy, cw, 22, tag_l, 14, 400, mobile_kmob::rgba(0xb8bdd0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    cy += 56;
+    cy += if editing { 32 } else { 56 };
+    if editing {
+        let count: i64 = if st.device_setup { 2 } else { 1 };
+        for ix in count {
+            let field = if ix == 0 { mobile_theme::MFLD_WALLET } else { mobile_theme::MFLD_CONFIRM };
+            let value = if ix == 0 { st.in_password[..] } else { st.in_confirm[..] };
+            let hint = if ix == 1 { message::tr(zh,"Confirm password","确认密码") }
+                else if st.device_setup { message::tr(zh,"Local password · 12+ characters","本机钱包密码 · 至少 12 位") }
+                else { message::tr(zh,"Wallet password","钱包密码") };
+            var mask: u8[>..] = [];
+            for c in value { if (c & 192) != 128 { mask.append("•"); } }
+            mobile_kmob::rect(fb,mgn,cy,cw,44,14,mobile_kmob::rgba(0x20212b,235),
+                if ui.focused_field == field { mobile_kmob::rgba(0x89acff) } else { mobile_kmob::rgba(0xffffff,40) },1);
+            mobile_kmob::text(fb,mgn+15,cy,cw-30,44,if value.len == 0 { hint } else { mask[..] },14,400,
+                mobile_kmob::rgba(0xcdd3e2),mobile_kmob::ALIGN_LEFT,true,rtl,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,field,mgn,cy,cw,44,mobile_kmob::ROLE_TEXT_INPUT,
+                if ix == 0 { "wallet_password" } else { "wallet_confirm" },hint);
+            cy += 55;
+        }
+    }
 
-    // 4. Desktop-Aligned Sculpted MetaMask Heat-Flow Hero Capsule (276x50dp, 5.5:1 Desktop proportion + tactile press squeeze!)
+    // 4. Desktop-Aligned Sculpted KChat Wallet Heat-Flow Hero Capsule (276x50dp, 5.5:1 Desktop proportion + tactile press squeeze!)
     let pill_w: i32 = if cw < 276 { cw } else { 276 };
     let pill_h: i32 = 50;
-    let cta_press = mobile_theme::is_pressed(ui, mobile_theme::ACT_LOGIN_METAMASK);
+    let cta_press = mobile_theme::is_pressed(ui, mobile_theme::ACT_LOGIN_WALLET);
     let pdx: i32 = if cta_press { 2 } else { 0 };
     let pdy: i32 = if cta_press { 1 } else { 0 };
     let px = (ui.w - pill_w) / 2 + pdx;
     let py = cy + pdy;
     let draw_w = pill_w - pdx * 2;
     let draw_h = pill_h - pdy * 2;
-    let cta_lbl = if st.wallet_pending {
-        message::tr(zh, "Reopen MetaMask", "重新打开 MetaMask")
-    } else {
-        message::tr(zh, "Sign in with MetaMask", "使用 MetaMask 钱包登录")
-    };
+    let cta_lbl = if st.wallet_pending && st.wallet_connect_url.len == 0 { message::tr(zh,"Signing in…","登录中…") }
+        else if st.wallet_pending { message::tr(zh,"Reopen wallet","重新打开钱包") }
+        else if editing && st.device_setup { message::tr(zh,"Enable wallet","启用本机钱包") }
+        else if editing { message::tr(zh,"Unlock and sign in","解锁并登录") }
+        else { message::tr(zh,"Sign in with KChat Wallet","使用 KChat 钱包登录") };
     mobile_kmob::shadow(fb, px + 6, py + 6, draw_w - 12, draw_h - 4, 25, 16, mobile_kmob::rgba(0x000000, 128));
     if ui.heat_uploaded {
         mobile_kmob::image(fb, px, py, draw_w, draw_h, 25, mobile_kmob::HEAT_PILL_IMAGE_ID, mobile_kmob::FIT_STRETCH);
@@ -322,13 +348,24 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     }
     mobile_kmob::rect(fb, px, py, draw_w, draw_h, 25, 0, mobile_kmob::rgba(0xffffff, 108), 1);
     draw_cta_label_with_chevron(fb, px, py, draw_w, draw_h, cta_lbl, rtl, 255);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_METAMASK, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_metamask", cta_lbl);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_WALLET, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_wallet", cta_lbl);
     cy += pill_h + 18;
+
+    if !st.wallet_pending || st.device_form {
+        let other = if st.device_form { message::tr(zh,"Back","返回") } else { message::tr(zh,"Other wallets or sign up","其他钱包或注册") };
+        mobile_kmob::text(fb,mgn,cy,cw,32,other,13,500,mobile_kmob::rgba(0xc0cff6),mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,if st.device_form { mobile_theme::ACT_WALLET_BACK } else { mobile_theme::ACT_LOGIN_BROWSER },0,mgn,cy-4,cw,40,mobile_kmob::ROLE_BUTTON,"wallet_other",other);
+        cy += 38;
+    }
+    if st.device_address.len == 42 && st.wallet_connect_url.len > 0 {
+        mobile_kmob::text(fb,8,cy,ui.w-16,22,st.device_address[..],11,400,mobile_kmob::rgba(0xc9dfff),mobile_kmob::ALIGN_CENTER,true,false,true);
+        cy += 24;
+    }
 
     // Desktop-aligned inline WalletPending status & compact actions directly beneath the Hero CTA
     if st.wallet_pending {
         let w_st = if st.server_status.len > 0 { st.server_status[..] } else {
-            message::tr(zh, "Waiting for MetaMask signature…", "请在浏览器中完成 MetaMask 签名…")
+            message::tr(zh, "Waiting for wallet signature…", "请在浏览器中完成钱包签名…")
         };
         mobile_kmob::text(fb, mgn, cy, cw, 20, w_st, 12, 400, mobile_kmob::rgba(0x9a9aa6), mobile_kmob::ALIGN_CENTER, true, rtl, true);
         cy += 28;

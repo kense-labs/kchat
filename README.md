@@ -14,7 +14,40 @@ Zero Rust/Go/Node dependencies, zero `vendor/` copies, and zero cross-repo relat
 
 [Vector diagram](docs/kchat-architecture.svg)
 
-All external HTTP and WebSocket traffic enters through `kfik` (`127.0.0.1:9000`, [`gateway/kchat.acl`](gateway/kchat.acl)). `kfik` routes client APIs (`/kchat/v1/*`), binary Protobuf3+XOR WebSockets (`/kchat/ws`, `/kchat/ws/bot`), file storage (`/kchat/files/*`), endpoint discovery (`/kchat/nav/*`), server-to-server APIs (`/kchat/api/*`), and admin management (`/kchat/admin/*`) to the four KBoot services (`kchat-connect`, `kchat-api`, `kchat-nav`, `kchat-admin`). Internal service-to-service endpoints (`/kchat/internal/*`) stay loopback-only on `:9003` and are never exposed on `kfik`.
+All external HTTP and WebSocket traffic enters through `kfik` (`127.0.0.1:9000`, [`gateway/kchat.acl`](gateway/kchat.acl)). `kfik` routes client APIs (`/kchat/v1/*`), binary Protobuf3+XOR WebSockets (`/kchat/ws`, `/kchat/ws/bot`), file storage (`/kchat/files/*`), endpoint discovery (`/kchat/nav/*`), server-to-server APIs (`/kchat/api/*`), and admin management (`/admin`, `/admin/api/*`) to the four KBoot services (`kchat-connect`, `kchat-api`, `kchat-nav`, `kchat-admin`). Internal service-to-service endpoints (`/kchat/internal/*`) stay loopback-only on `:9003` and are never exposed on `kfik`.
+
+## Admin console
+
+Run `k task up` and open the [KChat console](http://127.0.0.1:9000/admin). The browser and CLI use `/admin/api/`. Expose admin paths over HTTPS only. Reloading the page requires signing in again.
+
+Create an application or view its users from the application list. The application selector scopes users, groups, bots and sensitive words. Search, sorting and paging apply to the latest 100 records (200 sensitive words). Only superadmins can create or suspend administrators. The built-in and signed-in accounts are protected from suspension and deletion.
+
+Superadmins can set the current application's policy in **System → Registration and login**. Existing applications default to open registration and login. Disabling login blocks new sign-ins and enrollment, leaving active sessions and console administrators unaffected. Closing registration alone still allows existing users to sign in.
+
+With review enabled, verified wallets and signed API registrations create pending requests. Approval requires a new sign-in or registration attempt and never issues a session by itself. Pending and rejected requests remain blocked if direct registration is enabled. The review queue shows up to 100 requests, pending first.
+
+Wallet identities remain scoped to the application and normalized Ethereum address. The server receives the signature and address, never the recovery phrase or private key.
+
+For a fresh installation, inject `KCHAT_ADMIN_INITIAL_PASSWORD` from the deployment secret to provision `admin`. Restarts preserve changed passwords. To rotate, run `./build/kchat-server reset-admin` with the same database configuration and the new value in the environment. Update the deployment secret too. Keep passwords out of source control and command-line arguments.
+
+## KChat Wallet and migration
+
+### Desktop and Android
+
+Select **Sign in with KChat Wallet**. Set and confirm a local password of at least 12 characters. Check the device address in both the app and approval page, then sign once with the original KChat Wallet address. The client signs in to the same user ID with existing contacts, groups and messages. After signing out, unlock directly in the app.
+
+Each device creates and encrypts its own login key. Keep the original wallet available for new devices or cleared app data. Web backups apply only to the browser wallet. The original private key and assets stay in the original wallet.
+
+### Web wallet (Other wallets or sign up)
+
+1. Start wallet sign-in from KChat. Check the site and only approve requests you initiated.
+2. Choose **First sign-in with KChat Wallet**, select your original address, and set a local wallet password of at least 12 characters. KChat generates and encrypts a new wallet in your browser. Check the application and both addresses, then sign once in KChat Wallet. KChat links and signs you in to the same account with all contacts, groups and messages.
+3. Download the encrypted JSON backup and store the password separately. Next time, unlock the wallet directly in this browser without KChat Wallet. On a new device or after clearing site data, choose **Restore from backup**. Never share your recovery phrase, private key or backup password.
+4. The original address retains access. Each account can have one additional web wallet. Existing accounts cannot be merged. Only choose **Register a separate account** if you want a different account. Login and ban controls apply to both wallets.
+
+This is a sign-in wallet with no transfer UI. The key is generated in the browser and stored encrypted in origin-local storage. The server cannot reset the wallet password. Use HTTPS except for loopback development.
+
+`make build-server` runs `scripts/prepare_wallet.py` to verify the pinned ethers distribution and extract the browser script and license to `build/wallet/`. For offline builds point `KCHAT_ETHERS_ARCHIVE` to a cached `ethers-6.18.0.tgz`. Deploy `build/kchat-server` together with `build/wallet/ethers.js` and `build/wallet/LICENSE.md`. Start from the project directory or mount these under `/app/build/`. The browser loads only the integrity-checked same-origin distribution.
 
 ## 02 · KBoot DDD layer boundaries
 
@@ -34,7 +67,7 @@ Both backend (`server/`) and desktop client (`src/`) enforce strict inward DDD d
 ## 03 · KChat protocol & service topology
 
 - **Unified gateway**: `http://127.0.0.1:9000` (`ws://127.0.0.1:9000/kchat/ws`)
-- **Routes**: `/kchat/ws`, `/kchat/ws/bot`, `/kchat/v1/*`, `/kchat/nav/*`, `/kchat/api/*`, `/kchat/admin/*`, `/kchat/files/*`
+- **Routes**: `/kchat/ws`, `/kchat/ws/bot`, `/kchat/v1/*`, `/kchat/nav/*`, `/kchat/api/*`, `/admin`, `/admin/api/*`, `/kchat/files/*`
 - **Headers**: `x-kchat-app`, `x-kchat-token`, `Authorization`, `x-kchat-nonce`, `x-kchat-timestamp`, `x-kchat-signature`, `x-kchat-request-id`
 - **Wire protocol & message types**: `protoId = "kchat1v1"` (Protobuf3 + 8-byte XOR); `kchat:text`, `kchat:img`, `kchat:file`, `kchat:recall`, `kchat:recallinfo`, `kchat:stream`, `kchat:online`
 - **Default local workspace**: `app_key = "kchat"`, `alias = "100001"`
@@ -46,7 +79,7 @@ Both backend (`server/`) and desktop client (`src/`) enforce strict inward DDD d
 | `kchat-connect` | KChat WebSocket (`/kchat/ws`), client API (`/kchat/v1/*`), files (`/kchat/files/*`) | `:9003/health` |
 | `kchat-api` | KChat server-to-server API (`/kchat/api/*`) | `:9001/health` |
 | `kchat-nav` | KChat endpoint navigator (`/kchat/nav/*`) | `:9002/health` |
-| `kchat-admin` | KChat admin management API (`/kchat/admin/*`) | `:9004/health` |
+| `kchat-admin` | KChat admin management API (`/admin`, `/admin/api/*`) | `:9004/health` |
 | `kchat-gateway` | `kfik` unified edge gateway routing all external traffic (`gateway/kchat.acl`) | `:9000/health` |
 
 ## Dependencies (`k.kcl` / `k.lock`)
@@ -131,3 +164,14 @@ When a message arrives while the window is in the background, you are searching 
 Cmd/Ctrl + K, the left rail magnifier and sidebar search use the same list. The All tab also searches visible message text and filenames across conversations, showing the most recent match in up to 50 chats. Choose a result to browse matches in that chat. Search by name, alias or account to find recent chats, contacts and joined groups. Use ↑ and ↓ to select a row. Return opens the selected row or the first match. Unread and pinned filters only show existing chats. Click a bubble to reply, react, save or pin. Return sends, Shift + Return adds a line break, and Esc dismisses a menu or cancels a reply. Click to place the caret, use Shift + ← or → to extend the selection, or use Cmd/Ctrl + A, C, X and V to select all, copy, cut and paste. Editing a mention removes its notification target.
 
 Open Settings from the bottom-left menu. Profile contains the photo, nickname and sign-out controls. Security contains the password form. General contains dark mode, language, motion and accent colour. In Shortcuts, switch to Cmd/Ctrl + Enter to send and Enter to insert a new line. The desktop app stores these keyboard and appearance preferences in `~/.config/kchat/desktop.json` on this device.
+
+### KCode 工作菜单
+
+左侧 ActivityBar 的 **Work** 菜单进入内嵌的纯 K **KCode** 工作台。工作台提供 Chat、Workspace、Files、Git、Terminal、Preview、Plugins 和 Templates 分区，使用代码括号图标并运行在 KChat 桌面宿主内。
+
+
+### Embedded KCode capabilities
+
+The Work menu now uses the published [`kcode-core`](https://github.com/kense-labs/kcode-core) Pure-K package through the declarative `k.kcl` dependency. Calls are handled by the in-process stateful KCode dispatcher. Workspace file listing and writes use the bounded workspace file store, terminal open/write/status calls use the terminal session state, and **Start provider** accepts an executable path and space-separated arguments in the Work panel. These values may also be supplied by `KCODE_PROVIDER_EXECUTABLE` and `KCODE_PROVIDER_ARGS`, and are persisted in the existing `desktop.json` preferences file. The process path and arguments are validated, shell syntax is not accepted, and the panel shows Idle, Running, Failed, Output or Stopped state. Output opens an expanded viewer. Provider stdout and stderr are polled through the K OS process bridge and appended to a bounded 256 KiB history persisted atomically as `.kcode-provider.log` in the workspace. History can be viewed, searched with the Work-panel query field, or cleared from the panel. A failed provider receives one automatic restart per process session, with the failure and recovery marker retained in history. Failed providers can still be retried up to three times, while Restart performs a clean stop and fresh start with the saved configuration. Recover restarts a provider only after a detected non-zero exit. The command queue remains available for idempotent agent messages.
+
+The integration test `kcode_bridge_test.k` exercises local-device RPC, PTY open/write/status, idempotent agent queueing, bounded workspace write/read/list, and cleanup through the same in-process bridge.

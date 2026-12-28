@@ -366,7 +366,9 @@ fn focus_field(fld: i32) {
 fn commit_text_to_focused(txt: const u8[:]) {
     if txt.len == 0 { return; }
     let f = g_ui.focused_field;
-    if f == mobile_theme::MFLD_COMPOSER {
+    if f == mobile_theme::MFLD_WALLET { append_fixed128(g_st.in_password,txt); g_st.auth_error.clear(); }
+    else if f == mobile_theme::MFLD_CONFIRM { append_fixed128(g_st.in_confirm,txt); g_st.auth_error.clear(); }
+    else if f == mobile_theme::MFLD_COMPOSER {
         append_fixed2048(g_st.in_composer, txt);
         if g_st.active_ch_type == 2 && txt == "@" { g_ui.mention_bar_open = true; }
         if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st, g_ui.now_ms); }
@@ -401,7 +403,9 @@ fn backspace_focused() {
         pop_utf8_fixed2048(g_st.in_composer);
         if g_st.in_composer.len == 0 { g_ui.mention_bar_open = false; chat_state::clear_draft_translation(g_st); }
         else if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st, g_ui.now_ms); }
-    } else if f == mobile_theme::MFLD_SERVER_URL { pop_utf8_fixed256(g_st.in_server); }
+    } else if f == mobile_theme::MFLD_WALLET { pop_utf8_fixed128(g_st.in_password); }
+    else if f == mobile_theme::MFLD_CONFIRM { pop_utf8_fixed128(g_st.in_confirm); }
+    else if f == mobile_theme::MFLD_SERVER_URL { pop_utf8_fixed256(g_st.in_server); }
     else if f == mobile_theme::MFLD_ORG_ID { pop_utf8_fixed64(g_st.in_org); }
     else if f == mobile_theme::MFLD_SEARCH || f == mobile_theme::MFLD_USER_FIND { pop_utf8_fixed128(g_st.in_search); }
     else if f == mobile_theme::MFLD_GROUP_NAME || f == mobile_theme::MFLD_GRP_NICK { pop_utf8_fixed128(g_st.in_group_name); }
@@ -436,17 +440,10 @@ fn open_profile_card(uid: const u8[:], fallback_name: const u8[:]) {
     let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_PROFILE_CARD);
 }
 
-fn launch_wallet_url(prefer_metamask: bool) {
+fn launch_wallet_url(_prefer_wallet: bool) {
     if g_st.wallet_connect_url.len == 0 { return; }
-    var target: u8[>..] = [];
-    if prefer_metamask && mobile_nav::build_metamask_dapp_url(g_st.wallet_connect_url[..], target) {
-        if mobile_host::open_url(target[..]) {
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Opening MetaMask…", "正在唤起 MetaMask 钱包…"));
-            return;
-        }
-    }
     if mobile_host::open_url(g_st.wallet_connect_url[..]) {
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Opening browser…", "正在打开浏览器签名…"));
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Opening KChat Wallet…", "正在打开 KChat Wallet…"));
     } else {
         mobile_host::set_clipboard(g_st.wallet_connect_url[..]);
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Wallet URL copied", "已复制钱包签名链接"));
@@ -625,12 +622,20 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_FOCUS_FIELD { focus_field(arg_i); return; }
 
     // Auth & Server Settings
-    if action == mobile_theme::ACT_LOGIN_METAMASK {
+    if action == mobile_theme::ACT_LOGIN_WALLET {
         g_wallet_open_mode = 0;
         if g_st.wallet_pending && g_st.wallet_connect_url.len > 0 { launch_wallet_url(true); }
-        else { let _ = chat_state::start_wallet_login(g_st); }
+        else {
+            let _ = chat_state::submit_device(g_st,"android");
+            focus_field(mobile_theme::MFLD_NONE);
+        }
         mobile_host::haptic(1);
         return;
+    }
+    if action == mobile_theme::ACT_WALLET_BACK {
+        chat_state::cancel_wallet_login(g_st);
+        g_st.auth_error.clear();
+        focus_field(mobile_theme::MFLD_NONE); return;
     }
     if action == mobile_theme::ACT_LOGIN_BROWSER {
         g_wallet_open_mode = 1;
@@ -1721,7 +1726,7 @@ fn pump_aurora_shaders() {
         cta_alpha = mobile_aurora::intro_cta_alpha(it_ms / 1000.0, lp);
     }
     if cta_alpha > 0.01 {
-        let cta_act = if g_ui.intro_active { mobile_theme::ACT_INTRO_ENTER } else { mobile_theme::ACT_LOGIN_METAMASK };
+        let cta_act = if g_ui.intro_active { mobile_theme::ACT_INTRO_ENTER } else { mobile_theme::ACT_LOGIN_WALLET };
         let pressed = mobile_theme::is_pressed(g_ui, cta_act);
         let ghov: f32 = if pressed { 1.0 } else { 0.0 };
         g_ui.heat_hov += (ghov - g_ui.heat_hov) * 0.18;
@@ -2106,7 +2111,11 @@ fn pump_runtime() {
     }
     if g_st.auth_start_pending {
         g_st.auth_start_pending = false;
-        let _ = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]));
+        let wallet_dir = preferences::directory();
+        let sent = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]),
+            if g_st.device_form { "android" } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..]);
+        chat_state::clear_wallet_input(g_st);
+        if !sent { g_st.wallet_pending = false; chat_state::set256(g_st.auth_error, message::tr(g_st.zh,"Please retry.","请稍后重试。")); }
     }
     if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
         g_st.wallet_launch_pending = false;
@@ -2180,12 +2189,12 @@ fn pump_runtime() {
         if nresp.kind == async_net::RESP_HEALTH && nresp.seq == g_net.health_seq {
             chat_state::apply_health_result(g_st, nresp.ok);
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
-            chat_state::apply_auth_start_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..]);
+            chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "android");
             if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
                 g_st.wallet_launch_pending = false;
                 launch_wallet_url(g_wallet_open_mode == 0);
             }
-        } else if nresp.kind == async_net::RESP_WALLET_POLL {
+        } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == g_net.auth_seq {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
                 if g_st.session.active {
                     mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
@@ -2416,7 +2425,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         if mobile_kmob::hit_test(g_fb, x, y, hz0) {
             g_ui.pressed_action = hz0.action;
             g_ui.pressed_arg = hz0.arg_i;
-            if (hz0.action == mobile_theme::ACT_LOGIN_METAMASK || hz0.action == mobile_theme::ACT_INTRO_ENTER) && hz0.w > 0 && hz0.h > 0 {
+            if (hz0.action == mobile_theme::ACT_LOGIN_WALLET || hz0.action == mobile_theme::ACT_INTRO_ENTER) && hz0.w > 0 && hz0.h > 0 {
                 g_ui.heat_px = mobile_aurora::hf_clamp(((x - hz0.x) as f32) / hz0.w, 0.0, 1.0);
                 g_ui.heat_py = mobile_aurora::hf_clamp(1.0 - ((y - hz0.y) as f32) / hz0.h, 0.0, 1.0);
                 g_ui.heat_hov = 0.65;
@@ -2451,7 +2460,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         if !g_st.session.active && g_ui.w > 0 && g_ui.h > 0 {
             g_ui.ptr_nx = mobile_aurora::hf_clamp((x as f32) / g_ui.w, 0.0, 1.0);
             g_ui.ptr_ny = mobile_aurora::hf_clamp((y as f32) / g_ui.h, 0.0, 1.0);
-            if g_ui.pressed_action == mobile_theme::ACT_LOGIN_METAMASK || g_ui.pressed_action == mobile_theme::ACT_INTRO_ENTER {
+            if g_ui.pressed_action == mobile_theme::ACT_LOGIN_WALLET || g_ui.pressed_action == mobile_theme::ACT_INTRO_ENTER {
                 g_ui.heat_px += (g_ui.ptr_nx - g_ui.heat_px) * 0.25;
                 g_ui.heat_py += ((1.0 - g_ui.ptr_ny) - g_ui.heat_py) * 0.25;
             }
@@ -2629,7 +2638,9 @@ export fn kact_mobile_pinch(cx: i32, cy: i32, scale_milli: i32) -> i32 {
 export fn kact_mobile_key(codepoint: i32, backspace: i32) -> i32 {
     if backspace != 0 { backspace_focused(); return 1; }
     if codepoint == 10 || codepoint == 13 {
-        if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
+        if g_ui.focused_field == mobile_theme::MFLD_WALLET && g_st.device_setup { focus_field(mobile_theme::MFLD_CONFIRM); }
+        else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_WALLET,0); }
+        else if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
         else if g_ui.focused_field == mobile_theme::MFLD_USER_FIND { dispatch_action(mobile_theme::ACT_SEARCH_SUBMIT, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_CONTACT_REMARK { dispatch_action(mobile_theme::ACT_SAVE_CONTACT_REMARK, 0); }
         return 1;
@@ -2687,6 +2698,9 @@ export fn kact_mobile_commit_url() -> i32 {
 }
 
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if kind == 16 {
+        return if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { 1 } else { 0 };
+    }
     if kind == 1 || kind == 2 {
         var raw: u8[>..] = [];
         copy_c_utf8(utf8_ptr, len, raw);
@@ -2702,7 +2716,9 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
     }
     if kind == 3 { backspace_focused(); return 1; }
     if kind == 4 || kind == 5 {
-        if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
+        if g_ui.focused_field == mobile_theme::MFLD_WALLET && g_st.device_setup { focus_field(mobile_theme::MFLD_CONFIRM); }
+        else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_WALLET,0); }
+        else if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
         else if g_ui.focused_field == mobile_theme::MFLD_SERVER_URL || g_ui.focused_field == mobile_theme::MFLD_ORG_ID { dispatch_action(mobile_theme::ACT_SAVE_SERVER, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_USER_FIND { dispatch_action(mobile_theme::ACT_SEARCH_SUBMIT, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_CONTACT_REMARK { dispatch_action(mobile_theme::ACT_SAVE_CONTACT_REMARK, 0); }
@@ -2731,7 +2747,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
         if g_st.wallet_pending { g_st.wallet_next_poll = 0; }
         return 1;
     }
-    if ev == 2 { g_in_bg = true; save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
+    if ev == 2 { if g_st.device_form && !g_st.auth_start_pending { chat_state::clear_wallet_input(g_st); } g_in_bg = true; save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
     if ev == 3 { mobile_nav::lru_clear(g_ui.img_lru); return 1; }
     if ev == 4 {
         save_mobile_prefs(); save_mobile_session_if_changed();
@@ -2751,6 +2767,7 @@ export fn kmobile_back_pressed() -> i32 {
     if g_ui.multi_select_mode { g_ui.multi_select_mode = false; chat_state::exit_multi_select(g_st); return 1; }
     if g_ui.swipe_conv_idx >= 0 { g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0; return 1; }
     if g_ui.focused_field != mobile_theme::MFLD_NONE { focus_field(mobile_theme::MFLD_NONE); return 1; }
+    if !g_st.session.active && g_st.device_form { chat_state::cancel_wallet_login(g_st); return 1; }
     if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CONTACTS && g_st.contacts_tab != chat_state::TAB_FRIENDS {
         g_st.contacts_tab = chat_state::TAB_FRIENDS;
         g_ui.list_scroll_y = 0;

@@ -177,7 +177,7 @@ def main() -> int:
             if "kchat" not in schemes:
                 fail(f"CFBundleURLTypes missing 'kchat' scheme: {schemes!r}")
             q_schemes = set(plist.get("LSApplicationQueriesSchemes") or [])
-            for req_s in ("metamask", "sidestore", "livecontainer"):
+            for req_s in ("wallet", "sidestore", "livecontainer"):
                 if req_s not in q_schemes:
                     fail(f"LSApplicationQueriesSchemes missing {req_s!r}")
             for req_key in (

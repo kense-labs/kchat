@@ -17,13 +17,14 @@ import src.interfaces.mobile_host;
 
 // Mobile UI Actions (dispatched by HitZone)
 const ACT_NONE:              i32 = 0;
-const ACT_LOGIN_METAMASK:    i32 = 1;
+const ACT_LOGIN_WALLET:    i32 = 1;
 const ACT_LOGIN_BROWSER:     i32 = 2;
 const ACT_COPY_WALLET_URL:   i32 = 3;
 const ACT_OPEN_SERVER_CFG:   i32 = 4;
 const ACT_TEST_SERVER:       i32 = 5;
 const ACT_SAVE_SERVER:       i32 = 6;
 const ACT_RESET_SERVER:      i32 = 7;
+const ACT_WALLET_BACK:       i32 = 9;
 const ACT_BACK:              i32 = 8;
 const ACT_TAB_BASE:          i32 = 10; // + 0..3 (Chats, Contacts, Activity, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index
@@ -156,6 +157,8 @@ const MFLD_MY_NICK:        i32 = 9;
 const MFLD_GRP_ANNOUNCE:   i32 = 10;
 const MFLD_GRP_NICK:       i32 = 11;
 const MFLD_GREET:          i32 = 12;
+const MFLD_WALLET:         i32 = 14;
+const MFLD_CONFIRM:        i32 = 15;
 const MFLD_CONTACT_REMARK: i32 = 13;
 
 // Quick 6-emoji reaction bar for long-press message menu (aligned with Desktop & Feishu/WeChat)

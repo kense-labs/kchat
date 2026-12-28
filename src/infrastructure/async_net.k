@@ -1,5 +1,5 @@
 // KChat Client Infrastructure Layer: Concurrent Non-blocking Background HTTP Worker Pool.
-// Keeps ALL WAN HTTP calls (health, MetaMask auth start & poll, bootstrap contacts/groups/settings,
+// Keeps ALL WAN HTTP calls (health, KChat Wallet auth start & poll, bootstrap contacts/groups/settings,
 // group settings & members, blocked users, sessions, user search) completely off the UI render loop
 // so KUI springs and smooth scrolling stay locked at 60/120fps with zero main-thread freezes.
 
@@ -16,6 +16,7 @@ import src.domain.translator;
 import src.domain.voice;
 import src.domain.thumbnail;
 import src.infrastructure.api_client;
+import src.infrastructure.device_vault;
 import src.infrastructure.attachments;
 import src.infrastructure.link_fetcher;
 import src.infrastructure.translate_client;
@@ -83,6 +84,7 @@ const UPD_STAGE_VERIFY_INSTALL: i32 = 3;
 const UPD_STAGE_DONE:           i32 = 4;
 
 struct NetReq {
+    setup: bool = false,
     kind:       i32      = 0,
     seq:        i64      = 0,
     server_url: u8[..256] = "",
@@ -322,7 +324,7 @@ fn deliver<T>(ch: channel::Channel<T>, reply: T) -> bool {
 
 thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel<NetResp>) {
     loop {
-        let req, ok = channel::recv_blocking<NetReq>(req_ch);
+        var req, ok = channel::recv_blocking<NetReq>(req_ch);
         if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<NetReq>(req_ch) { break; }
         var err: u8[>..] = [];
 
@@ -333,6 +335,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_AUTH_START {
+            defer secure_zero(req.arg2[..]);
             var resp = NetResp { kind: RESP_AUTH_START, seq: req.seq, done: true, server_url: req.server_url, .. };
             var setting = api_client::ServerSetting { .. };
             if !api_client::resolve_org(req.server_url[..], req.arg1[..], setting, err) {
@@ -346,6 +349,18 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                 cpy256(resp.err, err[..]);
                 if !deliver<NetResp>(resp_ch, resp) { return; }
                 continue;
+            }
+            if req.arg3.len > 0 {
+                var address: u8[>..] = [];
+                var pairing = false;
+                if !device_vault::authenticate(base_api, ch, req.payload[..], req.arg1[..], req.arg3[..],
+                                                req.arg2[..], req.setup, address, pairing, err) {
+                    cpy256(resp.err, err[..]);
+                    if !deliver<NetResp>(resp_ch, resp) { return; }
+                    continue;
+                }
+                resp.flag_a = pairing;
+                cpy64(resp.auth.address, address[..]);
             }
             resp.ok = true;
             cpy128(resp.arg1, setting.app_key[..]);
@@ -512,7 +527,14 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             if !ok_feed && req.server_url.len > 0 && req.app_key.len > 0 && req.auth_token.len > 0 {
                 ferr.clear();
                 let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-                ok_feed = api_client::get_activity_feed(c, api_src, entries, ferr);
+                var synced:i64 = 0;
+                let _ = api_client::sync_radar(c, false, synced, ferr);
+                ferr.clear();
+                ok_feed = api_client::get_radar_feed(c, "", entries, ferr);
+                if !ok_feed {
+                    ferr.clear();
+                    ok_feed = api_client::get_activity_feed(c, api_src, entries, ferr);
+                }
                 if ok_feed && sk == activity::SRC_GITHUB && entries.len > 0 && activity::is_legacy_commit_item(entries[0]) {
                     entries.clear();
                     ok_feed = false;
@@ -1002,12 +1024,22 @@ fn request_health(w: Worker&, server_url: const u8[:]) -> bool {
     return false;
 }
 
-fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:]) -> bool {
+fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:],
+                      platform: const u8[:] = "", password: const u8[:] = "", setup: bool = false,
+                      directory: const u8[:] = "") -> bool {
+    if platform.len > 0 && (password.len == 0 || password.len > 128 || directory.len == 0 || directory.len > 512) { return false; }
     if !w.started || w.auth_inflight || server_url.len == 0 { return false; }
     w.auth_seq += 1;
     var req = NetReq { kind: REQ_AUTH_START, seq: w.auth_seq, .. };
     cpy256(req.server_url, server_url);
     cpy128(req.arg1, org);
+    defer secure_zero(req.arg2[..]);
+    if platform.len > 0 {
+        cpy128(req.arg2,password);
+        cpy64(req.arg3,platform);
+        cpy512(req.payload,directory);
+        req.setup = setup;
+    }
     if channel::try_send<NetReq>(w.req_ch, req) > 0 {
         w.auth_inflight = true;
         return true;
@@ -1018,7 +1050,7 @@ fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:]) -> 
 fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
                        challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "") -> bool {
     if !w.started || w.poll_inflight || challenge_id.len == 0 { return false; }
-    var req = NetReq { kind: REQ_WALLET_POLL, .. };
+    var req = NetReq { kind: REQ_WALLET_POLL, seq: w.auth_seq, .. };
     cpy256(req.server_url, server_url);
     cpy128(req.app_key, app_key);
     cpy128(req.arg1, challenge_id);
