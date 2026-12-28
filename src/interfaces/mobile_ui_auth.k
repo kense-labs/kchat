@@ -498,7 +498,7 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     let val_col = if from_auth { mobile_kmob::rgba(0xf4f5fa) } else { p.strong };
 
     // Android is a single KChat instance. Workspace routing remains internal.
-    let card_h: i32 = 136;
+    let card_h: i32 = 108;
     mobile_kmob::rect(fb, mgn, y, cw, card_h, 18, card_bg, card_rim, 1);
 
     // Field 1: Service API URL
@@ -517,7 +517,6 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     }
     mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_SERVER_URL, mgn + 10, y + 32, cw - 20, 52, mobile_kmob::ROLE_TEXT_INPUT, "in_server_url", srv_disp[..]);
 
-    mobile_kmob::text(fb, mgn + 16, y + 94, cw - 32, 18, message::tr(zh, "KChat single-instance gateway", "KChat 单实例网关"), 11, 400, mobile_kmob::rgba(0x7c839b), al, true, rtl, true);
     y += card_h + 14;
 
     // 4. Unified Obsidian Glass Gateway Status Pill (clean user-facing label, zero internal jargon!)
