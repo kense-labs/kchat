@@ -61,7 +61,7 @@ if [ "$(uname -s)" = Darwin ]; then
         cp -f build/kchat "$contents/MacOS/kchat"
         cp -f assets/Info.plist "$contents/Info.plist"
         plutil -replace CFBundleIdentifier -string com.kense-labs.kchat.dev "$contents/Info.plist"
-        cp -f assets/KChat-Flat.icns "$contents/Resources/KChat.icns"
+        cp -f assets/KChat-Black.icns "$contents/Resources/KChat.icns"
         cp -f assets/zh-Hans.lproj/InfoPlist.strings "$contents/Resources/zh-Hans.lproj/"
         codesign --force --sign - --entitlements assets/entitlements.plist "$bundle"
     fi
