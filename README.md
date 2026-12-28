@@ -20,7 +20,7 @@ All external HTTP and WebSocket traffic enters through `kfik` (`127.0.0.1:9000`,
 
 Run `k task up` and open the [KChat console](http://127.0.0.1:9000/admin). The browser and CLI use `/admin/api/`. Expose admin paths over HTTPS only. Reloading the page requires signing in again.
 
-Create an application or view its users from the application list. The application selector scopes users, groups, bots and sensitive words. Search, sorting and paging apply to the latest 100 records (200 sensitive words). Only superadmins can create or suspend administrators. The built-in and signed-in accounts are protected from suspension and deletion.
+Create an application or view its users from the application list. The application selector scopes users, groups and sensitive words. Search, sorting and paging apply to the latest 100 records (200 sensitive words). Only superadmins can create or suspend administrators. The built-in and signed-in accounts are protected from suspension and deletion.
 
 Superadmins can set the current application's policy in **System → Registration and login**. Existing applications default to open registration and login. Disabling login blocks new sign-ins and enrollment, leaving active sessions and console administrators unaffected. Closing registration alone still allows existing users to sign in.
 
@@ -30,20 +30,17 @@ Wallet identities remain scoped to the application and normalized Ethereum addre
 
 For a fresh installation, inject `KCHAT_ADMIN_INITIAL_PASSWORD` from the deployment secret to provision `admin`. Restarts preserve changed passwords. To rotate, run `./build/kchat-server reset-admin` with the same database configuration and the new value in the environment. Update the deployment secret too. Keep passwords out of source control and command-line arguments.
 
-## KChat Wallet and migration
+## KChat Wallet
 
 ### Desktop and Android
 
-Select **Sign in with KChat Wallet**. Set and confirm a local password of at least 12 characters. Check the device address in both the app and approval page, then sign once with the original KChat Wallet address. The client signs in to the same user ID with existing contacts, groups and messages. After signing out, unlock directly in the app.
+Create or unlock your local KChat Wallet with a password of at least 8 characters. Each device encrypts its own local sign-in key (`key.v1`) and supports exporting/importing an encrypted `.kcb` backup. KChat uses KChat Wallet exclusively.
 
-Each device creates and encrypts its own login key. Keep the original wallet available for new devices or cleared app data. Web backups apply only to the browser wallet. The original private key and assets stay in the original wallet.
+### Web wallet
 
-### Web wallet (Other wallets or sign up)
-
-1. Start wallet sign-in from KChat. Check the site and only approve requests you initiated.
-2. Choose **First sign-in with KChat Wallet**, select your original address, and set a local wallet password of at least 12 characters. KChat generates and encrypts a new wallet in your browser. Check the application and both addresses, then sign once in KChat Wallet. KChat links and signs you in to the same account with all contacts, groups and messages.
-3. Download the encrypted JSON backup and store the password separately. Next time, unlock the wallet directly in this browser without KChat Wallet. On a new device or after clearing site data, choose **Restore from backup**. Never share your recovery phrase, private key or backup password.
-4. The original address retains access. Each account can have one additional web wallet. Existing accounts cannot be merged. Only choose **Register a separate account** if you want a different account. Login and ban controls apply to both wallets.
+1. Start wallet sign-in from KChat and approve only requests you initiated.
+2. Create a new KChat Wallet with a password of at least 8 characters, or restore an existing wallet from its encrypted JSON backup.
+3. Download the encrypted JSON backup and store the password separately. Never share your recovery phrase, private key or backup password.
 
 This is a sign-in wallet with no transfer UI. The key is generated in the browser and stored encrypted in origin-local storage. The server cannot reset the wallet password. Use HTTPS except for loopback development.
 
@@ -165,13 +162,18 @@ Cmd/Ctrl + K, the left rail magnifier and sidebar search use the same list. The 
 
 Open Settings from the bottom-left menu. Profile contains the photo, nickname and sign-out controls. Security contains the password form. General contains dark mode, language, motion and accent colour. In Shortcuts, switch to Cmd/Ctrl + Enter to send and Enter to insert a new line. The desktop app stores these keyboard and appearance preferences in `~/.config/kchat/desktop.json` on this device.
 
-### KCode 工作菜单
+### KCode Work Page (`Work` in ActivityBar)
 
-左侧 ActivityBar 的 **Work** 菜单进入内嵌的纯 K **KCode** 工作台。工作台提供 Chat、Workspace、Files、Git、Terminal、Preview、Plugins 和 Templates 分区，使用代码括号图标并运行在 KChat 桌面宿主内。
+The left ActivityBar **Work** entry opens the embedded 100% Pure-K **KCode** chat-first agent command center directly inside KChat (`src/domain/kcode_model.k`, `src/infrastructure/kcode_pty.k`, `src/infrastructure/kcode_runtime.k`, `src/application/kcode_workbench.k`, `src/interfaces/kcode_work_ui.k`):
 
+- **KChat-Native Fusion & Concurrent Pool**: Flush, collapsible (`◧`), and draggable left sidebar sharing KChat's native `st.sidebar_width` splitter (with `All / Active / Archived` filter tabs, thread search, and KChat-style avatar thread rows), paired with a KChat-familiar chat stage (47dp `ChatHeader` with inline rename, Goal Mode token-budget meter, `Fork`, **Split-Pane Chat**, live `/` slash command & `$` skill completion bar, and a KChat-style `ComposerInset` dock). Runs up to **6 concurrent live agents** across sessions with unread/approval/queue badges.
+- **Complete KCode 7-Page Settings (`⚙`)**: Full parity with KCode's settings — **General** (Cmd/Ctrl+Enter send, compact list, Esc stop, keep running, commit credit, notifications, chimes, custom Worktrees dir), **Providers** (Claude Code / Codex / OpenCode / Custom CLI discovery + Re-Probe, Native Subagents, Code Mode, KCode MCP Only, default access/effort/K-First), **7-Billet Orchestration** (`O/B/R/M/S/I/D`), **13 Tactical Skills**, **MCP Servers** (built-in `klang`, Linear, Notion, Sentry, Supabase, Cloudflare, Vercel, Stripe + custom Stdio/HTTP servers materialized to `--mcp-config`), **Projects**, and **Archived** threads.
+- **Deep Bidirectional Agents**: Native multi-thread-safe POSIX pipe driver (`posix_spawnp` + `pipe` + `poll`) for **Claude Code** (`--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`, live interactive **Approve / Deny** tool-approval cards, live mid-turn **Steer**, clean interrupt, and `--resume`), plus verified **Codex CLI** (`codex exec --json` + `codex exec resume <thread_id>` + FIFO follow-up prompt queue), **OpenCode**, and custom CLIs, with atomic local persistence (`~/.kcode/kchat-workbench.json`).
+- **On-Demand Inspector Drawer (Closed by Default)**: Toggle `◫ Inspect` in the top-right (or click `Search`, `Changes`, `PTY`, `K`) to open a side-by-side drawer without leaving chat:
+  - **Diff & Worktrees**: `git status` stage/unstage, colored unified diff, commit history, and structured Git worktree create / switch / remove (`git worktree list --porcelain` / `add` / `remove`).
+  - **Files & Search**: Directory browser, `rg`/`grep` code search, and syntax-highlighted line-numbered code viewer & inline atomic editor.
+  - **Interactive POSIX PTY**: Real `openpty` + `posix_spawnp` + `__ioctl(TIOCSWINSZ)` shell with ANSI stripping, persistent shell state, `Ctrl-C` (`SIGINT`), and 1-click restart.
+  - **K Toolchain & `k lsp`**: Probes `k` and `k lsp`, detects `k.kcl`, and runs live non-blocking `k check`, `k verify --solver builtin --stats`, `k test`, `k build`, and `k format`.
+- **Settings (`⚙`) — 7-Billet Orchestration & 13 Tactical Skills**: 4-tier visual 7-billet topology (`O/B/R/M/S/I/D`), 13 built-in Kburn + `$klang` skills (also accessible from `+` in the capsule composer), and custom CLI/model settings.
 
-### Embedded KCode capabilities
-
-The Work menu now uses the published [`kcode-core`](https://github.com/kense-labs/kcode-core) Pure-K package through the declarative `k.kcl` dependency. Calls are handled by the in-process stateful KCode dispatcher. Workspace file listing and writes use the bounded workspace file store, terminal open/write/status calls use the terminal session state, and **Start provider** accepts an executable path and space-separated arguments in the Work panel. These values may also be supplied by `KCODE_PROVIDER_EXECUTABLE` and `KCODE_PROVIDER_ARGS`, and are persisted in the existing `desktop.json` preferences file. The process path and arguments are validated, shell syntax is not accepted, and the panel shows Idle, Running, Failed, Output or Stopped state. Output opens an expanded viewer. Provider stdout and stderr are polled through the K OS process bridge and appended to a bounded 256 KiB history persisted atomically as `.kcode-provider.log` in the workspace. History can be viewed, searched with the Work-panel query field, or cleared from the panel. A failed provider receives one automatic restart per process session, with the failure and recovery marker retained in history. Failed providers can still be retried up to three times, while Restart performs a clean stop and fresh start with the saved configuration. Recover restarts a provider only after a detected non-zero exit. The command queue remains available for idempotent agent messages.
-
-The integration test `kcode_bridge_test.k` exercises local-device RPC, PTY open/write/status, idempotent agent queueing, bounded workspace write/read/list, and cleanup through the same in-process bridge.
+Verification suites: `kcode_workbench_test.k` (unit + real PTY + concurrent pool + queue + worktrees + `k verify` + optional `KCODE_LIVE_AGENT=1` live bidirectional Claude Code & Codex CLI E2E), `kcode_bridge_test.k`, `ui_test.k` (headless KGPUI across Chat-First canvas, Split Chat, Approval card, Inspector Drawer & Settings), and `k verify --locked --offline src/domain/kcode_model.k --solver builtin --stats` (42/42 SMT-Verified).

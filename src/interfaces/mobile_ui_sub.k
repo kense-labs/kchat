@@ -28,9 +28,10 @@ fn draw_toggle_pill(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
     } else if on { 1000 } else { 0 };
     let e = mobile_motion::ease_smooth(raw_p);
     let track_col = mobile_motion::lerp_rgba(p.tonal_pressed, p.primary, e);
+    let knob_col = mobile_motion::lerp_rgba(0xffffffff, p.primary_on, e);
     mobile_kmob::rect(fb, x, y, 44, 24, 12, track_col);
     let kx = x + 2 + (20 * e) / 1000;
-    mobile_kmob::rect(fb, kx, y + 2, 20, 20, 10, 0xffffffff);
+    mobile_kmob::rect(fb, kx, y + 2, 20, 20, 10, knob_col);
 }
 
 // =========================================================================
@@ -132,8 +133,8 @@ fn render_search_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
             let tab = i as! i32;
             let x = (if rtl { 3-tab } else { tab })*cell;
             let active = i == st.find_tab;
-            mobile_kmob::text(fb,x,hy+52,cell,44,labels[i],14,if active { 600 } else { 400 },if active { p.primary } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
-            if active { mobile_kmob::rect(fb,x+cell/2-12,y0-4,24,3,1,p.primary); }
+            mobile_kmob::text(fb,x,hy+52,cell,44,labels[i],14,if active { 600 } else { 400 },if active { p.primary_fg } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            if active { mobile_kmob::rect(fb,x+cell/2-12,y0-4,24,3,1,p.primary_fg); }
             mobile_kmob::add_hit(fb,mobile_theme::ACT_HISTORY_TAB,tab,x,hy+52,cell,46,mobile_kmob::ROLE_BUTTON,"history_tab",labels[i]);
         }
     }
@@ -300,7 +301,7 @@ fn render_add_friend_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
 
     let slbl = message::tr(zh, "Search", "搜索");
     mobile_kmob::rect(fb, ui.w - 76, y + 12, 64, 32, 8, p.primary);
-    mobile_kmob::text(fb, ui.w - 76, y + 12, 64, 32, slbl, 13, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, ui.w - 76, y + 12, 64, 32, slbl, 13, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_SEARCH_SUBMIT, 0, ui.w - 80, y + 6, 72, 44, mobile_kmob::ROLE_BUTTON, "af_go", slbl);
     y += 68;
 
@@ -313,7 +314,7 @@ fn render_add_friend_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
 
     // My QR shortcut
     mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface);
-    mobile_theme::draw_qr_icon(fb, 28, y + 27, p.primary);
+    mobile_theme::draw_qr_icon(fb, 28, y + 27, p.primary_fg);
     mobile_kmob::text(fb, 52, y, ui.w - 84, 54, message::tr(zh, "My QR Code Card", "我的二维码名片"), 15, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
     mobile_theme::draw_chevron_small(fb, ui.w - 20, y + 27, p.faint, false);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_QR_CARD, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "af_qr", "QR");
@@ -340,7 +341,7 @@ fn render_add_friend_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
         } else {
             let albl = message::tr(zh,"Add","添加");
             mobile_kmob::rect(fb,ui.w-76,y+15,62,30,8,p.primary);
-            mobile_kmob::text(fb,ui.w-76,y+15,62,30,albl,13,600,0xffffffff,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::text(fb,ui.w-76,y+15,62,30,albl,13,600,p.primary_on,mobile_kmob::ALIGN_CENTER,true,rtl,true);
             mobile_kmob::add_hit(fb,mobile_theme::ACT_SEARCH_USER_APPLY,i as! i32,ui.w-80,y+6,70,48,mobile_kmob::ROLE_BUTTON,"af_add",albl);
         }
         mobile_kmob::line(fb, 68, y + 59, ui.w, y + 59, 6, p.divider);
@@ -369,7 +370,7 @@ fn render_create_group_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
     if st.picked.len > 0 { done_s.push('('); format(done_s, st.picked.len); done_s.push(')'); }
     let sx = if rtl { 10 } else { ui.w - 78 };
     mobile_kmob::rect(fb, sx, ui.safe_top + 9, 66, 30, 6, if st.picked.len > 0 { p.primary } else { p.tonal_pressed });
-    mobile_kmob::text(fb, sx, ui.safe_top + 9, 66, 30, done_s[..], 13, 600, if st.picked.len > 0 { 0xffffffff } else { p.muted }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, sx, ui.safe_top + 9, 66, 30, done_s[..], 13, 600, if st.picked.len > 0 { p.primary_on } else { p.muted }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_CREATE_GRP_SUBMIT, 0, sx - 4, ui.safe_top + 4, 74, 40, mobile_kmob::ROLE_BUTTON, "cg_done", done_s[..]);
 
     y += 10;
@@ -399,7 +400,7 @@ fn render_create_group_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         let sel = locked || is_picked_uid(st, f.user_id[..]);
         mobile_kmob::rect(fb, 0, y, ui.w, 56, 0, p.surface);
         mobile_kmob::rect(fb, 16, y + 18, 20, 20, 10, if locked { p.faint } else if sel { p.primary } else { p.surface }, if sel { p.primary } else { p.faint }, 1);
-        if sel { mobile_theme::draw_check_icon(fb, 26, y + 28, 0xffffffff, false); }
+        if sel { mobile_theme::draw_check_icon(fb, 26, y + 28, p.primary_on, false); }
         mobile_theme::draw_avatar(fb, p, st, ui, 48, y + 8, 40, f.user_id[..], nm, false);
         mobile_kmob::text(fb, 100, y, ui.w - 116, 56, nm, 16, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
         mobile_kmob::line(fb, 100, y + 55, ui.w, y + 55, 6, p.divider);
@@ -441,7 +442,7 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_MY_NICK, 90, y, ui.w - 165, 54, mobile_kmob::ROLE_TEXT_INPUT, "prof_nick", ndisp);
         let sv_l = message::tr(zh, "Save", "保存");
         mobile_kmob::rect(fb, ui.w - 68, y + 12, 54, 30, 6, p.primary);
-        mobile_kmob::text(fb, ui.w - 68, y + 12, 54, 30, sv_l, 13, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::text(fb, ui.w - 68, y + 12, 54, 30, sv_l, 13, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_SAVE_MY_NICK, 0, ui.w - 72, y + 6, 62, 42, mobile_kmob::ROLE_BUTTON, "prof_save", sv_l);
         mobile_kmob::line(fb, 16, y + 53, ui.w, y + 53, 6, p.divider);
         y += 54;
@@ -541,7 +542,7 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         }
         let sv_r = message::tr(zh, "Save", "保存");
         mobile_kmob::rect(fb, ui.w - 68, y + 13, 54, 30, 6, p.primary);
-        mobile_kmob::text(fb, ui.w - 68, y + 13, 54, 30, sv_r, 13, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::text(fb, ui.w - 68, y + 13, 54, 30, sv_r, 13, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_SAVE_CONTACT_REMARK, 0, ui.w - 70, y + 8, 60, 40, mobile_kmob::ROLE_BUTTON, "prof_remark_sv", sv_r);
         y += 66;
     }
@@ -872,7 +873,7 @@ fn render_sessions_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme:
         if y >= ui.h { break; }
         let s = st.sessions[i];
         mobile_kmob::rect(fb,0,y,ui.w,72,0,p.surface);
-        mobile_theme::draw_devices_icon(fb,if rtl { ui.w-28 } else { 28 },y+36,if s.is_current { p.primary } else { p.muted });
+        mobile_theme::draw_devices_icon(fb,if rtl { ui.w-28 } else { 28 },y+36,if s.is_current { p.primary_fg } else { p.muted });
         let lbl = if s.label.len > 0 { s.label[..] } else if s.device_id.len > 0 { s.device_id[..] } else { "KChat" };
         var sub: u8[>..] = [];
         if s.is_current { sub.append(message::tr(zh,"Current device","当前设备")); }
@@ -932,7 +933,7 @@ fn render_qr_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
 
     let cp_l = message::tr(zh, "Copy Wallet ID", "复制钱包地址");
     mobile_kmob::rect(fb, 48, cy + 412, ui.w - 96, 46, 10, p.primary);
-    mobile_kmob::text(fb, 48, cy + 412, ui.w - 96, 46, cp_l, 15, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, 48, cy + 412, ui.w - 96, 46, cp_l, 15, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_COPY_MY_WALLET, 0, 48, cy + 412, ui.w - 96, 46, mobile_kmob::ROLE_BUTTON, "qr_copy", cp_l);
 }
 
@@ -1000,31 +1001,43 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
     y += 12;
 
     if sub == 4 {
-        let labels: const u8[:][5] = [message::tr(zh,"Enable subscriptions","启用订阅"),"GitHub Trending","Hacker News","X",message::tr(zh,"Refresh interval","刷新间隔")];
-        let flags: bool[4] = [st.activity_enabled,st.activity_show_github,st.activity_show_hn,st.activity_show_x];
-        for i in 5 {
-            mobile_kmob::rect(fb,0,y,ui.w,50,0,p.surface);
-            mobile_kmob::text(fb,16,y,ui.w-112,50,labels[i],15,400,p.strong,al,true,rtl,true);
-            if i < 4 { draw_toggle_pill(fb,p,ui,-1,ui.w-60,y+13,flags[i]); }
-            else { mobile_kmob::text(fb,ui.w-90,y,74,50,str(st.activity_refresh_minutes," min")[..],14,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true); }
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_FEED_SETTING,i as! i32,0,y,ui.w,50,mobile_kmob::ROLE_BUTTON,"feed_setting",labels[i]);
-            y += 50;
+        let labels: const u8[:][7] = [
+            message::tr(zh,"Enable subscriptions feed","启用订阅动态"),
+            "GitHub Trending",
+            "Hacker News",
+            "X",
+            message::tr(zh,"Refresh interval","刷新间隔"),
+            message::tr(zh,"AI & Tech RSS","AI / 科技资讯源"),
+            message::tr(zh,"Minimum signal score","最低信号分阈值")
+        ];
+        let flags: bool[6] = [st.activity_enabled,st.activity_show_github,st.activity_show_hn,st.activity_show_x,false,st.activity_show_rss];
+        var sc_lbl: u8[>..] = [];
+        activity::format_horizon_score(st.radar_min_score, sc_lbl);
+        for i in 7 {
+            mobile_kmob::rect(fb,0,y,ui.w,48,0,p.surface);
+            mobile_kmob::text(fb,16,y,ui.w-116,48,labels[i],15,400,p.strong,al,true,rtl,true);
+            if i < 4 || i == 5 { draw_toggle_pill(fb,p,ui,-1,ui.w-60,y+12,flags[i]); }
+            else if i == 4 { mobile_kmob::text(fb,ui.w-90,y,74,48,str(st.activity_refresh_minutes," min")[..],14,500,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,rtl,true); }
+            else { mobile_kmob::text(fb,ui.w-96,y,80,48,str("≥ ", sc_lbl[..])[..],14,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,false,true); }
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_FEED_SETTING,i as! i32,0,y,ui.w,48,mobile_kmob::ROLE_BUTTON,"feed_setting",labels[i]);
+            y += 48;
         }
-        let fields: i32[2] = [mobile_theme::MFLD_FEED_GITHUB,mobile_theme::MFLD_FEED_X];
-        let offset: i32 = if ui.kb_height > 0 { 250 } else { 0 };
+        let fields: i32[3] = [mobile_theme::MFLD_RADAR_TOPICS,mobile_theme::MFLD_FEED_GITHUB,mobile_theme::MFLD_FEED_X];
+        let offset: i32 = if ui.kb_height > 0 { 260 } else { 0 };
         y -= offset;
-        for i in 2 {
-            let val = if i == 0 { st.in_activity_github_feed_url[..] } else { st.in_activity_x_feed_url[..] };
-            let label = if i == 0 { "GitHub URL" } else { "X URL" };
-            mobile_kmob::rect(fb,0,y,ui.w,58,0,p.surface);
-            mobile_kmob::text(fb,16,y,90,58,label,13,500,p.muted,al,true,rtl,true);
-            mobile_kmob::text(fb,108,y,ui.w-124,58,if val.len > 0 { val } else { "https://" },13,400,p.strong,al,true,false,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,fields[i],0,y,ui.w,58,mobile_kmob::ROLE_TEXT_INPUT,"feed_url",label);
-            y += 58;
+        for i in 3 {
+            let val = if i == 0 { st.in_radar_topics[..] } else if i == 1 { st.in_activity_github_feed_url[..] } else { st.in_activity_x_feed_url[..] };
+            let label = if i == 0 { message::tr(zh,"Topics","关注主题") } else if i == 1 { "GitHub" } else { "X / RSS" };
+            let ph = if i == 0 { message::tr(zh,"AI, Rust, LLM","AI, Rust, 开源") } else { "https://" };
+            mobile_kmob::rect(fb,0,y,ui.w,54,0,p.surface);
+            mobile_kmob::text(fb,16,y,86,54,label,13,500,p.muted,al,true,rtl,true);
+            mobile_kmob::text(fb,104,y,ui.w-120,54,if val.len > 0 { val } else { ph },13,400,if val.len > 0 { p.strong } else { p.muted },al,true,false,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,fields[i],0,y,ui.w,54,mobile_kmob::ROLE_TEXT_INPUT,"feed_url",label);
+            y += 54;
         }
-        let save = message::tr(zh,"Save feed URLs","保存订阅地址");
+        let save = message::tr(zh,"Save & Sync","保存并同步");
         mobile_kmob::rect(fb,0,y,ui.w,50,0,p.surface);
-        mobile_kmob::text(fb,0,y,ui.w,50,save,15,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::text(fb,0,y,ui.w,50,save,15,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_FEED_SAVE,0,0,y,ui.w,50,mobile_kmob::ROLE_BUTTON,"feed_save",save);
     } else if sub == 0 {
         let top = fb.hit_top;
@@ -1114,7 +1127,7 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
         mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_ZHIPU_KEY, 16, y + 38, ui.w - 102, 44, mobile_kmob::ROLE_TEXT_INPUT, "zk_in", kd);
         let sk = message::tr(zh, "Save", "保存");
         mobile_kmob::rect(fb, ui.w - 78, y + 40, 62, 40, 8, p.primary);
-        mobile_kmob::text(fb, ui.w - 78, y + 40, 62, 40, sk, 14, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::text(fb, ui.w - 78, y + 40, 62, 40, sk, 14, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_SAVE_ZHIPU_KEY, 0, ui.w - 80, y + 38, 66, 44, mobile_kmob::ROLE_BUTTON, "zk_sv", sk);
         mobile_kmob::text(fb, 16, y + 92, ui.w - 32, 24, message::tr(zh, "Supports ZH / EN / Persian instant translation", "支持中/英/波斯语消息翻译与发前实时预览"), 12, 400, p.faint, al, true, rtl, true);
         y += 136;
@@ -1149,6 +1162,7 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
         mobile_kmob::text(fb,tx_s2,y,ui.w-90,54,mention,15,400,p.strong,al,true,rtl,true);
         draw_toggle_pill(fb,p,ui,-1,px_s2,y+15,st.notify_mention_only);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_MENTION_ONLY,0,0,y,ui.w,54,mobile_kmob::ROLE_BUTTON,"mentions_only",mention);
+        mobile_kmob::line(fb, 16, y + 53, ui.w - 16, y + 53, 6, p.divider);
         y += 54;
         mobile_kmob::text(fb, tx_s2, y, ui.w - 90, 54, message::tr(zh, "System Notification Permission", "请求系统通知权限"), 15, 400, p.strong, al, true, rtl, true);
         mobile_theme::draw_chevron_small(fb, ch_s2, y + 27, p.faint, false);
@@ -1522,8 +1536,8 @@ fn render_document(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palett
         let w = if i == 0 { width } else { (width-12)/2 };
         let bx = if i == 0 || (i == 1 && !rtl) || (i == 2 && rtl) { x } else { x+width-w };
         let by = if i == 0 { base } else { base+60 };
-        mobile_kmob::rect(fb,bx,by,w,48,10,if i == 0 { p.primary_deep } else { p.tonal });
-        mobile_kmob::text(fb,bx,by,w,48,labels[i],15,500,if i == 0 { 0xffffffff } else { p.link },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::rect(fb,bx,by,w,48,10,if i == 0 { p.primary } else { p.tonal });
+        mobile_kmob::text(fb,bx,by,w,48,labels[i],15,500,if i == 0 { p.primary_on } else { p.primary_fg },mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_DOCUMENT_USE,(i as! i32)+mobile_document::OPEN,bx,by,w,48,mobile_kmob::ROLE_BUTTON,"doc_action",labels[i]);
     }
 }
@@ -1548,8 +1562,8 @@ fn render_group_edit(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
         let bx = if rtl { 0 } else { ui.w-64 };
         let save = if busy { "…" } else if ui.group_edit.failed { message::tr(zh,"Retry","重试") }
             else if notice { message::tr(zh,"Post","发布") } else { message::tr(zh,"Save","保存") };
-        mobile_kmob::rect(fb,bx+4,ui.safe_top+8,56,32,7,if enabled { p.primary_deep } else { p.tonal_pressed });
-        mobile_kmob::text(fb,bx+4,ui.safe_top+8,56,32,save,14,600,if enabled { 0xffffffff } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::rect(fb,bx+4,ui.safe_top+8,56,32,7,if enabled { p.primary } else { p.tonal_pressed });
+        mobile_kmob::text(fb,bx+4,ui.safe_top+8,56,32,save,14,600,if enabled { p.primary_on } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
         if enabled { mobile_kmob::add_hit(fb,if rename { mobile_theme::ACT_RENAME_GROUP } else if notice { mobile_theme::ACT_GRP_SAVE_ANNOUNCE } else { mobile_theme::ACT_GRP_SAVE_NICK },0,bx,ui.safe_top,64,48,mobile_kmob::ROLE_BUTTON,"group_submit",save); }
     }
     let room = mobile_nav::keyboard_top(ui.h,ui.safe_bottom,ui.kb_height)-y-52;
@@ -1620,8 +1634,8 @@ fn render_feedback(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palett
     let enabled = mobile_feedback::can_submit(trim(value[..]).len,ui.feedback.seq,mobile_feedback::current(ui.feedback,st),st.demo,over);
     let bx = if rtl { 0 } else { ui.w-64 };
     let label = if busy { "…" } else if ui.feedback.failed { message::tr(zh,"Retry","重试") } else { message::tr(zh,"Send","提交") };
-    mobile_kmob::rect(fb,bx+4,ui.safe_top+8,56,32,7,if enabled { p.primary_deep } else { p.tonal_pressed });
-    mobile_kmob::text(fb,bx+4,ui.safe_top+8,56,32,label,14,600,if enabled { 0xffffffff } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+    mobile_kmob::rect(fb,bx+4,ui.safe_top+8,56,32,7,if enabled { p.primary } else { p.tonal_pressed });
+    mobile_kmob::text(fb,bx+4,ui.safe_top+8,56,32,label,14,600,if enabled { p.primary_on } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
     if enabled {
         mobile_kmob::add_hit(fb,mobile_theme::ACT_SUBMIT_FEEDBACK,0,bx,ui.safe_top,64,48,mobile_kmob::ROLE_BUTTON,"feedback_submit",label);
     }

@@ -90,8 +90,29 @@ fn query_ws_online(ws_port: i32, app_key: const u8[:], req_body: const u8[:], ou
     return st == 200;
 }
 
+fn radar_cache_ver(key: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if !redis_cache::get(ACTIVITY_CACHE, key, out) || out.len == 0 {
+        out.clear();
+        out.append("0");
+    }
+}
+
+fn radar_bump_ver(key: const u8[:], now_ms: i64) {
+    var val: u8[>..] = [];
+    format(val, now_ms);
+    let _ = redis_cache::set(ACTIVITY_CACHE, key, val[..], 3600);
+}
+
+fn is_builtin_radar_source(source_id: const u8[:]) -> bool {
+    return source_id == "github-trending" || source_id == "hacker-news" ||
+           source_id == "lobsters" || source_id == "huggingface-blog" ||
+           source_id == "kchat-releases";
+}
+
 fn verify_signature(db: const kboot_orm::Db&, req: const kboot_http::Request&, resp: kboot_http::Response&,
-                    app_out: types::AppInfo&) -> bool {
+                    app_out: types::AppInfo&, session_uid_out: u8[>..]&) -> bool {
+    session_uid_out.clear();
     var rid: u8[>..] = [];
     rid.append("kchat_api_");
     id_gen::rand_alnum(11, rid);
@@ -111,6 +132,7 @@ fn verify_signature(db: const kboot_orm::Db&, req: const kboot_http::Request&, r
             if starts_with(auth, "Bearer ") { auth = auth[7..]; }
             var uid: u8[>..] = []; var sid: u8[>..] = [];
             if auth.len > 0 && auth_service::verify_user_session(db, auth[..], app_key, app_out.app_secure_key[..], uid, sid) {
+                session_uid_out.append(uid[..]);
                 return true;
             }
         }
@@ -143,7 +165,8 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     }
 
     var app = types::AppInfo { .. };
-    if !verify_signature(db, req, resp, app) { return; }
+    var session_uid: u8[>..] = [];
+    if !verify_signature(db, req, resp, app, session_uid) { return; }
 
     let sub = p[10..];
     let app_key = app.app_key[..];
@@ -168,8 +191,9 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     }
 
     // ---- Horizon-style Radar bounded context ----
-    // Sources are app-scoped, while preferences, unread state and feed ranking
-    // are user-scoped. Upstream access is always performed by the server.
+    // Sources are app-scoped, while preferences, unread state, bookmarks and
+    // feed ranking are user-scoped. Session tokens always bind user_id to the
+    // authenticated caller to prevent cross-user IDOR.
     if sub == "/radar/sources" && req.method[..] == "GET" {
         var data: u8[>..] = [];
         if !radar_service::list_sources_json(db, app_key, data) {
@@ -181,17 +205,25 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     }
 
     if sub == "/radar/sources/upsert" && req.method[..] == "POST" {
-        var source_id: u8[>..] = []; var source_type: u8[>..] = []; var name: u8[>..] = []; var url: u8[>..] = [];
+        var source_id: u8[>..] = []; var source_type: u8[>..] = []; var name: u8[>..] = []; var url: u8[>..] = []; var profile: u8[>..] = [];
         let _ = json_codec::body_str(body, "source_id", source_id);
         json_codec::body_str_def(body, "source_type", "rss", source_type);
         json_codec::body_str_def(body, "name", source_id[..], name);
+        json_codec::body_str_def(body, "profile", "tech-news", profile);
         let _ = json_codec::body_str(body, "url", url);
         let enabled = json_codec::body_bool(body, "enabled", true);
-        let weight = json_codec::body_i64(body, "weight", 50);
-        if source_id.len == 0 || url.len == 0 || !radar_service::upsert_source(db, app_key, source_id[..], source_type[..], name[..], url[..], enabled, weight, now) {
+        let weight = json_codec::body_i64(body, "weight", 55);
+        // Authenticated client sessions may add/update custom HTTPS feeds but
+        // cannot overwrite or disable app-wide built-in default sources.
+        if session_uid.len > 0 && (is_builtin_radar_source(source_id[..]) || !starts_with(trim(url[..]), "https://")) {
+            http_envelope::err_json(resp, 403, 18511, "custom radar source requires https and non-builtin source_id");
+            return;
+        }
+        if source_id.len == 0 || url.len == 0 || !radar_service::upsert_source(db, app_key, source_id[..], source_type[..], name[..], url[..], enabled, weight, now, profile[..]) {
             http_envelope::err_json(resp, 400, 18511, "invalid radar source");
             return;
         }
+        radar_bump_ver(str("radar:ver:", app_key), now);
         http_envelope::ok_null(resp);
         return;
     }
@@ -203,6 +235,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             http_envelope::err_json(resp, 502, 18512, if serr.len > 0 { serr[..] } else { "radar sync failed" });
             return;
         }
+        radar_bump_ver(str("radar:ver:", app_key), now);
         var data: u8[>..] = [];
         data.append("{\"synced\":"); format(data, synced); data.append("}");
         http_envelope::ok_json(resp, data[..]);
@@ -210,21 +243,43 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
     }
 
     if sub == "/radar/feed" && req.method[..] == "GET" {
-        var uid: u8[>..] = []; var lim: u8[>..] = [];
-        let _ = kboot_http::req_query(req, "user_id", uid);
+        var uid: u8[>..] = []; var lim: u8[>..] = []; var inc_q: u8[>..] = []; var bmk_q: u8[>..] = [];
+        var prof_q: u8[>..] = []; var src_q: u8[>..] = [];
+        if session_uid.len > 0 { uid.append(session_uid[..]); }
+        else { let _ = kboot_http::req_query(req, "user_id", uid); }
         let _ = kboot_http::req_query(req, "limit", lim);
+        let _ = kboot_http::req_query(req, "include_read", inc_q);
+        let _ = kboot_http::req_query(req, "bookmarked_only", bmk_q);
+        let _ = kboot_http::req_query(req, "profile", prof_q);
+        let _ = kboot_http::req_query(req, "source", src_q);
         let requested = if lim.len > 0 { json_codec::parse_i64_or(lim[..], 30) } else { 30 };
+        let inc_read = inc_q[..] == "1" || inc_q[..] == "true";
+        let bmk_only = bmk_q[..] == "1" || bmk_q[..] == "true";
+
+        var aver: u8[>..] = []; var uver: u8[>..] = [];
+        radar_cache_ver(str("radar:ver:", app_key), aver);
+        radar_cache_ver(str("radar:uver:", app_key, ":", uid[..]), uver);
+        let ckey = str("radar:feed:", app_key, ":", aver[..], ":", uver[..], ":", uid[..], ":", requested,
+                       ":", if inc_read { "1" } else { "0" }, ":", if bmk_only { "1" } else { "0" },
+                       ":", prof_q[..], ":", src_q[..]);
         var data: u8[>..] = [];
-        if !radar_service::feed_json(db, app_key, uid[..], requested, now, data) {
+        if redis_cache::get(ACTIVITY_CACHE, ckey[..], data) && data.len > 0 {
+            http_envelope::ok_json(resp, data[..]);
+            return;
+        }
+        if !radar_service::feed_json(db, app_key, uid[..], requested, now, data, inc_read, bmk_only, prof_q[..], src_q[..]) {
             http_envelope::err_json(resp, 500, 18513, "radar feed query failed");
             return;
         }
+        let _ = redis_cache::set(ACTIVITY_CACHE, ckey[..], data[..], 60);
         http_envelope::ok_json(resp, data[..]);
         return;
     }
 
     if sub == "/radar/preferences/get" && req.method[..] == "GET" {
-        var uid: u8[>..] = []; let _ = kboot_http::req_query(req, "user_id", uid);
+        var uid: u8[>..] = [];
+        if session_uid.len > 0 { uid.append(session_uid[..]); }
+        else { let _ = kboot_http::req_query(req, "user_id", uid); }
         if uid.len == 0 { http_envelope::err_json(resp, 400, 18514, "user_id required"); return; }
         var data: u8[>..] = [];
         let _ = radar_service::get_preferences_json(db, app_key, uid[..], data);
@@ -234,26 +289,49 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
 
     if sub == "/radar/preferences/set" && req.method[..] == "POST" {
         var uid: u8[>..] = []; var topics: u8[>..] = []; var lang: u8[>..] = [];
-        let _ = json_codec::body_str(body, "user_id", uid);
+        var profiles: u8[>..] = []; var muted: u8[>..] = [];
+        if session_uid.len > 0 { uid.append(session_uid[..]); }
+        else { let _ = json_codec::body_str(body, "user_id", uid); }
         json_codec::body_str_def(body, "topics", "", topics);
+        json_codec::body_str_def(body, "profiles", "", profiles);
+        json_codec::body_str_def(body, "muted_sources", "", muted);
         json_codec::body_str_def(body, "language", "", lang);
         let min_score = json_codec::body_i64(body, "min_score", 0);
         let max_items = json_codec::body_i64(body, "max_items", 30);
-        if uid.len == 0 || !radar_service::save_preferences(db, app_key, uid[..], topics[..], min_score, max_items, lang[..], now) {
+        if uid.len == 0 || !radar_service::save_preferences(db, app_key, uid[..], topics[..], min_score, max_items, lang[..], now, profiles[..], muted[..]) {
             http_envelope::err_json(resp, 400, 18515, "invalid radar preferences");
             return;
         }
+        radar_bump_ver(str("radar:uver:", app_key, ":", uid[..]), now);
         http_envelope::ok_null(resp);
         return;
     }
 
     if sub == "/radar/read" && req.method[..] == "POST" {
         var uid: u8[>..] = []; var key: u8[>..] = [];
-        let _ = json_codec::body_str(body, "user_id", uid); let _ = json_codec::body_str(body, "item_key", key);
+        if session_uid.len > 0 { uid.append(session_uid[..]); }
+        else { let _ = json_codec::body_str(body, "user_id", uid); }
+        let _ = json_codec::body_str(body, "item_key", key);
         if !radar_service::mark_read(db, app_key, uid[..], key[..], now) {
             http_envelope::err_json(resp, 400, 18516, "user_id and item_key required");
             return;
         }
+        radar_bump_ver(str("radar:uver:", app_key, ":", uid[..]), now);
+        http_envelope::ok_null(resp);
+        return;
+    }
+
+    if sub == "/radar/bookmark" && req.method[..] == "POST" {
+        var uid: u8[>..] = []; var key: u8[>..] = [];
+        if session_uid.len > 0 { uid.append(session_uid[..]); }
+        else { let _ = json_codec::body_str(body, "user_id", uid); }
+        let _ = json_codec::body_str(body, "item_key", key);
+        let bookmarked = json_codec::body_bool(body, "bookmarked", true);
+        if !radar_service::set_bookmark(db, app_key, uid[..], key[..], bookmarked, now) {
+            http_envelope::err_json(resp, 400, 18517, "user_id and item_key required");
+            return;
+        }
+        radar_bump_ver(str("radar:uver:", app_key, ":", uid[..]), now);
         http_envelope::ok_null(resp);
         return;
     }

@@ -10,3 +10,5 @@
 *.swp
 *.swo
 *~
+tests/bombadil/node_modules
+tests/bombadil/traces

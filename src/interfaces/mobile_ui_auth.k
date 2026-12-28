@@ -336,7 +336,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             let field = if ix == 0 { mobile_theme::MFLD_WALLET } else { mobile_theme::MFLD_CONFIRM };
             let value = if ix == 0 { st.in_password[..] } else { st.in_confirm[..] };
             let hint = if ix == 1 { message::tr(zh,"Confirm password","确认密码") }
-                else if st.device_setup { message::tr(zh,"Local password · 12+ characters","本机钱包密码 · 至少 12 位") }
+                else if st.device_setup { message::tr(zh,"Local password · 8+ characters","本机钱包密码 · 至少 8 位") }
                 else { message::tr(zh,"Wallet password","钱包密码") };
             var mask: u8[>..] = [];
             for c in value { if (c & 192) != 128 { mask.append("•"); } }

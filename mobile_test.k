@@ -1641,7 +1641,7 @@ fn test_all_mobile_screens_and_rtl() {
     let _ = mobile_ui::render_frame(fb,st,ui,buf);
     var source_rows: i32 = 0;
     for h in fb.hits { if h.action == mobile_theme::ACT_FEED_SETTING { source_rows += 1; } }
-    assert(source_rows == 5);
+    assert(source_rows == 7);
     ui.settings_sub = 0;
     // 4. Chat Room: Pre-Send Translation + Hold-to-Talk Overlay + Unicode Emoji Search + Multi-Select + RTL
     mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_CHAT);
@@ -2129,7 +2129,14 @@ fn test_activity_feed_wechat_ui_and_i18n() {
     assert(activity::clamp_filter(1) == activity::FILTER_GITHUB);
     assert(activity::clamp_filter(2) == activity::FILTER_HN);
     assert(activity::clamp_filter(3) == activity::FILTER_X);
+    assert(activity::clamp_filter(4) == activity::FILTER_RSS);
+    assert(activity::clamp_filter(5) == activity::FILTER_BOOKMARKED);
     assert(activity::clamp_filter(99) == activity::FILTER_ALL);
+    var sc_fmt: u8[>..] = [];
+    activity::format_horizon_score(95, sc_fmt);
+    assert(sc_fmt[..] == "9.5");
+    assert(activity::profile_label("ai-frontier", true, message::LANG_ZH) == "AI 前沿");
+    assert(activity::profile_label("open-source", false, message::LANG_EN) == "Open Source");
     assert(activity::clamp_rank(-3) == 0 && activity::clamp_rank(5) == 5 && activity::clamp_rank(250) == 100);
     assert(activity::language_color_hex("Python") == 0x3572a5);
     assert(activity::language_color_hex("Rust") == 0xdea584);
@@ -2187,10 +2194,20 @@ fn test_activity_feed_wechat_ui_and_i18n() {
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
 
-    // Inline translation trigger on hero article + re-render
+    // Inline translation + bookmark + unread toggle on hero article + re-render
     assert(chat_state::trigger_translate_activity(st, 0));
+    assert(chat_state::toggle_activity_bookmark(st, 0) && st.activity_items[0].is_bookmarked);
+    assert(chat_state::activity_bookmarked_count(st) == 1);
+    chat_state::mark_activity_item_read(st, 0);
+    assert(st.activity_items[0].is_read);
+    st.activity_filter = activity::FILTER_BOOKMARKED;
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
+    st.activity_filter = activity::FILTER_ALL;
+    st.activity_unread_only = true;
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+    st.activity_unread_only = false;
 
     // Dark Persian RTL + X filter
     chat_state::set_language(st, message::LANG_FA, true);

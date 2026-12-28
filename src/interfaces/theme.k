@@ -53,12 +53,56 @@ fn hex(v: i64) -> kgpui::Color {
 
 fn link(dark: bool) -> kgpui::Color { return if dark { hex(0x9bc0ff) } else { hex(0x245bc4) }; }
 
+fn rail_bg_hex(dark: bool) -> i64
+    ensures result == (if dark { 0x171b22 } else { 0xf1f4f8 })
+{
+    return if dark { 0x171b22 } else { 0xf1f4f8 };
+}
+
+fn rail_selected_hex(dark: bool) -> i64
+    ensures result == (if dark { 0x343d4d } else { 0xdfe5ee })
+{
+    return if dark { 0x343d4d } else { 0xdfe5ee };
+}
+
+fn rail_border_hex(dark: bool) -> i64
+    ensures result == (if dark { 0x2a313c } else { 0xe2e7ef })
+{
+    return if dark { 0x2a313c } else { 0xe2e7ef };
+}
+
+fn rail_icon_hex(active: bool, dark: bool) -> i64
+    ensures active || result == (if dark { 0xa3aec2 } else { 0x667188 })
+    ensures !active || result == (if dark { 0xf9f9f9 } else { 0x0a0a0a })
+{
+    if active { return if dark { 0xf9f9f9 } else { 0x0a0a0a }; }
+    return if dark { 0xa3aec2 } else { 0x667188 };
+}
+
+fn accent_primary_hex(accent: i32, dark: bool) -> i64
+    ensures result >= 0 && result <= 0xffffff
+    ensures accent != ACCENT_NEUTRAL || result == (if dark { 0xe8e8e8 } else { 0x1a1a1a })
+{
+    if accent == ACCENT_BLUE   { return LOGO_BLUE; }
+    if accent == ACCENT_VIOLET { return if dark { 0x6d4aff } else { 0x7142b6 }; }
+    if accent == ACCENT_TEAL   { return if dark { 0x0b7c71 } else { 0x08776d }; }
+    if accent == ACCENT_ROSE   { return if dark { 0xc73869 } else { 0xb93c67 }; }
+    if accent == ACCENT_AMBER  { return if dark { 0xa6600a } else { 0x955a08 }; }
+    return if dark { 0xe8e8e8 } else { 0x1a1a1a };
+}
+
+fn accent_on_primary_hex(accent: i32, dark: bool) -> i64
+    ensures result == (if dark && accent == ACCENT_NEUTRAL { 0x111111 } else { 0xffffff })
+{
+    return if dark && accent == ACCENT_NEUTRAL { 0x111111 } else { 0xffffff };
+}
+
 fn accent_ink(accent: i32, dark: bool) -> kgpui::Color {
     if accent == ACCENT_VIOLET { return if dark { hex(0xa78bfa) } else { hex(0x6d28d9) }; }
     if accent == ACCENT_TEAL { return if dark { hex(0x2dd4bf) } else { hex(0x0f766e) }; }
     if accent == ACCENT_ROSE { return if dark { hex(0xfb7185) } else { hex(0xbe123c) }; }
     if accent == ACCENT_AMBER { return if dark { hex(0xfbbf24) } else { hex(0xb45309) }; }
-    if accent == ACCENT_NEUTRAL { return if dark { hex(0xb8c4de) } else { hex(0x334155) }; }
+    if accent == ACCENT_NEUTRAL { return if dark { hex(0xf2f2f2) } else { hex(0x0a0a0a) }; }
     return if dark { hex(0x7aa7ff) } else { hex(0x2557d6) };
 }
 
@@ -67,22 +111,7 @@ fn draft_red(dark: bool) -> kgpui::Color {
 }
 
 fn accent_color(accent: i32, dark: bool) -> kgpui::Color {
-    if accent == ACCENT_BLUE {
-        return hex(LOGO_BLUE);
-    }
-    if accent == ACCENT_VIOLET {
-        return if dark { hex(0x6d4aff) } else { hex(0x7142b6) };
-    }
-    if accent == ACCENT_TEAL {
-        return if dark { hex(0x0b7c71) } else { hex(0x08776d) };
-    }
-    if accent == ACCENT_ROSE {
-        return if dark { hex(0xc73869) } else { hex(0xb93c67) };
-    }
-    if accent == ACCENT_AMBER {
-        return if dark { hex(0xa6600a) } else { hex(0x955a08) };
-    }
-    return if dark { hex(0x4c566e) } else { hex(0x171717) };
+    return hex(accent_primary_hex(accent, dark));
 }
 
 fn accent_hover_color(accent: i32, dark: bool) -> kgpui::Color {
@@ -91,7 +120,7 @@ fn accent_hover_color(accent: i32, dark: bool) -> kgpui::Color {
     if accent == ACCENT_TEAL { return if dark { hex(0x096b61) } else { hex(0x06645c) }; }
     if accent == ACCENT_ROSE { return if dark { hex(0xb02e5b) } else { hex(0x9d3257) }; }
     if accent == ACCENT_AMBER { return if dark { hex(0x8f5208) } else { hex(0x7c4b07) }; }
-    return if dark { hex(0x5c6884) } else { hex(0x262626) };
+    return if dark { hex(0xffffff) } else { hex(0x000000) };
 }
 
 fn accent_pressed_color(accent: i32, dark: bool) -> kgpui::Color {
@@ -100,7 +129,7 @@ fn accent_pressed_color(accent: i32, dark: bool) -> kgpui::Color {
     if accent == ACCENT_TEAL { return if dark { hex(0x097368) } else { hex(0x055049) }; }
     if accent == ACCENT_ROSE { return if dark { hex(0xad2f58) } else { hex(0x832948) }; }
     if accent == ACCENT_AMBER { return if dark { hex(0x99580a) } else { hex(0x663e06) }; }
-    return if dark { hex(0x424b61) } else { hex(0x0a0a0a) };
+    return if dark { hex(0xc4c4c4) } else { hex(0x3d3d3d) };
 }
 
 fn accent_label(accent: i32, zh: bool = false) -> const u8[:] {
@@ -132,29 +161,29 @@ fn palette(dark: bool, accent: i32) -> Palette {
     let prim = accent_color(accent, dark);
     let prim_hv = accent_hover_color(accent, dark);
     let prim_pr = accent_pressed_color(accent, dark);
-    let on_prim = hex(0xffffff);
+    let on_prim = hex(accent_on_primary_hex(accent, dark));
     if dark {
         return Palette {
             dark:            true,
-            canvas:          hex(0x141416),
-            sidebar:         hex(0x111113),
-            rail:            hex(0x0b0d11),
-            rail_hover:      hex(0x1a1a1f),
-            rail_ink:        hex(0xf4f4f6),
-            rail_muted:      hex(0x8a8a94),
-            panel:           hex(0x141416),
-            card:            hex(0x141416),
-            tray:            hex(0x1a1a1e),
-            chip:            hex(0x232328),
-            hover:           hex(0x202025),
-            bubble_in:       hex(0x22232a),
-            brand_soft:      hex(0x1a1a1e),
-            line:            hex(0x26272e),
-            line_strong:     hex(0x353742),
-            strong:          hex(0xfafafa),
-            ink:             hex(0xebebef),
-            muted:           hex(0xa8acb8),
-            faint:           hex(0x9498a6),
+            canvas:          hex(0x1b1b1b),
+            sidebar:         hex(0x1b1b1b),
+            rail:            hex(rail_bg_hex(true)),
+            rail_hover:      hex(0x252c38),
+            rail_ink:        hex(0xf9f9f9),
+            rail_muted:      hex(0xa3aec2),
+            panel:           hex(0x1f1f1f),
+            card:            hex(0x292929),
+            tray:            hex(0x292929),
+            chip:            hex(0x2e2e2e),
+            hover:           hex(0x424242),
+            bubble_in:       hex(0x292929),
+            brand_soft:      hex(0x2e2e2e),
+            line:            hex(0x2d2d2d),
+            line_strong:     hex(0x404040),
+            strong:          hex(0xf9f9f9),
+            ink:             hex(0xf9f9f9),
+            muted:           hex(0xc2c2c2),
+            faint:           hex(0x9e9e9e),
             primary:         prim,
             primary_hover:   prim_hv,
             primary_pressed: prim_pr,
@@ -166,32 +195,32 @@ fn palette(dark: bool, accent: i32) -> Palette {
     }
     return Palette {
         dark:            false,
-        canvas:          hex(0xf7f8fa),
-        sidebar:         hex(0xf3f4f7),
-        rail:            hex(0xe8ebf0),
-        rail_hover:      hex(0xdce0e8),
-        rail_ink:        hex(0x111113),
-        rail_muted:      hex(0x646874),
+        canvas:          hex(0xf5f5f5),
+        sidebar:         hex(0xf5f5f5),
+        rail:            hex(rail_bg_hex(false)),
+        rail_hover:      hex(0xe5eaf2),
+        rail_ink:        hex(0x0a0a0a),
+        rail_muted:      hex(0x667188),
         panel:           hex(0xffffff),
         card:            hex(0xffffff),
-        tray:            hex(0xf3f4f7),
-        chip:            hex(0xe8ebf0),
-        hover:           hex(0xe4e7ee),
-        bubble_in:       hex(0xebedf2),
-        brand_soft:      hex(0xf3f4f7),
-        line:            hex(0xe5e7ee),
-        line_strong:     hex(0xd4d9e3),
-        strong:          hex(0x111318),
-        ink:             hex(0x181b22),
-        muted:           hex(0x4b505d),
-        faint:           hex(0x606675),
+        tray:            hex(0xeeeeee),
+        chip:            hex(0xeeeeee),
+        hover:           hex(0xe8e8e8),
+        bubble_in:       hex(0xeeeeee),
+        brand_soft:      hex(0xe8e8e8),
+        line:            hex(0xe4e4e4),
+        line_strong:     hex(0xd1d1d1),
+        strong:          hex(0x0a0a0a),
+        ink:             hex(0x0a0a0a),
+        muted:           hex(0x454545),
+        faint:           hex(0x6b6b6b),
         primary:         prim,
         primary_hover:   prim_hv,
         primary_pressed: prim_pr,
         on_primary:      on_prim,
-        green_ink:       hex(0x16a34a),
-        amber_ink:       hex(0xd97706),
-        danger:          hex(0xb42318),
+        green_ink:       hex(0x15803d),
+        amber_ink:       hex(0xc26a00),
+        danger:          hex(0xdc2626),
     };
 }
 
@@ -221,6 +250,7 @@ fn mention_style_colors(name: const u8[:], is_priority: bool, dark: bool, outgoi
                         accent: i32) -> kgpui::Color, kgpui::Color, f32 {
     if is_priority {
         if outgoing {
+            if dark && accent == ACCENT_NEUTRAL { return hex(0x92400e), hex(0x000000), 0.10; }
             let fg = if accent == ACCENT_AMBER { hex(0xffffff) } else { hex(0xfde68a) };
             return fg, hex(0x000000), 0.22;
         }
@@ -231,6 +261,15 @@ fn mention_style_colors(name: const u8[:], is_priority: bool, dark: bool, outgoi
     for b in name { h = (h ^ b) * 16777619; }
     let idx = (h % 6) as i32;
     if outgoing {
+        if dark && accent == ACCENT_NEUTRAL {
+            let fg = if idx == 0 { hex(0x111111) }
+                else if idx == 1 { hex(0x14532d) }
+                else if idx == 2 { hex(0x4c1d95) }
+                else if idx == 3 { hex(0x881337) }
+                else if idx == 4 { hex(0x0c4a6e) }
+                else { hex(0x713f12) };
+            return fg, hex(0x000000), 0.10;
+        }
         let fg = if idx == 0 { hex(0xffffff) }
             else if idx == 1 { hex(0xdcfce7) }
             else if idx == 2 { hex(0xf3e8ff) }

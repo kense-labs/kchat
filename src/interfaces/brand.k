@@ -18,7 +18,7 @@ const AUTH_BG_W:      i64 = 320;
 const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
-    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 108, 107,
+    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 108, 107, 111, 112,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
@@ -27,7 +27,7 @@ const ICON_IDS = [
     909, 910, 911, 912, 913, 914, 915, 916,
     917, 918, 919, 920, 921, 922, 923, 924,
     925, 926, 927, 928, 929, 930, 931, 932,
-    933, 934, 935, 936, 937, 938, 939,
+    933, 934, 935, 936, 937, 938, 939, 940,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -38,11 +38,14 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 208 || id == 905 { return "M15 4L20 9L16 13L17 17L13 13L6 20L11 13L7 9L11 10Z"; }
     if id == 554 { return "M18 8A6 6 0 1 0 6 8V15L3 18H21L18 15ZM10 21H14"; }
     if id == 555 { return "M4 6H20V10H4ZM4 14H20V18H4ZM7 8H7.5M7 16H7.5"; }
-    // ActivityBar feed pulse. Keep this as a vector asset so it remains crisp
-    // at both standard and Retina scale instead of falling back to a text glyph.
-    if id == 108 { return "M2 12H6L9 5L13 19L16 12H22"; }
-    // Work / KCode: angled code brackets with a central slash.
-    if id == 107 { return "M9 5L3 12L9 19M15 5L21 12L15 19M13 3L11 21"; }
+    // ActivityBar Horizon / Activity card + pulse (outline when idle, filled + cutout pulse when active).
+    if id == 108 { return "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5"; }
+    // ActivityBar Work / KCode: KStack terminal window + `>_` prompt (outline idle, filled + cutout active).
+    if id == 107 { return "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM7 9L10.5 12L7 15M12.5 15H17"; }
+    // ActivityBar top Search button (KStack shell search).
+    if id == 111 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
+    // ActivityBar Theme toggle (Sun in light mode; Moon rendered for dark variant in load_icons).
+    if id == 112 { return "M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12ZM12 2.5V4.8M12 19.2V21.5M4.8 12H2.5M21.5 12H19.2M5.4 5.4L7.0 7.0M17.0 17.0L18.6 18.6M18.6 5.4L17.0 7.0M7.0 17.0L5.4 18.6"; }
     if id == 3061 || id == 902 { return "M14 8A4 4 0 1 1 6 8A4 4 0 1 1 14 8ZM2 20C2 12 18 12 18 20ZM17 10H23M20 7V13"; }
     if id == 3065 { return "M5 9L12 16L19 9"; }
     if id == 3066 || id == 3067 { return "M9 5L16 12L9 19"; }
@@ -133,14 +136,15 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 936 { return "M6.2 12A1.2 1.2 0 1 1 3.8 12A1.2 1.2 0 1 1 6.2 12ZM13.2 12A1.2 1.2 0 1 1 10.8 12A1.2 1.2 0 1 1 13.2 12ZM20.2 12A1.2 1.2 0 1 1 17.8 12A1.2 1.2 0 1 1 20.2 12Z"; }
     // 937: Thumbs-up quick reaction
     if id == 937 { return "M7 11V20H4Q3 20 3 19V12Q3 11 4 11ZM7 11L11.2 3.8Q12 2.5 13.4 3.2Q14.5 3.8 14.2 5.4L13.2 9.5H19Q21 9.5 20.6 11.6L19.4 18.2Q19.1 20 17.2 20H7"; }
-    // 938: Repository source badge. 939: X source badge.
+    // 938: Repository source badge. 939: X source badge. 940: Back-to-top arrow (FAB).
     if id == 938 { return "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM7 7H17V10H7ZM7 12H17V14H7ZM7 16H13V18H7Z"; }
     if id == 939 { return "M5 4L19 20M19 4L5 20M8 4H5L16 20H19Z"; }
+    if id == 940 { return "M12 19V5M6 11L12 5L18 11"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 939;
+    return id >= 901 && id <= 940;
 }
 
 // Pure-white mask asset for dynamic tinting via scene.draw(..., color, Paint.Asset { ... }).
@@ -148,13 +152,30 @@ fn glyph(id: i64) -> kgpui::Asset {
     return kgpui::Asset { 13000 + id, 1, 72, 72 };
 }
 
-fn is_accent_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 104 || id == 105 || id == 107 || id == 108 || id == 227 || id == 925 || (id >= 550 && id <= 558);
+fn is_rail_icon(id: i64) -> bool {
+    return id == 102 || id == 103 || id == 105 || id == 107 || id == 108 || id == 111 || id == 112;
 }
 
-fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {
+fn is_accent_icon(id: i64) -> bool {
+    return id == 104 || id == 227 || id == 925 || (id >= 550 && id <= 558);
+}
+
+fn subtract_mask(dst: kgpui::StrokeMask&, cut: const kgpui::StrokeMask&)
+    requires dst.bits.len == cut.bits.len
+{
+    for i in dst.bits.len {
+        dst.bits[i] = dst.bits[i] & (65535 ^ cut.bits[i]);
+    }
+}
+
+fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_NEUTRAL, dark: bool = true) -> kgpui::Asset {
+    if is_rail_icon(id) {
+        let dark_off: i64 = if dark { 2000 } else { 0 };
+        let act_off: i64 = if active { 1000 } else { 0 };
+        return kgpui::Asset { 40000 + dark_off + act_off + id, 1, 72, 72 };
+    }
     if active && is_accent_icon(id) {
-        let a: i64 = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_BLUE };
+        let a: i64 = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_NEUTRAL };
         let theme_off: i64 = if dark { 0 } else { 10000 };
         return kgpui::Asset { 16000 + theme_off + a * 1000 + id, 1, 72, 72 };
     }
@@ -166,8 +187,9 @@ fn load_icons(images: desktop::Images&) -> bool {
         var path = kgpui::SvgPath { .. };
         if !path.svg_path(path_data(id), 3) { return false; }
         for active in [false, true] {
-            let acc_count: i64 = if active && is_accent_icon(id) { 6 } else { 1 };
-            let dark_variants: i64 = if active && is_accent_icon(id) { 2 } else { 1 };
+            let rail_ic = is_rail_icon(id);
+            let acc_count: i64 = if !rail_ic && active && is_accent_icon(id) { 6 } else { 1 };
+            let dark_variants: i64 = if rail_ic || (active && is_accent_icon(id)) { 2 } else { 1 };
             for dv in dark_variants {
                 let is_dark = dv == 0;
                 for acc in acc_count {
@@ -180,7 +202,28 @@ fn load_icons(images: desktop::Images&) -> bool {
                         var bars = kgpui::SvgPath { .. };
                         if !body.svg_path("M13.5 7A4.5 4.5 0 1 1 4.5 7A4.5 4.5 0 1 1 13.5 7ZM0.5 20.5C0.5 11.5 17.5 11.5 17.5 20.5Z", 3) ||
                            !bars.svg_path("M16 8H23M17 12H22M19 16H22", 3) { return false; }
-                        if !mask.fill_svg(body) || !mask.stroke_svg(bars, 5.2) { return false; }
+                        if !mask.fill_svg(body) || !mask.stroke_svg(bars, 5.4) { return false; }
+                    } else if active && (id == 107 || id == 108) {
+                        var box = kgpui::SvgPath { .. };
+                        var inner = kgpui::SvgPath { .. };
+                        var cut = kgpui::StrokeMask { .. };
+                        let inner_d = if id == 107 { "M7 9L10.5 12L7 15M12.5 15H17" } else { "M5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5" };
+                        if !box.svg_path("M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4Z", 3) ||
+                           !inner.svg_path(inner_d, 3) || !cut.reset(72, 72) { return false; }
+                        if !mask.fill_svg(box) || !cut.stroke_svg(inner, 5.4) { return false; }
+                        subtract_mask(mask, cut);
+                    } else if active && id == 105 {
+                        if !mask.fill_svg(path, kgpui::FillRule.EvenOdd) { return false; }
+                    } else if active && id == 111 {
+                        var ring = kgpui::SvgPath { .. };
+                        var handle = kgpui::SvgPath { .. };
+                        if !ring.svg_path("M17.5 10A7.5 7.5 0 1 1 2.5 10A7.5 7.5 0 1 1 17.5 10ZM13.8 10A3.8 3.8 0 1 1 6.2 10A3.8 3.8 0 1 1 13.8 10Z", 3) ||
+                           !handle.svg_path("M15 15L22 22", 3) { return false; }
+                        if !mask.fill_svg(ring, kgpui::FillRule.EvenOdd) || !mask.stroke_svg(handle, 5.6) { return false; }
+                    } else if id == 112 && is_dark {
+                        var moon = kgpui::SvgPath { .. };
+                        if !moon.svg_path("M20.5 13.2A8.5 8.5 0 1 1 10.8 3.5A6.7 6.7 0 0 0 20.5 13.2Z", 3) { return false; }
+                        if !mask.stroke_svg(moon, 4.4) { return false; }
                     } else {
                         let sw: f32 = if id == 227 { 8.6 }
                             else if id == 2701 { 2.4 }
@@ -188,12 +231,14 @@ fn load_icons(images: desktop::Images&) -> bool {
                             else if id == 925 { 5.0 }
                             else if is_menu_icon(id) { 4.2 }
                             else if id == 208 || id == 249 { 4.2 }
-                            else if id == 105 || id == 170 { 4.4 }
-                            else if id == 243 || id == 247 || id == 250 || id == 103 || (id >= 550 && id <= 558) { 4.5 }
+                            else if rail_ic || id == 170 { 4.4 }
+                            else if id == 243 || id == 247 || id == 250 || (id >= 550 && id <= 558) { 4.5 }
                             else { 4.8 };
                         if !mask.stroke_svg(path, sw) { return false; }
                     }
-                    let tint = if id == 908 {
+                    let tint = if rail_ic {
+                        theme::hex(theme::rail_icon_hex(active, is_dark))
+                    } else if id == 908 {
                         if active { theme::hex(0xdc2626) } else { theme::hex(0xf87171) }
                     } else if id == 106 {
                         if active { theme::hex(0x059669) } else { theme::hex(0x34d399) }
@@ -209,7 +254,7 @@ fn load_icons(images: desktop::Images&) -> bool {
                         // active == false -> dark theme neutral zinc; active == true -> light theme neutral charcoal
                         if active { kgpui::Color { 82, 82, 92 } } else { kgpui::Color { 172, 172, 182 } }
                     } else if id == 3061 {
-                        theme::hex(0xf0b984)
+                        theme::hex(0xffffff)
                     } else if id == 160 {
                         kgpui::Color { 184, 184, 194 }
                     } else if id == 170 {
@@ -251,9 +296,9 @@ fn load_icons(images: desktop::Images&) -> bool {
                 } else {
                     var mask = kgpui::StrokeMask { .. };
                     if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
-                    let neutral_tail = if dark { theme::hex(0x22232a) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xebedf2) };
+                    let neutral_tail = if dark { theme::hex(0x292929) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xeeeeee) };
                     mask.tint(neutral_tail);
-                    if !desktop::upload_asset(images, tail(side != 0, dark, side == 2, theme::ACCENT_BLUE, dir_r), mask.rgba[..]) { return false; }
+                    if !desktop::upload_asset(images, tail(side != 0, dark, side == 2, theme::ACCENT_NEUTRAL, dir_r), mask.rgba[..]) { return false; }
                 }
             }
         }
@@ -270,7 +315,7 @@ fn load_icons(images: desktop::Images&) -> bool {
     for dark in [false, true] {
         var wm = kgpui::StrokeMask { .. };
         if !wm.reset(200, 200) || !wm.fill_svg(kmark) { return false; }
-        wm.tint(if dark { theme::hex(0x26262c) } else { theme::hex(0xd8d8df) });
+        wm.tint(if dark { theme::hex(0x292929) } else { theme::hex(0xd9d9d9) });
         if !desktop::upload_asset(images, watermark(dark), wm.rgba[..]) { return false; }
     }
     return true;
@@ -280,10 +325,10 @@ fn watermark(dark: bool) -> kgpui::Asset {
     return kgpui::Asset { 14010 + (if dark { 1 } else { 0 }), 1, 200, 200 };
 }
 
-fn tail(outgoing: bool, dark: bool, file: bool, accent: i32 = theme::ACCENT_BLUE, point_right: bool = true) -> kgpui::Asset {
+fn tail(outgoing: bool, dark: bool, file: bool, accent: i32 = theme::ACCENT_NEUTRAL, point_right: bool = true) -> kgpui::Asset {
     let dir_off: i64 = if point_right { 100 } else { 0 };
     if outgoing && !file {
-        let a = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_BLUE };
+        let a = if accent >= 0 && accent < 6 { accent } else { theme::ACCENT_NEUTRAL };
         return kgpui::Asset { 14020 + dir_off + (a as i64) * 2 + (if dark { 1 } else { 0 }), 1, 32, 48 };
     }
     return kgpui::Asset { 14001 + dir_off + (if !outgoing { 0 } else if file { 4 } else { 2 }) + (if dark { 1 } else { 0 }), 1, 32, 48 };

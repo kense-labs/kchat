@@ -18,7 +18,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.26}"
+VERSION="${VERSION:-0.2.27}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
@@ -63,22 +63,39 @@ elif [ "$ARCH" = "x64" ]; then
   PID_SRV=""
   PID_CLI=""
   if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$XOUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$XOUT/bin/kchat-server" ]; then
-    ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
+    ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w -Wno-int-conversion \
       "$STAGE/src/kchat_server.c" -o "$XOUT/bin/kchat-server" -lm -pthread &
     PID_SRV=$!
   fi
   if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
-    ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
-      "$STAGE/src/kchat_client.c" \
-      "$XOUT/cmake/libk_gfx.a" "$XOUT/cmake/libk_audio.a" "$XOUT/cmake/SDL/libSDL3.a" "$XOUT/cmake/libk_ui.a" \
-      -framework CoreMedia -framework CoreVideo -framework Cocoa \
-      -Xlinker -weak_framework -Xlinker UniformTypeIdentifiers \
-      -framework IOKit -framework ForceFeedback -framework Carbon \
-      -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
-      -framework Foundation -framework GameController -framework Metal \
-      -framework QuartzCore -Xlinker -weak_framework -Xlinker CoreHaptics \
-      -lm -pthread -o "$XOUT/bin/kchat" &
-    PID_CLI=$!
+    RT_C="$ROOT/../klang/build/gen/runtime/k_runtime.c"
+    if [ -f "$RT_C" ]; then
+      "$K_BIN" --locked --offline -O2 -o "$XOUT/kchat_client_prog.c" "$ROOT/main.k"
+      ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w -c "$RT_C" -o "$XOUT/k_runtime.o"
+      ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w \
+        "$XOUT/kchat_client_prog.c" "$XOUT/k_runtime.o" \
+        "$XOUT/cmake/libk_gfx.a" "$XOUT/cmake/libk_audio.a" "$XOUT/cmake/SDL/libSDL3.a" "$XOUT/cmake/libk_ui.a" \
+        -framework CoreMedia -framework CoreVideo -framework Cocoa \
+        -Xlinker -weak_framework -Xlinker UniformTypeIdentifiers \
+        -framework IOKit -framework ForceFeedback -framework Carbon \
+        -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
+        -framework Foundation -framework GameController -framework Metal \
+        -framework QuartzCore -Xlinker -weak_framework -Xlinker CoreHaptics \
+        -lm -pthread -o "$XOUT/bin/kchat" &
+      PID_CLI=$!
+    else
+      ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w -Wno-int-conversion \
+        "$STAGE/src/kchat_client.c" \
+        "$XOUT/cmake/libk_gfx.a" "$XOUT/cmake/libk_audio.a" "$XOUT/cmake/SDL/libSDL3.a" "$XOUT/cmake/libk_ui.a" \
+        -framework CoreMedia -framework CoreVideo -framework Cocoa \
+        -Xlinker -weak_framework -Xlinker UniformTypeIdentifiers \
+        -framework IOKit -framework ForceFeedback -framework Carbon \
+        -framework CoreAudio -framework AudioToolbox -framework AVFoundation \
+        -framework Foundation -framework GameController -framework Metal \
+        -framework QuartzCore -Xlinker -weak_framework -Xlinker CoreHaptics \
+        -lm -pthread -o "$XOUT/bin/kchat" &
+      PID_CLI=$!
+    fi
   fi
   [ -n "$PID_SRV" ] && wait "$PID_SRV"
   [ -n "$PID_CLI" ] && wait "$PID_CLI"

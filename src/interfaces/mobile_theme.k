@@ -114,6 +114,7 @@ const ACT_FEED_SAVE: i32 = 205;
 const MFLD_FEED_X: i32 = 15;
 const MFLD_FEEDBACK: i32 = 17;
 const MFLD_FEED_GITHUB: i32 = 16;
+const MFLD_RADAR_TOPICS: i32 = 25;
 const ACT_MEMBERS: i32 = 192;
 const ACT_INVITE: i32 = 193;
 const ACT_ADMIN: i32 = 194;
@@ -229,10 +230,14 @@ const ACT_UPDATE_OPEN_WEB:      i32 = 168; // Open GitHub Releases page in brows
 const ACT_SAVE_CONTACT_REMARK:  i32 = 169; // Save friend remark from Profile Card
 const ACT_CLEAR_CONTACT_REMARK: i32 = 170; // Clear friend remark from Profile Card
 const ACT_OPEN_MEMBER_PROFILE:  i32 = 171; // arg_i = st.group_members index
-const ACT_ACTIVITY_REFRESH:     i32 = 172; // Refresh WeChat-style subscription feed
-const ACT_ACTIVITY_FILTER:      i32 = 173; // arg_i = 0(All), 1(GitHub), 2(X)
-const ACT_ACTIVITY_OPEN_ITEM:   i32 = 174; // arg_i = st.activity_items index
-const ACT_ACTIVITY_TRANSLATE:   i32 = 175; // arg_i = st.activity_items index
+const ACT_ACTIVITY_REFRESH:       i32 = 172; // Refresh WeChat-style subscription feed
+const ACT_ACTIVITY_FILTER:        i32 = 173; // arg_i = 0(All), 1(GitHub), 2(HN), 3(X), 4(RSS), 5(Bookmarked)
+const ACT_ACTIVITY_OPEN_ITEM:     i32 = 174; // arg_i = st.activity_items index
+const ACT_ACTIVITY_TRANSLATE:     i32 = 175; // arg_i = st.activity_items index
+const ACT_ACTIVITY_BOOKMARK:      i32 = 260; // arg_i = st.activity_items index
+const ACT_ACTIVITY_UNREAD_TOGGLE: i32 = 261; // Toggle unread-only filter
+const ACT_ACTIVITY_SCROLL_TOP:    i32 = 262; // Scroll subscriptions feed back to top (FAB)
+const ACT_ACTIVITY_MARK_ALL_READ: i32 = 263; // Mark all subscription items read
 
 // Active text input fields on mobile
 const MFLD_NONE:           i32 = 0;
@@ -273,13 +278,16 @@ struct Palette {
     muted:          u32 = 0,
     faint:          u32 = 0,
     link:           u32 = 0, // #245BC4 / #9BC0FF KChat link blue
-    primary:        u32 = 0, // #336FFF KChat Aurora Blue default
-    primary_deep:   u32 = 0, // #204FC8 pressed
+    primary:        u32 = 0, // #1A1A1A (light) / #E8E8E8 (dark monochrome)
+    primary_deep:   u32 = 0, // Pressed primary tone
     primary_bg:     u32 = 0,
-    primary_fg:     u32 = 0,
-    bubble_in:      u32 = 0, // #FFFFFF (light) / #22232A (dark)
-    bubble_out:     u32 = 0, // #336FFF (default) or user accent
-    bubble_out_ink: u32 = 0, // #FFFFFF (or #111111 if classic green light bubble)
+    primary_fg:     u32 = 0, // Readable accent ink on surface
+    primary_on:     u32 = 0, // High-contrast ink on `primary` fill (#111111 dark monochrome / #FFFFFF else)
+    bubble_in:      u32 = 0, // #FFFFFF (light) / #292929 (dark)
+    bubble_out:     u32 = 0, // Outgoing bubble surface
+    bubble_out_ink: u32 = 0, // High-contrast ink on `bubble_out`
+    bubble_out_card: u32 = 0, // Nested quote/link card tint inside `bubble_out`
+    bubble_out_muted: u32 = 0, // Muted secondary ink inside `bubble_out`
     bubble_shadow:  u32 = 0,
     green:          u32 = 0,
     green_bg:       u32 = 0,
@@ -448,64 +456,75 @@ root struct MobileUiState {
     img_lru:            mobile_nav::ImgLru   = mobile_nav::ImgLru { .. },
 }
 
-// KChat Desktop Zeron 6 Accents (aligned with theme.k, default ACCENT_BLUE = KChat Aurora Blue #336FFF;
-// ACCENT_TEAL offers classic emerald/WeChat green #07C160 for users who prefer it!)
-fn accent_hex(accent: i32) -> u32 {
-    if accent == message::ACCENT_BLUE    { return 0x336fff; } // Default = KChat Aurora Blue
-    if accent == message::ACCENT_NEUTRAL { return 0x171717; } // Zeron Ink Charcoal
+// KChat Zeron / KStack Monochrome Palette (default ACCENT_NEUTRAL = KStack Ink #1A1A1A).
+fn accent_hex(accent: i32) -> u32
+    ensures accent != message::ACCENT_NEUTRAL || result == 0x1a1a1a
+{
+    if accent == message::ACCENT_NEUTRAL { return 0x1a1a1a; } // Default = KStack Monochrome Ink
+    if accent == message::ACCENT_BLUE    { return 0x336fff; } // KChat Aurora Blue
     if accent == message::ACCENT_VIOLET  { return 0x7142b6; } // Zeron Violet
     if accent == message::ACCENT_TEAL    { return 0x07c160; } // Classic Emerald / WeChat Green
     if accent == message::ACCENT_ROSE    { return 0xb93c67; } // Zeron Rose
     if accent == message::ACCENT_AMBER   { return 0xd97706; } // Zeron Amber
-    return 0x336fff;
+    return 0x1a1a1a;
 }
 
-fn accent_deep_hex(accent: i32) -> u32 {
+fn accent_deep_hex(accent: i32) -> u32
+    ensures accent != message::ACCENT_NEUTRAL || result == 0x000000
+{
+    if accent == message::ACCENT_NEUTRAL { return 0x000000; }
     if accent == message::ACCENT_BLUE    { return 0x204fc8; }
-    if accent == message::ACCENT_NEUTRAL { return 0x0a0a0a; }
     if accent == message::ACCENT_VIOLET  { return 0x5f3799; }
     if accent == message::ACCENT_TEAL    { return 0x06ad56; }
     if accent == message::ACCENT_ROSE    { return 0x9d3257; }
     if accent == message::ACCENT_AMBER   { return 0xb45309; }
-    return 0x204fc8;
+    return 0x000000;
 }
 
-fn accent_fg_dark_hex(accent: i32) -> u32 {
+fn accent_fg_dark_hex(accent: i32) -> u32
+    ensures accent != message::ACCENT_NEUTRAL || result == 0xf9f9f9
+{
+    if accent == message::ACCENT_NEUTRAL { return 0xf9f9f9; }
     if accent == message::ACCENT_BLUE    { return 0x7aa7ff; }
-    if accent == message::ACCENT_NEUTRAL { return 0xb8c4de; }
     if accent == message::ACCENT_VIOLET  { return 0xa78bfa; }
     if accent == message::ACCENT_TEAL    { return 0x34d399; }
     if accent == message::ACCENT_ROSE    { return 0xfb7185; }
     if accent == message::ACCENT_AMBER   { return 0xfbbf24; }
-    return 0x7aa7ff;
+    return 0xf9f9f9;
 }
 
 fn make_palette(dark: bool, accent: i32) -> Palette {
     let prim_h = accent_hex(accent);
     let deep_h = accent_deep_hex(accent);
     let is_classic_green = (accent == message::ACCENT_TEAL);
+    let is_neutral = (accent == message::ACCENT_NEUTRAL);
     if dark {
-        let dark_prim = if accent == message::ACCENT_NEUTRAL { 0x4c566e } else { prim_h };
+        let dark_prim = if is_neutral { 0xe8e8e8 } else { prim_h };
+        let dark_deep = if is_neutral { 0xc4c4c4 } else { deep_h };
+        let dark_bub = if is_classic_green { 0x2aae67 } else if is_neutral { 0x383838 } else { prim_h };
         return Palette {
-            bg:             mobile_kmob::rgba(0x141416),
-            surface:        mobile_kmob::rgba(0x18191d),
-            bar:            mobile_kmob::rgba(0x111113),
-            pinned:         mobile_kmob::rgba(0x1d1e24),
-            tonal:          mobile_kmob::rgba(0x23242b),
-            tonal_pressed:  mobile_kmob::rgba(0x2d2f38),
-            divider:        mobile_kmob::rgba(0xffffff, 18),
-            ink:            mobile_kmob::rgba(0xebebef),
-            strong:         mobile_kmob::rgba(0xfafafa),
-            muted:          mobile_kmob::rgba(0xa8acb8),
-            faint:          mobile_kmob::rgba(0x787c8a),
+            bg:             mobile_kmob::rgba(0x1b1b1b),
+            surface:        mobile_kmob::rgba(0x1f1f1f),
+            bar:            mobile_kmob::rgba(0x171b22),
+            pinned:         mobile_kmob::rgba(0x252525),
+            tonal:          mobile_kmob::rgba(0x292929),
+            tonal_pressed:  mobile_kmob::rgba(0x3a3a3a),
+            divider:        mobile_kmob::rgba(0xffffff, 20),
+            ink:            mobile_kmob::rgba(0xf9f9f9),
+            strong:         mobile_kmob::rgba(0xf9f9f9),
+            muted:          mobile_kmob::rgba(0xa3aec2),
+            faint:          mobile_kmob::rgba(0x8a8a8a),
             link:           mobile_kmob::rgba(0x9bc0ff),
             primary:        mobile_kmob::rgba(dark_prim),
-            primary_deep:   mobile_kmob::rgba(deep_h),
-            primary_bg:     mobile_kmob::rgba(dark_prim, 44),
+            primary_deep:   mobile_kmob::rgba(dark_deep),
+            primary_bg:     mobile_kmob::rgba(if is_neutral { 0xf2f2f2 } else { dark_prim }, 32),
             primary_fg:     mobile_kmob::rgba(accent_fg_dark_hex(accent)),
-            bubble_in:      mobile_kmob::rgba(0x22232a),
-            bubble_out:     mobile_kmob::rgba(if is_classic_green { 0x2aae67 } else { dark_prim }),
-            bubble_out_ink: mobile_kmob::rgba(if is_classic_green { 0x0b1a10 } else { 0xffffff }),
+            primary_on:     mobile_kmob::rgba(if is_neutral { 0x111111 } else { 0xffffff }),
+            bubble_in:      mobile_kmob::rgba(0x292929),
+            bubble_out:     mobile_kmob::rgba(dark_bub),
+            bubble_out_ink: mobile_kmob::rgba(if is_classic_green { 0x0b1a10 } else { 0xf9f9f9 }),
+            bubble_out_card:  if is_classic_green { mobile_kmob::rgba(0x000000, 26) } else { mobile_kmob::rgba(0xffffff, 34) },
+            bubble_out_muted: if is_classic_green { mobile_kmob::rgba(0x0b1a10, 180) } else { mobile_kmob::rgba(0xffffff, 196) },
             bubble_shadow:  mobile_kmob::rgba(0x000000, 60),
             green:          mobile_kmob::rgba(0x4ade80),
             green_bg:       mobile_kmob::rgba(0x16a34a, 38),
@@ -514,40 +533,43 @@ fn make_palette(dark: bool, accent: i32) -> Palette {
             amber:          mobile_kmob::rgba(0xfbbf24),
             amber_bg:       mobile_kmob::rgba(0xf59e0b, 34),
             scrim:          mobile_kmob::rgba(0x000000, 145),
-            popover:        mobile_kmob::rgba(0x272932),
-            group_frame:    mobile_kmob::rgba(0x262830),
+            popover:        mobile_kmob::rgba(0x292929),
+            group_frame:    mobile_kmob::rgba(0x292929),
         };
     }
     return Palette {
-        bg:             mobile_kmob::rgba(0xeff1f5),
+        bg:             mobile_kmob::rgba(0xf5f5f5),
         surface:        mobile_kmob::rgba(0xffffff),
-        bar:            mobile_kmob::rgba(0xf3f4f7),
-        pinned:         mobile_kmob::rgba(0xf5f7fb),
-        tonal:          mobile_kmob::rgba(0xeef0f5),
-        tonal_pressed:  mobile_kmob::rgba(0xe2e6ef),
-        divider:        mobile_kmob::rgba(0x111318, 18),
-        ink:            mobile_kmob::rgba(0x181b22),
-        strong:         mobile_kmob::rgba(0x111318),
-        muted:          mobile_kmob::rgba(0x525866),
-        faint:          mobile_kmob::rgba(0x8a909e),
+        bar:            mobile_kmob::rgba(0xf1f4f8),
+        pinned:         mobile_kmob::rgba(0xeeeeee),
+        tonal:          mobile_kmob::rgba(0xeeeeee),
+        tonal_pressed:  mobile_kmob::rgba(0xe5e5e5),
+        divider:        mobile_kmob::rgba(0x1a1a1a, 24),
+        ink:            mobile_kmob::rgba(0x0a0a0a),
+        strong:         mobile_kmob::rgba(0x0a0a0a),
+        muted:          mobile_kmob::rgba(0x667188),
+        faint:          mobile_kmob::rgba(0x888888),
         link:           mobile_kmob::rgba(0x245bc4),
         primary:        mobile_kmob::rgba(prim_h),
         primary_deep:   mobile_kmob::rgba(deep_h),
-        primary_bg:     mobile_kmob::rgba(prim_h, 24),
-        primary_fg:     mobile_kmob::rgba(prim_h),
+        primary_bg:     mobile_kmob::rgba(prim_h, 20),
+        primary_fg:     mobile_kmob::rgba(if is_neutral { 0x0a0a0a } else { prim_h }),
+        primary_on:     mobile_kmob::rgba(0xffffff),
         bubble_in:      mobile_kmob::rgba(0xffffff),
         bubble_out:     mobile_kmob::rgba(if is_classic_green { 0x95ec69 } else { prim_h }),
         bubble_out_ink: mobile_kmob::rgba(if is_classic_green { 0x111318 } else { 0xffffff }),
-        bubble_shadow:  mobile_kmob::rgba(0x111318, 16),
-        green:          mobile_kmob::rgba(0x16a34a),
-        green_bg:       mobile_kmob::rgba(0x16a34a, 22),
-        danger:         mobile_kmob::rgba(0xef4444),
-        danger_bg:      mobile_kmob::rgba(0xef4444, 20),
-        amber:          mobile_kmob::rgba(0xd97706),
-        amber_bg:       mobile_kmob::rgba(0xd97706, 22),
-        scrim:          mobile_kmob::rgba(0x111318, 110),
-        popover:        mobile_kmob::rgba(0x2c303a),
-        group_frame:    mobile_kmob::rgba(0xe2e6ee),
+        bubble_out_card:  if is_classic_green { mobile_kmob::rgba(0x000000, 22) } else { mobile_kmob::rgba(0xffffff, 36) },
+        bubble_out_muted: if is_classic_green { mobile_kmob::rgba(0x111318, 172) } else { mobile_kmob::rgba(0xffffff, 200) },
+        bubble_shadow:  mobile_kmob::rgba(0x0a0a0a, 14),
+        green:          mobile_kmob::rgba(0x15803d),
+        green_bg:       mobile_kmob::rgba(0x15803d, 22),
+        danger:         mobile_kmob::rgba(0xdc2626),
+        danger_bg:      mobile_kmob::rgba(0xdc2626, 20),
+        amber:          mobile_kmob::rgba(0xc26a00),
+        amber_bg:       mobile_kmob::rgba(0xc26a00, 22),
+        scrim:          mobile_kmob::rgba(0x0a0a0a, 110),
+        popover:        mobile_kmob::rgba(0x262626),
+        group_frame:    mobile_kmob::rgba(0xe5e5e5),
     };
 }
 
@@ -793,7 +815,7 @@ fn draw_check_icon(fb: mobile_kmob::FrameBuilder&, cx: i32, cy: i32, col: u32, d
     }
 }
 
-fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32, col: u32, filled: bool) {
+fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32, col: u32, filled: bool, cut_col: u32 = 0xffffffff) {
     if tab_idx == 0 {
         if filled {
             mobile_kmob::rect(fb, cx - 10, cy - 8, 20, 14, 7, col);
@@ -819,9 +841,9 @@ fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32,
         // Subscription Feed / Activity icon (clean editorial card + pulse bars)
         if filled {
             mobile_kmob::rect(fb, cx - 9, cy - 9, 18, 18, 5, col);
-            mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 18, 0xffffffff);
-            mobile_kmob::line(fb, cx - 5, cy + 1, cx + 5, cy + 1, 18, 0xffffffff);
-            mobile_kmob::line(fb, cx - 5, cy + 5, cx + 1, cy + 5, 18, 0xffffffff);
+            mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 18, cut_col);
+            mobile_kmob::line(fb, cx - 5, cy + 1, cx + 5, cy + 1, 18, cut_col);
+            mobile_kmob::line(fb, cx - 5, cy + 5, cx + 1, cy + 5, 18, cut_col);
         } else {
             mobile_kmob::rect(fb, cx - 9, cy - 9, 18, 18, 5, 0, col, 1);
             mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 15, col);
@@ -1006,14 +1028,15 @@ fn draw_bottom_tabs(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const
             let bsc = mobile_motion::tab_bounce_scale_milli(ui.motion.tab_bounce_p);
             mobile_kmob::layer_begin(fb, x, y0, w_tab, th, 255);
             mobile_kmob::layer_scale_pivot(fb, cx, y0 + 20, bsc);
-            draw_tab_icon(fb, ti as! i32, cx, y0 + 20, col, active);
+            draw_tab_icon(fb, ti as! i32, cx, y0 + 20, col, active, p.bar);
             mobile_kmob::layer_end(fb);
         } else {
-            draw_tab_icon(fb, ti as! i32, cx, y0 + 20, col, active);
+            draw_tab_icon(fb, ti as! i32, cx, y0 + 20, col, active, p.bar);
         }
         mobile_kmob::text(fb, x, y0 + 36, w_tab, 15, labels[ti], 10, if active { 600 } else { 400 }, col, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
 
-        let badge: i64 = if ti == 0 { unread } else if ti == 1 { reqs } else { 0 };
+        let act_unread = chat_state::activity_unread_count(st);
+        let badge: i64 = if ti == 0 { unread } else if ti == 1 { reqs } else if ti == 2 { act_unread } else { 0 };
         if badge > 0 {
             var bs: u8[>..] = [];
             if badge > 99 { bs.append("99+"); } else { format(bs, badge); }

@@ -6,7 +6,7 @@ export HOME
 ARCH="${1:?usage: build-linux.sh <arm64|x64>}"
 STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; else printf '%s' "$HOME/kchat-cross"; fi)}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.26}"
+VERSION="${VERSION:-0.2.27}"
 OUT="$STAGE/linux-$ARCH"
 DIST="$STAGE/dist"
 mkdir -p "$OUT/cmake" "$OUT/bin" "$DIST"
@@ -62,12 +62,12 @@ fi
 PID_SRV=""
 PID_CLI=""
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$OUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$OUT/bin/kchat-server" ]; then
-  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w "$STAGE/src/kchat_server.c" -o "$OUT/bin/kchat-server" -lm -pthread -ldl &
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w -Wno-int-conversion "$STAGE/src/kchat_server.c" -o "$OUT/bin/kchat-server" -lm -pthread -ldl &
   PID_SRV=$!
 fi
 
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$OUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat" ]; then
-  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w "$STAGE/src/kchat_client.c" \
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w -Wno-int-conversion "$STAGE/src/kchat_client.c" \
     "$OUT/cmake/libk_gfx.a" "$OUT/cmake/libk_audio.a" "$OUT/cmake/SDL/libSDL3.a" "$OUT/cmake/libk_ui.a" \
     -lm -pthread -ldl -o "$OUT/bin/kchat" &
   PID_CLI=$!

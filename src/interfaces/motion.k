@@ -108,6 +108,7 @@ struct MotionState {
     modal:        kgpui::Transition = kgpui::Transition { .. },
     popover:      kgpui::Transition = kgpui::Transition { .. },
     auth_srv:     kgpui::Transition = kgpui::Transition { .. },
+    auth_lang:    kgpui::Transition = kgpui::Transition { .. },
     toast:        kgpui::Transition = kgpui::Transition { .. },
     jump_pill:    kgpui::Transition = kgpui::Transition { .. },
     reply_bar:    kgpui::Transition = kgpui::Transition { .. },

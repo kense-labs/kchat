@@ -1,0 +1,8 @@
+{
+  "name": "kchat-bombadil-e2e",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@antithesishq/bombadil": "^0.9.0"
+  }
+}

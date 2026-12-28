@@ -5,11 +5,11 @@ namespace device_wallet;
 fn accept_password(setup: bool, exists: bool, length: i64, confirmed: bool) -> bool
     ensures matching_mode: !result || setup != exists
     ensures bounds: !result || (length > 0 && length <= 128)
-    ensures confirmation: !result || !setup || (length >= 12 && confirmed)
+    ensures confirmation: !result || !setup || (length >= 8 && confirmed)
     ensures unlock: setup || !exists || length <= 0 || length > 128 || result
-    ensures provision: !setup || exists || length < 12 || length > 128 || !confirmed || result
+    ensures provision: !setup || exists || length < 8 || length > 128 || !confirmed || result
 {
-    return setup != exists && length > 0 && length <= 128 && (!setup || (length >= 12 && confirmed));
+    return setup != exists && length > 0 && length <= 128 && (!setup || (length >= 8 && confirmed));
 }
 fn open_provider(success: bool, pending: bool, pairing: bool) -> bool
     ensures only_pairing: !result || (success && pending && pairing)

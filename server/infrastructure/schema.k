@@ -83,6 +83,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS radar_items (app_key TEXT NOT NULL, item_key TEXT NOT NULL, source_id TEXT NOT NULL, source_type INTEGER NOT NULL DEFAULT 1, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', published_time INTEGER NOT NULL DEFAULT 0, score INTEGER NOT NULL DEFAULT 0, state INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, item_key));");
     ddl.append("CREATE TABLE IF NOT EXISTS radar_preferences (app_key TEXT NOT NULL, user_id TEXT NOT NULL, topics TEXT NOT NULL DEFAULT '', min_score INTEGER NOT NULL DEFAULT 0, max_items INTEGER NOT NULL DEFAULT 30, language TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS radar_reads (app_key TEXT NOT NULL, user_id TEXT NOT NULL, item_key TEXT NOT NULL, read_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, item_key));");
+    ddl.append("CREATE TABLE IF NOT EXISTS radar_bookmarks (app_key TEXT NOT NULL, user_id TEXT NOT NULL, item_key TEXT NOT NULL, created_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, item_key));");
 
     db_dialect::apply_session_pragmas(db);
     let err = exec_ddl(db, ddl[..]);
@@ -93,6 +94,15 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     db_dialect::add_column_if_missing(db, "messages", "updated_time", "INTEGER", "0");
     db_dialect::add_column_if_missing(db, "group_members", "mute_until", "INTEGER", "0");
     db_dialect::add_column_if_missing(db, "conversations", "mention_type", "INTEGER", "0");
+    db_dialect::add_column_if_missing(db, "radar_sources", "profile", "TEXT", "'tech-news'");
+    db_dialect::add_column_if_missing(db, "radar_items", "source_name", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "radar_items", "profile", "TEXT", "'tech-news'");
+    db_dialect::add_column_if_missing(db, "radar_items", "lang", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "radar_items", "metric_primary", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "radar_items", "metric_delta", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "radar_items", "rank", "INTEGER", "0");
+    db_dialect::add_column_if_missing(db, "radar_preferences", "profiles", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "radar_preferences", "muted_sources", "TEXT", "''");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_friend_apps_recipient ON friend_applications(app_key, recipient_id, status)");
     let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_client_uid ON messages(app_key, sender_id, client_uid) WHERE client_uid != ''");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_fav_user_time ON favorite_msgs(app_key, user_id, created_time DESC)");
@@ -110,6 +120,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_items_feed ON radar_items(app_key, state, score DESC, published_time DESC)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_items_source ON radar_items(app_key, source_id, published_time DESC)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_reads_user ON radar_reads(app_key, user_id, read_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_radar_bookmarks_user ON radar_bookmarks(app_key, user_id, created_time DESC)");
 
     let now = kboot_ddd::now_ms();
 

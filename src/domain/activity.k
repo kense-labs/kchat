@@ -11,11 +11,14 @@ const SRC_UNKNOWN: i32 = 0;
 const SRC_GITHUB:  i32 = 1;
 const SRC_HN:      i32 = 2;
 const SRC_X:       i32 = 3;
+const SRC_RSS:     i32 = 4;
 
-const FILTER_ALL:    i32 = 0;
-const FILTER_GITHUB: i32 = 1;
-const FILTER_HN:     i32 = 2;
-const FILTER_X:      i32 = 3;
+const FILTER_ALL:        i32 = 0;
+const FILTER_GITHUB:     i32 = 1;
+const FILTER_HN:         i32 = 2;
+const FILTER_X:          i32 = 3;
+const FILTER_RSS:        i32 = 4;
+const FILTER_BOOKMARKED: i32 = 5;
 
 const CAT_POST:    i32 = 0;
 const CAT_RELEASE: i32 = 1;
@@ -46,6 +49,12 @@ struct Item {
     metric_primary: u8[..32]  = "",
     metric_delta:   u8[..32]  = "",
     rank:           i32       = 0,
+    item_key:       u8[..64]  = "",
+    source_name:    u8[..64]  = "",
+    profile:        u8[..32]  = "",
+    score:          i32       = 0,
+    is_read:        bool      = false,
+    is_bookmarked:  bool      = false,
 }
 
 fn copy16(dst: u8[..16]&, src: const u8[:]) { dst.clear(); let n = if src.len > 16 { 16 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
@@ -68,11 +77,31 @@ fn bounded_feed_limit(requested: i64) -> i64
 
 fn clamp_filter(f: i32) -> i32
     ensures lower: result >= 0
-    ensures upper: result <= 3
-    ensures preserves: !(f >= 0 && f <= 3) || result == f
+    ensures upper: result <= 5
+    ensures preserves: !(f >= 0 && f <= 5) || result == f
 {
-    if f < 0 || f > 3 { return FILTER_ALL; }
+    if f < 0 || f > 5 { return FILTER_ALL; }
     return f;
+}
+
+fn clamp_score(s: i32) -> i32
+    ensures lower: result >= 0
+    ensures upper: result <= 100
+    ensures preserves: !(s >= 0 && s <= 100) || result == s
+{
+    if s < 0 { return 0; }
+    if s > 100 { return 100; }
+    return s;
+}
+
+fn next_min_score(cur: i32) -> i32
+    ensures lower: result >= 0
+    ensures upper: result <= 100
+{
+    if cur < 50 { return 50; }
+    if cur < 70 { return 70; }
+    if cur < 80 { return 80; }
+    return 0;
 }
 
 fn clamp_rank(r: i32) -> i32
@@ -147,8 +176,17 @@ fn is_valid_category(c: i32) -> bool
 fn make_item(source: const u8[:], title: const u8[:], summary: const u8[:],
              url: const u8[:], published: const u8[:], author: const u8[:] = "",
              lang: const u8[:] = "", metric_primary: const u8[:] = "",
-             metric_delta: const u8[:] = "", rank: i32 = 0) -> Item {
-    var item = Item { rank: clamp_rank(rank), .. };
+             metric_delta: const u8[:] = "", rank: i32 = 0,
+             item_key: const u8[:] = "", source_name: const u8[:] = "",
+             profile: const u8[:] = "", score: i32 = 0,
+             is_read: bool = false, is_bookmarked: bool = false) -> Item {
+    var item = Item {
+        rank: clamp_rank(rank),
+        score: clamp_score(score),
+        is_read: is_read,
+        is_bookmarked: is_bookmarked,
+        ..
+    };
     copy16(item.source, source);
     copy256(item.title, title);
     copy512(item.summary, summary);
@@ -158,24 +196,71 @@ fn make_item(source: const u8[:], title: const u8[:], summary: const u8[:],
     copy32(item.lang, lang);
     copy32(item.metric_primary, metric_primary);
     copy32(item.metric_delta, metric_delta);
+    copy64(item.item_key, item_key);
+    copy64(item.source_name, source_name);
+    copy32(item.profile, profile);
     return item;
 }
 
 fn source_kind(src: const u8[:]) -> i32 {
     if src == "GitHub" || src == "github" || src == "GITHUB" { return SRC_GITHUB; }
-    if src == "HackerNews" || src == "Hacker News" || src == "hn" || src == "HN" { return SRC_HN; }
+    if src == "HackerNews" || src == "Hacker News" || src == "hacker_news" || src == "hacker-news" || src == "hn" || src == "HN" { return SRC_HN; }
     if src == "X" || src == "x" || src == "Twitter" { return SRC_X; }
+    if src == "rss" || src == "RSS" || src == "atom" || src == "ATOM" || src == "reddit" || src == "radar" { return SRC_RSS; }
     return SRC_UNKNOWN;
 }
 
 fn item_matches_filter(filter: i32, item: const Item&) -> bool {
     let f = clamp_filter(filter);
     if f == FILTER_ALL { return true; }
+    if f == FILTER_BOOKMARKED { return item.is_bookmarked; }
     let sk = source_kind(item.source[..]);
     if f == FILTER_GITHUB { return sk == SRC_GITHUB; }
     if f == FILTER_HN { return sk == SRC_HN; }
     if f == FILTER_X { return sk == SRC_X; }
+    if f == FILTER_RSS { return sk == SRC_RSS || sk == SRC_UNKNOWN; }
     return true;
+}
+
+fn item_matches_view(filter: i32, unread_only: bool, item: const Item&) -> bool {
+    if unread_only && item.is_read { return false; }
+    return item_matches_filter(filter, item);
+}
+
+fn format_horizon_score(score: i32, out: u8[>..]&) {
+    out.clear();
+    let s = clamp_score(score);
+    let whole = s / 10;
+    let frac = s % 10;
+    format(out, whole, ".", frac);
+}
+
+fn profile_label(profile: const u8[:], zh: bool, lang: i32) -> const u8[:] {
+    if profile == "open-source" {
+        if lang == 2 { return "متن‌باز"; }
+        return if zh { "开源趋势" } else { "Open Source" };
+    }
+    if profile == "ai-frontier" {
+        if lang == 2 { return "هوش مصنوعی"; }
+        return if zh { "AI 前沿" } else { "AI Frontier" };
+    }
+    if profile == "tech-blog" {
+        if lang == 2 { return "مهندسی"; }
+        return if zh { "深度技术" } else { "Deep Dive" };
+    }
+    if profile == "science-news" {
+        if lang == 2 { return "علمی"; }
+        return if zh { "科学前沿" } else { "Science" };
+    }
+    if profile == "finance-news" {
+        if lang == 2 { return "مالی"; }
+        return if zh { "财经资讯" } else { "Finance" };
+    }
+    if profile == "tech-news" {
+        if lang == 2 { return "اخبار فناوری"; }
+        return if zh { "科技热点" } else { "Tech News" };
+    }
+    return "";
 }
 
 // Detects legacy server responses returning kense-labs/kchat commit URLs instead of GitHub Trending.
@@ -201,6 +286,10 @@ fn source_account_name(kind: i32, zh: bool, lang: i32) -> const u8[:] {
         if lang == 2 { return "ایکس (X)"; }
         return if zh { "X 动态" } else { "X" };
     }
+    if kind == SRC_RSS {
+        if lang == 2 { return "خبرنامه فناوری"; }
+        return if zh { "AI & 科技资讯" } else { "Tech & AI" };
+    }
     if lang == 2 { return "اشتراک‌ها"; }
     return if zh { "订阅动态" } else { "Subscriptions" };
 }
@@ -209,6 +298,7 @@ fn source_short_tag(kind: i32) -> const u8[:] {
     if kind == SRC_GITHUB { return "GitHub"; }
     if kind == SRC_HN { return "HN"; }
     if kind == SRC_X { return "X"; }
+    if kind == SRC_RSS { return "RSS"; }
     return "Feed";
 }
 
@@ -491,6 +581,34 @@ fn en_month_short(mo: i32) -> const u8[:] {
     return "";
 }
 
+fn parse_epoch_ms_date(raw: const u8[:], out_ms: i64&, out_month: i32&, out_day: i32&) -> bool {
+    let s = trim(raw);
+    if s.len < 10 || s.len > 16 { return false; }
+    for b in s { if b < '0' || b > '9' { return false; } }
+    let v, ok = parse_int(s);
+    if !ok || v < 1000000000 { return false; }
+    let ms = if v < 100000000000 { v * 1000 } else { v };
+    var days = ms / 86400000;
+    var y: i32 = 1970;
+    while y < 2100 {
+        let yd: i64 = if is_leap_year(y) { 366 } else { 365 };
+        if days < yd { break; }
+        days -= yd;
+        y += 1;
+    }
+    var m: i32 = 1;
+    while m < 12 {
+        let md: i64 = days_in_month(y, m);
+        if days < md { break; }
+        days -= md;
+        m += 1;
+    }
+    out_ms = ms;
+    out_month = m;
+    out_day = (days + 1) as! i32;
+    return true;
+}
+
 // Format raw published timestamp into clean WeChat-style relative/date string (ZH / EN / FA).
 fn format_published(raw: const u8[:], now_ms: i64, zh: bool, lang: i32, out: u8[>..]&) {
     out.clear();
@@ -509,7 +627,7 @@ fn format_published(raw: const u8[:], now_ms: i64, zh: bool, lang: i32, out: u8[
         return;
     }
     var ts_ms: i64 = 0; var mo: i32 = 0; var dy: i32 = 0;
-    if !parse_iso8601_ms(t, ts_ms, mo, dy) {
+    if !parse_iso8601_ms(t, ts_ms, mo, dy) && !parse_epoch_ms_date(t, ts_ms, mo, dy) {
         let take = if t.len > 16 { 16 } else { t.len };
         out.append(t[..take]);
         return;

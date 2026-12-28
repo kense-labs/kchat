@@ -1,5 +1,6 @@
-// KChat Radar bounded context domain layer.
-// Pure-K rules for source validation, deduplication, ranking and profile matching.
+// KChat Horizon Radar bounded context domain layer.
+// Pure-K rules for source validation, URL canonicalization, profile routing,
+// multi-signal scoring, cross-source deduplication, quota balancing and ranking.
 // Network, persistence and JSON transport stay outside this namespace.
 namespace radar;
 
@@ -9,6 +10,8 @@ const SOURCE_RSS: i32 = 1;
 const SOURCE_ATOM: i32 = 2;
 const SOURCE_HACKER_NEWS: i32 = 3;
 const SOURCE_GITHUB: i32 = 4;
+const SOURCE_REDDIT: i32 = 5;
+const SOURCE_X: i32 = 6;
 
 const ITEM_ACTIVE: i32 = 0;
 const ITEM_HIDDEN: i32 = 1;
@@ -18,6 +21,7 @@ struct Source {
     source_type: i32 = SOURCE_RSS,
     name: u8[..128] = "",
     url: u8[..512] = "",
+    profile: u8[..32] = "tech-news",
     enabled: bool = true,
     weight: i32 = 50,
     last_fetched_time: i64 = 0,
@@ -27,18 +31,28 @@ struct Item {
     item_key: u8[..64] = "",
     source_id: u8[..64] = "",
     source_type: i32 = SOURCE_RSS,
+    source_name: u8[..128] = "",
+    profile: u8[..32] = "tech-news",
     title: u8[..256] = "",
     summary: u8[..1024] = "",
     url: u8[..1024] = "",
     author: u8[..128] = "",
+    lang: u8[..32] = "",
+    metric_primary: u8[..32] = "",
+    metric_delta: u8[..32] = "",
+    rank: i32 = 0,
     published_time: i64 = 0,
     score: i32 = 0,
     state: i32 = ITEM_ACTIVE,
+    is_read: bool = false,
+    is_bookmarked: bool = false,
 }
 
 struct Preferences {
     user_id: u8[..128] = "",
     topics: u8[..512] = "",
+    profiles: u8[..256] = "",
+    muted_sources: u8[..256] = "",
     min_score: i32 = 0,
     max_items: i32 = 30,
     language: u8[..16] = "",
@@ -71,10 +85,19 @@ fn clamp_weight(requested: i64) -> i32
     return requested as! i32;
 }
 
-fn clamp_source_type(source_type: i32) -> i32
-    ensures valid_source: result >= SOURCE_RSS && result <= SOURCE_GITHUB
+fn clamp_quota_cap(requested: i64) -> i32
+    ensures lower_bound: result >= 1
+    ensures upper_bound: result <= 50
 {
-    if source_type < SOURCE_RSS || source_type > SOURCE_GITHUB { return SOURCE_RSS; }
+    if requested < 1 { return 1; }
+    if requested > 50 { return 50; }
+    return requested as! i32;
+}
+
+fn clamp_source_type(source_type: i32) -> i32
+    ensures valid_source: result >= SOURCE_RSS && result <= SOURCE_X
+{
+    if source_type < SOURCE_RSS || source_type > SOURCE_X { return SOURCE_RSS; }
     return source_type;
 }
 
@@ -82,14 +105,29 @@ fn source_type_name(source_type: i32) -> const u8[:] {
     if source_type == SOURCE_ATOM { return "atom"; }
     if source_type == SOURCE_HACKER_NEWS { return "hacker_news"; }
     if source_type == SOURCE_GITHUB { return "github"; }
+    if source_type == SOURCE_REDDIT { return "reddit"; }
+    if source_type == SOURCE_X { return "x"; }
     return "rss";
 }
 
 fn parse_source_type(raw: const u8[:]) -> i32 {
     if raw == "atom" || raw == "ATOM" { return SOURCE_ATOM; }
-    if raw == "hacker_news" || raw == "hacker-news" || raw == "hn" || raw == "HN" { return SOURCE_HACKER_NEWS; }
+    if raw == "hacker_news" || raw == "hacker-news" || raw == "hn" || raw == "HN" || raw == "HackerNews" { return SOURCE_HACKER_NEWS; }
     if raw == "github" || raw == "GitHub" || raw == "GITHUB" { return SOURCE_GITHUB; }
+    if raw == "reddit" || raw == "Reddit" || raw == "REDDIT" { return SOURCE_REDDIT; }
+    if raw == "x" || raw == "X" || raw == "twitter" || raw == "Twitter" { return SOURCE_X; }
     return SOURCE_RSS;
+}
+
+fn normalize_profile(raw: const u8[:]) -> const u8[:] {
+    let s = trim(raw);
+    if s == "open-source" || s == "opensource" || s == "github" { return "open-source"; }
+    if s == "ai-frontier" || s == "ai-creator" || s == "ai" { return "ai-frontier"; }
+    if s == "tech-blog" || s == "engineering" || s == "blog" { return "tech-blog"; }
+    if s == "finance-news" || s == "finance" || s == "markets" { return "finance-news"; }
+    if s == "science-news" || s == "science" || s == "research" { return "science-news"; }
+    if s == "tech-news" || s == "tech" || s == "news" { return "tech-news"; }
+    return "";
 }
 
 fn valid_http_url(raw: const u8[:]) -> bool {
@@ -99,11 +137,37 @@ fn valid_http_url(raw: const u8[:]) -> bool {
     return true;
 }
 
+fn is_tracking_param(param: const u8[:]) -> bool {
+    return starts_with(param, "utm_") || starts_with(param, "fbclid=") ||
+           starts_with(param, "gclid=") || starts_with(param, "mc_cid=") ||
+           starts_with(param, "mc_eid=") || starts_with(param, "ref=");
+}
+
 fn canonical_url(raw: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     let u = trim(raw);
     if !valid_http_url(u) { return false; }
-    out.append(u);
+    let qpos = find(u, "?");
+    if qpos < 0 {
+        out.append(u);
+    } else {
+        out.append(u[..qpos]);
+        let query = u[qpos + 1..];
+        var pos: i64 = 0;
+        var kept_any = false;
+        while pos < query.len {
+            let amp = find(query[pos..], "&");
+            let end = if amp < 0 { query.len } else { pos + amp };
+            let part = query[pos..end];
+            if part.len > 0 && !is_tracking_param(part) {
+                out.push(if kept_any { '&' } else { '?' });
+                out.append(part);
+                kept_any = true;
+            }
+            if amp < 0 { break; }
+            pos = end + 1;
+        }
+    }
     while out.len > 0 && out[out.len - 1] == '/' { out.pop(); }
     return out.len >= 10;
 }
@@ -188,16 +252,101 @@ fn contains_token_ci(haystack: const u8[:], token: const u8[:]) -> bool {
     return false;
 }
 
+fn classify_profile(source_type: i32, source_profile: const u8[:], title: const u8[:],
+                    summary: const u8[:], url: const u8[:]) -> const u8[:] {
+    let explicit = normalize_profile(source_profile);
+    let is_ai = contains_token_ci(title, "llm") || contains_token_ci(title, "openai") ||
+                contains_token_ci(title, "anthropic") || contains_token_ci(title, "claude") ||
+                contains_token_ci(title, "gemini") || contains_token_ci(title, "deepseek") ||
+                contains_token_ci(title, "transformer") || contains_token_ci(title, "agent") ||
+                contains_token_ci(summary, "large language model") || contains_token_ci(summary, "diffusion");
+    if is_ai && (explicit.len == 0 || explicit == "tech-news") { return "ai-frontier"; }
+    if explicit.len > 0 { return explicit; }
+    if source_type == SOURCE_GITHUB || contains_token_ci(url, "github.com") { return "open-source"; }
+    if contains_token_ci(title, "arxiv") || contains_token_ci(url, "arxiv.org") ||
+       contains_token_ci(title, "quantum") || contains_token_ci(title, "fusion") { return "science-news"; }
+    if contains_token_ci(title, "earnings") || contains_token_ci(title, "fed ") ||
+       contains_token_ci(title, "ipo") || contains_token_ci(title, "bitcoin") { return "finance-news"; }
+    if contains_token_ci(title, "how we") || contains_token_ci(title, "deep dive") ||
+       contains_token_ci(title, "architecture") || contains_token_ci(title, "benchmark") { return "tech-blog"; }
+    return "tech-news";
+}
+
+// Editorial signal adjustment inspired by Horizon's profile rubrics (-10..+12).
+fn clamp_editorial_delta(has_signal: bool, has_summary: bool, has_paper: bool, is_hiring: bool) -> i32
+    ensures lower_bound: result >= -10
+    ensures upper_bound: result <= 12
+{
+    var delta: i32 = 0;
+    if has_signal { delta += 6; }
+    if has_summary { delta += 4; }
+    if has_paper { delta += 2; }
+    if is_hiring { delta -= 10; }
+    if delta < -10 { return -10; }
+    if delta > 12 { return 12; }
+    return delta;
+}
+
+fn combine_horizon_score(source_weight: i32, now_ms: i64, published_ms: i64,
+                         popularity: i64, duplicate_count: i32,
+                         has_signal: bool, has_summary: bool, has_paper: bool, is_hiring: bool) -> i32
+    ensures lower_bound: result >= 0
+    ensures upper_bound: result <= 100
+{
+    let base: i64 = score_item(source_weight, now_ms, published_ms, popularity, duplicate_count);
+    let adj: i64 = clamp_editorial_delta(has_signal, has_summary, has_paper, is_hiring);
+    return clamp_score(base + adj);
+}
+
+fn score_horizon_item(source_weight: i32, now_ms: i64, published_ms: i64,
+                      popularity: i64, duplicate_count: i32, title: const u8[:], summary: const u8[:]) -> i32 {
+    let has_signal = contains_token_ci(title, "release") || contains_token_ci(title, "open source") ||
+                     contains_token_ci(title, "open-source") || contains_token_ci(title, "benchmark") ||
+                     contains_token_ci(title, "architecture") || contains_token_ci(title, "security") ||
+                     contains_token_ci(title, "compiler") || contains_token_ci(title, "kernel");
+    let has_summary = summary.len >= 48;
+    let has_paper = contains_token_ci(title, "show hn") || contains_token_ci(title, "paper");
+    let is_hiring = contains_token_ci(title, "who is hiring") || contains_token_ci(title, "hiring:");
+    return combine_horizon_score(source_weight, now_ms, published_ms, popularity, duplicate_count,
+                                 has_signal, has_summary, has_paper, is_hiring);
+}
+
+fn list_matches_ci(needle: const u8[:], list_str: const u8[:]) -> bool {
+    let clean = trim(list_str);
+    if clean.len == 0 { return false; }
+    var pos: i64 = 0;
+    while pos < clean.len {
+        var end = clean.len;
+        var k = pos;
+        while k < clean.len {
+            if clean[k] == '\n' || clean[k] == ',' { end = k; break; }
+            k += 1;
+        }
+        let tok = trim(clean[pos..end]);
+        if tok.len > 0 && tok.len == needle.len && contains_token_ci(needle, tok) { return true; }
+        if end >= clean.len { break; }
+        pos = end + 1;
+    }
+    return false;
+}
+
 fn topic_matches(item: const Item&, topics_nl: const u8[:]) -> bool {
     let topics = trim(topics_nl);
     if topics.len == 0 { return true; }
     var pos: i64 = 0;
     while pos < topics.len {
-        let sep = find(topics[pos..], "\n");
-        let end = if sep < 0 { topics.len } else { pos + sep };
+        var end = topics.len;
+        var k = pos;
+        while k < topics.len {
+            if topics[k] == '\n' || topics[k] == ',' { end = k; break; }
+            k += 1;
+        }
         let topic = trim(topics[pos..end]);
-        if topic.len > 0 && (contains_token_ci(item.title[..], topic) || contains_token_ci(item.summary[..], topic)) { return true; }
-        if sep < 0 { break; }
+        if topic.len > 0 && (contains_token_ci(item.title[..], topic) ||
+           contains_token_ci(item.summary[..], topic) ||
+           contains_token_ci(item.profile[..], topic) ||
+           contains_token_ci(item.lang[..], topic)) { return true; }
+        if end >= topics.len { break; }
         pos = end + 1;
     }
     return false;
@@ -206,6 +355,14 @@ fn topic_matches(item: const Item&, topics_nl: const u8[:]) -> bool {
 fn include_item(item: const Item&, prefs: const Preferences&, now_ms: i64) -> bool {
     if item.state != ITEM_ACTIVE { return false; }
     if item.score < clamp_score(prefs.min_score) { return false; }
+    if prefs.muted_sources.len > 0 &&
+       (list_matches_ci(item.source_id[..], prefs.muted_sources[..]) ||
+        list_matches_ci(source_type_name(item.source_type), prefs.muted_sources[..])) {
+        return false;
+    }
+    if prefs.profiles.len > 0 && !list_matches_ci(item.profile[..], prefs.profiles[..]) {
+        return false;
+    }
     if !topic_matches(item, prefs.topics[..]) { return false; }
     if now_ms > 0 && item.published_time > now_ms + 300000 { return false; }
     return true;
@@ -238,4 +395,73 @@ fn rank_items(items: Item[>..]&) {
         items[j] = current;
         i += 1;
     }
+}
+
+fn normalize_title_sig(title: const u8[:], out: u8[>..]&) {
+    out.clear();
+    for b in title {
+        if b >= 'A' && b <= 'Z' { out.push(b + 32); }
+        else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128 { out.push(b); }
+    }
+}
+
+// Collapse duplicate coverage across sources (same item_key or normalized title),
+// keeping the highest-ranked representative and granting a corroboration boost.
+fn dedup_items(items: Item[>..]&) {
+    rank_items(items);
+    var kept: Item[>..] = [];
+    var sigs: u64[>..] = [];
+    var sig_buf: u8[>..] = [];
+    for item in items {
+        normalize_title_sig(item.title[..], sig_buf);
+        let tsig: u64 = if sig_buf.len >= 12 { fnv1a(sig_buf[..]) } else { 0 };
+        var dup_idx: i64 = -1;
+        for k in kept.len {
+            if kept[k].item_key[..] == item.item_key[..] || (tsig != 0 && sigs[k] == tsig) {
+                dup_idx = k;
+                break;
+            }
+        }
+        if dup_idx >= 0 {
+            if kept[dup_idx].source_id[..] != item.source_id[..] {
+                kept[dup_idx].score = clamp_score(kept[dup_idx].score + 4);
+            }
+        } else {
+            kept.push(item);
+            sigs.push(tsig);
+        }
+    }
+    rank_items(kept);
+    items.clear();
+    for it in kept { items.push(it); }
+}
+
+// Horizon quota balancing: ensure no single source or profile crowds out the
+// rest of the daily briefing, while backfilling if total items are scarce.
+fn balance_quotas(items: Item[>..]&, max_total: i32, per_source_cap: i32, per_profile_cap: i32) {
+    let lim = clamp_limit(max_total);
+    let scap = clamp_quota_cap(per_source_cap);
+    let pcap = clamp_quota_cap(per_profile_cap);
+    var primary: Item[>..] = [];
+    var overflow: Item[>..] = [];
+    for item in items {
+        if primary.len >= lim { break; }
+        var sc: i32 = 0;
+        var pc: i32 = 0;
+        for k in primary {
+            if k.source_id[..] == item.source_id[..] { sc += 1; }
+            if k.profile[..] == item.profile[..] { pc += 1; }
+        }
+        if sc < scap && pc < pcap {
+            primary.push(item);
+        } else {
+            overflow.push(item);
+        }
+    }
+    for item in overflow {
+        if primary.len >= lim { break; }
+        primary.push(item);
+    }
+    items.clear();
+    for it in primary { items.push(it); }
 }

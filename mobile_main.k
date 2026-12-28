@@ -544,6 +544,7 @@ fn commit_text_to_focused(txt: const u8[:]) {
         g_ui.list_scroll_y = 0;
         g_ui.scroll_vel = 0;
     } else if f == mobile_theme::MFLD_FEED_X { append_fixed512(g_st.in_activity_x_feed_url,txt);
+    } else if f == mobile_theme::MFLD_RADAR_TOPICS { append_fixed256(g_st.in_radar_topics,txt);
     } else if f == mobile_theme::MFLD_MEMBER_SEARCH {
         append_fixed2048(g_ui.member_query,txt);
         g_ui.list_scroll_y = 0;
@@ -585,6 +586,7 @@ fn backspace_focused() {
     else if f == mobile_theme::MFLD_SEARCH || f == mobile_theme::MFLD_USER_FIND { pop_utf8_fixed128(g_st.in_search); }
     else if f == mobile_theme::MFLD_MENTION { pop_utf8_fixed128(g_ui.picker.query); g_ui.list_scroll_y = 0; g_ui.scroll_vel = 0; }
     else if f == mobile_theme::MFLD_FEED_X { pop_utf8_fixed512(g_st.in_activity_x_feed_url); }
+    else if f == mobile_theme::MFLD_RADAR_TOPICS { pop_utf8_fixed256(g_st.in_radar_topics); }
     else if f == mobile_theme::MFLD_MEMBER_SEARCH { pop_utf8_fixed2048(g_ui.member_query); g_ui.list_scroll_y = 0; g_ui.scroll_vel = 0; }
     else if f == mobile_theme::MFLD_FEEDBACK && g_ui.feedback.seq == 0 {
         pop_utf8_fixed2048(g_ui.feedback.draft);
@@ -1463,7 +1465,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if g_ui.focused_field != arg_i && g_ui.ime_composing.len > 0 &&
            (g_ui.focused_field == mobile_theme::MFLD_GRP_NICK || g_ui.focused_field == mobile_theme::MFLD_GRP_ANNOUNCE ||
             g_ui.focused_field == mobile_theme::MFLD_GROUP_TITLE || g_ui.focused_field == mobile_theme::MFLD_FEED_X ||
-            g_ui.focused_field == mobile_theme::MFLD_FEED_GITHUB) {
+            g_ui.focused_field == mobile_theme::MFLD_FEED_GITHUB || g_ui.focused_field == mobile_theme::MFLD_RADAR_TOPICS) {
             let pending = g_ui.ime_composing;
             g_ui.ime_composing.clear();
             commit_text_to_focused(pending[..]);
@@ -1548,8 +1550,27 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_ui.quick_menu_open = false;
         g_ui.swipe_conv_idx = -1;
         g_ui.swipe_offset = 0;
-        g_ui.tab = mobile_nav::clamp_tab(action - mobile_theme::ACT_TAB_BASE);
-        g_ui.list_scroll_y = 0;
+        let next_tab = mobile_nav::clamp_tab(action - mobile_theme::ACT_TAB_BASE);
+        if next_tab == g_ui.tab && next_tab == mobile_nav::TAB_CHATS {
+            // WeChat Chats tab re-tap: jump to next unread conversation (wrapping to top).
+            let row_h = mobile_nav::conversation_row_height(g_st.compact_density);
+            var target_y: i32 = -1;
+            var ridx: i32 = 0;
+            for ci in g_st.conversations.len {
+                let cv = g_st.conversations[ci];
+                if !mobile_ui_tabs::conv_matches_filter(g_st, cv, g_ui.chat_filter, "") { continue; }
+                let ry = ridx * row_h;
+                if (cv.unread_count > 0 || cv.unread_tag) && ry > g_ui.conv_scroll_y + 4 {
+                    target_y = ry;
+                    break;
+                }
+                ridx += 1;
+            }
+            g_ui.conv_scroll_y = if target_y >= 0 { mobile_nav::clamp_scroll(target_y, g_ui.conv_scroll_max) } else { 0 };
+        } else {
+            g_ui.tab = next_tab;
+            g_ui.list_scroll_y = 0;
+        }
         focus_field(mobile_theme::MFLD_NONE);
         if g_ui.tab == mobile_nav::TAB_CONTACTS && !g_st.demo {
             if !g_ui.blocked_loading { g_st.async_blocked_pending = true; }
@@ -1559,9 +1580,11 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::activity_copy_defaults(g_st);
             if g_st.demo {
                 if g_st.activity_items.len == 0 { chat_state::seed_activity_demo_items(g_st); }
-            } else if g_st.activity_enabled && !g_st.activity_loading &&
-                      (g_st.activity_items.len == 0 || g_st.activity_last_refresh_ms == 0) {
-                g_st.activity_refresh_requested = true;
+            } else if g_st.activity_enabled && !g_st.activity_loading {
+                if g_st.session.active { g_st.radar_prefs_pull_pending = true; }
+                if g_st.activity_items.len == 0 || g_st.activity_last_refresh_ms == 0 {
+                    g_st.activity_refresh_requested = true;
+                }
             }
         }
         return;
@@ -1577,6 +1600,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if arg_i == 2 { g_st.activity_show_hn = !g_st.activity_show_hn; }
         if arg_i == 3 { g_st.activity_show_x = !g_st.activity_show_x; }
         if arg_i == 4 { g_st.activity_refresh_minutes = activity::next_refresh_minutes(g_st.activity_refresh_minutes); }
+        if arg_i == 5 { g_st.activity_show_rss = !g_st.activity_show_rss; }
+        if arg_i == 6 { g_st.radar_min_score = activity::next_min_score(g_st.radar_min_score); }
+        if g_st.session.active && !g_st.demo { g_st.radar_prefs_save_pending = true; }
         g_st.activity_refresh_requested = g_st.activity_enabled;
         save_mobile_prefs();
         return;
@@ -1592,7 +1618,10 @@ fn dispatch_action(action: i32, arg_i: i32) {
         }
         chat_state::set512(g_st.activity_x_feed_url,x);
         chat_state::set512(g_st.activity_github_feed_url,gh);
+        chat_state::set256(g_st.radar_topics, trim(g_st.in_radar_topics[..]));
         chat_state::activity_copy_defaults(g_st);
+        if g_st.session.active && !g_st.demo { g_st.radar_prefs_save_pending = true; }
+        g_st.activity_force_sync = true;
         g_st.activity_refresh_requested = g_st.activity_enabled;
         save_mobile_prefs();
         let _ = mobile_nav::nav_pop(g_ui.nav);
@@ -1603,6 +1632,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::seed_activity_demo_items(g_st);
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Feed refreshed", "动态已刷新"));
         } else {
+            g_st.activity_force_sync = true;
             g_st.activity_refresh_requested = true;
         }
         return;
@@ -1612,10 +1642,34 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_ui.list_scroll_y = 0;
         return;
     }
+    if action == mobile_theme::ACT_ACTIVITY_UNREAD_TOGGLE {
+        g_st.activity_unread_only = !g_st.activity_unread_only;
+        g_ui.list_scroll_y = 0;
+        return;
+    }
+    if action == mobile_theme::ACT_ACTIVITY_SCROLL_TOP {
+        g_ui.list_scroll_y = 0;
+        g_ui.scroll_vel = 0;
+        mobile_host::haptic(0);
+        return;
+    }
+    if action == mobile_theme::ACT_ACTIVITY_MARK_ALL_READ {
+        let _ = chat_state::mark_all_activity_read(g_st);
+        mobile_host::haptic(0);
+        return;
+    }
     if action == mobile_theme::ACT_ACTIVITY_OPEN_ITEM {
         if arg_i >= 0 && arg_i < (g_st.activity_items.len as! i32) {
+            chat_state::mark_activity_item_read(g_st, arg_i);
             let url = g_st.activity_items[arg_i].url[..];
             if url.len > 0 { let _ = mobile_host::open_url(url); }
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_ACTIVITY_BOOKMARK {
+        if arg_i >= 0 && arg_i < (g_st.activity_items.len as! i32) {
+            let _ = chat_state::toggle_activity_bookmark(g_st, arg_i);
+            mobile_host::haptic(0);
         }
         return;
     }
@@ -2293,6 +2347,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if arg_i == 4 {
             g_st.in_activity_x_feed_url = g_st.activity_x_feed_url;
             g_st.in_activity_github_feed_url = g_st.activity_github_feed_url;
+            g_st.in_radar_topics = g_st.radar_topics;
         }
         g_ui.settings_sub = arg_i;
         g_ui.list_scroll_y = 0;
@@ -3311,22 +3366,31 @@ fn pump_runtime() {
     }
     if g_st.activity_refresh_requested && !g_st.activity_loading && g_st.activity_enabled {
         g_st.activity_refresh_requested = false;
+        let force_sync = g_st.activity_force_sync;
+        g_st.activity_force_sync = false;
         g_st.activity_pending_items.clear();
         g_st.activity_error.clear();
         g_st.activity_pending_count = 0;
         g_st.activity_request_floor = g_net.activity_seq + 1;
         chat_state::activity_copy_defaults(g_st);
-        if g_st.activity_show_github &&
-           async_net::request_activity_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.activity_github_feed_url[..], "GitHub") {
-            g_st.activity_pending_count += 1;
-        }
-        if g_st.activity_show_hn &&
-           async_net::request_activity_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], activity::DEFAULT_HN_FEED_URL, "HackerNews") {
-            g_st.activity_pending_count += 1;
-        }
-        if g_st.activity_show_x && g_st.activity_x_feed_url.len > 0 &&
-           async_net::request_activity_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.activity_x_feed_url[..], "X") {
-            g_st.activity_pending_count += 1;
+        if g_st.session.active && g_st.session.authorization.len > 0 {
+            if async_net::request_radar_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..],
+                                             g_st.session.authorization[..], g_st.session.user_id[..], force_sync) {
+                g_st.activity_pending_count = 1;
+            }
+        } else {
+            if g_st.activity_show_github &&
+               async_net::request_activity_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.activity_github_feed_url[..], "GitHub") {
+                g_st.activity_pending_count += 1;
+            }
+            if g_st.activity_show_hn &&
+               async_net::request_activity_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], activity::DEFAULT_HN_FEED_URL, "HackerNews") {
+                g_st.activity_pending_count += 1;
+            }
+            if g_st.activity_show_x && g_st.activity_x_feed_url.len > 0 &&
+               async_net::request_activity_feed(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.activity_x_feed_url[..], "X") {
+                g_st.activity_pending_count += 1;
+            }
         }
         if g_st.activity_pending_count > 0 {
             g_st.activity_loading = true;
@@ -3337,6 +3401,33 @@ fn pump_runtime() {
         }
     }
     if g_st.session.active {
+        if g_st.radar_prefs_pull_pending {
+            g_st.radar_prefs_pull_pending = false;
+            let _ = async_net::request_radar_prefs_get(g_net, g_st.session.server_url[..], g_st.session.app_key[..],
+                                                       g_st.session.authorization[..], g_st.session.user_id[..]);
+        }
+        if g_st.radar_prefs_save_pending {
+            g_st.radar_prefs_save_pending = false;
+            var muted: u8[>..] = [];
+            chat_state::build_radar_muted_sources(g_st, muted);
+            let _ = async_net::request_radar_prefs_set(g_net, g_st.session.server_url[..], g_st.session.app_key[..],
+                                                       g_st.session.authorization[..], g_st.session.user_id[..],
+                                                       g_st.radar_topics[..], muted[..], g_st.radar_min_score,
+                                                       if g_st.zh { "zh" } else { "en" }, g_st.activity_x_feed_url[..]);
+        }
+        if g_st.radar_read_pending_key.len > 0 {
+            let rkey = g_st.radar_read_pending_key;
+            g_st.radar_read_pending_key.clear();
+            let _ = async_net::request_radar_read(g_net, g_st.session.server_url[..], g_st.session.app_key[..],
+                                                  g_st.session.authorization[..], g_st.session.user_id[..], rkey[..]);
+        }
+        if g_st.radar_bmk_pending_key.len > 0 {
+            let bkey = g_st.radar_bmk_pending_key;
+            let bval = g_st.radar_bmk_pending_val;
+            g_st.radar_bmk_pending_key.clear();
+            let _ = async_net::request_radar_bookmark(g_net, g_st.session.server_url[..], g_st.session.app_key[..],
+                                                      g_st.session.authorization[..], g_st.session.user_id[..], bkey[..], bval);
+        }
         if g_st.async_blocked_pending {
             g_st.async_blocked_pending = false;
             g_ui.blocked_loading = !g_st.demo && async_net::request_blocked(g_net,g_st.session.server_url[..],g_st.session.app_key[..],g_st.session.authorization[..]);
@@ -3479,24 +3570,39 @@ fn pump_runtime() {
             mobile_devices::receive(g_ui.devices,g_st,g_staged_sessions,nresp);
         } else if nresp.kind == async_net::RESP_ACTIVITY_ITEM &&
                   nresp.seq >= g_st.activity_request_floor && g_st.activity_loading {
-            if g_st.activity_pending_items.len < 32 {
+            if g_st.activity_pending_items.len < 48 {
                 g_st.activity_pending_items.push(activity::make_item(
                     nresp.arg1[..], nresp.arg2[..], nresp.text[..], nresp.server_url[..], nresp.status[..],
-                    nresp.user.nickname[..], nresp.user.user_id[..], nresp.user.account[..], nresp.user.avatar[..], nresp.int_a
+                    nresp.user.nickname[..], nresp.user.user_id[..], nresp.user.account[..], nresp.user.avatar[..], nresp.int_a,
+                    nresp.item_key[..], nresp.source_name[..], nresp.profile[..], nresp.int_b, nresp.flag_a, nresp.flag_b
                 ));
             }
         } else if nresp.kind == async_net::RESP_ACTIVITY_DONE &&
                   nresp.seq >= g_st.activity_request_floor && g_st.activity_loading {
             if !nresp.ok && g_st.activity_error.len == 0 { chat_state::set256(g_st.activity_error, nresp.err[..]); }
+            if nresp.flag_a {
+                g_st.activity_server_backed = true;
+                g_st.activity_avg_score = nresp.int_b;
+                chat_state::set256(g_st.activity_top_title, nresp.arg2[..]);
+            }
             if g_st.activity_pending_count > 0 { g_st.activity_pending_count -= 1; }
             if g_st.activity_pending_count == 0 {
                 if g_st.activity_pending_items.len > 0 {
-                    activity::interleave_by_source(g_st.activity_pending_items[..], g_st.activity_items);
+                    if nresp.flag_a {
+                        g_st.activity_items.clear();
+                        for pit in g_st.activity_pending_items { g_st.activity_items.push(pit); }
+                    } else {
+                        activity::interleave_by_source(g_st.activity_pending_items[..], g_st.activity_items);
+                    }
                 }
                 g_st.activity_pending_items.clear();
                 g_st.activity_loading = false;
-                g_st.activity_last_refresh_ms = ws_client::now_ms();
-                g_st.activity_next_refresh_ms = g_st.activity_last_refresh_ms + (g_st.activity_refresh_minutes as i64) * 60000;
+                g_st.activity_last_refresh_ms = if nresp.num_a > 0 { nresp.num_a } else { ws_client::now_ms() };
+                g_st.activity_next_refresh_ms = ws_client::now_ms() + (g_st.activity_refresh_minutes as i64) * 60000;
+            }
+        } else if nresp.kind == async_net::RESP_RADAR_PREFS && g_st.session.active {
+            if nresp.ok {
+                chat_state::apply_radar_prefs_from_server(g_st, nresp.text[..], nresp.arg2[..], nresp.int_a);
             }
         }
     }
@@ -3795,17 +3901,26 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         if dx_tot + dy_tot > 10 {
             g_ui.touch_moved_far = true;
             let screen = mobile_nav::nav_current(g_ui.nav);
-            // Horizontal swipe-left reveal on Chats conversation rows
-            if screen == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS &&
-               dx_tot > dy_tot * 2 && g_ui.pressed_action == mobile_theme::ACT_OPEN_CONV {
-                if chat_state::removal_index(g_st,g_ui.swipe_row) != g_ui.pressed_arg {
-                    g_ui.swipe_conv_idx = -1;
-                    g_ui.swipe_offset = 0;
+            // Horizontal swipe-left reveal (and swipe-right close) on Chats conversation rows
+            if screen == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS && dx_tot > dy_tot * 2 {
+                if g_ui.pressed_action == mobile_theme::ACT_OPEN_CONV {
+                    if chat_state::removal_index(g_st,g_ui.swipe_row) != g_ui.pressed_arg {
+                        g_ui.swipe_conv_idx = -1;
+                        g_ui.swipe_offset = 0;
+                        return g_ui.tap_counter;
+                    }
+                    g_ui.swipe_conv_idx = g_ui.pressed_arg;
+                    g_ui.swipe_offset = mobile_nav::clamp_swipe_reveal(g_ui.swipe_offset - dx, 240);
+                    return g_ui.tap_counter;
+                } else if g_ui.swipe_conv_idx >= 0 && dx > 0 {
+                    g_ui.swipe_offset = mobile_nav::clamp_swipe_reveal(g_ui.swipe_offset - dx, 240);
+                    if g_ui.swipe_offset == 0 { g_ui.swipe_conv_idx = -1; }
                     return g_ui.tap_counter;
                 }
-                g_ui.swipe_conv_idx = g_ui.pressed_arg;
-                g_ui.swipe_offset = mobile_nav::clamp_swipe_reveal(g_ui.swipe_offset - dx, 240);
-                return g_ui.tap_counter;
+            }
+            if g_ui.swipe_conv_idx >= 0 && dy_tot > dx_tot {
+                g_ui.swipe_conv_idx = -1;
+                g_ui.swipe_offset = 0;
             }
             g_ui.pressed_action = mobile_theme::ACT_NONE;
             g_ui.pressed_arg = -1;

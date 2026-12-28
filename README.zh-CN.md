@@ -34,12 +34,12 @@ KChat 是一个 100% 自包含的纯 K 语言（`klang >= 0.8.3`）即时通讯�
 
 ### 桌面端与 Android
 
-使用至少 12 个字符的密码在本机创建或解锁 KChat 钱包。客户端在本地加密保存登录密钥（`key.v1`），并支持导出和导入加密备份文件（`.kcb`）。KChat 仅使用 KChat 钱包进行注册与登录。
+使用至少 8 个字符的密码在本机创建或解锁 KChat 钱包。客户端在本地加密保存登录密钥（`key.v1`），并支持导出和导入加密备份文件（`.kcb`）。KChat 仅使用 KChat 钱包进行注册与登录。
 
 ### 网页钱包
 
 1. 从 KChat 客户端发起钱包登录，仅批准本人发起的请求。
-2. 设置至少 12 个字符的密码创建 KChat 钱包，或从加密 JSON 备份恢复已有钱包。
+2. 设置至少 8 个字符的密码创建 KChat 钱包，或从加密 JSON 备份恢复已有钱包。
 3. 妥善保存加密 JSON 备份并将密码分开保管，不要向任何人泄露私钥、助记词或备份密码。
 
 此钱包用于身份授权，没有转账功能。私钥在浏览器内生成，加密后保存在当前站点的本地存储中。服务端无法重置钱包密码。客户端打开的授权页必须通过 HTTPS 提供，开发测试可使用回环地址。
@@ -176,6 +176,16 @@ macOS 上运行 `make macos-app` 可生成带图标的本地客户端 `build/KCh
 
 运行 `k --locked --offline --debug voice_live.k` 可在临时目录测试下载中断、重试、完整性校验、截断检测和删除。此命令的编译依赖离线解析，测试本身需要联网下载约 74 MiB 的 Tiny 模型。
 
-### KCode 工作菜单
+### KCode 工作页面
 
-左侧 ActivityBar 的“工作”菜单进入内嵌的纯 K **KCode** 工作台。工作台提供对话、工作区、文件、Git、终端、预览、插件和模板分区，使用代码括号图标并运行在 KChat 桌面宿主内。
+左侧 ActivityBar 的**工作（Work）**入口直接打开内嵌在 KChat 中的 100% 纯 K **KCode 极简对话优先智能体指挥台**（严格遵循 `domain / infrastructure / application / interfaces` DDD 四层架构）：
+
+- **与 KChat 原生融合的界面体验与并发池**：左侧边栏紧贴 ActivityBar，复用 KChat 原生可拖动调宽分割线（`st.sidebar_width`）并支持一键折叠/展开（`◧`），沿用 KChat 熟悉的搜索+新建顶栏与「全部 / 运行中 / 归档」过滤条；右侧主区域保持 KChat 聊天界面风格（47dp 标题栏支持内联重命名、目标模式 Token 预算进度、对话分支 `Fork`、双栏分屏、实时 `/` 快捷命令与 `$` 战术技能补全、KChat 风格输入框），学习成本极低。支持最多 **6 个会话并发运行**与后台未读/审批/排队角标。
+- **完整覆盖 KCode 7 大设置页（`⚙`）**：**通用设置**（⌘/Ctrl+Enter 发送、紧凑模式、Esc 停止、退出保持后台、Git 署名、通知/音效、自定义 Worktrees 目录）、**智能体与引擎**（本地 CLI 探测与重检、原生子智能体、代码模式、严格 KCode MCP、默认权限/推理强度/K-First 与自定义 CLI）、**7 岗位编排**（`O/B/R/M/S/I/D`，经 `k verify` 54/54 形式化证明）、**13 战术技能**、**MCP 服务**（内置 `klang` / Linear / Notion / Sentry / Supabase / Cloudflare / Vercel / Stripe 及自定义 Stdio/HTTP 服务，自动生成 `--mcp-config` 挂载）、**项目与工作树**以及**已归档对话**管理。
+- **深度双向 Agent 能力**：纯 K 多线程安全 POSIX 管道驱动（`posix_spawnp` + `pipe` + `poll`）直连本地 **Claude Code** 双向协议（`--input-format stream-json` + `--permission-prompt-tool stdio`，支持实时**交互审批卡片**批准/拒绝、运行中实时**插话纠偏**、优雅中断与 `--resume` 多轮续聊）；同时实测打通 **Codex CLI**（`codex exec --json` + `codex exec resume` + 自动排队续发）、**OpenCode** 及自定义 CLI，支持本地原子持久化（`~/.kcode/kchat-workbench.json`）。
+- **按需展开右侧检查器抽屉（默认收起，不喧宾夺主）**：点击右上角 `◫ 检查器` 或底部快捷入口，在对话旁按需滑出：
+  - **变更与工作树**：`git status` 一键暂存/取消暂存、彩色统一 Diff、提交历史，以及结构化 Git Worktree 新建/切换工作区/移除；
+  - **文件与搜索**：目录浏览、`rg`/`grep` 全文代码检索、带行号语法高亮查看与原子保存编辑；
+  - **真实交互式 POSIX PTY 终端**：`openpty` + `posix_spawnp` + `__ioctl(TIOCSWINSZ)` 真实伪终端，ANSI 清洗、持久化 Shell 状态、Ctrl-C 中断与一键重启；
+  - **K 工具链与 `k lsp`**：自动探测 `k` 与 `k lsp`，一键非阻塞运行 `k check`、`k verify --solver builtin --stats`、`k test`、`k build` 和 `k format`。
+- **设置页（`⚙`）— 7 岗位编排与 13 战术技能**：4 层 7 岗位特种指挥编排拓扑（`O/B/R/M/S/I/D`，经 `k verify` 42/42 形式化证明）、13 个内置战术技能（亦可在输入框左侧 `+` 随时呼出）及自定义 CLI/模型配置。

@@ -90,29 +90,13 @@ fn draw_chat_skeleton_row(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme:
     let pulse = mobile_motion::ease_smooth(mobile_motion::skeleton_shimmer_milli(mobile_motion::skeleton_clock_phase(ui.now_ms, row_idx, 130), reduced_motion));
     let sweep = mobile_motion::skeleton_sweep_milli(mobile_motion::skeleton_clock_phase(ui.now_ms, row_idx, 110));
 
-    let av_base = if dark {
-        mobile_motion::lerp_rgba(mobile_kmob::rgba(0x23252e), mobile_kmob::rgba(0x2d303c), pulse)
-    } else {
-        mobile_motion::lerp_rgba(mobile_kmob::rgba(0xe5e8ef), mobile_kmob::rgba(0xeff2f7), pulse)
-    };
+    let av_base = mobile_motion::lerp_rgba(p.tonal, p.tonal_pressed, pulse);
     let bub_bg = if is_send {
-        if dark {
-            mobile_motion::lerp_rgba(mobile_kmob::rgba(0x1f2d4d), mobile_kmob::rgba(0x273961), pulse)
-        } else {
-            mobile_motion::lerp_rgba(mobile_kmob::rgba(0xdbe6fc), mobile_kmob::rgba(0xe7effe), pulse)
-        }
+        mobile_motion::lerp_rgba(p.tonal, p.tonal_pressed, pulse)
     } else {
-        if dark {
-            mobile_motion::lerp_rgba(mobile_kmob::rgba(0x22232b), mobile_kmob::rgba(0x2b2d38), pulse)
-        } else {
-            p.surface
-        }
+        if dark { mobile_motion::lerp_rgba(p.surface, p.tonal, pulse) } else { p.surface }
     };
-    let bar_base = if is_send {
-        if dark { mobile_kmob::rgba(0x3a5285, 190) } else { mobile_kmob::rgba(0xb7ccf8, 185) }
-    } else {
-        if dark { mobile_kmob::rgba(0x313440) } else { mobile_kmob::rgba(0xe7ebf2) }
-    };
+    let bar_base = if is_send { p.tonal_pressed } else { p.tonal };
     let sheen_rgb: u32 = if dark { 0xffffff } else { 0xffffff };
 
     var by = y + 4;
@@ -760,7 +744,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             if ui.multi_select_mode {
                 let sel = chat_state::is_msg_selected(st, m.msg_id[..]);
                 mobile_kmob::rect(fb, 12, by + 10, 20, 20, 10, if sel { p.primary } else { p.surface }, if sel { p.primary } else { p.faint }, 1);
-                if sel { mobile_theme::draw_check_icon(fb, 22, by + 20, 0xffffffff, false); }
+                if sel { mobile_theme::draw_check_icon(fb, 22, by + 20, p.primary_on, false); }
                 mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_MULTI_TOGGLE, mi, 0, by, ui.w, bub_h + 8, mobile_kmob::ROLE_BUTTON, "msel", if m.text.len > 0 { m.text[..] } else { m.file_name[..] });
             }
 
@@ -856,8 +840,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
 
                 var ty = by + 10;
                 if m.reply_preview.len > 0 {
-                    let rbg = if m.is_send { mobile_kmob::rgba(0xffffff, 36) } else { p.tonal };
-                    let rfg = if m.is_send { mobile_kmob::rgba(0xffffff, 224) } else { p.muted };
+                    let rbg = if m.is_send { p.bubble_out_card } else { p.tonal };
+                    let rfg = if m.is_send { p.bubble_out_muted } else { p.muted };
                     mobile_kmob::rect(fb, bx + 10, ty - 2, bw - 20, 24, 6, rbg);
                     mobile_kmob::text(fb, bx + 14, ty - 2, bw - 28, 24, m.reply_preview[..], 12, 400, rfg, mobile_kmob::ALIGN_LEFT, true, rtl, true);
                     ty += 28;
@@ -911,9 +895,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                     var tw2: i32 = 0; var th2: i32 = 0;
                     mobile_host::measure_text(tr_txt, 13, 400, bw - 24, tw2, th2);
                     let tr_y = by + bub_h - th2 - 22 - (if has_lp { 62 } else { 0 });
-                    let div_c = if m.is_send { mobile_kmob::rgba(0xffffff, 54) } else { p.divider };
-                    let tr_c = if m.is_send { mobile_kmob::rgba(0xffffff, 232) } else { p.ink };
-                    let sub_c = if m.is_send { mobile_kmob::rgba(0xffffff, 168) } else { p.faint };
+                    let div_c = if m.is_send { p.bubble_out_card } else { p.divider };
+                    let tr_c = if m.is_send { p.bubble_out_ink } else { p.ink };
+                    let sub_c = if m.is_send { p.bubble_out_muted } else { p.faint };
                     mobile_kmob::line(fb, bx + 12, tr_y - 5, bx + bw - 12, tr_y - 5, 6, div_c);
                     let tr_rtl = message::has_rtl_script(tr_txt);
                     mobile_kmob::text(fb, bx + 12, tr_y, bw - 24, th2 + 4, tr_txt, 13, 400, tr_c, if tr_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, false, tr_rtl, false);
@@ -924,9 +908,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 if has_lp {
                     let lp = st.link_previews[preview_idx];
                     let lpy = by + bub_h - 56;
-                    mobile_kmob::rect(fb, bx + 10, lpy, bw - 20, 48, 8, if m.is_send { mobile_kmob::rgba(0xffffff, 34) } else { p.tonal });
+                    mobile_kmob::rect(fb, bx + 10, lpy, bw - 20, 48, 8, if m.is_send { p.bubble_out_card } else { p.tonal });
                     mobile_kmob::text(fb, bx + 18, lpy + 6, bw - 36, 18, lp.title[..], 12, 600, bcol, mobile_kmob::ALIGN_LEFT, true, false, true);
-                    mobile_kmob::text(fb, bx + 18, lpy + 26, bw - 36, 16, lp.domain[..], 11, 400, if m.is_send { mobile_kmob::rgba(0xffffff, 184) } else { p.muted }, mobile_kmob::ALIGN_LEFT, true, false, true);
+                    mobile_kmob::text(fb, bx + 18, lpy + 26, bw - 36, 16, lp.domain[..], 11, 400, if m.is_send { p.bubble_out_muted } else { p.muted }, mobile_kmob::ALIGN_LEFT, true, false, true);
                     if !ui.multi_select_mode {
                         mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_LINK, mi, bx + 10, lpy, bw - 20, 48, mobile_kmob::ROLE_BUTTON, "msg_link_preview", lp.title[..], mobile_theme::ACT_MSG_ACTION_MENU, first_link);
                     }
@@ -972,28 +956,51 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 mobile_kmob::text(fb,sx,sy+6,112,36,status,14,600,color,mobile_kmob::ALIGN_CENTER,true,rtl,true);
                 mobile_kmob::add_hit(fb,mobile_theme::ACT_RETRY_MSG,mi,sx,sy,112,48,mobile_kmob::ROLE_BUTTON,"msg_retry",status);
             }
-            // Bubble Reactions Pills below bubble (matching Desktop `👍 1` style!)
+            // Bubble Reactions Pills below bubble (deduplicated & aggregated `👍 N` style, below delivery status!)
             let rcnt = chat_state::count_reactions(st, m.msg_id[..]);
             if rcnt > 0 {
-                let ry_p = tag_y + mobile_trade::tag_height(count) + 4;
-                let pill_count = if rcnt > 3 { 4 } else { rcnt + 1 };
-                let pills_w = (pill_count as! i32) * 46 - 4;
-                var px_r = if align_right { bx + bw - pills_w } else { bx };
-                var shown: i32 = 0;
+                let status_off: i32 = if !ui.multi_select_mode && mobile_delivery::visible(m) { 48 } else { 0 };
+                let ry_p = tag_y + mobile_trade::tag_height(count) + status_off + 4;
+                var grp_idx: i64[3] = [-1, -1, -1];
+                var grp_cnt: i32[3] = [0, 0, 0];
+                var grp_mine: bool[3] = [false, false, false];
+                var grp_n: i32 = 0;
                 for ri_k in st.reactions.len {
-                    if shown >= 3 { break; }
                     if st.reactions[ri_k].msg_id[..] != m.msg_id[..] { continue; }
+                    let em_k = st.reactions[ri_k].emoji[..];
+                    var found_g: i32 = -1;
+                    for gi in grp_n {
+                        if st.reactions[grp_idx[gi]].emoji[..] == em_k { found_g = gi; break; }
+                    }
+                    if found_g >= 0 {
+                        grp_cnt[found_g] += 1;
+                        if st.reactions[ri_k].user_id[..] == st.session.user_id[..] { grp_mine[found_g] = true; }
+                    } else if grp_n < 3 {
+                        grp_idx[grp_n] = ri_k;
+                        grp_cnt[grp_n] = 1;
+                        grp_mine[grp_n] = st.reactions[ri_k].user_id[..] == st.session.user_id[..];
+                        grp_n += 1;
+                    }
+                }
+                let pill_count = grp_n + (if ui.multi_select_mode { 0 } else { 1 });
+                let pills_w = pill_count * 46 - 4;
+                var px_r = if align_right { bx + bw - pills_w } else { bx };
+                for gi in grp_n {
+                    let ri_k = grp_idx[gi];
                     let em_raw = st.reactions[ri_k].emoji[..];
                     let em_disp = if em_raw == "+1" { "👍" } else { em_raw };
-                    let mine = st.reactions[ri_k].user_id[..] == st.session.user_id[..];
-                    mobile_kmob::rect(fb, px_r, ry_p, 42, 22, 11, if mine { p.primary_bg } else { p.surface }, if mine { p.primary } else { p.divider }, 1);
-                    mobile_kmob::text(fb, px_r, ry_p, 42, 22, str(em_disp, " 1")[..], 11, 500, if mine { p.primary_fg } else { p.ink }, mobile_kmob::ALIGN_CENTER, true, false, true);
+                    let mine = grp_mine[gi];
+                    var rl: u8[>..] = [];
+                    rl.append(em_disp);
+                    rl.push(' ');
+                    format(rl, grp_cnt[gi]);
+                    mobile_kmob::rect(fb, px_r, ry_p, 42, 22, 11, if mine { p.primary_bg } else { p.surface }, if mine { p.primary_fg } else { p.divider }, 1);
+                    mobile_kmob::text(fb, px_r, ry_p, 42, 22, rl[..], 11, 500, if mine { p.primary_fg } else { p.ink }, mobile_kmob::ALIGN_CENTER, true, false, true);
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_REACTION_PILL, ri_k as! i32, px_r, ry_p, 42, 22, mobile_kmob::ROLE_BUTTON, "react_pill", em_disp);
                     px_r += 46;
-                    shown += 1;
                 }
                 if !ui.multi_select_mode {
-                    mobile_kmob::text(fb, px_r, ry_p, 42, 22, message::tr(zh,"Info","详情"), 11, 500, p.link, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+                    mobile_kmob::text(fb, px_r, ry_p, 42, 22, message::tr(zh,"Info","详情"), 11, 500, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_MSG_DETAILS, mi, px_r, ry_p, 42, 30, mobile_kmob::ROLE_BUTTON, "reaction_details", message::tr(zh,"Details","回应详情"));
                 }
             }
@@ -1228,7 +1235,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             mobile_kmob::layer_begin(fb, slot4_x - 6, bar_y - 2, send_w + 12, input_h + 4, sa_b);
             mobile_kmob::layer_scale_pivot(fb, slot4_x + send_w / 2, bar_y + input_h / 2, ssc);
             mobile_kmob::rect(fb, slot4_x, bar_y + 3, send_w, input_h - 6, 8, p.primary);
-            mobile_kmob::text(fb, slot4_x, bar_y + 3, send_w, input_h - 6, s_lbl, 14, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+            mobile_kmob::text(fb, slot4_x, bar_y + 3, send_w, input_h - 6, s_lbl, 14, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
             mobile_kmob::layer_end(fb);
         }
         if !busy && has_draft {

@@ -12,7 +12,7 @@ struct Desktop {
     zh: bool = true,
     reduced_motion: bool = false,
     modified_return: bool = false,
-    accent: i32 = message::ACCENT_BLUE,
+    accent: i32 = message::ACCENT_NEUTRAL,
     lang_manual: bool = false,
     notify_sound: bool = true,
     notify_dnd: bool = false,

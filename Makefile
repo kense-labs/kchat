@@ -75,6 +75,8 @@ check: layers
 	$(K) check --locked --offline session_test.k
 	$(K) check --locked --offline ui_test.k
 	$(K) check --locked --offline kcode_bridge_test.k
+	$(K) check --locked --offline kcode_workbench_test.k
+	$(K) verify --locked --offline src/domain/kcode_model.k --solver builtin --stats
 	$(K) check --locked --offline update_e2e.k
 	$(K) check --locked --offline e2e_live.k
 	$(K) check --locked --offline session_live.k
@@ -106,6 +108,8 @@ test: layers build/ui_test
 	./build/ui_test
 	$(K) build --locked --offline kcode_bridge_test.k -o build/kcode_bridge_test
 	./build/kcode_bridge_test
+	$(K) build --locked --offline kcode_workbench_test.k -o build/kcode_workbench_test
+	./build/kcode_workbench_test
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
 	./build/update_e2e

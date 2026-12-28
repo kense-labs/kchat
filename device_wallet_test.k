@@ -1,20 +1,26 @@
 import std;
 import os;
+import src.domain.device_wallet;
 import src.infrastructure.device_vault;
 import server.domain.eth_wallet;
 
 fn main() {
+    assert(!device_wallet::accept_password(true,false,7,true));
+    assert(device_wallet::accept_password(true,false,8,true));
+    assert(device_wallet::accept_password(true,false,10,true));
+    assert(!device_wallet::accept_password(true,false,10,false));
     var dir: u8[>..] = [];
     assert(create_temp_dir("kchat-wallet-",dir));
     var scope: u8[>..] = [];
     device_vault::scope_id("https://example.org","100001","desktop",scope);
     var key: u8[>..] = [];
-    assert(device_vault::load_key(dir[..],scope[..],"disposable-test-password",true,key));
+    assert(!device_vault::load_key(dir[..],scope[..],"short7!",true,key));
+    assert(device_vault::load_key(dir[..],scope[..],"Ab123456!!",true,key));
     var wrong: u8[>..] = [];
     assert(!device_vault::load_key(dir[..],scope[..],"incorrect",false,wrong) && wrong.len == 0);
     assert(!device_vault::load_key(dir[..],scope[..],"different-password",true,wrong));
     var restored: u8[>..] = [];
-    assert(device_vault::load_key(dir[..],scope[..],"disposable-test-password",false,restored));
+    assert(device_vault::load_key(dir[..],scope[..],"Ab123456!!",false,restored));
     assert(key[..] == restored[..]);
     let folder = str(dir[..],"/wallets/",scope[..]);
     let path = str(folder,"/key.v1");
@@ -28,12 +34,12 @@ fn main() {
     assert(create_temp_dir("kchat-wallet-import-",imported_dir));
     assert(device_vault::import_backup(imported_dir[..],"https://example.org","100001","desktop",backup_path[..]));
     var imported: u8[>..] = [];
-    assert(device_vault::load_key(imported_dir[..],scope[..],"disposable-test-password",false,imported));
+    assert(device_vault::load_key(imported_dir[..],scope[..],"Ab123456!!",false,imported));
     assert(imported[..] == key[..]);
     secure_zero(imported[..]);
     raw[35] ^= 1;
     assert(write_file_atomic(path,raw[..]));
-    assert(!device_vault::load_key(dir[..],scope[..],"disposable-test-password",false,wrong));
+    assert(!device_vault::load_key(dir[..],scope[..],"Ab123456!!",false,wrong));
     secure_zero(key[..]); secure_zero(restored[..]);
     let _ = delete_file(path); let _ = delete_dir(folder);
     let _ = delete_dir(str(dir[..],"/wallets")); let _ = delete_dir(dir[..]);
