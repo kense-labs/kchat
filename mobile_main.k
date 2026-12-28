@@ -1509,7 +1509,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_WALLET_MIGRATE {
-        if g_st.device_form && g_st.device_setup {
+        if !g_st.device_form {
+            chat_state::clear_wallet_input(g_st);
+            g_st.device_form = true;
+            g_st.device_setup = true;
+            g_st.wallet_migration_requested = true;
+            focus_field(mobile_theme::MFLD_WALLET);
+            mobile_host::haptic(1);
+        } else if g_st.device_setup {
             g_st.wallet_migration_requested = true;
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Migration selected", "已选择迁移原钱包"));
         }

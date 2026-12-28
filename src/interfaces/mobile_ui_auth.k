@@ -12,6 +12,8 @@ import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_aurora;
+import src.infrastructure.device_vault;
+import src.infrastructure.preferences;
 
 fn draw_intro_tile_icon(fb: mobile_kmob::FrameBuilder&, idx: i32, cx: i32, cy: i32, alpha_u: u32) {
     if idx == 1 {
@@ -280,6 +282,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     if cy < ui.safe_top + 92 { cy = ui.safe_top + 92; }
     let editing = st.device_form && !st.wallet_pending;
     let compact = editing && ui.kb_height > 0;
+    let local_wallet_exists = device_vault::exists(preferences::directory(), trim(st.in_server[..]), trim(st.in_org[..]), "android");
     if st.device_form { cy = ui.safe_top + (if compact { 52 } else { safe_h * 14 / 100 }); }
     let logo_sz: i32 = if compact { 44 } else { 84 };
     let lx = (ui.w - logo_sz) / 2;
@@ -300,7 +303,8 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     cy += 38;
 
     }
-    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
+    let tag_l = if editing && st.wallet_migration_requested { message::tr(zh,"Link your MetaMask account to this device","将 MetaMask 账号绑定到本机") }
+        else if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
         else if editing { message::tr(zh,"Unlock your device wallet","解锁本机钱包") }
         else { message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") };
     mobile_kmob::text(fb, mgn, cy, cw, 22, tag_l, 14, 400, mobile_kmob::rgba(0xb8bdd0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
@@ -337,9 +341,11 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let draw_h = pill_h - pdy * 2;
     let cta_lbl = if st.wallet_pending && st.wallet_connect_url.len == 0 { message::tr(zh,"Signing in…","登录中…") }
         else if st.wallet_pending { message::tr(zh,"Reopen wallet","重新打开钱包") }
-        else if editing && st.device_setup { message::tr(zh,"Enable wallet","启用本机钱包") }
+        else if editing && st.wallet_migration_requested { message::tr(zh,"Create device wallet and migrate","创建本机钱包并迁移") }
+        else if editing && st.device_setup { message::tr(zh,"Create KChat wallet","创建 KChat 钱包") }
         else if editing { message::tr(zh,"Unlock and sign in","解锁并登录") }
-        else { message::tr(zh,"Sign in with KChat Wallet","使用 KChat 钱包登录") };
+        else if local_wallet_exists { message::tr(zh,"Unlock KChat Wallet","解锁 KChat 钱包") }
+        else { message::tr(zh,"Create KChat Wallet","创建 KChat 钱包") };
     mobile_kmob::shadow(fb, px + 6, py + 6, draw_w - 12, draw_h - 4, 25, 16, mobile_kmob::rgba(0x000000, 128));
     if ui.heat_uploaded {
         mobile_kmob::image(fb, px, py, draw_w, draw_h, 25, mobile_kmob::HEAT_PILL_IMAGE_ID, mobile_kmob::FIT_STRETCH);
@@ -350,6 +356,16 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     draw_cta_label_with_chevron(fb, px, py, draw_w, draw_h, cta_lbl, rtl, 255);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_METAMASK, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_metamask", cta_lbl);
     cy += pill_h + 18;
+
+    if !editing && !local_wallet_exists {
+        let migrate = message::tr(zh,"I already use MetaMask · migrate","我已有 MetaMask 账号 · 迁移到本机");
+        let mw: i32 = if cw < 276 { cw } else { 276 };
+        let mx = (ui.w - mw) / 2;
+        mobile_kmob::rect(fb, mx, cy, mw, 44, 22, mobile_kmob::rgba(0x171a27, 220), mobile_kmob::rgba(0x8fb1ff, 125), 1);
+        mobile_kmob::text(fb, mx, cy, mw, 44, migrate, 13, 500, mobile_kmob::rgba(0xcfe0ff), mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_WALLET_MIGRATE, 0, mx - 8, cy - 6, mw + 16, 56, mobile_kmob::ROLE_BUTTON, "wallet_migrate_first_use", migrate);
+        cy += 58;
+    }
 
     if !editing {
         let imp = message::tr(zh,"Import KChat wallet backup","导入 KChat 钱包备份");
