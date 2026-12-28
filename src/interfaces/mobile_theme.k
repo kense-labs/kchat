@@ -37,6 +37,7 @@ const ACT_TEST_SERVER:       i32 = 5;
 const ACT_SAVE_SERVER:       i32 = 6;
 const ACT_RESET_SERVER:      i32 = 7;
 const ACT_WALLET_BACK:       i32 = 9;
+const ACT_WALLET_MIGRATE:    i32 = 10;
 const ACT_BACK:              i32 = 8;
 const ACT_TAB_BASE:          i32 = 10; // + 0..3 (Chats, Contacts, Activity, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index

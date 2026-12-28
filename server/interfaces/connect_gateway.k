@@ -403,6 +403,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     if sub == "/auth/wallet/verify" || sub == "/auth/wallet/links" || native_login || native_link {
         let linking = sub == "/auth/wallet/links" || native_link;
         let sign_in_only = json_codec::body_bool(body, "existingOnly", false);
+        let create_account = native_login && json_codec::body_bool(body, "createAccount", false);
         kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
         var cid: u8[>..] = [];
         var raw_addr: u8[>..] = [];
@@ -512,7 +513,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 return;
             }
         }
-        if native_login && owner == 0 {
+        if native_login && owner == 0 && !create_account {
             let policy = admission_service::login_status(db, appkey);
             if policy != admin_policy::ALLOW { admission_http::deny(resp, policy); return; }
             if !wallet_link::may_pair(target_signed, owns_challenge, owner == 0, policy == admin_policy::ALLOW) ||

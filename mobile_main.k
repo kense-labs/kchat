@@ -1507,6 +1507,13 @@ fn dispatch_action(action: i32, arg_i: i32) {
         else { let _ = chat_state::start_wallet_login(g_st); }
         return;
     }
+    if action == mobile_theme::ACT_WALLET_MIGRATE {
+        if g_st.device_form && g_st.device_setup {
+            g_st.wallet_migration_requested = true;
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Migration selected", "已选择迁移原钱包"));
+        }
+        return;
+    }
     if action == mobile_theme::ACT_COPY_WALLET_URL {
         if g_st.wallet_connect_url.len > 0 {
             mobile_host::set_clipboard(g_st.wallet_connect_url[..]);
@@ -3297,7 +3304,8 @@ fn pump_runtime() {
         g_st.auth_start_pending = false;
         let wallet_dir = preferences::directory();
         let sent = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]),
-            if g_st.device_form { "android" } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..]);
+            if g_st.device_form { "android" } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..],
+            g_st.device_form && g_st.device_setup && !g_st.wallet_migration_requested);
         chat_state::clear_wallet_input(g_st);
         if !sent { g_st.wallet_pending = false; chat_state::set256(g_st.auth_error, message::tr(g_st.zh,"Please retry.","请稍后重试。")); }
     }

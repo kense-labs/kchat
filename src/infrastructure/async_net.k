@@ -111,6 +111,7 @@ const UPD_STAGE_DONE:           i32 = 4;
 
 struct NetReq {
     setup: bool = false,
+    create_account: bool = false,
     kind:       i32      = 0,
     seq:        i64      = 0,
     server_url: u8[..256] = "",
@@ -388,7 +389,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                 var address: u8[>..] = [];
                 var pairing = false;
                 if !device_vault::authenticate(base_api, ch, req.payload[..], req.arg1[..], req.arg3[..],
-                                                req.arg2[..], req.setup, address, pairing, err) {
+                                                req.arg2[..], req.setup, req.create_account, address, pairing, err) {
                     cpy256(resp.err, err[..]);
                     if !deliver<NetResp>(resp_ch, resp) { return; }
                     continue;
@@ -1126,7 +1127,7 @@ fn request_logout(w: Worker&, server: const u8[:], app: const u8[:], token: cons
 
 fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:],
                       platform: const u8[:] = "", password: const u8[:] = "", setup: bool = false,
-                      directory: const u8[:] = "") -> bool {
+                      directory: const u8[:] = "", create_account: bool = false) -> bool {
     if platform.len > 0 && (password.len == 0 || password.len > 128 || directory.len == 0 || directory.len > 512) { return false; }
     if !w.started || w.auth_inflight || server_url.len == 0 { return false; }
     w.auth_seq += 1;
@@ -1141,6 +1142,7 @@ fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:],
         let dn = if directory.len > 512 { 512 } else { directory.len };
         if dn > 0 { req.payload.append(directory[..dn]); }
         req.setup = setup;
+        req.create_account = create_account;
     }
     if channel::try_send<NetReq>(w.req_ch, req) > 0 {
         w.auth_inflight = true;

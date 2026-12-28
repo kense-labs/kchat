@@ -424,6 +424,7 @@ root struct KChatState {
     server_status:   u8[..128] = "",
     device_form:           bool = false,
     device_setup:          bool = false,
+    wallet_migration_requested: bool = false,
     device_address:        u8[..64] = "",
     wallet_pending:        bool     = false,
     wallet_launch_pending: bool     = false,
@@ -1789,6 +1790,7 @@ fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
         clear_wallet_input(st);
         st.device_form = true;
         st.device_setup = !exists;
+        st.wallet_migration_requested = false;
         return false;
     }
     var characters: i64 = 0;
@@ -1809,6 +1811,7 @@ fn cancel_wallet_login(st: KChatState&) {
     st.auth_start_pending = false;
     st.device_form = false;
     st.device_setup = false;
+    st.wallet_migration_requested = false;
     st.device_address.clear();
     st.wallet_pending = false;
     st.wallet_launch_pending = false;

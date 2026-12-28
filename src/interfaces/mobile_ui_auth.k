@@ -352,6 +352,16 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     cy += pill_h + 18;
 
     if st.device_form {
+        if st.device_setup && !st.wallet_migration_requested {
+            let migrate = message::tr(zh,"Already have an account? Migrate","已有账号？迁移原钱包");
+            mobile_kmob::text(fb,mgn,cy,cw,28,migrate,12,500,mobile_kmob::rgba(0x9bc0ff),mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_MIGRATE,0,mgn,cy-4,cw,36,mobile_kmob::ROLE_BUTTON,"wallet_migrate",migrate);
+            cy += 34;
+        } else if st.device_setup && st.wallet_migration_requested {
+            let selected = message::tr(zh,"Migration selected · original wallet approval required","已选择迁移 · 需要原钱包确认");
+            mobile_kmob::text(fb,mgn,cy,cw,28,selected,12,500,mobile_kmob::rgba(0xf0c98a),mobile_kmob::ALIGN_CENTER,true,rtl,true);
+            cy += 34;
+        }
         let back = message::tr(zh,"Back","返回");
         mobile_kmob::text(fb,mgn,cy,cw,32,back,13,500,mobile_kmob::rgba(0xc0cff6),mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_BACK,0,mgn,cy-4,cw,40,mobile_kmob::ROLE_BUTTON,"wallet_back",back);
