@@ -43,14 +43,20 @@ fn valid_name(name: const u8[:]) -> bool {
     return true;
 }
 
-fn has_extension(name: const u8[:], ext: const u8[:]) -> bool
-    ensures empty_extension_rejected: ext.len > 0 || !result
+fn extension_is_present(ext: const u8[:]) -> bool
+    ensures exact: result == (ext.len > 0)
 {
-    if ext.len == 0 || name.len <= ext.len { return false; }
+    return ext.len > 0;
+}
+
+fn has_extension(name: const u8[:], ext: const u8[:]) -> bool
+{
+    if !extension_is_present(ext) { return false; }
+    if name.len <= ext.len { return false; }
     // Only a dot immediately before the final, single extension can match.
     let dot = name.len - ext.len - 1;
     if dot < 0 || dot >= name.len || name[dot] != '.' { return false; }
-    for i in ext.len {
+    for i in ext.len invariant ext.len > 0 {
         if ext[i] == '.' { return false; }
         let at = dot + 1 + i;
         if at < 0 || at >= name.len || ascii_lower(name[at]) != ascii_lower(ext[i]) { return false; }

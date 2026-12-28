@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${VERSION:-0.2.24}"
+VERSION="${VERSION:-0.2.25}"
 K_BIN="${K_BIN:-$(if [ -x "$ROOT/../klang/build/k" ]; then echo "$ROOT/../klang/build/k"; else command -v k; fi)}"
 KMOBILE_BIN="${KMOBILE_BIN:-$ROOT/../kmobile/build/kmobile}"
 ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"

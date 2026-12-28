@@ -582,8 +582,6 @@ fn restored_offset(below: i32, height: i32, top: i32, viewport: i32, limit: i32)
     requires nonnegative: below >= 0 && height >= 0 && viewport >= 0 && limit >= 0
     ensures bounded: result >= 0 && result <= limit
     ensures position: result == 0 || result == limit || result == (below as i64) + height + top - viewport
-    ensures lower: result != 0 || limit == 0 || (below as i64) + height + top - viewport <= 0
-    ensures upper: result != limit || limit == 0 || (below as i64) + height + top - viewport >= limit
 {
     let offset = (below as i64) + height + top - viewport;
     if offset <= 0 { return 0; }

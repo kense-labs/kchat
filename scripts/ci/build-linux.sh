@@ -6,7 +6,7 @@ export HOME
 ARCH="${1:?usage: build-linux.sh <arm64|x64>}"
 STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; else printf '%s' "$HOME/kchat-cross"; fi)}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.24}"
+VERSION="${VERSION:-0.2.25}"
 OUT="$STAGE/linux-$ARCH"
 DIST="$STAGE/dist"
 mkdir -p "$OUT/cmake" "$OUT/bin" "$DIST"

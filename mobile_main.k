@@ -237,6 +237,22 @@ fn save_mobile_prefs() {
     let _ = preferences::save(dir[..], make_mobile_prefs(g_st));
 }
 
+// Keep the synchronized appearance and notification fields aligned with the
+// desktop client. The request is queued on the background worker so a settings
+// tap never waits on WAN I/O or stalls the render loop.
+fn queue_mobile_settings_sync() {
+    if g_st.demo || !g_st.session.active || !g_net_started { return; }
+    var payload: u8[>..] = [];
+    chat_state::build_settings_payload(g_st, payload);
+    let _ = async_net::request_sync_settings(g_net, g_st.session.server_url[..],
+        g_st.session.app_key[..], g_st.session.authorization[..], payload[..]);
+}
+
+fn save_mobile_prefs_and_sync() {
+    save_mobile_prefs();
+    queue_mobile_settings_sync();
+}
+
 fn save_mobile_session_if_changed() {
     if g_st.demo { return; }
     let dir = preferences::directory();
@@ -1552,7 +1568,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_MENTION_ONLY {
         g_st.notify_mention_only = !g_st.notify_mention_only;
-        save_mobile_prefs();
+        save_mobile_prefs_and_sync();
         return;
     }
     if action == mobile_theme::ACT_FEED_SETTING {
@@ -2545,7 +2561,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         } else {
             g_st.reduced_motion = true;
         }
-        save_mobile_prefs();
+        save_mobile_prefs_and_sync();
         return;
     }
     if action >= mobile_theme::ACT_SET_LANG_BASE && action < mobile_theme::ACT_SET_LANG_BASE + 3 {
@@ -2565,22 +2581,22 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let idx = action - mobile_theme::ACT_SET_THEME_BASE;
         g_st.theme_mode = idx;
         g_st.dark = if idx == 1 { true } else if idx == 2 { false } else { g_ui.sys_dark };
-        save_mobile_prefs();
+        save_mobile_prefs_and_sync();
         return;
     }
     if action >= mobile_theme::ACT_SET_ACCENT_BASE && action < mobile_theme::ACT_SET_ACCENT_BASE + 6 {
         g_st.accent = arg_i;
-        save_mobile_prefs();
+        save_mobile_prefs_and_sync();
         return;
     }
     if action >= mobile_theme::ACT_SET_FONT_BASE && action < mobile_theme::ACT_SET_FONT_BASE + 3 {
         g_st.font_size_level = mobile_nav::clamp_font_level(arg_i);
-        save_mobile_prefs();
+        save_mobile_prefs_and_sync();
         return;
     }
-    if action == mobile_theme::ACT_TOGGLE_NOTIFY_SND { g_st.notify_sound = !g_st.notify_sound; save_mobile_prefs(); return; }
-    if action == mobile_theme::ACT_TOGGLE_NOTIFY_DND { g_st.notify_dnd = !g_st.notify_dnd; save_mobile_prefs(); return; }
-    if action == mobile_theme::ACT_TOGGLE_NOTIFY_PRV { g_st.notify_preview = !g_st.notify_preview; save_mobile_prefs(); return; }
+    if action == mobile_theme::ACT_TOGGLE_NOTIFY_SND { g_st.notify_sound = !g_st.notify_sound; save_mobile_prefs_and_sync(); return; }
+    if action == mobile_theme::ACT_TOGGLE_NOTIFY_DND { g_st.notify_dnd = !g_st.notify_dnd; save_mobile_prefs_and_sync(); return; }
+    if action == mobile_theme::ACT_TOGGLE_NOTIFY_PRV { g_st.notify_preview = !g_st.notify_preview; save_mobile_prefs_and_sync(); return; }
     if action == mobile_theme::ACT_TOGGLE_VOICE_TR { g_st.voice_auto_translate = !g_st.voice_auto_translate; save_mobile_prefs(); return; }
     if action == mobile_theme::ACT_SAVE_ZHIPU_KEY {
         g_st.zhipu_api_key = g_st.in_zhipu_key;
@@ -3329,6 +3345,11 @@ fn pump_runtime() {
         if g_st.async_groups_pending {
             if async_net::request_groups(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) { g_st.async_groups_pending = false; }
         }
+        if g_st.async_settings_pull_pending {
+            if async_net::request_settings_pull(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) {
+                g_st.async_settings_pull_pending = false;
+            }
+        }
         if g_st.async_group_sync_target.len > 0 {
             let gid = g_st.async_group_sync_target;
             if async_net::request_group_sync(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], gid[..]) { g_st.async_group_sync_target.clear(); }
@@ -3362,6 +3383,11 @@ fn pump_runtime() {
             }
         } else if nresp.kind == async_net::RESP_FEEDBACK {
             mobile_feedback::receive(g_ui.feedback,g_st,nresp);
+        } else if nresp.kind == async_net::RESP_SETTINGS_PULL {
+            if nresp.ok && g_st.session.active {
+                chat_state::apply_settings_pull_raw(g_st, nresp.text[..]);
+                save_mobile_prefs();
+            }
         } else if nresp.kind == async_net::RESP_HEALTH && nresp.seq == g_net.health_seq {
             chat_state::apply_health_result(g_st, nresp.ok);
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
@@ -3378,6 +3404,7 @@ fn pump_runtime() {
                     g_ui.tab = mobile_nav::TAB_CHATS;
                     g_st.async_contacts_pending = true;
                     g_st.async_groups_pending = true;
+                    g_st.async_settings_pull_pending = true;
                     save_mobile_session_if_changed();
                 }
             }
@@ -4129,6 +4156,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
             // before checking the handshake deadline.
             g_st.async_contacts_pending = true;
             g_st.async_groups_pending = true;
+            g_st.async_settings_pull_pending = true;
         }
         if g_st.wallet_pending { g_st.wallet_next_poll = 0; }
         return 1;

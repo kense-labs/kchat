@@ -153,11 +153,12 @@ android-test: layers
 	@mkdir -p build
 	$(K) build --locked --offline mobile_test.k -o build/mobile_test
 	./build/mobile_test
-	$(K) verify --locked --offline src/domain/mobile_nav.k --solver builtin --stats
+	$(K) verify --locked --offline mobile_main.k --only mobile_nav:: --solver builtin --stats
 	$(K) verify --locked --offline src/domain/activity.k --solver builtin --stats
-	$(K) verify --locked --offline src/domain/mobile_motion.k --solver builtin --stats
+	$(K) verify --locked --offline mobile_main.k --only mobile_motion:: --solver builtin --stats
 	$(K) verify --locked --offline src/domain/ios_iloader.k --solver builtin --stats
-	$(K) verify --locked --offline src/domain/emoji_catalog.k --solver builtin --stats
+	# Verify emoji search through the application entry so the src.domain import graph resolves.
+	$(K) verify --locked --offline mobile_main.k --only emoji_catalog:: --solver builtin --stats
 	$(K) verify --locked --offline src/interfaces/mobile_aurora.k --solver builtin --stats
 	$(K) verify --locked --offline update_e2e.k --solver builtin --stats
 
