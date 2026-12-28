@@ -29,15 +29,12 @@ import src.interfaces.mobile_host;
 
 // Mobile UI Actions (dispatched by HitZone)
 const ACT_NONE:              i32 = 0;
-const ACT_LOGIN_METAMASK:    i32 = 1;
-const ACT_LOGIN_BROWSER:     i32 = 2;
-const ACT_COPY_WALLET_URL:   i32 = 3;
+const ACT_LOGIN_WALLET:      i32 = 1;
 const ACT_OPEN_SERVER_CFG:   i32 = 4;
 const ACT_TEST_SERVER:       i32 = 5;
 const ACT_SAVE_SERVER:       i32 = 6;
 const ACT_RESET_SERVER:      i32 = 7;
 const ACT_WALLET_BACK:       i32 = 9;
-const ACT_WALLET_MIGRATE:    i32 = 10;
 const ACT_WALLET_EXPORT:     i32 = 11;
 const ACT_WALLET_IMPORT:     i32 = 12;
 const ACT_BACK:              i32 = 8;

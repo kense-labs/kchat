@@ -1399,15 +1399,7 @@ fn test_chat_layout_and_gestures() {
     }
 }
 
-fn test_metamask_url_and_lru() {
-    var out: u8[>..] = [];
-    assert(mobile_nav::build_metamask_dapp_url("http://212.74.39.37/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(out[..] == "https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
-    assert(mobile_nav::build_metamask_dapp_url("https://212.74.39.37/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(out[..] == "https://link.metamask.io/dapp/212.74.39.37/kchat/v1/auth/wallet/connect?c=1");
-    assert(!mobile_nav::build_metamask_dapp_url("http://127.0.0.1:9000/kchat/v1/auth/wallet/connect?c=1", out));
-    assert(!mobile_nav::build_metamask_dapp_url("javascript:alert(1)", out));
-
+fn test_lru() {
     var lru = mobile_nav::ImgLru { .. };
     var ev: i32 = 0;
     for i in 120 {
@@ -2976,7 +2968,7 @@ fn main() {
     test_mobile_reconnect();
     test_android_text_input();
     test_chat_layout_and_gestures();
-    test_metamask_url_and_lru();
+    test_lru();
     test_inbox_sync();
     test_inbox_filters();
     test_appearance();

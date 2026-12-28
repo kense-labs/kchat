@@ -628,23 +628,6 @@ fn open_profile_card(uid: const u8[:], fallback_name: const u8[:]) {
     let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_PROFILE_CARD);
 }
 
-fn launch_wallet_url(prefer_metamask: bool) {
-    if g_st.wallet_connect_url.len == 0 { return; }
-    var target: u8[>..] = [];
-    if prefer_metamask && mobile_nav::build_metamask_dapp_url(g_st.wallet_connect_url[..], target) {
-        if mobile_host::open_url(target[..]) {
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Opening MetaMask…", "正在唤起 MetaMask 钱包…"));
-            return;
-        }
-    }
-    if mobile_host::open_url(g_st.wallet_connect_url[..]) {
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Opening browser…", "正在打开浏览器签名…"));
-    } else {
-        mobile_host::set_clipboard(g_st.wallet_connect_url[..]);
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Wallet URL copied", "已复制钱包签名链接"));
-    }
-}
-
 fn trigger_send_composer() {
     if chat_state::speech_blocked(g_st) { return; }
     if g_ui.focused_field == mobile_theme::MFLD_EMOJI_SEARCH { close_emoji_picker(); }
@@ -1487,13 +1470,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
 
     // Auth & Server Settings
-    if action == mobile_theme::ACT_LOGIN_METAMASK {
-        g_ui.wallet_open_mode = 0;
-        if g_st.wallet_pending && g_st.wallet_connect_url.len > 0 { launch_wallet_url(true); }
-        else {
-            let _ = chat_state::submit_device(g_st,"android");
-            focus_field(mobile_theme::MFLD_NONE);
-        }
+    if action == mobile_theme::ACT_LOGIN_WALLET {
+        let _ = chat_state::submit_device(g_st,"android");
+        focus_field(mobile_theme::MFLD_NONE);
         mobile_host::haptic(1);
         return;
     }
@@ -1501,26 +1480,6 @@ fn dispatch_action(action: i32, arg_i: i32) {
         chat_state::cancel_wallet_login(g_st);
         g_st.auth_error.clear();
         focus_field(mobile_theme::MFLD_NONE); return;
-    }
-    if action == mobile_theme::ACT_LOGIN_BROWSER {
-        g_ui.wallet_open_mode = 1;
-        if g_st.wallet_pending && g_st.wallet_connect_url.len > 0 { launch_wallet_url(false); }
-        else { let _ = chat_state::start_wallet_login(g_st); }
-        return;
-    }
-    if action == mobile_theme::ACT_WALLET_MIGRATE {
-        if !g_st.device_form {
-            chat_state::clear_wallet_input(g_st);
-            g_st.device_form = true;
-            g_st.device_setup = true;
-            g_st.wallet_migration_requested = true;
-            focus_field(mobile_theme::MFLD_WALLET);
-            mobile_host::haptic(1);
-        } else if g_st.device_setup {
-            g_st.wallet_migration_requested = true;
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Migration selected", "已选择迁移原钱包"));
-        }
-        return;
     }
     if action == mobile_theme::ACT_WALLET_IMPORT {
         if g_ui.wallet_backup_pick { return; }
@@ -1536,13 +1495,6 @@ fn dispatch_action(action: i32, arg_i: i32) {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Encrypted backup ready", "加密备份已准备好"));
         } else {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Could not export wallet backup", "无法导出钱包备份"));
-        }
-        return;
-    }
-    if action == mobile_theme::ACT_COPY_WALLET_URL {
-        if g_st.wallet_connect_url.len > 0 {
-            mobile_host::set_clipboard(g_st.wallet_connect_url[..]);
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Sign-in URL copied", "已复制钱包登录链接"));
         }
         return;
     }
@@ -2879,7 +2831,7 @@ fn pump_aurora_shaders() {
         cta_alpha = mobile_aurora::intro_cta_alpha(it_ms / 1000.0, lp);
     }
     if cta_alpha > 0.01 {
-        let cta_act = if g_ui.intro_active { mobile_theme::ACT_INTRO_ENTER } else { mobile_theme::ACT_LOGIN_METAMASK };
+        let cta_act = if g_ui.intro_active { mobile_theme::ACT_INTRO_ENTER } else { mobile_theme::ACT_LOGIN_WALLET };
         let pressed = mobile_theme::is_pressed(g_ui, cta_act);
         let ghov: f32 = if pressed { 1.0 } else { 0.0 };
         g_ui.heat_hov += (ghov - g_ui.heat_hov) * 0.18;
@@ -3330,13 +3282,9 @@ fn pump_runtime() {
         let wallet_dir = preferences::directory();
         let sent = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]),
             if g_st.device_form { "android" } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..],
-            g_st.device_form && g_st.device_setup && !g_st.wallet_migration_requested);
+            g_st.device_form);
         chat_state::clear_wallet_input(g_st);
         if !sent { g_st.wallet_pending = false; chat_state::set256(g_st.auth_error, message::tr(g_st.zh,"Please retry.","请稍后重试。")); }
-    }
-    if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
-        g_st.wallet_launch_pending = false;
-        launch_wallet_url(g_ui.wallet_open_mode == 0);
     }
     if !g_st.session.active && g_st.wallet_pending && g_st.wallet_challenge_id.len > 0 {
         let now_mono = ws_client::mono_ms();
@@ -3447,10 +3395,6 @@ fn pump_runtime() {
             chat_state::apply_health_result(g_st, nresp.ok);
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
             chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "android");
-            if g_st.wallet_launch_pending && g_st.wallet_connect_url.len > 0 {
-                g_st.wallet_launch_pending = false;
-                launch_wallet_url(g_ui.wallet_open_mode == 0);
-            }
         } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == g_net.auth_seq {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
                 if g_st.session.active {
@@ -3746,7 +3690,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             }
             g_ui.pressed_action = hz0.action;
             g_ui.pressed_arg = hz0.arg_i;
-            if (hz0.action == mobile_theme::ACT_LOGIN_METAMASK || hz0.action == mobile_theme::ACT_INTRO_ENTER) && hz0.w > 0 && hz0.h > 0 {
+            if (hz0.action == mobile_theme::ACT_LOGIN_WALLET || hz0.action == mobile_theme::ACT_INTRO_ENTER) && hz0.w > 0 && hz0.h > 0 {
                 g_ui.heat_px = mobile_aurora::hf_clamp(((x - hz0.x) as f32) / hz0.w, 0.0, 1.0);
                 g_ui.heat_py = mobile_aurora::hf_clamp(1.0 - ((y - hz0.y) as f32) / hz0.h, 0.0, 1.0);
                 g_ui.heat_hov = 0.65;
@@ -3769,7 +3713,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         if !g_st.session.active && g_ui.w > 0 && g_ui.h > 0 {
             g_ui.ptr_nx = mobile_aurora::hf_clamp((x as f32) / g_ui.w, 0.0, 1.0);
             g_ui.ptr_ny = mobile_aurora::hf_clamp((y as f32) / g_ui.h, 0.0, 1.0);
-            if g_ui.pressed_action == mobile_theme::ACT_LOGIN_METAMASK || g_ui.pressed_action == mobile_theme::ACT_INTRO_ENTER {
+            if g_ui.pressed_action == mobile_theme::ACT_LOGIN_WALLET || g_ui.pressed_action == mobile_theme::ACT_INTRO_ENTER {
                 g_ui.heat_px += (g_ui.ptr_nx - g_ui.heat_px) * 0.25;
                 g_ui.heat_py += ((1.0 - g_ui.ptr_ny) - g_ui.heat_py) * 0.25;
             }
@@ -4180,7 +4124,7 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
     if kind == 3 { backspace_focused(); return 1; }
     if kind == 4 || kind == 5 {
         if g_ui.focused_field == mobile_theme::MFLD_WALLET && g_st.device_setup { focus_field(mobile_theme::MFLD_CONFIRM); }
-        else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_METAMASK,0); }
+        else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_WALLET,0); }
         else if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
         else if g_ui.focused_field == mobile_theme::MFLD_SERVER_URL || g_ui.focused_field == mobile_theme::MFLD_ORG_ID { dispatch_action(mobile_theme::ACT_SAVE_SERVER, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_USER_FIND { dispatch_action(mobile_theme::ACT_SEARCH_SUBMIT, 0); }
@@ -4324,7 +4268,6 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
             if device_vault::import_backup(preferences::directory(), trim(g_st.in_server[..]), trim(g_st.in_org[..]), "android", source[..]) {
                 g_st.device_form = true;
                 g_st.device_setup = false;
-                g_st.wallet_migration_requested = false;
                 chat_state::notify_toast(g_st, message::tr(g_st.zh, "Wallet backup imported", "钱包备份已导入"));
                 return 1;
             }

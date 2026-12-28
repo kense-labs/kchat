@@ -424,15 +424,12 @@ root struct KChatState {
     server_status:   u8[..128] = "",
     device_form:           bool = false,
     device_setup:          bool = false,
-    wallet_migration_requested: bool = false,
     device_address:        u8[..64] = "",
     wallet_pending:        bool     = false,
-    wallet_launch_pending: bool     = false,
     wallet_app_key:        u8[..128] = "",
     wallet_ws_host:        u8[..256] = "",
     wallet_challenge_id:   u8[..64]  = "",
     wallet_poll_secret:    u8[..64]  = "",
-    wallet_connect_url:    u8[..512] = "",
     wallet_next_poll:      i64      = 0,
     pending_copy_text:     u8[..512] = "",
     confirm_dissolve:      bool     = false,
@@ -1776,7 +1773,6 @@ fn has_device_key(st: const KChatState&, platform: const u8[:]) -> bool {
 fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
     if st.session.active { return false; }
     if st.wallet_pending {
-        if st.wallet_connect_url.len > 0 { st.wallet_launch_pending = true; }
         return false;
     }
     if !validate_server_field(st) || !validate_org_field(st) { return false; }
@@ -1790,7 +1786,6 @@ fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
         clear_wallet_input(st);
         st.device_form = true;
         st.device_setup = !exists;
-        st.wallet_migration_requested = false;
         return false;
     }
     var characters: i64 = 0;
@@ -1811,13 +1806,10 @@ fn cancel_wallet_login(st: KChatState&) {
     st.auth_start_pending = false;
     st.device_form = false;
     st.device_setup = false;
-    st.wallet_migration_requested = false;
     st.device_address.clear();
     st.wallet_pending = false;
-    st.wallet_launch_pending = false;
     st.wallet_challenge_id.clear();
     st.wallet_poll_secret.clear();
-    st.wallet_connect_url.clear();
     st.wallet_app_key.clear();
     st.wallet_ws_host.clear();
     st.wallet_next_poll = 0;
@@ -1957,15 +1949,10 @@ fn apply_auth_start_result(st: KChatState&, ok: bool, app_key: const u8[:], ws_h
     }
     let srv = trim(st.in_server[..]);
     st.wallet_pending = true;
-    st.wallet_launch_pending = true;
     set128(st.wallet_app_key, app_key);
     set256(st.wallet_ws_host, if ws_host.len > 0 { ws_host } else { srv });
     set64(st.wallet_challenge_id, challenge_id);
     set64(st.wallet_poll_secret, poll_secret);
-    var srv_end = srv.len;
-    while srv_end > 0 && srv[srv_end - 1] == '/' { srv_end -= 1; }
-    let connect_url = str(srv[..srv_end], "/kchat/v1/auth/wallet/connect?id=", challenge_id, if st.zh { "&lang=zh" } else { "&lang=en" });
-    set512(st.wallet_connect_url, connect_url[..]);
     set128(st.server_status, message::tr(st.zh, "Waiting for wallet signature…", "请在浏览器中完成钱包签名…"));
     st.wallet_next_poll = ws_client::mono_ms() + 700;
 }
@@ -1987,14 +1974,9 @@ fn apply_device_result(st: KChatState&, ok: bool, app: const u8[:], ws: const u8
     }
     apply_auth_start_result(st,true,app,ws,cid,secret,"");
     set64(st.device_address,address);
-    st.wallet_launch_pending = device_wallet::open_provider(ok,st.wallet_pending,pairing);
-    if !st.wallet_launch_pending {
-        st.wallet_connect_url.clear();
-        set128(st.server_status,message::tr(st.zh,"Signing in…","正在登录…"));
-        st.wallet_next_poll = 0;
-    } else {
-        set128(st.server_status,message::tr(st.zh,"Confirm this address in MetaMask","请在 MetaMask 核对本机地址并授权"));
-    }
+    let _ = pairing;
+    set128(st.server_status,message::tr(st.zh,"Signing in…","正在登录…"));
+    st.wallet_next_poll = 0;
 }
 
 fn start_wallet_login(st: KChatState&) -> bool {
@@ -2082,10 +2064,6 @@ fn tick_wallet_login(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 
 fn submit_auth(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     let _ = wsc;
-    if st.wallet_pending && st.wallet_connect_url.len > 0 {
-        st.wallet_launch_pending = true;
-        return true;
-    }
     return start_wallet_login(st);
 }
 

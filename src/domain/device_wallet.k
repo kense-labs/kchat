@@ -11,10 +11,3 @@ fn accept_password(setup: bool, exists: bool, length: i64, confirmed: bool) -> b
 {
     return setup != exists && length > 0 && length <= 128 && (!setup || (length >= 12 && confirmed));
 }
-
-fn open_provider(success: bool, pending: bool, pairing: bool) -> bool
-    ensures only_pairing: !result || (success && pending && pairing)
-    ensures first_consent: !success || !pending || !pairing || result
-{
-    return success && pending && pairing;
-}

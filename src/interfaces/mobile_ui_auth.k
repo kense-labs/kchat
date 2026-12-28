@@ -269,7 +269,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::text(fb, lp_x, gy, lp_w, 34, cur_lang, 12, 500, mobile_kmob::rgba(0xe8ebf5), mobile_kmob::ALIGN_CENTER, true, st.lang == message::LANG_FA, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_LANG_SHEET, 0, lp_x - 6, gy - 7, lp_w + 12, 48, mobile_kmob::ROLE_BUTTON, "auth_lang_btn", cur_lang);
 
-    // 3. Desktop-Unified Hero Brand + Sculpted MetaMask CTA Centerpiece (mobile thumb-zone balanced at 29% safe_h)
+    // 3. KChat Wallet CTA Centerpiece (mobile thumb-zone balanced at 29% safe_h)
     let safe_h = ui.h - ui.safe_top - ui.safe_bottom;
     var cy = ui.safe_top + (safe_h * 29) / 100;
     if cy < ui.safe_top + 92 { cy = ui.safe_top + 92; }
@@ -300,8 +300,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     cy += 38;
 
     }
-    let tag_l = if editing && st.wallet_migration_requested { message::tr(zh,"Link your MetaMask account to this device","将 MetaMask 账号绑定到本机") }
-        else if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
+    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
         else if editing { message::tr(zh,"Unlock your device wallet","解锁本机钱包") }
         else { message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") };
     mobile_kmob::text(fb, mgn, cy, cw, 22, tag_l, 14, 400, mobile_kmob::rgba(0xb8bdd0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
@@ -326,19 +325,18 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         }
     }
 
-    // 4. Desktop-Aligned Sculpted MetaMask Heat-Flow Hero Capsule (276x50dp, 5.5:1 Desktop proportion + tactile press squeeze!)
+    // 4. Desktop-aligned KChat Wallet CTA
     let pill_w: i32 = if cw < 276 { cw } else { 276 };
     let pill_h: i32 = 50;
-    let cta_press = mobile_theme::is_pressed(ui, mobile_theme::ACT_LOGIN_METAMASK);
+    let cta_press = mobile_theme::is_pressed(ui, mobile_theme::ACT_LOGIN_WALLET);
     let pdx: i32 = if cta_press { 2 } else { 0 };
     let pdy: i32 = if cta_press { 1 } else { 0 };
     let px = (ui.w - pill_w) / 2 + pdx;
     let py = cy + pdy;
     let draw_w = pill_w - pdx * 2;
     let draw_h = pill_h - pdy * 2;
-    let cta_lbl = if st.wallet_pending && st.wallet_connect_url.len == 0 { message::tr(zh,"Signing in…","登录中…") }
+    let cta_lbl = if st.wallet_pending { message::tr(zh,"Signing in…","登录中…") }
         else if st.wallet_pending { message::tr(zh,"Reopen wallet","重新打开钱包") }
-        else if editing && st.wallet_migration_requested { message::tr(zh,"Create device wallet and migrate","创建本机钱包并迁移") }
         else if editing && st.device_setup { message::tr(zh,"Create KChat wallet","创建 KChat 钱包") }
         else if editing { message::tr(zh,"Unlock and sign in","解锁并登录") }
         else if local_wallet_exists { message::tr(zh,"Unlock KChat Wallet","解锁 KChat 钱包") }
@@ -351,18 +349,8 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     }
     mobile_kmob::rect(fb, px, py, draw_w, draw_h, 25, 0, mobile_kmob::rgba(0xffffff, 108), 1);
     draw_cta_label_with_chevron(fb, px, py, draw_w, draw_h, cta_lbl, rtl, 255);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_METAMASK, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_metamask", cta_lbl);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_WALLET, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_kchat_wallet", cta_lbl);
     cy += pill_h + 18;
-
-    if !editing && !local_wallet_exists {
-        let migrate = message::tr(zh,"I already use MetaMask · migrate","我已有 MetaMask 账号 · 迁移到本机");
-        let mw: i32 = if cw < 276 { cw } else { 276 };
-        let mx = (ui.w - mw) / 2;
-        mobile_kmob::rect(fb, mx, cy, mw, 44, 22, mobile_kmob::rgba(0x171a27, 220), mobile_kmob::rgba(0x8fb1ff, 125), 1);
-        mobile_kmob::text(fb, mx, cy, mw, 44, migrate, 13, 500, mobile_kmob::rgba(0xcfe0ff), mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_WALLET_MIGRATE, 0, mx - 8, cy - 6, mw + 16, 56, mobile_kmob::ROLE_BUTTON, "wallet_migrate_first_use", migrate);
-        cy += 58;
-    }
 
     if !editing {
         let imp = message::tr(zh,"Import KChat wallet backup","导入 KChat 钱包备份");
@@ -377,47 +365,18 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     }
 
     if st.device_form {
-        if st.device_setup && !st.wallet_migration_requested {
-            let migrate = message::tr(zh,"Already have an account? Migrate","已有账号？迁移原钱包");
-            mobile_kmob::text(fb,mgn,cy,cw,28,migrate,12,500,mobile_kmob::rgba(0x9bc0ff),mobile_kmob::ALIGN_CENTER,true,rtl,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_MIGRATE,0,mgn,cy-4,cw,36,mobile_kmob::ROLE_BUTTON,"wallet_migrate",migrate);
-            cy += 34;
-        } else if st.device_setup && st.wallet_migration_requested {
-            let selected = message::tr(zh,"Migration selected · original wallet approval required","已选择迁移 · 需要原钱包确认");
-            mobile_kmob::text(fb,mgn,cy,cw,28,selected,12,500,mobile_kmob::rgba(0xf0c98a),mobile_kmob::ALIGN_CENTER,true,rtl,true);
-            cy += 34;
-        }
         let back = message::tr(zh,"Back","返回");
         mobile_kmob::text(fb,mgn,cy,cw,32,back,13,500,mobile_kmob::rgba(0xc0cff6),mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_BACK,0,mgn,cy-4,cw,40,mobile_kmob::ROLE_BUTTON,"wallet_back",back);
         cy += 38;
     }
-    if st.device_address.len == 42 && st.wallet_connect_url.len > 0 {
-        mobile_kmob::text(fb,8,cy,ui.w-16,22,st.device_address[..],11,400,mobile_kmob::rgba(0xc9dfff),mobile_kmob::ALIGN_CENTER,true,false,true);
-        cy += 24;
-    }
-
-    // Desktop-aligned inline WalletPending status & compact actions directly beneath the Hero CTA
+    // Inline KChat wallet signing status
     if st.wallet_pending {
         let w_st = if st.server_status.len > 0 { st.server_status[..] } else {
-            message::tr(zh, "Waiting for one-time migration approval…", "请完成一次性迁移授权…")
+            message::tr(zh, "Signing in with KChat Wallet…", "正在使用 KChat 钱包登录…")
         };
         mobile_kmob::text(fb, mgn, cy, cw, 20, w_st, 12, 400, mobile_kmob::rgba(0x9a9aa6), mobile_kmob::ALIGN_CENTER, true, rtl, true);
         cy += 28;
-        if st.wallet_connect_url.len > 0 {
-            let bw1: i32 = 108; let bw2: i32 = 108; let bgap: i32 = 10;
-            let bx = (ui.w - (bw1 + bw2 + bgap)) / 2;
-            let open_b = message::tr(zh, "Approve Migration", "确认迁移");
-            let copy_b = message::tr(zh, "Copy Link", "复制链接");
-            mobile_kmob::rect(fb, bx, cy, bw1, 34, 17, mobile_kmob::rgba(0x1b1d28, 224), mobile_kmob::rgba(0xffffff, 34), 1);
-            mobile_kmob::text(fb, bx, cy, bw1, 34, open_b, 12, 500, mobile_kmob::rgba(0xe2e4f0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_BROWSER, 0, bx - 4, cy - 6, bw1 + 8, 46, mobile_kmob::ROLE_BUTTON, "auth_open_browser", open_b);
-
-            mobile_kmob::rect(fb, bx + bw1 + bgap, cy, bw2, 34, 17, mobile_kmob::rgba(0x1b1d28, 224), mobile_kmob::rgba(0xffffff, 34), 1);
-            mobile_kmob::text(fb, bx + bw1 + bgap, cy, bw2, 34, copy_b, 12, 500, mobile_kmob::rgba(0x9bc0ff), mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_COPY_WALLET_URL, 0, bx + bw1 + bgap - 4, cy - 6, bw2 + 8, 46, mobile_kmob::ROLE_BUTTON, "auth_copy_url", copy_b);
-            cy += 46;
-        }
     }
 
     if st.auth_error.len > 0 {
