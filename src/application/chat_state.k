@@ -4749,7 +4749,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                 set128(st.active_title, gname[..]);
                 st.group_role = st.groups[gi].my_role;
                 refresh_notice(st);
-                if api_client::list_group_members(c, gid[..], st.group_members, err) {
+                if !st.async_net_enabled && api_client::list_group_members(c, gid[..], st.group_members, err) {
                     apply_friend_remarks_to_group(st);
                     sync_group_faces(st);
                 }

@@ -59,6 +59,12 @@ const REQ_GROUP_ALIAS: i32 = 33;
 const REQ_GROUP_NOTICE: i32 = 34;
 const REQ_GROUP_TITLE: i32 = 35;
 const REQ_GROUP_MUTE: i32 = 36;
+const REQ_MEMBER_MUTE: i32 = 37;
+const REQ_MEMBER_UNMUTE: i32 = 38;
+const REQ_MEMBER_PROMOTE: i32 = 39;
+const REQ_MEMBER_DEMOTE: i32 = 40;
+const REQ_MEMBER_TRANSFER: i32 = 41;
+const REQ_MEMBER_REMOVE: i32 = 42;
 const REQ_LOGOUT: i32 = 32;
 const REQ_ACTIVITY_FEED: i32 = 21;
 
@@ -93,6 +99,7 @@ const RESP_ACTIVITY_ITEM:   i32 = 30;
 const RESP_FEEDBACK: i32 = 32;
 const RESP_CONTACT_CHANGE: i32 = 33;
 const RESP_GROUP_EDIT: i32 = 35;
+const RESP_MEMBER_CHANGE: i32 = 36;
 const RESP_LOGOUT: i32 = 34;
 const RESP_ACTIVITY_DONE:   i32 = 31;
 
@@ -294,6 +301,7 @@ struct Worker {
     sessions_seq:    i64                          = 0,
     search_seq:      i64                          = 0,
     group_edit_seq: i64 = 0,
+    member_change_seq: i64 = 0,
     feedback_seq: i64 = 0,
     contact_change_seq: i64 = 0,
     activity_seq:    i64                          = 0,
@@ -410,6 +418,19 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             } else if req.kind == REQ_FRIEND_REMOVE { resp.ok = api_client::delete_friend(c,uid,err); }
             else if req.kind == REQ_USER_BLOCK { resp.ok = api_client::block_user(c,uid,err); }
             else if req.kind == REQ_USER_UNBLOCK { resp.ok = api_client::unblock_user(c,uid,err); }
+            if !deliver<NetResp>(resp_ch,resp) { return; }
+        } else if req.kind >= REQ_MEMBER_MUTE && req.kind <= REQ_MEMBER_REMOVE {
+            let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
+            let gid = req.arg1[..];
+            let uid = req.arg2[..];
+            var resp = NetResp { kind:RESP_MEMBER_CHANGE,seq:req.seq,done:true,int_a:req.kind,arg1:req.arg1,.. };
+            cpy256(resp.arg2,uid);
+            if req.kind == REQ_MEMBER_MUTE || req.kind == REQ_MEMBER_UNMUTE {
+                resp.ok = api_client::set_member_mute(c,gid,uid,req.kind == REQ_MEMBER_MUTE,if req.kind == REQ_MEMBER_MUTE { 600 } else { 0 },err);
+            } else if req.kind == REQ_MEMBER_PROMOTE || req.kind == REQ_MEMBER_DEMOTE {
+                resp.ok = api_client::set_group_admin(c,gid,uid,req.kind == REQ_MEMBER_PROMOTE,err);
+            } else if req.kind == REQ_MEMBER_TRANSFER { resp.ok = api_client::transfer_group_owner(c,gid,uid,err); }
+            else if req.kind == REQ_MEMBER_REMOVE { resp.ok = api_client::kick_group_member(c,gid,uid,err); }
             if !deliver<NetResp>(resp_ch,resp) { return; }
         } else if req.kind >= REQ_GROUP_ALIAS && req.kind <= REQ_GROUP_MUTE {
             let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
@@ -1189,6 +1210,22 @@ fn request_contact_change(w: Worker&, server: const u8[:], app: const u8[:], tok
     cpy128(req.arg1,uid);
     if kind == REQ_FRIEND_APPLY { req.payload.append(greeting); }
     return channel::try_send<NetReq>(w.req_ch,req) > 0;
+}
+
+fn request_member_change(w: Worker&, server: const u8[:], app: const u8[:], token: const u8[:],
+                         group: const u8[:], uid: const u8[:], kind: i32) -> bool {
+    if !w.started || token.len == 0 || token.len > 512 || server.len > 256 || group.len == 0 || group.len > 128 ||
+       uid.len == 0 || uid.len > 128 || kind < REQ_MEMBER_MUTE || kind > REQ_MEMBER_REMOVE ||
+       w.member_change_seq == 9223372036854775807 { return false; }
+    var req = NetReq { kind:kind,seq:w.member_change_seq+1,.. };
+    cpy256(req.server_url,server);
+    cpy128(req.app_key,app);
+    cpy512(req.auth_token,token);
+    cpy128(req.arg1,group);
+    cpy128(req.arg2,uid);
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.member_change_seq = req.seq;
+    return true;
 }
 
 fn request_group_edit(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],

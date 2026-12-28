@@ -14,6 +14,7 @@ import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_group_edit;
+import src.application.mobile_members;
 import src.application.mobile_devices;
 import src.infrastructure.async_net;
 import src.interfaces.mobile_kmob;
@@ -601,7 +602,9 @@ fn render_chat_info_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme
             let nm = chat_state::resolve_user_name(st, gm.user_id[..], gm.nickname[..], true);
             mobile_theme::draw_avatar(fb, p, st, ui, cx, cy, 46, gm.user_id[..], nm, false);
             mobile_kmob::text(fb, 16 + col_i * cell_w, cy + 50, cell_w, 16, nm, 11, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_MEMBER_PROFILE, mi, 16 + col_i * cell_w, cy, cell_w, 68, mobile_kmob::ROLE_BUTTON, "grp_mem", nm);
+            let slot = ui.member_rows.len as! i32;
+            if fb.accept_hits { ui.member_rows.push(mobile_members::select(st,mi,ui.member_generation,ui.now_ms)); }
+            mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_MEMBER_PROFILE, slot, 16 + col_i * cell_w, cy, cell_w, 68, mobile_kmob::ROLE_BUTTON, "grp_mem", nm);
         }
         // '+' Invite Member Tile
         let plus_col = show_m % 5;
@@ -1223,10 +1226,50 @@ fn render_image_viewer(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     let _ = p;
 }
 
+fn member_label(a: i32, zh: bool, pick: const mobile_members::Selection&) -> const u8[:] {
+    if a == mobile_theme::ACT_ADMIN {
+        return if pick.role == 1 { message::tr(zh,"Remove admin","取消管理员") } else { message::tr(zh,"Make admin","设为管理员") };
+    }
+    if a == mobile_theme::ACT_MEMBER_MUTE {
+        return if pick.muted { message::tr(zh,"Unmute","解除禁言") } else { message::tr(zh,"Mute for 10 min","禁言10分钟") };
+    }
+    if a == mobile_theme::ACT_TRANSFER { return message::tr(zh,"Transfer ownership","转让群主"); }
+    if a == mobile_theme::ACT_KICK { return message::tr(zh,"Remove member","移出群聊"); }
+    return message::tr(zh,"Cancel","取消");
+}
+
+fn render_member_menu(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                      st: const chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
+    let pick = ui.member_change;
+    let actions: i32[5] = [mobile_theme::ACT_MEMBER_MUTE,mobile_theme::ACT_ADMIN,mobile_theme::ACT_TRANSFER,
+        mobile_theme::ACT_KICK,mobile_theme::ACT_DISMISS_CONFIRM];
+    let n: i32 = if pick.actor_role == 2 { 5 } else { 3 };
+    let available = ui.h-ui.safe_bottom-ui.safe_top;
+    let h = if available >= 64+n*54 { 54 } else { (available-64)/n };
+    var y = ui.h-ui.safe_bottom-h*n-8;
+    mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,mobile_kmob::rgba(0x000000,100));
+    mobile_kmob::add_hit(fb,mobile_theme::ACT_DISMISS_CONFIRM,0,0,0,ui.w,ui.h);
+    mobile_kmob::rect_asym(fb,0,y-56,ui.w,ui.h-y+56,16,16,0,0,p.surface);
+    mobile_kmob::text(fb,16,y-52,ui.w-32,26,pick.name[..],16,600,p.strong,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+    mobile_kmob::text(fb,16,y-26,ui.w-32,22,pick.uid[..],12,400,p.muted,mobile_kmob::ALIGN_CENTER,true,false,true);
+    for i in n {
+        let a = actions[if n == 3 && i > 0 { i+2 } else { i }];
+        let cancel = a == mobile_theme::ACT_DISMISS_CONFIRM;
+        let label = member_label(a,st.zh,pick);
+        if cancel { mobile_kmob::rect(fb,0,y,ui.w,8,0,p.bg); y += 8; }
+        else { mobile_kmob::rect(fb,16,y,ui.w-32,1,0,p.bg); }
+        let color = if a == mobile_theme::ACT_KICK || a == mobile_theme::ACT_TRANSFER { p.danger } else { p.strong };
+        mobile_kmob::text(fb,16,y,ui.w-32,h,label,16,500,color,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        mobile_kmob::add_hit(fb,a,0,0,y,ui.w,h,mobile_kmob::ROLE_BUTTON,if cancel { "cancel" } else { "manage" },label);
+        y += h;
+    }
+}
+
 fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
                        st: const chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
     let zh = st.zh;
     let a = ui.confirm_action;
+    if a == mobile_theme::ACT_MEMBER_MENU { render_member_menu(fb,p,st,ui); return; }
     let portrait = a == mobile_theme::ACT_PICK_GROUP_AVATAR || a == mobile_theme::ACT_PICK_MY_AVATAR;
     if a == mobile_theme::ACT_RETRY_MSG {
         let restore = ui.delivery.can_restore;
@@ -1271,10 +1314,8 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         else if a == mobile_theme::ACT_MSG_RECALL { message::tr(zh,"Recall message","撤回消息") }
         else if a == mobile_theme::ACT_MULTI_DELETE { message::tr(zh,"Delete selected messages","删除所选消息") }
         else if a == mobile_theme::ACT_GRP_CLEAR_HIST { message::tr(zh,"Clear chat history","清空聊天记录") }
-        else if a == mobile_theme::ACT_ADMIN && ui.confirm_role == 1 { message::tr(zh,"Remove admin","取消管理员") }
-        else if a == mobile_theme::ACT_ADMIN { message::tr(zh,"Make admin","设为管理员") }
-        else if a == mobile_theme::ACT_TRANSFER { message::tr(zh,"Transfer ownership","转让群主") }
-        else if a == mobile_theme::ACT_KICK { message::tr(zh,"Remove member","移出群聊") }
+        else if a == mobile_theme::ACT_ADMIN || a == mobile_theme::ACT_TRANSFER ||
+                a == mobile_theme::ACT_MEMBER_MUTE || a == mobile_theme::ACT_KICK { member_label(a,zh,ui.member_change) }
         else if a == mobile_theme::ACT_GROUP_SILENT && ui.group_edit.draft[..] == "1" { message::tr(zh,"Mute all","全员禁言") }
         else if a == mobile_theme::ACT_GROUP_SILENT { message::tr(zh,"Unmute group","解除全员禁言") }
         else if a == mobile_theme::ACT_DISSOLVE { message::tr(zh,"Dissolve group","解散群聊") }
@@ -1352,43 +1393,72 @@ fn render_members(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette
                   st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
     mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,p.bg);
     let top = mobile_theme::draw_nav_header(fb,p,ui,message::tr(st.zh,"Members","群成员"),st.rtl);
+    let rtl = st.rtl;
+    var query: u8[>..] = [];
+    query.append(ui.member_query[..]);
+    if ui.focused_field == mobile_theme::MFLD_MEMBER_SEARCH { query.append(ui.ime_composing[..]); }
+    let term = trim(query[..]);
+    let align = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
+    mobile_kmob::rect(fb,12,top+6,ui.w-24,40,10,p.surface);
+    mobile_theme::draw_search_icon(fb,if rtl { ui.w-32 } else { 32 },top+26,p.muted);
+    let hint = message::tr(st.zh,"Search members","搜索群成员");
+    mobile_kmob::text(fb,52,top+6,ui.w-104,40,if query.len > 0 { query[..] } else { hint },15,400,
+        if query.len > 0 { p.strong } else { p.muted },align,true,rtl,true);
+    mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,mobile_theme::MFLD_MEMBER_SEARCH,12,top,ui.w-24,52,
+        mobile_kmob::ROLE_TEXT_INPUT,"member_search",query[..]);
+    if query.len > 0 {
+        let x = if rtl { 8 } else { ui.w-56 };
+        mobile_kmob::text(fb,x,top,48,52,"×",22,500,p.muted,mobile_kmob::ALIGN_CENTER,true,false,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_MEMBER_CLEAR,0,x,top,48,52,mobile_kmob::ROLE_BUTTON,"member_clear",message::tr(st.zh,"Clear","清空"));
+    }
+    let y0 = top+54;
+    let bottom = mobile_nav::keyboard_top(ui.h,ui.safe_bottom,ui.kb_height);
+    if bottom <= y0 { return; }
     let saved = fb.hit_top;
-    fb.hit_top = top;
-    mobile_kmob::clip_push(fb,0,top,ui.w,ui.h-top);
-    var y = top + 8 - ui.list_scroll_y;
+    let limit = fb.hit_bottom;
+    fb.hit_top = y0;
+    fb.hit_bottom = bottom;
+    mobile_kmob::clip_push(fb,0,y0,ui.w,bottom-y0);
+    var y = y0-ui.list_scroll_y;
     for i in st.group_members.len {
         let u = st.group_members[i];
-        let manage = mobile_nav::may_manage_member(st.group_role,u.role,u.user_id[..] == st.session.user_id[..],false);
-        let h: i32 = if manage { 110 } else { 62 };
-        if y + h <= top || y >= ui.h { y += h; continue; }
-        let nm = chat_state::resolve_user_name(st,u.user_id[..],u.nickname[..],true);
-        mobile_kmob::rect(fb,0,y,ui.w,h-6,0,p.surface);
-        mobile_theme::draw_avatar(fb,p,st,ui,14,y+8,40,u.user_id[..],nm,false);
-        mobile_kmob::text(fb,66,y,ui.w-156,56,nm,15,500,p.strong,mobile_kmob::ALIGN_LEFT,true,st.rtl,true);
-        let role = if u.role == 2 { message::tr(st.zh,"Owner","群主") } else if u.role == 1 { message::tr(st.zh,"Admin","管理员") } else { "" };
-        mobile_kmob::text(fb,ui.w-86,y,70,56,role,12,500,p.link,mobile_kmob::ALIGN_RIGHT,true,st.rtl,true);
-        mobile_kmob::add_hit(fb,mobile_theme::ACT_OPEN_MEMBER_PROFILE,i as! i32,0,y,ui.w,56,mobile_kmob::ROLE_BUTTON,"member",nm);
+        if term.len > 0 && !chat_state::matches_ci(u.nickname[..],term) && !chat_state::matches_ci(u.display_name[..],term) &&
+           !chat_state::matches_ci(u.user_id[..],term) && !chat_state::matches_ci(chat_state::friend_remark(st,u.user_id[..]),term) { continue; }
+        if y+64 <= y0 || y >= bottom { y += 64; continue; }
+        let pick = mobile_members::select(st,i,ui.member_generation,ui.now_ms);
+        let slot = ui.member_rows.len as! i32;
+        if fb.accept_hits { ui.member_rows.push(pick); }
+        let nm = pick.name[..];
+        let manage = ui.member_change.seq == 0 && mobile_nav::may_manage_member(st.group_role,u.role,u.user_id[..] == st.session.user_id[..],false);
+        let pending = ui.member_change.seq > 0 && ui.member_change.uid[..] == u.user_id[..];
+        let role = if pending { message::tr(st.zh,"Updating…","更新中…") }
+            else if u.role == 2 { message::tr(st.zh,"Owner","群主") }
+            else if u.role == 1 && pick.muted { message::tr(st.zh,"Admin · Muted","管理员 · 已禁言") }
+            else if u.role == 1 { message::tr(st.zh,"Admin","管理员") }
+            else if pick.muted { message::tr(st.zh,"Muted","已禁言") } else { "" };
+        mobile_kmob::rect(fb,0,y,ui.w,63,0,p.surface);
+        mobile_theme::draw_avatar(fb,p,st,ui,if rtl { ui.w-54 } else { 14 },y+12,40,u.user_id[..],nm,false);
+        let tx: i32 = if rtl { 56 } else { 66 };
+        mobile_kmob::text(fb,tx,y+6,ui.w-122,if role.len > 0 { 30 } else { 52 },nm,16,500,p.strong,align,true,rtl,true);
+        if role.len > 0 { mobile_kmob::text(fb,tx,y+34,ui.w-122,22,role,12,400,p.muted,align,true,rtl,true); }
+        let gap: i32 = if manage { 56 } else { 0 };
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_OPEN_MEMBER_PROFILE,slot,if rtl { gap } else { 0 },y,ui.w-gap,64,mobile_kmob::ROLE_BUTTON,"member",nm);
         if manage {
-            let actions: i32[4] = [mobile_theme::ACT_MEMBER_MUTE,mobile_theme::ACT_KICK,mobile_theme::ACT_ADMIN,mobile_theme::ACT_TRANSFER];
-            let labels: const u8[:][4] = [
-                if u.is_mute { message::tr(st.zh,"Unmute","解除禁言") } else { message::tr(st.zh,"Mute 10m","禁言10分钟") },
-                message::tr(st.zh,"Remove","移出群聊"),
-                if u.role == 1 { message::tr(st.zh,"Demote","取消管理员") } else { message::tr(st.zh,"Promote","设管理员") },
-                message::tr(st.zh,"Transfer","转让群主")
-            ];
-            let n: i32 = if st.group_role == 2 { 4 } else { 2 };
-            let w = ui.w/n;
-            for j in n {
-                let x = j*w;
-                mobile_kmob::text(fb,x,y+56,w,48,labels[j],12,500,if j == 1 { p.danger } else { p.link },mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
-                mobile_kmob::add_hit(fb,actions[j],i as! i32,x,y+56,w,48,mobile_kmob::ROLE_BUTTON,"manage",labels[j]);
-            }
+            let x = if rtl { 0 } else { ui.w-56 };
+            mobile_theme::draw_more_dots(fb,x+28,y+32,p.link);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_MEMBER_MENU,slot,x,y,56,64,mobile_kmob::ROLE_BUTTON,"member_more",nm);
         }
-        y += h;
+        y += 64;
+    }
+    if y+ui.list_scroll_y == y0 {
+        let empty = message::tr(st.zh,"No members found","未找到群成员");
+        mobile_kmob::text(fb,16,y0,ui.w-32,56,empty,14,400,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y0,ui.w-32,56,"member_empty",empty);
     }
     fb.hit_top = saved;
+    fb.hit_bottom = limit;
     mobile_kmob::clip_pop(fb);
-    let excess = y + ui.list_scroll_y + ui.safe_bottom - ui.h;
+    let excess = y+ui.list_scroll_y-bottom;
     ui.list_scroll_max = if excess > 0 { excess } else { 0 };
     ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y,ui.list_scroll_max);
 }

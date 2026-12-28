@@ -51,6 +51,13 @@ BEGIN
     INSERT INTO group_mute_rejection VALUES (1);
     SELECT RAISE(IGNORE);
 END;
+CREATE TABLE member_rejection (attempt INTEGER PRIMARY KEY);
+CREATE TRIGGER reject_first_admin BEFORE UPDATE OF role ON group_members
+WHEN NEW.role = 1 AND OLD.role = 0 AND NOT EXISTS (SELECT 1 FROM member_rejection)
+BEGIN
+    INSERT INTO member_rejection VALUES (1);
+    SELECT RAISE(IGNORE);
+END;
 CREATE TABLE group_management (value TEXT NOT NULL);
 CREATE TRIGGER track_title AFTER UPDATE OF group_name ON groups
 WHEN NEW.group_name != OLD.group_name
@@ -86,7 +93,11 @@ BEGIN
     SELECT RAISE(ABORT, 'simulated contact removal failure');
 END;
 CREATE TRIGGER reject_group_removal BEFORE UPDATE OF is_delete ON conversations
-WHEN NEW.channel_type = 2 AND NEW.is_delete = 1
+-- A user hiding a joined group must fail. The server also hides a kicked
+-- member's conversation after deleting their membership in the same transaction.
+WHEN NEW.channel_type = 2 AND NEW.is_delete = 1 AND EXISTS (
+    SELECT 1 FROM group_members WHERE app_key=NEW.app_key
+    AND group_id=NEW.target_id AND member_id=NEW.user_id)
 BEGIN
     SELECT RAISE(ABORT, 'simulated list update failure');
 END;
@@ -116,7 +127,7 @@ mapped=1
 if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
-adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_group_muted cache/probe_group_unmuted cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
+adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_group_muted cache/probe_group_unmuted cache/probe_member_muted cache/probe_member_unmuted cache/probe_member_admin cache/probe_member_demoted cache/probe_member_returned cache/probe_member_removed cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
 # Opt in only on a disposable emulator started with -no-audio.
 voice=false
 if [[ "${KCHAT_TEST_VIRTUAL_AUDIO:-0}" == 1 ]]; then
@@ -152,7 +163,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
         sleep 0.25
     done
     # Do not race the peer's polling interval by immediately undoing a change.
-    for marker in probe_group_saved probe_group_cleared probe_group_muted probe_group_unmuted probe_single_seen probe_blocked_seen probe_applied_seen; do
+    for marker in probe_group_saved probe_group_cleared probe_group_muted probe_group_unmuted probe_member_muted probe_member_unmuted probe_member_admin probe_member_demoted probe_member_returned probe_member_removed probe_single_seen probe_blocked_seen probe_applied_seen; do
         while kill -0 "$probe_pid" 2>/dev/null; do
             if grep -Fxq "android_ui_live: $marker" "$dir/peer.log"; then
                 adb -e shell run-as com.kense_labs.kchat touch "cache/$marker"
@@ -197,6 +208,10 @@ if [[ "$voice" == true ]]; then
     awk '/estimated duration:/ && $3 >= 2 && $3 < 10 { ok=1 } END { exit !ok }' "$dir/audio.log"
 fi
 grep -q 'INSTRUMENTATION_CODE: -1' "$log"
+grep -q 'INSTRUMENTATION_RESULT: member_management=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM member_rejection;")" == 1 ]]
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'apk-member-muted')>0;")" == 0 ]]
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'apk-member-unmuted')>0;")" == 1 ]]
 grep -q 'INSTRUMENTATION_RESULT: group_management=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT value FROM group_management ORDER BY rowid;")" == $'title:Team aa 你好\nmute:1\nmute:0\ntitle:Portrait Group' ]]
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM group_mute_rejection;")" == 1 ]]

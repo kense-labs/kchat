@@ -20,6 +20,7 @@ import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_group_edit;
+import src.application.mobile_members;
 import src.application.mobile_devices;
 import src.application.mobile_contacts;
 import src.application.ordered_forward;
@@ -121,6 +122,9 @@ const ACT_GROUP_SILENT: i32 = 198;
 const ACT_DISSOLVE: i32 = 199;
 const ACT_EDIT_GROUP_FIELD: i32 = 239;
 const ACT_CLEAR_GROUP_FIELD: i32 = 240;
+const ACT_MEMBER_MENU: i32 = 241;
+const ACT_MEMBER_CLEAR: i32 = 242;
+const MFLD_MEMBER_SEARCH: i32 = 19;
 const ACT_RENAME_GROUP: i32 = 200;
 const MFLD_GROUP_TITLE: i32 = 14;
 const ACT_MSG_DETAILS: i32 = 191;
@@ -352,7 +356,10 @@ root struct MobileUiState {
     forward_is_merge:   bool                 = false,
     invite_target: u8[..128] = "",
     confirm_name: u8[..128] = "",
-    confirm_role: i32 = -1,
+    member_change: mobile_members::Selection = mobile_members::Selection { .. },
+    member_query: u8[..2048] = "",
+    member_generation: i64 = 0,
+    member_rows: mobile_members::Selection[>..] = [],
     confirm_action: i32 = 0,
     delivery: mobile_delivery::Selection = mobile_delivery::Selection { .. },
     logout_generation: i64 = -1,

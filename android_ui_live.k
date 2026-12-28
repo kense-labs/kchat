@@ -390,6 +390,54 @@ fn main() {
         }
         assert(verified);
     }
+    // Observe the APK's writes independently before letting it undo each step.
+    for phase in 6 {
+        let started = ws_client::mono_ms();
+        var verified = false;
+        while !verified && ws_client::mono_ms()-started < 75000 {
+            sleep_ms(300);
+            var members_now: api_client::UserItem[>..] = [];
+            assert(api_client::list_group_members(user_api,group.group_id[..],members_now,err));
+            var phone_role: i32 = -1;
+            var peer_role: i32 = -1;
+            var muted = false;
+            for row in members_now {
+                if row.user_id[..] == user.user_id[..] { phone_role = row.role; }
+                if row.user_id[..] == peer.user_id[..] {
+                    peer_role = row.role;
+                    muted = row.is_mute;
+                    if muted { assert(row.mute_until > 0); }
+                }
+            }
+            if phone_role != (if phase == 4 { 0 } else { 2 }) { continue; }
+            if peer_role != (if phase == 5 { -1 } else if phase == 4 { 2 } else if phase == 2 { 1 } else { 0 }) { continue; }
+            if muted != (phase == 0) { continue; }
+            if phase <= 1 {
+                payload.clear();
+                let uid = if phase == 0 { "apk-member-muted" } else { "apk-member-unmuted" };
+                message::build_text_payload(uid,false,"","",false,payload);
+                assert(ws_client::publish(ws,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,uid));
+                assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,uid,ev));
+                if phase == 0 {
+                    assert(ev.code == 13003);
+                    write_stdout("android_ui_live: probe_member_muted\n");
+                } else {
+                    assert(ev.code == 0);
+                    write_stdout("android_ui_live: probe_member_unmuted\n");
+                }
+            } else if phase == 2 { write_stdout("android_ui_live: probe_member_admin\n"); }
+            else if phase == 3 { write_stdout("android_ui_live: probe_member_demoted\n"); }
+            else if phase == 4 {
+                assert(api_client::transfer_group_owner(peer_api,group.group_id[..],user.user_id[..],err));
+                write_stdout("android_ui_live: probe_member_returned\n");
+            } else {
+                assert(members_now.len == 1);
+                write_stdout("android_ui_live: probe_member_removed\n");
+            }
+            verified = true;
+        }
+        assert(verified);
+    }
     let sync_start = ws_client::mono_ms();
     var synced = false;
     while !synced && ws_client::mono_ms()-sync_start < 65000 {

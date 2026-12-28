@@ -150,6 +150,7 @@ fn render_single_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
 // Render complete KMOB v3 binary frame with dual-page GPU transitions & animated overlays.
 fn render_frame(fb: mobile_kmob::FrameBuilder&, st: const chat_state::KChatState&,
                 ui: mobile_theme::MobileUiState&, out: u8[>..]&) -> i32 {
+    ui.member_rows.clear();
     let raw_screen = mobile_nav::nav_current(ui.nav);
     let screen = if !st.session.active && raw_screen != mobile_nav::SCREEN_SERVER_CFG {
         mobile_nav::SCREEN_AUTH

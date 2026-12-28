@@ -36,6 +36,7 @@ import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_group_edit;
+import src.application.mobile_members;
 import src.application.mobile_devices;
 import src.application.mobile_contacts;
 import src.infrastructure.http_bridge;
@@ -569,6 +570,92 @@ fn test_devices() {
     st.session.user_id.clear();
     mobile_devices::receive(ui.devices,st,staged,reply);
     assert(staged.len == 2 && ui.devices.seq == 14 && !mobile_devices::ready(ui.devices,st));
+}
+
+fn test_member_changes() {
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.active_ch_type = 2;
+    st.has_active_conv = true;
+    st.active_target.append("team");
+    st.group_role = 2;
+    st.groups.push(api_client::GroupItem { group_id:"team",my_role:2,member_count:3,.. });
+    st.group_members.push(api_client::UserItem { user_id:"me",role:2,.. });
+    st.group_members.push(api_client::UserItem { user_id:"first",nickname:"One",display_name:"同名",.. });
+    st.group_members.push(api_client::UserItem { user_id:"second",nickname:"Two",display_name:"同名",.. });
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,kb_height:270,member_generation:4,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_MEMBERS);
+    ui.member_query.append("tW");
+    ui.focused_field = mobile_theme::MFLD_MEMBER_SEARCH;
+    ui.ime_composing.append("o");
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        let _ = mobile_ui::render_frame(fb,st,ui,data);
+        assert(ui.member_rows.len == 1 && ui.member_rows[0].uid[..] == "second");
+        var found = false;
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_MEMBER_MENU {
+                assert(!found && h.arg_i == 0 && h.y+h.h <= 298 && h.h == 64 && h.w >= 48);
+                assert(h.x == (if st.rtl { 0 } else { 264 }));
+                found = true;
+            }
+        }
+        assert(found);
+    }
+    var pick = ui.member_rows[0];
+    pick.kind = mobile_members::MUTE;
+    assert(mobile_members::ready(pick,st,4,10) && !mobile_members::ready(pick,st,5,10));
+    let saved = st.group_members[1];
+    st.group_members[1] = st.group_members[2];
+    st.group_members[2] = saved;
+    assert(mobile_members::resolve(pick,st,4,10) == 1);
+    st.group_role = 1;
+    assert(!mobile_members::ready(pick,st,4,10));
+    st.group_role = 2;
+    st.group_members[1].role = 1;
+    assert(!mobile_members::ready(pick,st,4,10));
+    st.group_members[1].role = 0;
+    pick.seq = 8;
+    var r = async_net::NetResp { kind:async_net::RESP_MEMBER_CHANGE,seq:7,int_a:mobile_members::MUTE,arg1:"team",arg2:"second",ok:true,.. };
+    assert(!mobile_members::receive(pick,st,4,r,10));
+    r.seq = 8;
+    assert(!mobile_members::receive(pick,st,5,r,10));
+    r.int_a = mobile_members::REMOVE;
+    assert(!mobile_members::receive(pick,st,4,r,10));
+    r.int_a = mobile_members::MUTE;
+    r.ok = false;
+    assert(mobile_members::receive(pick,st,4,r,10) && pick.seq == 0 && !st.group_members[1].is_mute);
+    pick = mobile_members::select(st,1,4,10);
+    pick.kind = mobile_members::MUTE;
+    pick.seq = 9;
+    r.seq = 9;
+    r.ok = true;
+    assert(mobile_members::receive(pick,st,4,r,10) && !mobile_members::receive(pick,st,4,r,10));
+    assert(st.group_members[1].mute_until == 600010 && !st.group_members[2].is_mute);
+    pick = mobile_members::select(st,1,4,11);
+    pick.kind = mobile_members::UNMUTE;
+    assert(mobile_members::ready(pick,st,4,11) && !mobile_members::ready(pick,st,4,600010));
+    mobile_members::apply(pick,st,11);
+    assert(!st.group_members[1].is_mute);
+    pick = mobile_members::select(st,1,4,12);
+    pick.kind = mobile_members::PROMOTE;
+    mobile_members::apply(pick,st,12);
+    assert(st.group_members[1].role == 1 && !mobile_members::ready(pick,st,4,12));
+    pick = mobile_members::select(st,1,4,13);
+    pick.kind = mobile_members::REMOVE;
+    mobile_members::apply(pick,st,13);
+    mobile_members::apply(pick,st,13);
+    assert(st.groups[0].member_count == 2 && st.group_members.len == 2 && st.group_members[1].user_id[..] == "first");
+    pick = mobile_members::select(st,1,4,14);
+    pick.kind = mobile_members::TRANSFER;
+    mobile_members::apply(pick,st,14);
+    assert(st.group_role == 0 && st.groups[0].owner_id[..] == "first" && st.group_members[0].role == 0 && st.group_members[1].role == 2);
+    assert(!mobile_members::permitted(mobile_members::TRANSFER,1,0,false,false));
+    assert(!mobile_members::permitted(mobile_members::REMOVE,2,0,true,false));
+    assert(mobile_members::mute_deadline(9223372036854775807) == 9223372036854775807);
 }
 
 fn test_group_management() {
@@ -2630,6 +2717,7 @@ fn main() {
     test_contacts();
     test_devices();
     test_group_editor();
+    test_member_changes();
     test_group_management();
     test_feedback();
     test_document_actions();
