@@ -351,7 +351,6 @@ root struct MobileUiState {
     forward_each: bool = false,
     forward_is_merge:   bool                 = false,
     invite_target: u8[..128] = "",
-    group_title: u8[..128] = "",
     confirm_name: u8[..128] = "",
     confirm_role: i32 = -1,
     confirm_action: i32 = 0,

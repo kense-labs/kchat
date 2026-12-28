@@ -2952,6 +2952,45 @@ fn load_conversation_details(st: KChatState&, wsc: ws_client::WsClient&, target_
     }
 }
 
+// A directory page is a projection, not proof of removal. Membership events
+// are handled separately, including when a group falls outside the page.
+fn apply_group_directory(st: KChatState&, rows: const api_client::GroupItem[:]) {
+    st.groups.clear();
+    st.groups.append(rows);
+    for i in st.conversations.len {
+        if st.conversations[i].channel_type != 2 { continue; }
+        let gi = group_index(st,st.conversations[i].target_id[..]);
+        if gi >= 0 {
+            st.conversations[i].title = st.groups[gi].group_name;
+            st.conversations[i].member_count = st.groups[gi].member_count as! i32;
+        }
+    }
+    if st.has_active_conv && st.active_ch_type == 2 {
+        let gi = group_index(st,st.active_target[..]);
+        if gi >= 0 {
+            st.active_title = st.groups[gi].group_name;
+            st.group_role = st.groups[gi].my_role;
+        }
+    }
+}
+
+fn refresh_active_group(active: bool, channel: i32, same_group: bool) -> bool
+    ensures exact: result == (active && channel == 2 && same_group)
+{
+    return active && same_group && channel == 2;
+}
+
+fn defer_group_metadata(st: KChatState&, gid: const u8[:], kind: const u8[:]) -> bool {
+    if !st.async_net_enabled || gid.len == 0 || gid.len > 128 { return false; }
+    if kind != "updated" && kind != "member_name" && kind != "member_mute" && kind != "owner" &&
+       kind != "announcement" && kind != "mute" && kind != "admin" { return false; }
+    if kind == "updated" || kind == "owner" || kind == "admin" { st.async_groups_pending = true; }
+    if refresh_active_group(st.has_active_conv,st.active_ch_type,st.active_target[..] == gid) {
+        set128(st.async_group_sync_target,gid);
+    }
+    return true;
+}
+
 fn group_index(st: const KChatState&, gid: const u8[:]) -> i64 {
     for i in st.groups.len { if st.groups[i].group_id[..] == gid { return i; } }
     return -1;
@@ -4673,9 +4712,14 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         var gid: u8[>..] = []; var kind: u8[>..] = [];
         let _ = json_codec::body_str(raw, "group_id", gid);
         let _ = json_codec::body_str(raw, "kind", kind);
+        if defer_group_metadata(st,gid[..],kind[..]) { return; }
         let c = make_api(st);
         var err: u8[>..] = [];
-        let _ = api_client::list_my_groups(c, st.groups, err);
+        var groups: api_client::GroupItem[>..] = [];
+        if api_client::list_my_groups(c,groups,err) {
+            st.groups.clear();
+            st.groups.append(groups[..]);
+        } else if kind[..] != "dissolved" { return; }
         let gi = group_index(st, gid[..]);
         if gi < 0 || kind[..] == "dissolved" {
             let was_active = st.has_active_conv && st.active_ch_type == 2 && st.active_target[..] == gid[..];

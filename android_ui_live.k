@@ -359,6 +359,37 @@ fn main() {
         if phase == 0 { write_stdout("android_ui_live: probe_group_saved\n"); }
         else { write_stdout("android_ui_live: probe_group_cleared\n"); }
     }
+    for phase in 2 {
+        var verified = false;
+        let started = ws_client::mono_ms();
+        while !verified && ws_client::mono_ms()-started < 75000 {
+            sleep_ms(300);
+            var mute = false;
+            var role: i32 = -1;
+            var notice: u8[>..] = [];
+            assert(api_client::group_settings(peer_api,group.group_id[..],notice,role,mute,err));
+            if mute != (phase == 0) { continue; }
+            assert(role == 0 && notice.len == 0);
+            var view = api_client::GroupItem { .. };
+            assert(api_client::get_group_info(peer_api,group.group_id[..],view,err));
+            assert(view.group_name[..] == "Team aa 你好" && view.group_portrait[..] == updated.group_portrait[..]);
+            payload.clear();
+            let uid = if phase == 0 { "apk-muted-attempt" } else { "apk-unmuted-attempt" };
+            message::build_text_payload(uid,false,"","",false,payload);
+            assert(ws_client::publish(ws,"g_msg",group.group_id[..],message::MSG_TEXT,payload[..],3,uid));
+            assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,uid,ev));
+            if phase == 0 {
+                assert(ev.code == 13003);
+                write_stdout("android_ui_live: probe_group_muted\n");
+            } else {
+                assert(ev.code == 0);
+                assert(api_client::update_group(user_api,group.group_id[..],"Portrait Group","",err));
+                write_stdout("android_ui_live: probe_group_unmuted\n");
+            }
+            verified = true;
+        }
+        assert(verified);
+    }
     let sync_start = ws_client::mono_ms();
     var synced = false;
     while !synced && ws_client::mono_ms()-sync_start < 65000 {

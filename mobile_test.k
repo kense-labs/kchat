@@ -571,6 +571,77 @@ fn test_devices() {
     assert(staged.len == 2 && ui.devices.seq == 14 && !mobile_devices::ready(ui.devices,st));
 }
 
+fn test_group_management() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    st.demo = false;
+    st.async_net_enabled = true;
+    st.has_active_conv = true;
+    st.active_ch_type = 2;
+    chat_state::set128(st.active_target,"team");
+    chat_state::set128(st.active_title,"Old");
+    st.group_role = 0;
+    st.group_silent = false;
+    st.group_members.clear();
+    st.group_members.push(api_client::UserItem { user_id:st.session.user_id,.. });
+    st.groups.clear();
+    st.groups.push(api_client::GroupItem { group_id:"team",group_name:"Old",group_portrait:"photo",.. });
+    st.conversations.clear();
+    st.conversations.push(chat_state::ConversationItem { target_id:"team",channel_type:2,title:"Old",.. });
+    st.conversations.push(chat_state::ConversationItem { target_id:"team",channel_type:1,title:"Private",.. });
+    var e = mobile_group_edit::Editor { .. };
+    assert(!mobile_group_edit::begin(e,st,async_net::REQ_GROUP_TITLE,3));
+    assert(!mobile_group_edit::begin(e,st,async_net::REQ_GROUP_MUTE,3));
+    st.group_role = 1;
+    assert(mobile_group_edit::begin(e,st,async_net::REQ_GROUP_TITLE,3) && e.draft[..] == "Old");
+    assert(!mobile_group_edit::can_save(e,st,"  ") && !mobile_group_edit::can_save(e,st,"Old "));
+    assert(!mobile_group_edit::can_save(e,st,"a\nb"));
+    e.draft.clear();
+    for i in 16 { mobile_group_edit::insert(e,"😀"); }
+    assert(e.draft.len == 64 && mobile_group_edit::can_save(e,st,e.draft[..]));
+    mobile_group_edit::insert(e,"a");
+    assert(!mobile_group_edit::can_save(e,st,e.draft[..]));
+    e.draft.clear();
+    mobile_group_edit::insert(e,"  新群 aa  ");
+    e.seq = 8;
+    var r = async_net::NetResp { kind:async_net::RESP_GROUP_EDIT,seq:8,ok:true,int_a:async_net::REQ_GROUP_MUTE,arg1:"team",.. };
+    assert(!mobile_group_edit::receive(e,st,3,r) && e.seq == 8);
+    r.int_a = async_net::REQ_GROUP_TITLE;
+    assert(mobile_group_edit::receive(e,st,3,r));
+    assert(st.active_title[..] == "新群 aa" && st.conversations[0].title[..] == "新群 aa" && st.groups[0].group_name[..] == "新群 aa");
+    assert(st.groups[0].group_portrait[..] == "photo" && st.conversations[1].title[..] == "Private");
+    assert(mobile_group_edit::begin(e,st,async_net::REQ_GROUP_MUTE,3) && e.draft[..] == "1");
+    assert(mobile_group_edit::can_save(e,st,e.draft[..]) && !mobile_group_edit::can_save(e,st,"2"));
+    st.group_role = 0;
+    assert(!mobile_group_edit::can_save(e,st,e.draft[..]));
+    st.group_role = 2;
+    st.group_silent = true;
+    assert(!mobile_group_edit::can_save(e,st,e.draft[..]));
+    assert(mobile_group_edit::begin(e,st,async_net::REQ_GROUP_MUTE,3) && e.draft[..] == "0");
+    e.seq = 9;
+    r.int_a = async_net::REQ_GROUP_MUTE;
+    r.seq = 9;
+    r.ok = false;
+    assert(!mobile_group_edit::receive(e,st,3,r) && st.group_silent);
+    r.ok = true;
+    e.seq = 10;
+    assert(!mobile_group_edit::receive(e,st,3,r) && st.group_silent);
+    r.seq = 10;
+    assert(mobile_group_edit::receive(e,st,3,r) && !st.group_silent);
+    st.async_group_sync_target.clear();
+    st.async_groups_pending = false;
+    assert(chat_state::defer_group_metadata(st,"other","member_name") && st.async_group_sync_target.len == 0);
+    assert(chat_state::defer_group_metadata(st,"team","mute") && st.async_group_sync_target[..] == "team" && !st.async_groups_pending);
+    assert(chat_state::defer_group_metadata(st,"team","updated") && st.async_groups_pending);
+    assert(!chat_state::defer_group_metadata(st,"team","kicked") && !chat_state::defer_group_metadata(st,"team","dissolved"));
+    var rows: api_client::GroupItem[>..] = [];
+    chat_state::apply_group_directory(st,rows[..]);
+    assert(st.has_active_conv && st.conversations.len == 2 && st.active_title[..] == "新群 aa");
+    rows.push(api_client::GroupItem { group_id:"team",group_name:"Remote",member_count:3,my_role:1,.. });
+    chat_state::apply_group_directory(st,rows[..]);
+    assert(st.active_title[..] == "Remote" && st.conversations[0].member_count == 3 && st.group_role == 1 && st.conversations[1].title[..] == "Private");
+}
+
 fn test_group_editor() {
     var st = chat_state::KChatState { .. };
     chat_state::seed_demo_state(st);
@@ -582,7 +653,7 @@ fn test_group_editor() {
     st.group_members.push(api_client::UserItem { user_id:st.session.user_id, display_name:"old", .. });
     chat_state::set128(st.in_group_name,"another group");
     var e = mobile_group_edit::Editor { .. };
-    assert(mobile_group_edit::begin(e,st,false,4) && e.draft[..] == "old");
+    assert(mobile_group_edit::begin(e,st,async_net::REQ_GROUP_ALIAS,4) && e.draft[..] == "old");
     assert(!mobile_group_edit::can_save(e,st,"old") && mobile_group_edit::can_save(e,st,""));
     assert(!mobile_group_edit::can_save(e,st,"a\nb"));
     e.draft.clear();
@@ -593,15 +664,15 @@ fn test_group_editor() {
     e.draft.clear();
     mobile_group_edit::insert(e,"aa你好");
     e.seq = 17;
-    assert(!mobile_group_edit::begin(e,st,true,4) && !mobile_group_edit::can_save(e,st,""));
+    assert(!mobile_group_edit::begin(e,st,async_net::REQ_GROUP_NOTICE,4) && !mobile_group_edit::can_save(e,st,""));
     mobile_group_edit::insert(e,"dropped");
-    var r = async_net::NetResp { kind:async_net::RESP_GROUP_EDIT,seq:16,ok:true,arg1:"team",.. };
+    var r = async_net::NetResp { kind:async_net::RESP_GROUP_EDIT,seq:16,ok:true,int_a:async_net::REQ_GROUP_ALIAS,arg1:"team",.. };
     assert(!mobile_group_edit::receive(e,st,4,r));
     r.seq = 17;
     assert(!mobile_group_edit::receive(e,st,5,r));
-    r.flag_a = true;
+    r.int_a = async_net::REQ_GROUP_NOTICE;
     assert(!mobile_group_edit::receive(e,st,4,r));
-    r.flag_a = false;
+    r.int_a = async_net::REQ_GROUP_ALIAS;
     chat_state::set128(st.active_target,"other");
     assert(!mobile_group_edit::receive(e,st,4,r));
     chat_state::set128(st.active_target,"team");
@@ -613,13 +684,13 @@ fn test_group_editor() {
     r.ok = true;
     assert(mobile_group_edit::receive(e,st,4,r) && st.group_members[0].display_name[..] == "aa你好");
     assert(!mobile_group_edit::receive(e,st,4,r) && st.in_group_name[..] == "another group");
-    assert(mobile_group_edit::begin(e,st,true,4));
+    assert(mobile_group_edit::begin(e,st,async_net::REQ_GROUP_NOTICE,4));
     assert(!mobile_group_edit::can_save(e,st,"notice"));
     st.group_role = 1;
     assert(mobile_group_edit::can_save(e,st,"notice"));
     chat_state::set512(st.group_announce,"external");
     assert(!mobile_group_edit::can_save(e,st,"notice"));
-    assert(mobile_group_edit::begin(e,st,true,4) && e.draft[..] == "external");
+    assert(mobile_group_edit::begin(e,st,async_net::REQ_GROUP_NOTICE,4) && e.draft[..] == "external");
     e.draft.clear();
     for i in 128 { mobile_group_edit::insert(e,"😀"); }
     assert(mobile_group_edit::can_save(e,st,e.draft[..]));
@@ -2559,6 +2630,7 @@ fn main() {
     test_contacts();
     test_devices();
     test_group_editor();
+    test_group_management();
     test_feedback();
     test_document_actions();
     test_individual_forward();

@@ -745,11 +745,11 @@ fn list_my_groups(c: const ApiClient&, out: GroupItem[>..]&, err: u8[>..]&) -> b
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(body[..], nodes, dec);
-    if perr.len > 0 || !root { return true; }
+    if perr.len > 0 || !root { return false; }
     let data = json::member(root, "data");
-    if !data { return true; }
+    if !data { return false; }
     let arr = json::member(data, "items");
-    if !arr { return true; }
+    if !arr { return false; }
     json::each(arr) { elem =>
         var g = GroupItem { .. };
         parse_group_node(elem, g);

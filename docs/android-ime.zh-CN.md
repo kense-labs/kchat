@@ -55,14 +55,14 @@ K="$PWD/../klang/build/k" scripts/android-network-live.sh
 
 | 入口 | 证明义务 | 编译器证明 | 内置 SMT | 外部函数假设 |
 | --- | ---: | ---: | ---: | ---: |
-| mobile_main.k | 4494 | 4103 | 391 | 114 |
-| mobile_test.k | 3799 | 3383 | 416 | 88 |
-| android_live.k | 1456 | 1192 | 264 | 38 |
-| android_ui_live.k | 706 | 611 | 95 | 39 |
-| e2e_live.k | 5267 | 4968 | 299 | 117 |
+| mobile_main.k | 4514 | 4117 | 397 | 114 |
+| mobile_test.k | 3844 | 3422 | 422 | 88 |
+| android_live.k | 1462 | 1197 | 265 | 38 |
+| android_ui_live.k | 715 | 620 | 95 | 39 |
+| e2e_live.k | 5273 | 4973 | 300 | 117 |
 | server_main.k | 3288 | 3237 | 51 | 93 |
-| main.k | 6996 | 6751 | 245 | 398 |
-| cli_live.k | 1674 | 1449 | 225 | 76 |
+| main.k | 7012 | 6766 | 246 | 398 |
+| cli_live.k | 1675 | 1449 | 226 | 76 |
 | session_live.k | 698 | 634 | 64 | 60 |
 
 以上运行的 counterexamples、vacuous、weak_spec、unknown 和 failed 均为 0。生产代码检查了 `mobile_input::can_reopen` 与 `ordered_forward::valid_count`、`advance`、`expired` 的后置条件。游标推进前置条件还有运行时检查。证明未涵盖外部函数实现、网络活性或 Android 回调顺序。
@@ -261,6 +261,18 @@ KMobile 的 Android 宿主在同一输入框更换连接时复制当前 UTF-16 �
 
 保存通过 async_net 工作线程执行。停留在编辑页时，请求失败保留草稿，确认成功后返回原群信息页。已提交后返回不会撤销服务器正在处理的操作。编辑草稿不写入新建群聊名称。输入法重开已提交的后缀时使用聊天输入框的 mobile_input::reopen_suffix 规则。
 
-- 用上表的编译器运行 `k verify --locked --offline mobile_main.k --solver builtin --stats`。mobile_group_edit 的 allowed、fits、may_save 和 accepts 共新增五条后置条件，均通过内置 SMT 检查，见证可满足且检测到变异。它们覆盖角色权限、昵称和公告的字节边界、保存前提和响应匹配条件。服务端并发、UTF-8 内容和 Android 触控由额外测试检查。
+- 用上表的编译器运行 `k verify --locked --offline mobile_main.k --solver builtin --stats`。mobile_group_edit 的 allowed、fits、may_save 和 accepts 共十条后置条件，均通过内置 SMT 检查，见证可满足且检测到变异。它们覆盖角色权限、昵称、公告、群名和禁言参数的字节边界、保存前提和响应匹配条件。服务端并发、UTF-8 内容和 Android 触控由额外测试检查。
 - mobile_test.k 覆盖只读角色、修改冲突、超长输入、重复与错序回复、失败保留、账号代次与群聊隔离，以及 320 × 568 下开启软键盘时的左右两种布局。
 - Android 16 模拟器使用 KAct 与 KFik 的一次性数据库跑通 `scripts/android-ui-live.sh`。模拟超长群昵称、返回取消和服务器拒绝后，原文仍可更正。接收账号分别调用群公告与成员列表接口，读到 `hello aa 你好` 和带换行与表情的公告。随后再次读取确认两项均为空。SQLite 触发器记录的两次保存和两次清空精确匹配，未发生额外写入。测试标记为 `group_fields=passed`、`probe_group_saved` 和 `probe_group_cleared`。
+
+## 修改群名与全员禁言
+
+群主和管理员可从聊天信息页编辑群名，去除首尾空白后需为 1 至 64 个 UTF-8 字节。禁言确认记录打开时的群、登录代次和目标状态。确认时再次检查权限和当前状态，按明确的目标值提交。其他客户端已更改状态时不反向操作。服务端接口没有版本条件，确认后仍可能有并发写入。
+
+群资料变更通知通过已有工作线程刷新群列表和当前群成员。群列表未包含某个会话时，不根据该次列表刷新删除会话。入群、离群、解散等成员关系事件仍单独处理。内置证明另检查 chat_state::refresh_active_group 的当前会话条件。mobile_test.k 覆盖相同 ID 的私聊隔离、权限变化、过期回包、64 字节边界和群列表缺项。
+
+本地双账号联测使用 `KCHAT_TEST_VIRTUAL_AUDIO=1 scripts/android-ui-live.sh`。Android 取消一次改名后提交带首尾空格的中英文名称。禁言先取消一次，再通过临时数据库模拟拒绝，最后重试并解除。普通成员读取更新后的群名与原头像，禁言时发言收到 13003，解除后收到 0。数据库核对两条消息分别写入零次和一次。最后另一客户端恢复原群名，Android 留在群信息页等待名称自动刷新。数据库只记录改名、禁言、解除、还原群名四次变更。
+
+首次联测在从照片分享接收页返回后未读到预期的 PNG。测试探针现在等照片页连续三次可见且具备窗口焦点，再等主线程空闲后点击一次复制。仍然核对 MIME 类型和原图全部字节。该调整只涉及测试时序，未证明所有设备上的剪贴板行为。
+
+调整测试时序后，两个独立数据库的完整联测均通过。弱网回归另用 Android 网络探针验证 150–250 毫秒延迟、断网排队、恢复后单次投递、草稿和已读状态。

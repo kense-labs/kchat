@@ -2834,8 +2834,7 @@ fn main() {
             }
             if st.async_group_sync_target.len > 0 {
                 let gtid = st.async_group_sync_target;
-                st.async_group_sync_target.clear();
-                let _ = async_net::request_group_sync(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], gtid[..]);
+                if async_net::request_group_sync(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], gtid[..]) { st.async_group_sync_target.clear(); }
             }
             if st.async_blocked_pending {
                 st.async_blocked_pending = false;
@@ -2851,8 +2850,7 @@ fn main() {
                 }
             }
             if st.async_groups_pending {
-                st.async_groups_pending = false;
-                let _ = async_net::request_groups(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]);
+                if async_net::request_groups(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]) { st.async_groups_pending = false; }
             }
             if st.async_settings_pull_pending {
                 st.async_settings_pull_pending = false;
@@ -3118,8 +3116,7 @@ fn main() {
                     if nresp.kind == async_net::RESP_GROUP_ITEM {
                         staged_groups.push(nresp.group);
                     } else if nresp.ok && st.session.active {
-                        st.groups.clear();
-                        st.groups.append(staged_groups[..]);
+                        chat_state::apply_group_directory(st,staged_groups[..]);
                         changed = true;
                     }
                 } else if nresp.kind == async_net::RESP_ACTIVITY_ITEM &&

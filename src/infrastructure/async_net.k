@@ -57,6 +57,8 @@ const REQ_USER_BLOCK: i32 = 30;
 const REQ_USER_UNBLOCK: i32 = 31;
 const REQ_GROUP_ALIAS: i32 = 33;
 const REQ_GROUP_NOTICE: i32 = 34;
+const REQ_GROUP_TITLE: i32 = 35;
+const REQ_GROUP_MUTE: i32 = 36;
 const REQ_LOGOUT: i32 = 32;
 const REQ_ACTIVITY_FEED: i32 = 21;
 
@@ -409,10 +411,12 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             else if req.kind == REQ_USER_BLOCK { resp.ok = api_client::block_user(c,uid,err); }
             else if req.kind == REQ_USER_UNBLOCK { resp.ok = api_client::unblock_user(c,uid,err); }
             if !deliver<NetResp>(resp_ch,resp) { return; }
-        } else if req.kind == REQ_GROUP_ALIAS || req.kind == REQ_GROUP_NOTICE {
+        } else if req.kind >= REQ_GROUP_ALIAS && req.kind <= REQ_GROUP_MUTE {
             let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
-            var resp = NetResp { kind:RESP_GROUP_EDIT, seq:req.seq, done:true, flag_a:req.kind == REQ_GROUP_NOTICE, arg1:req.arg1, .. };
-            if resp.flag_a { resp.ok = api_client::set_group_announcement(c,req.arg1[..],req.payload[..],err); }
+            var resp = NetResp { kind:RESP_GROUP_EDIT, seq:req.seq, done:true, int_a:req.kind, arg1:req.arg1, .. };
+            if req.kind == REQ_GROUP_TITLE { resp.ok = api_client::update_group(c,req.arg1[..],req.payload[..],"",err); }
+            else if req.kind == REQ_GROUP_MUTE { resp.ok = api_client::set_group_mute(c,req.arg1[..],req.payload[..] == "1",err); }
+            else if req.kind == REQ_GROUP_NOTICE { resp.ok = api_client::set_group_announcement(c,req.arg1[..],req.payload[..],err); }
             else { resp.ok = api_client::set_member_display_name(c,req.arg1[..],"",req.payload[..],err); }
             if !deliver<NetResp>(resp_ch,resp) { return; }
         } else if req.kind == REQ_FEEDBACK {
@@ -1127,14 +1131,15 @@ fn request_sync_settings(w: Worker&, server_url: const u8[:], app_key: const u8[
 
 fn request_group_sync(w: Worker&, server_url: const u8[:], app_key: const u8[:],
                       auth_token: const u8[:], group_id: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 || group_id.len == 0 { return false; }
-    w.group_seq += 1;
-    var req = NetReq { kind: REQ_GROUP_SYNC, seq: w.group_seq, .. };
+    if !w.started || w.group_seq == 9223372036854775807 || auth_token.len == 0 || group_id.len == 0 { return false; }
+    var req = NetReq { kind: REQ_GROUP_SYNC, seq: w.group_seq+1, .. };
     cpy256(req.server_url, server_url);
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);
     cpy128(req.arg1, group_id);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.group_seq = req.seq;
+    return true;
 }
 
 fn request_blocked(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
@@ -1187,18 +1192,22 @@ fn request_contact_change(w: Worker&, server: const u8[:], app: const u8[:], tok
 }
 
 fn request_group_edit(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                      group: const u8[:], notice: bool, value: const u8[:]) -> bool {
+                      group: const u8[:], kind: i32, value: const u8[:]) -> bool {
     if !w.started || auth_token.len == 0 || auth_token.len > 512 || server_url.len > 256 ||
-       group.len == 0 || group.len > 128 || value.len > 512 || (!notice && value.len > 48) ||
+       group.len == 0 || group.len > 128 || kind < REQ_GROUP_ALIAS || kind > REQ_GROUP_MUTE ||
+       value.len > 512 || (kind == REQ_GROUP_ALIAS && value.len > 48) ||
+       (kind == REQ_GROUP_TITLE && (value.len == 0 || value.len > 64)) ||
+       (kind == REQ_GROUP_MUTE && value != "0" && value != "1") ||
        w.group_edit_seq == 9223372036854775807 { return false; }
-    w.group_edit_seq += 1;
-    var req = NetReq { kind:if notice { REQ_GROUP_NOTICE } else { REQ_GROUP_ALIAS },seq:w.group_edit_seq,.. };
+    var req = NetReq { kind:kind,seq:w.group_edit_seq+1,.. };
     cpy256(req.server_url,server_url);
     cpy128(req.app_key,app_key);
     cpy512(req.auth_token,auth_token);
     cpy128(req.arg1,group);
     req.payload.append(value);
-    return channel::try_send<NetReq>(w.req_ch,req) > 0;
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.group_edit_seq = req.seq;
+    return true;
 }
 
 fn request_feedback(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
@@ -1216,13 +1225,14 @@ fn request_feedback(w: Worker&, server_url: const u8[:], app_key: const u8[:], a
 }
 
 fn request_groups(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 { return false; }
-    w.groups_seq += 1;
-    var req = NetReq { kind: REQ_GROUPS, seq: w.groups_seq, .. };
+    if !w.started || w.groups_seq == 9223372036854775807 || auth_token.len == 0 { return false; }
+    var req = NetReq { kind: REQ_GROUPS, seq: w.groups_seq+1, .. };
     cpy256(req.server_url, server_url);
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.groups_seq = req.seq;
+    return true;
 }
 
 fn request_settings_pull(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {

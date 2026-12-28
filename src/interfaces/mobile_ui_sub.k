@@ -623,23 +623,25 @@ fn render_chat_info_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme
             let avatar_label = message::tr(zh,"Group avatar","群头像");
             mobile_kmob::rect(fb,0,y,ui.w,64,0,p.surface);
             mobile_kmob::text(fb,16,y,ui.w-104,64,avatar_label,15,400,p.strong,if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,rtl,true);
-            mobile_theme::draw_group_avatar(fb,p,st,ui,if rtl { 38 } else { ui.w-86 },y+8,48,st.active_target[..],ui.group_title[..]);
+            mobile_theme::draw_group_avatar(fb,p,st,ui,if rtl { 38 } else { ui.w-86 },y+8,48,st.active_target[..],st.active_title[..]);
             mobile_theme::draw_chevron_small(fb,if rtl { 18 } else { ui.w-18 },y+32,p.faint,rtl);
             if ui.portrait.seq == 0 {
                 mobile_kmob::add_hit(fb,mobile_theme::ACT_PICK_GROUP_AVATAR,0,0,y,ui.w,64,mobile_kmob::ROLE_BUTTON,"group_avatar",avatar_label);
             }
             y += 72;
             mobile_kmob::rect(fb,0,y,ui.w,108,0,p.surface);
-            mobile_kmob::text(fb,16,y,90,54,message::tr(zh,"Name","群聊名称"),15,400,p.strong,mobile_kmob::ALIGN_LEFT,true,rtl,true);
-            mobile_kmob::text(fb,108,y,ui.w-180,54,ui.group_title[..],14,400,p.muted,mobile_kmob::ALIGN_RIGHT,true,rtl,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,mobile_theme::MFLD_GROUP_TITLE,90,y,ui.w-160,54,mobile_kmob::ROLE_TEXT_INPUT,"group_title",ui.group_title[..]);
-            let save = message::tr(zh,"Save","保存");
-            mobile_kmob::text(fb,ui.w-66,y,60,54,save,14,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_RENAME_GROUP,0,ui.w-66,y,60,54,mobile_kmob::ROLE_BUTTON,"group_save",save);
+            let busy = ui.group_edit.seq != 0;
+            let name = message::tr(zh,"Name","群聊名称");
+            mobile_kmob::text(fb,if rtl { ui.w-106 } else { 16 },y,90,54,name,15,400,p.strong,if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,rtl,true);
+            mobile_kmob::text(fb,if rtl { 38 } else { 110 },y,ui.w-148,54,st.active_title[..],14,400,p.muted,if rtl { mobile_kmob::ALIGN_LEFT } else { mobile_kmob::ALIGN_RIGHT },true,rtl,true);
+            mobile_theme::draw_back_chevron(fb,if rtl { 19 } else { ui.w-19 },y+27,p.faint,!rtl);
+            if !busy { mobile_kmob::add_hit(fb,mobile_theme::ACT_EDIT_GROUP_FIELD,async_net::REQ_GROUP_TITLE,0,y,ui.w,54,mobile_kmob::ROLE_BUTTON,"group_title",st.active_title[..]); }
+            mobile_kmob::line(fb,16,y+53,ui.w,y+53,6,p.divider);
             y += 54;
-            let mute = if st.group_silent { message::tr(zh,"Unmute group","解除全员禁言") } else { message::tr(zh,"Mute all","全员禁言") };
-            mobile_kmob::text(fb,16,y,ui.w-32,54,mute,15,400,p.strong,mobile_kmob::ALIGN_LEFT,true,rtl,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_GROUP_SILENT,0,0,y,ui.w,54,mobile_kmob::ROLE_BUTTON,"group_mute",mute);
+            let mute = if busy && ui.group_edit.kind == async_net::REQ_GROUP_MUTE { message::tr(zh,"Updating…","正在更新…") }
+                else if st.group_silent { message::tr(zh,"Unmute group","解除全员禁言") } else { message::tr(zh,"Mute all","全员禁言") };
+            mobile_kmob::text(fb,16,y,ui.w-32,54,mute,15,400,p.strong,if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,rtl,true);
+            if !busy { mobile_kmob::add_hit(fb,mobile_theme::ACT_GROUP_SILENT,0,0,y,ui.w,54,mobile_kmob::ROLE_BUTTON,"group_mute",mute); }
             y += 62;
         }
         // Group Announcement & My Group Nickname
@@ -648,12 +650,13 @@ fn render_chat_info_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme
             let ry = if row == 0 { y } else { y+54 };
             let notice = row == 0;
             let label = if notice { message::tr(zh,"Notice","群公告") } else { message::tr(zh,"My Alias","我在本群的昵称") };
-            let saved = mobile_group_edit::saved(st,notice);
+            let kind = if notice { async_net::REQ_GROUP_NOTICE } else { async_net::REQ_GROUP_ALIAS };
+            let saved = mobile_group_edit::saved(st,kind);
             let item = if saved.len > 0 { saved } else if notice { message::tr(zh,"None","未设置") } else { st.session.nickname[..] };
             mobile_kmob::text(fb,if rtl { ui.w-134 } else { 16 },ry,118,54,label,15,400,p.strong,if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT },true,rtl,true);
             mobile_kmob::text(fb,if rtl { 38 } else { 140 },ry,ui.w-178,54,item,14,400,p.muted,if rtl { mobile_kmob::ALIGN_LEFT } else { mobile_kmob::ALIGN_RIGHT },true,rtl,true);
             mobile_theme::draw_back_chevron(fb,if rtl { 19 } else { ui.w-19 },ry+27,p.faint,!rtl);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_EDIT_GROUP_FIELD,row as! i32,0,ry,ui.w,54,mobile_kmob::ROLE_BUTTON,if notice { "grp_ann" } else { "grp_nk" },item);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_EDIT_GROUP_FIELD,kind,0,ry,ui.w,54,mobile_kmob::ROLE_BUTTON,if notice { "grp_ann" } else { "grp_nk" },item);
         }
         mobile_kmob::line(fb,16,y+53,ui.w,y+53,6,p.divider);
         y += 116;
@@ -1272,6 +1275,8 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         else if a == mobile_theme::ACT_ADMIN { message::tr(zh,"Make admin","设为管理员") }
         else if a == mobile_theme::ACT_TRANSFER { message::tr(zh,"Transfer ownership","转让群主") }
         else if a == mobile_theme::ACT_KICK { message::tr(zh,"Remove member","移出群聊") }
+        else if a == mobile_theme::ACT_GROUP_SILENT && ui.group_edit.draft[..] == "1" { message::tr(zh,"Mute all","全员禁言") }
+        else if a == mobile_theme::ACT_GROUP_SILENT { message::tr(zh,"Unmute group","解除全员禁言") }
         else if a == mobile_theme::ACT_DISSOLVE { message::tr(zh,"Dissolve group","解散群聊") }
         else if a == mobile_theme::ACT_GRP_QUIT { message::tr(zh,"Leave group","退出群聊") }
         else if a == mobile_theme::ACT_FAV_DELETE { message::tr(zh,"Remove from favorites","取消收藏") }
@@ -1434,13 +1439,14 @@ fn render_group_edit(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
                      st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
     let zh = st.zh;
     let rtl = st.rtl;
-    let notice = ui.group_edit.notice;
-    let editable = mobile_group_edit::allowed(notice,st.group_role,mobile_group_edit::member_index(st) >= 0);
+    let notice = ui.group_edit.kind == async_net::REQ_GROUP_NOTICE;
+    let rename = ui.group_edit.kind == async_net::REQ_GROUP_TITLE;
+    let editable = mobile_group_edit::allowed(ui.group_edit.kind,st.group_role,mobile_group_edit::member_index(st) >= 0);
     let busy = ui.group_edit.seq != 0;
-    let title = if notice { message::tr(zh,"Group notice","群公告") } else { message::tr(zh,"My alias","我在本群的昵称") };
+    let title = if rename { message::tr(zh,"Group name","群聊名称") } else if notice { message::tr(zh,"Group notice","群公告") } else { message::tr(zh,"My alias","我在本群的昵称") };
     mobile_kmob::rect(fb,0,0,ui.w,ui.h,0,p.bg);
     let y = mobile_theme::draw_nav_header(fb,p,ui,title,rtl)+12;
-    let field = if notice { mobile_theme::MFLD_GRP_ANNOUNCE } else { mobile_theme::MFLD_GRP_NICK };
+    let field = if rename { mobile_theme::MFLD_GROUP_TITLE } else if notice { mobile_theme::MFLD_GRP_ANNOUNCE } else { mobile_theme::MFLD_GRP_NICK };
     var value: u8[>..] = [];
     value.append(ui.group_edit.draft[..]);
     if ui.focused_field == field { value.append(ui.ime_composing[..]); }
@@ -1451,7 +1457,7 @@ fn render_group_edit(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
             else if notice { message::tr(zh,"Post","发布") } else { message::tr(zh,"Save","保存") };
         mobile_kmob::rect(fb,bx+4,ui.safe_top+8,56,32,7,if enabled { p.primary_deep } else { p.tonal_pressed });
         mobile_kmob::text(fb,bx+4,ui.safe_top+8,56,32,save,14,600,if enabled { 0xffffffff } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
-        if enabled { mobile_kmob::add_hit(fb,if notice { mobile_theme::ACT_GRP_SAVE_ANNOUNCE } else { mobile_theme::ACT_GRP_SAVE_NICK },0,bx,ui.safe_top,64,48,mobile_kmob::ROLE_BUTTON,"group_submit",save); }
+        if enabled { mobile_kmob::add_hit(fb,if rename { mobile_theme::ACT_RENAME_GROUP } else if notice { mobile_theme::ACT_GRP_SAVE_ANNOUNCE } else { mobile_theme::ACT_GRP_SAVE_NICK },0,bx,ui.safe_top,64,48,mobile_kmob::ROLE_BUTTON,"group_submit",save); }
     }
     let room = mobile_nav::keyboard_top(ui.h,ui.safe_bottom,ui.kb_height)-y-52;
     let cap: i32 = if notice { 320 } else { 92 };
@@ -1459,7 +1465,7 @@ fn render_group_edit(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     if h < 36 { return; }
     let w = ui.w-48;
     let al = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
-    let display = if value.len > 0 { value[..] } else if notice { message::tr(zh,"No notice","暂无群公告") } else { message::tr(zh,"Use profile name","使用个人昵称") };
+    let display = if value.len > 0 { value[..] } else if rename { message::tr(zh,"Enter group name","输入群聊名称") } else if notice { message::tr(zh,"No notice","暂无群公告") } else { message::tr(zh,"Use profile name","使用个人昵称") };
     var mw: i32 = 0;
     var mh: i32 = 0;
     mobile_host::measure_text(display,16,400,w,mw,mh);
@@ -1483,14 +1489,15 @@ fn render_group_edit(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
         mobile_kmob::add_hit(fb,mobile_theme::ACT_CLEAR_GROUP_FIELD,0,x,y+h,68,48,mobile_kmob::ROLE_BUTTON,"group_clear",clear);
     }
     let invalid = !mobile_group_edit::valid(ui.group_edit,trim(value[..]));
-    let stale = mobile_group_edit::saved(st,notice) != ui.group_edit.original[..];
+    let stale = mobile_group_edit::saved(st,ui.group_edit.kind) != ui.group_edit.original[..];
     var status: u8[>..] = [];
     if stale { status.append(message::tr(zh,"Updated elsewhere. Reopen.","内容已更新，请重新打开")); }
+    else if rename && trim(value[..]).len == 0 { status.append(message::tr(zh,"Name required","群名称不能为空")); }
     else if invalid { status.append(message::tr(zh,"Invalid or too long","格式错误或超出长度限制")); }
     else if ui.group_edit.failed { status.append(message::tr(zh,"Save failed. Retry.","保存失败，请重试")); }
     else {
         format(status,trim(value[..]).len);
-        status.append(if notice { " / 512" } else { " / 48" });
+        status.append(if notice { " / 512" } else if rename { " / 64" } else { " / 48" });
         status.append(message::tr(zh," bytes"," 字节"));
     }
     let sx: i32 = if rtl { 80 } else { 16 };
