@@ -1063,14 +1063,11 @@ fn paint_overlay(s: Session&, images: desktop::Images&, scene: kgpui::Scene&, vp
 
     let scrim = kgpui::Color { 0, 0, 0 };
     let scrim_op: f32 = 0.44;
+    // A single scrim avoids subpixel cracks and double-darkened joins.
+    // Keep the full asset transform, restricting only its clip to the selection.
+    scene.draw(vp, vp, scrim, kgpui::Paint.Fill { 0.0 }, scrim_op);
     if has_box && rw >= 2.0 && rh >= 2.0 {
-        // 4-strip scrim keeping the selected window/region 100% crisp and bright
-        if ry > 0.0 { scene.draw(vp, kgpui::Rect { 0.0, 0.0, vp.w, ry }, scrim, kgpui::Paint.Fill { 0.0 }, scrim_op); }
-        if ry + rh < vp.h { scene.draw(vp, kgpui::Rect { 0.0, ry + rh, vp.w, vp.h - (ry + rh) }, scrim, kgpui::Paint.Fill { 0.0 }, scrim_op); }
-        if rx > 0.0 { scene.draw(vp, kgpui::Rect { 0.0, ry, rx, rh }, scrim, kgpui::Paint.Fill { 0.0 }, scrim_op); }
-        if rx + rw < vp.w { scene.draw(vp, kgpui::Rect { rx + rw, ry, vp.w - (rx + rw), rh }, scrim, kgpui::Paint.Fill { 0.0 }, scrim_op); }
-    } else {
-        scene.draw(vp, vp, scrim, kgpui::Paint.Fill { 0.0 }, scrim_op);
+        let _ = scene.image_asset(kgpui::Rect { rx, ry, rw, rh }, vp, s.screen_asset, kgpui::Fit.Fill);
     }
 
     // 3) Live annotations clipped strictly to selection box

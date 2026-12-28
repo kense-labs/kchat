@@ -1007,6 +1007,18 @@ fn check_composer_files(drv: kgpui::TestDriver&, app: kgpui::App<i64>&, tree: kg
 }
 
 fn main() {
+    assert(kchat_ui::grouped_time(0, 179999));
+    assert(!kchat_ui::grouped_time(0, 180000));
+    assert(!kchat_ui::grouped_time(10, 9));
+    assert(!kchat_ui::grouped_time(57599999, 57600000));
+    var first = chat_state::ChatMessage { sender_id: "a", msg_time: 1, .. };
+    var second = chat_state::ChatMessage { sender_id: "a", msg_time: 2, .. };
+    assert(kchat_ui::joins_previous(first, second));
+    second.is_recalled = true;
+    assert(!kchat_ui::joins_previous(first, second));
+    second.is_recalled = false;
+    second.msg_type = message::MSG_SYS;
+    assert(!kchat_ui::joins_previous(first, second));
     assert(host_platform::is_macos_name("darwin") && host_platform::is_macos_name("macos"));
     assert(!host_platform::is_macos_name("linux") && !host_platform::is_macos_name("windows"));
     check_desktop_regressions();
@@ -2335,11 +2347,16 @@ fn main() {
         chat_state::handle_ws_event(ns, nwsc, ev_active);
         assert(!ns.notify_event_pending && ns.notify_banner_until == 0);
         // Same active conversation while window unfocused -> fires notification + bounce
+        let initial_unread = chat_state::status_unread(ns);
         ns.window_focused = false;
         ev_active.down_msg.msg_id.clear(); ev_active.down_msg.msg_id.append("n-2");
         ev_active.down_msg.msg_content.clear(); ev_active.down_msg.msg_content.append("{\"content\":\"bg ping\"}");
         chat_state::handle_ws_event(ns, nwsc, ev_active);
         assert(ns.notify_event_pending && ns.notify_event_bounce && ns.notify_title[..] == "Bob" && ns.notify_body[..] == "bg ping");
+        assert(chat_state::status_unread(ns) == initial_unread + 1);
+        ns.notify_dock_badge = false;
+        assert(chat_state::status_unread(ns) == 0);
+        ns.notify_dock_badge = true;
         // Foreground window on DIFFERENT conversation -> banner clickable, no dock bounce
         ns.window_focused = true;
         ns.notify_event_pending = false;
@@ -2522,6 +2539,32 @@ fn main() {
         }
         assert(opaque_px > 180 && opaque_px < 650 && min_y >= 7 && max_y <= 36);
 
+        // System tray unread badge: zero keeps the original icon, while
+        // positive counts add a red badge and renderer-independent white glyphs.
+        var tray_plain: u8[>..] = [];
+        window_frame::render_tray_badge(tray_k[..], 44, 0, tray_plain);
+        assert(tray_plain.len == tray_k.len);
+        for pi in tray_k.len { assert(tray_plain[pi] == tray_k[pi]); }
+        var tray_badge: u8[>..] = [];
+        window_frame::render_tray_badge(tray_k[..], 44, 7, tray_badge);
+        assert(tray_badge.len == tray_k.len);
+        var red_px: i64 = 0;
+        var white_px: i64 = 0;
+        for pi in 44 * 44 {
+            if tray_badge[pi * 4] == 0xe5 && tray_badge[pi * 4 + 1] == 0x39 && tray_badge[pi * 4 + 2] == 0x35 { red_px += 1; }
+            if tray_badge[pi * 4] == 0xff && tray_badge[pi * 4 + 1] == 0xff && tray_badge[pi * 4 + 2] == 0xff && tray_badge[pi * 4 + 3] == 0xff { white_px += 1; }
+        }
+        assert(red_px > 20 && white_px > 4);
+        var small: u8[>..] = [];
+        small.resize(32 * 32 * 4, 0);
+        window_frame::render_tray_badge(small[..], 32, 99, tray_plain);
+        window_frame::render_tray_badge(small[..], 32, 100, tray_badge);
+        assert(tray_plain[..] != tray_badge[..]);
+        window_frame::render_tray_badge(small[..], 32, 999, tray_plain);
+        assert(tray_plain[..] == tray_badge[..]);
+        window_frame::render_tray_badge(small[..], 32, 0, tray_badge);
+        assert(tray_badge[..] == small[..]);
+
         // WeChat-aligned dark photo lightbox: full-viewport stage, zoom/reset/rotate, copy & save toolbar
         var lbst = chat_state::KChatState { .. };
         chat_state::seed_demo_state(lbst);
@@ -2629,11 +2672,11 @@ fn main() {
         let elapsed_ns = time::monotonic_ns() - t0;
         let elapsed_ms = elapsed_ns / 1000000;
         let avg_x100 = (elapsed_ns / 60) / 10000;
-        assert(elapsed_ms < 960); // 60 frames must stay strictly under 16ms/frame budget
         var perf_msg: u8[>..] = [];
         format(perf_msg, "ui_test: 60-frame rich-chat benchmark (40 convs + 60 @mention/rich msgs) = ",
                elapsed_ms, "ms total (", avg_x100 / 100, ".", if avg_x100 % 100 < 10 { "0" } else { "" }, avg_x100 % 100, "ms/frame)\n");
         print(perf_msg[..]);
+        assert(elapsed_ms < 960); // 60 frames must stay strictly under 16ms/frame budget
     }
 
     // 16. Popover & modal native Gaussian BoxShadow elevation (light + dark, zero banded shadow rects)

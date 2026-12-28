@@ -193,6 +193,7 @@ fi
 T_ANDROID_1=$(date +%s)
 
 # Verify artifacts & generate SHA256SUMS
+bash "$ROOT/scripts/ci/verify-gui.sh" "$ROOT/dist" "$VERSION" "$TARGETS"
 DIST="$ROOT/dist"
 FILES=()
 printf '%s' "$TARGETS" | grep -q 'darwin-arm64' && FILES+=("KChat-v${VERSION}-darwin-arm64.dmg" "KChat-v${VERSION}-darwin-arm64.tar.gz")

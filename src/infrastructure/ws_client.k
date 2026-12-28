@@ -95,7 +95,7 @@ root struct WsClient {
     last_ping_ms:      i64              = 0,
     last_ping_sent_ms: i64              = 0,
     last_rtt_ms:       i32              = 0,
-    // The Android frame loop owns both buffers. Never resize tx_active
+    // The UI frame loop owns both buffers. Never resize tx_active
     // while TLS may require a retry with the identical buffer and length.
     nonblocking_tx: bool = false,
     tx_active: u8[>..] = [],
@@ -109,6 +109,21 @@ root struct WsClient {
     rx_buf:         u8[>..]          = [],
     pending_pub:    PendingTag[>..]  = [],
     pending_qry:    PendingTag[>..]  = [],
+}
+
+// On focus return, advance the next ping without replacing an outstanding
+// pong deadline or bypassing queued frames. Ignore rapid focus changes.
+fn resume_probe_due(connected: bool, pending: bool, now: i64, last: i64) -> bool
+    ensures idle: !result || (connected && !pending)
+    ensures interval: result == (connected && !pending && last >= 0 && now >= last && now - last >= 5000)
+{
+    return connected && !pending && last >= 0 && now >= last && now - last >= 5000;
+}
+
+fn probe_on_resume(c: WsClient&, now: i64) {
+    if resume_probe_due(c.connected, c.last_ping_sent_ms != 0 || c.tx_ping, now, c.last_ping_ms) {
+        c.last_ping_ms = now - HEARTBEAT_INTERVAL_MS;
+    }
 }
 
 fn reply_data(c: const WsClient&, ev: const WsEvent&) -> const u8[:] {
@@ -766,7 +781,7 @@ fn poll(c: WsClient&, timeout_ms: i32, events: WsEvent[>..]&) -> bool {
         return false;
     }
 
-    // A pong may already be queued when Android resumes the frame loop.
+    // A pong may already be queued when the client resumes the frame loop.
     // Consume it before evaluating the deadline, without replacing a pending ping.
     if !drain_frames(c, events) { return false; }
     let overdue = c.connected && heartbeat_expired(mono_ms(), c.last_ping_sent_ms);

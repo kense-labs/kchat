@@ -2,6 +2,7 @@
 // accessibility, resizing and fullscreen, but draw the chat all the way up.
 namespace window_frame;
 import std;
+import src.domain.unread;
 import os;
 import ffi;
 import kgpui;
@@ -145,6 +146,8 @@ extern fn sdl_get_window_flags(w: u64) -> u64 = "SDL_GetWindowFlags";
 extern fn sdl_create_surface_from(w: i32, h: i32, fmt: u32, pixels: u64, pitch: i32) -> u64 = "SDL_CreateSurfaceFrom";
 extern fn sdl_destroy_surface(surf: u64) = "SDL_DestroySurface";
 extern fn sdl_create_tray(icon: u64, tooltip: u64) -> u64 = "SDL_CreateTray";
+extern fn sdl_set_tray_icon(tray: u64, icon: u64) = "SDL_SetTrayIcon";
+extern fn sdl_set_tray_tooltip(tray: u64, tooltip: u64) = "SDL_SetTrayTooltip";
 extern fn sdl_destroy_tray(tray: u64) = "SDL_DestroyTray";
 extern fn sdl_create_tray_menu(tray: u64) -> u64 = "SDL_CreateTrayMenu";
 extern fn sdl_insert_tray_entry(menu: u64, pos: i32, label: u64, flags: u32) -> u64 = "SDL_InsertTrayEntryAt";
@@ -163,6 +166,10 @@ var g_saw_inactive_since_hide: bool = false;
 var g_sdl_push_event_fn:      u64  = 0;
 var g_tray_handle:            u64  = 0;
 var g_tray_icon_rgba:         u8[>..] = [];
+var g_status_button:          u64 = 0;
+var g_tray_render_rgba:       u8[>..] = [];
+var g_tray_icon_side:         i64 = 0;
+var g_tray_badge_count:       i64 = -1;
 var g_global_block_isa:       u64  = 0;
 var g_global_block_checked:   bool = false;
 var g_sdl_window:             u64  = 0;
@@ -510,6 +517,11 @@ fn system_is_dark() -> bool {
     return true;
 }
 
+fn badge_label(count: i64, out: u8[>..]&) {
+    let n = unread::display_count(count);
+    if n == 100 { out.append("99+"); } else if n > 0 { format(out, n); }
+}
+
 fn set_dock_badge(count: i64) {
     if !macos::load_appkit() { return; }
     let pool = macos::pool_push(macos::system.push);
@@ -523,7 +535,7 @@ fn set_dock_badge(count: i64) {
         return;
     }
     var lbl: u8[>..] = [];
-    if count > 99 { lbl.append("99+"); } else { format(lbl, count); }
+    badge_label(count, lbl);
     macos::notify1(macos::system.msg, tile, macos::selector("setBadgeLabel:"), macos::string(lbl[..]));
 }
 
@@ -531,15 +543,17 @@ fn set_dock_badge(count: i64) {
 // a dock badge API. The count is intentionally capped so a burst of messages
 // does not make the title bar jump in width.
 fn set_status_badge(count: i64) {
-    if g_sdl_window == 0 { return; }
-    var title: u8[>..] = [];
-    title.append("KChat");
-    if count > 0 {
-        title.append(" · ");
-        if count > 99 { title.append("99+"); } else { format(title, count); }
+    if g_sdl_window != 0 {
+        var title: u8[>..] = [];
+        title.append("KChat");
+        if count > 0 {
+            title.append(" · ");
+            badge_label(count, title);
+        }
+        title.push(0);
+        sdl_set_window_title(g_sdl_window, ffi::slice_ptr(title[..]));
     }
-    title.push(0);
-    sdl_set_window_title(g_sdl_window, ffi::slice_ptr(title[..]));
+    update_tray_badge(count);
 }
 
 fn bounce_dock() {
@@ -1066,6 +1080,105 @@ fn tray_alpha_from_cov(cov: i64) -> i64
     return if a > 255 { 255 } else { a };
 }
 
+// Five-row, three-column bitmap glyphs keep the status icon independent of
+// platform font availability. The tray icon remains legible at 16, 22 and 32
+// logical pixels on macOS, Windows and Linux.
+fn tray_badge_glyph(digit: u8, row: i32) -> u8
+    requires valid_digit: digit <= 9
+    requires valid_row: row >= 0 && row < 5
+{
+    let glyphs: u8[50] = [
+        7,5,5,5,7, 2,6,2,2,7, 7,1,7,4,7, 7,1,7,1,7,
+        5,5,7,1,1, 7,4,7,1,7, 7,4,7,5,7, 7,1,1,1,1,
+        7,5,7,5,7, 7,5,7,1,7
+    ];
+    return glyphs[(digit as i32) * 5 + row];
+}
+
+fn tray_badge_char(ch: u8, row: i32) -> u8 {
+    if ch >= 48 && ch <= 57 { return tray_badge_glyph(ch - 48, row); }
+    if ch == 43 { return if row == 2 { 7 } else if row == 1 || row == 3 { 2 } else { 0 }; }
+    return 0;
+}
+
+fn render_tray_badge(base: const u8[:], side: i64, count: i64, out: u8[>..]&)
+    requires valid_side: side >= 16 && side <= 128
+    requires valid_base: base.len == side * side * 4
+    ensures same_len: out.len == base.len
+{
+    out.resize(base.len, 0);
+    for i in base.len { out[i] = base[i]; }
+    if count <= 0 { return; }
+
+    var label: u8[>..] = [];
+    badge_label(count, label);
+    let scale: i64 = if side >= 32 { 2 } else { 1 };
+    let glyph_w: i64 = 3 * scale;
+    let gap: i64 = scale;
+    let text_w: i64 = label.len * glyph_w + (label.len - 1) * gap;
+    let inset: i64 = 2 * scale;
+    let badge_h: i64 = 5 * scale + inset * 2;
+    let badge_w = if text_w + inset * 2 < badge_h { badge_h } else { text_w + inset * 2 };
+    let bx = side - badge_w - 1;
+    let by: i64 = 1;
+    let radius = badge_h / 2;
+    for y in badge_h {
+        for x in badge_w {
+            let dx = if x < radius { radius - x - 1 } else if x >= badge_w - radius { x - (badge_w - radius) } else { 0 };
+            let dy = y - radius;
+            if dx * dx + dy * dy > radius * radius { continue; }
+            let off = ((by + y) * side + bx + x) * 4;
+            out[off] = 0xe5; out[off + 1] = 0x39; out[off + 2] = 0x35; out[off + 3] = 0xff;
+        }
+    }
+    let tx: i64 = bx + (badge_w - text_w) / 2;
+    let ty: i64 = by + (badge_h - 5 * scale) / 2;
+    for ci in label.len {
+        for row in 5 {
+            let bits = tray_badge_char(label[ci], row as! i32);
+            for col in 3 {
+                if (bits & (1 << (2 - col))) == 0 { continue; }
+                for sy in scale {
+                    for sx in scale {
+                        let px = tx + ci * (glyph_w + gap) + col * scale + sx;
+                        let py = ty + row * scale + sy;
+                        if px >= 0 && px < side && py >= 0 && py < side {
+                            let off = (py * side + px) * 4;
+                            out[off] = 0xff; out[off + 1] = 0xff; out[off + 2] = 0xff; out[off + 3] = 0xff;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn update_tray_badge(count: i64) {
+    if g_tray_handle == 0 || count == g_tray_badge_count { return; }
+    var tip: u8[>..] = [];
+    tip.append("KChat");
+    if count > 0 { format(tip, " · ", count); }
+    tip.push(0);
+    sdl_set_tray_tooltip(g_tray_handle, ffi::slice_ptr(tip[..]));
+    if g_status_button != 0 {
+        // Keep the template image adaptive to the menu bar appearance.
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        var label: u8[>..] = [];
+        badge_label(count, label);
+        macos::notify1(macos::system.msg, g_status_button, macos::selector("setImagePosition:"), if count > 0 { 2 } else { 1 });
+        macos::notify1(macos::system.msg, g_status_button, macos::selector("setTitle:"), macos::string(label[..]));
+    } else if g_tray_icon_side > 0 {
+        render_tray_badge(g_tray_icon_rgba[..], g_tray_icon_side, count, g_tray_render_rgba);
+        let surf = sdl_create_surface_from(g_tray_icon_side as i32, g_tray_icon_side as i32, SDL_PIXELFORMAT_RGBA32,
+                                           ffi::slice_ptr(g_tray_render_rgba[..]), (g_tray_icon_side * 4) as i32);
+        if surf == 0 { return; }
+        sdl_set_tray_icon(g_tray_handle, surf);
+        sdl_destroy_surface(surf);
+    }
+    g_tray_badge_count = count;
+}
+
 // Rasterize KChat's official "K" mark (assets/kchat-flat.svg) as a colorless monochrome
 // macOS menu bar template icon (RGB=0, anti-aliased alpha, transparent background, ~14pt optical height in 22pt).
 fn render_macos_tray_k_template(out: u8[>..]&, side: i64)
@@ -1122,11 +1235,13 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     if is_macos {
         // Apple HIG: monochrome black+alpha "K" template icon at 44x44 (@2x of 22pt menu bar).
         let side: i64 = 44;
+        g_tray_icon_side = side;
         render_macos_tray_k_template(g_tray_icon_rgba, side);
         surf = sdl_create_surface_from(44, 44, SDL_PIXELFORMAT_RGBA32, ffi::slice_ptr(g_tray_icon_rgba[..]), 44 * 4);
     } else if lw > 0 && lh > 0 && logo_rgba.len == lw * lh * 4 {
         // Windows / Linux system trays expect full-color app icons.
         let side: i64 = 32;
+        g_tray_icon_side = side;
         g_tray_icon_rgba.resize(side * side * 4, 0);
         for y in side {
             let sy = (2 * y + 1) * lh / (2 * side);
@@ -1146,6 +1261,7 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
     g_tray_handle = sdl_create_tray(surf, ffi::slice_ptr(tip[..]));
     if surf != 0 { sdl_destroy_surface(surf); }
     if g_tray_handle == 0 { return; }
+    g_tray_badge_count = -1;
     if is_macos {
         // Mark NSStatusItem's NSImage as template so macOS auto-adapts to Light/Dark menu bars.
         // shortcut: reads SDL_Tray.statusItem at offset 8 guarded by isKindOfClass:NSStatusItem; switch to public API if SDL3 adds SDL_SetTrayIconTemplate.
@@ -1155,6 +1271,7 @@ fn install_background_tray(logo_rgba: const u8[:], lw: i64, lh: i64, zh: bool) {
         let cls_si = macos::cls("NSStatusItem");
         if status_item != 0 && cls_si != 0 && macos::call(status_item, "isKindOfClass:", cls_si) != 0 {
             let btn = macos::get(status_item, "button");
+            g_status_button = btn;
             let img = if btn != 0 { macos::get(btn, "image") } else { 0 };
             if img != 0 {
                 macos::notify1(macos::system.msg, img, macos::selector("setTemplate:"), 1);
@@ -1189,7 +1306,11 @@ fn destroy_background_tray() {
         sdl_destroy_tray(g_tray_handle);
         g_tray_handle = 0;
     }
+    g_status_button = 0;
     g_tray_icon_rgba.clear();
+    g_tray_render_rgba.clear();
+    g_tray_icon_side = 0;
+    g_tray_badge_count = -1;
 }
 
 fn take_hide_request() -> bool {

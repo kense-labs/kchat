@@ -32,7 +32,7 @@ cd "$KCHAT_DIR"
 if [ "$WANT_BACKEND" -eq 1 ]; then
     if ! curl -sf http://127.0.0.1:9000/health >/dev/null 2>&1; then
         echo "[kchat:dev] starting all self-contained KChat services + kfik gateway via kact (port=$KACT_PORT)..."
-        make build-client
+        make build-server build-client
         kact up --port "$KACT_PORT" >build/kchat_kact_dev.log 2>&1 &
         UP_PID=$!
         STARTED_KACT=1
