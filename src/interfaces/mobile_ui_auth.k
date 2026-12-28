@@ -497,7 +497,8 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     let lbl_col = if from_auth { mobile_kmob::rgba(0x9ea5bc) } else { p.muted };
     let val_col = if from_auth { mobile_kmob::rgba(0xf4f5fa) } else { p.strong };
 
-    let card_h: i32 = 192;
+    // Android is a single KChat instance. Workspace routing remains internal.
+    let card_h: i32 = 136;
     mobile_kmob::rect(fb, mgn, y, cw, card_h, 18, card_bg, card_rim, 1);
 
     // Field 1: Service API URL
@@ -516,22 +517,7 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     }
     mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_SERVER_URL, mgn + 10, y + 32, cw - 20, 52, mobile_kmob::ROLE_TEXT_INPUT, "in_server_url", srv_disp[..]);
 
-    // Field 2: Workspace ID
-    let f2 = ui.focused_field == mobile_theme::MFLD_ORG_ID;
-    mobile_kmob::text(fb, mgn + 16, y + 94, cw - 32, 18, message::tr(zh, "Workspace ID", "工作区号"), 12, 500, lbl_col, al, true, rtl, true);
-    mobile_kmob::rect(fb, mgn + 14, y + 116, cw - 28, 44, 12, inp_bg, if f2 { p.primary } else { inp_rim }, 1);
-    var org_disp: u8[>..] = [];
-    org_disp.append(st.in_org[..]);
-    if f2 && ui.ime_composing.len > 0 { org_disp.append(ui.ime_composing[..]); }
-    mobile_kmob::text(fb, mgn + 26, y + 116, cw - 52, 44, org_disp[..], 14, 400, val_col, mobile_kmob::ALIGN_LEFT, true, false, true);
-    if f2 {
-        var cw2: i32 = 0; var ch2: i32 = 0;
-        mobile_host::measure_text(org_disp[..], 14, 400, cw - 52, cw2, ch2);
-        let cx2 = if mgn + 26 + cw2 + 2 < mgn + cw - 24 { mgn + 26 + cw2 + 2 } else { mgn + cw - 26 };
-        mobile_kmob::rect(fb, cx2, y + 128, 2, 20, 1, p.primary);
-    }
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_ORG_ID, mgn + 10, y + 112, cw - 20, 52, mobile_kmob::ROLE_TEXT_INPUT, "in_org_id", org_disp[..]);
-    mobile_kmob::text(fb, mgn + 16, y + 166, cw - 32, 18, message::tr(zh, "Supports http:// or https:// private KChat gateways", "支持 http:// 或 https:// 私有 KChat 网关"), 11, 400, mobile_kmob::rgba(0x7c839b), al, true, rtl, true);
+    mobile_kmob::text(fb, mgn + 16, y + 94, cw - 32, 18, message::tr(zh, "KChat single-instance gateway", "KChat 单实例网关"), 11, 400, mobile_kmob::rgba(0x7c839b), al, true, rtl, true);
     y += card_h + 14;
 
     // 4. Unified Obsidian Glass Gateway Status Pill (clean user-facing label, zero internal jargon!)
