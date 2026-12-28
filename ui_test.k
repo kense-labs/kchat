@@ -870,6 +870,13 @@ fn check_desktop_regressions() {
     assert(fmt_a[..] == "hello");
     // Verify compact 60dp ActivityBar (120px @2x) and tightened macOS traffic-light placement inside it
     assert(bounds_of(tree, 100).w == 120.0);
+    assert(window_frame::needs_startup_maximize(1120, 740, 800, 552));
+    assert(window_frame::needs_startup_maximize(1120, 740, 1366, 720));
+    assert(window_frame::needs_startup_maximize(1120, 740, 1024, 900));
+    assert(!window_frame::needs_startup_maximize(1120, 740, 1120, 740));
+    assert(!window_frame::needs_startup_maximize(1120, 740, 1920, 1032));
+    assert(!window_frame::needs_startup_maximize(1120, 740, 0, 552));
+    assert(!window_frame::needs_startup_maximize(-1, 740, 800, 552));
     assert(window_frame::use_macos_ime(false, true));
     assert(!window_frame::use_macos_ime(false, false));
     assert(!window_frame::use_macos_ime(true, true));
