@@ -13,7 +13,6 @@ import server.domain.types;
 import server.domain.json_codec;
 import server.domain.token;
 import server.domain.eth_wallet;
-import server.domain.wallet_link;
 import server.infrastructure.wallet_repo;
 import server.interfaces.wallet_console;
 import server.infrastructure.id_gen;
@@ -270,9 +269,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var html: u8[>..] = [];
         var nonce: u8[>..] = [];
         id_gen::rand_alnum(32, nonce);
-        var device: u8[>..] = []; var platform: u8[>..] = []; var proof: u8[>..] = [];
-        if valid && !wallet_repo::pairing(db, cid[..], ak[..], device, platform, proof) { valid = false; }
-        wallet_console::render(cid[..], ak[..], msg[..], valid, is_zh, nonce[..], html, device[..], platform[..]);
+        wallet_console::render(cid[..], ak[..], msg[..], valid, is_zh, nonce[..], html, "", "");
         kboot_http::resp_set_header(resp, "Content-Security-Policy", str("default-src 'none'; base-uri 'none'; script-src 'nonce-", nonce[..], "'; style-src 'nonce-", nonce[..], "'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"));
         kboot_http::resp_set_header(resp, "Referrer-Policy", "no-referrer");
         kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
@@ -329,7 +326,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    // ---- Auth: KChat Wallet and MetaMask (EIP-191 personal_sign) ----
+    // ---- Auth: KChat Wallet (EIP-191 personal_sign) ----
     if sub == "/auth/wallet/challenge" || sub == "/auth/wallet/poll" {
         let code = admission_service::login_status(db, appkey);
         if code != admin_policy::ALLOW { admission_http::deny(resp, code); return; }
@@ -339,12 +336,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         if !rate_limit_allow("wch", if rl_id.len > 0 { rl_id } else { appkey }, now) {
             http_envelope::err_json(resp, 429, 18029, "too many requests");
             return;
-        }
-        let purge, pe = kboot_orm::db_prepare(db, "DELETE FROM wallet_pairings WHERE expires_time < ?");
-        if pe.is_ok() {
-            let _ = kboot_orm::sqlite_bind_int(purge, 1, now);
-            let _ = kboot_orm::sqlite_step(purge);
-            kboot_orm::sqlite_finalize(purge);
         }
         // Lazy prune expired/consumed challenges
         let dst, de = kboot_orm::db_prepare(db, "DELETE FROM wallet_challenges WHERE expires_time < ? OR status = 2");
@@ -399,11 +390,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     }
 
     let native_login = sub == "/auth/wallet/device-logins";
-    let native_link = sub == "/auth/wallet/device-links";
-    if sub == "/auth/wallet/verify" || sub == "/auth/wallet/links" || native_login || native_link {
-        let linking = sub == "/auth/wallet/links" || native_link;
-        let sign_in_only = json_codec::body_bool(body, "existingOnly", false);
-        let create_account = native_login && json_codec::body_bool(body, "createAccount", false);
+    if sub == "/auth/wallet/verify" || native_login {
         kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
         var cid: u8[>..] = [];
         var raw_addr: u8[>..] = [];
@@ -417,22 +404,14 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         json_codec::body_str_def(body, "device_id", "", dev_id);
         json_codec::body_str_def(body, "platform", "macos", plat);
         json_codec::body_str_def(body, "label", "KChat Desktop", lbl);
-        var addr: u8[>..] = [];
-        var paired: u8[>..] = []; var device_kind: u8[>..] = []; var device_sig: u8[>..] = [];
-        if !wallet_repo::pairing(db, cid[..], appkey, paired, device_kind, device_sig) ||
-           native_link != (paired.len > 0) {
-            http_envelope::err_json(resp, 409, 18021, "wrong challenge type"); return;
-        }
-        if native_link {
-            raw_addr.clear(); raw_addr.append(paired[..]); plat.clear(); plat.append(device_kind[..]); sig.clear(); sig.append(device_sig[..]);
-        }
-        if (native_link || native_login) && plat[..] != "desktop" && plat[..] != "android" {
+        if native_login && plat[..] != "desktop" && plat[..] != "android" {
             http_envelope::err_json(resp, 400, 18022, "unsupported platform"); return;
         }
         if !rate_limit_allow("wvf", if raw_addr.len > 0 { raw_addr[..] } else { appkey }, now) {
             http_envelope::err_json(resp, 429, 18029, "too many requests");
             return;
         }
+        var addr: u8[>..] = [];
         if cid.len == 0 || !eth_wallet::normalize_address(raw_addr[..], addr) || sig.len < 130 {
             http_envelope::err_json(resp, 400, 18022, "invalid wallet signature payload");
             return;
@@ -461,24 +440,14 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         if native_login && !owns_challenge {
             http_envelope::err_json(resp, 403, 18021, "invalid device challenge"); return;
         }
-        var source: u8[>..] = [];
         var proof: u8[>..] = [];
-        var source_signed = false;
-        if linking {
-            var original: u8[>..] = []; var signature: u8[>..] = [];
-            let _ = json_codec::body_str(body, "originalAddress", original);
-            let _ = json_codec::body_str(body, "originalSignature", signature);
-            if !eth_wallet::normalize_address(original[..], source) || source[..] == addr[..] {
-                http_envelope::err_json(resp, 400, 18022, "two distinct addresses required");
-                return;
-            }
-            if native_link { wallet_link::device_consent(msg[..], appkey, source[..], addr[..], plat[..], proof); }
-            else { wallet_link::consent_message(msg[..], appkey, source[..], addr[..], proof); }
-            source_signed = eth_wallet::verify_personal_sign(proof[..], source[..], signature[..]);
-        } else { proof.append(msg[..]); }
-        if native_link || native_login { wallet_link::device_message(msg[..], appkey, addr[..], plat[..], proof); }
-        let target_signed = eth_wallet::verify_personal_sign(proof[..], addr[..], sig[..]);
-        if !target_signed || (linking && !source_signed) {
+        if native_login {
+            format(proof, "KChat device sign-in\nApplication: ", appkey, "\nPlatform: ", plat[..],
+                   "\nDevice wallet: ", addr[..], "\n\n", msg[..]);
+        } else {
+            proof.append(msg[..]);
+        }
+        if !eth_wallet::verify_personal_sign(proof[..], addr[..], sig[..]) {
             http_envelope::err_json(resp, 401, 18023, "wallet signature verification failed");
             return;
         }
@@ -494,44 +463,8 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var u = types::UserRecord { .. };
         let owner = wallet_repo::resolve(db, appkey, addr[..], u);
         if owner < 0 { http_envelope::err_json(resp, 503, 18000, "wallet identity unavailable"); return; }
-        if linking {
-            var original_user = types::UserRecord { .. };
-            let original_owner = wallet_repo::resolve(db, appkey, source[..], original_user);
-            let primary = original_owner == 1 && auth_service::eq_fold(original_user.login_account[..], source[..]);
-            let login = admission_service::login_status(db, appkey);
-            if login != admin_policy::ALLOW { admission_http::deny(resp, login); return; }
-            let banned = primary && chat_repo::is_user_banned(db, appkey, original_user.user_id[..]);
-            if !wallet_link::may_link(source_signed, target_signed, primary, source[..] != addr[..], owner == 0, login == admin_policy::ALLOW, banned) {
-                http_envelope::err_json(resp, 409, 18110, "cannot link these accounts");
-                return;
-            }
-            if !chat_repo::find_user(db, appkey, original_user.user_id[..], u) { http_envelope::err_json(resp, 409, 18110, "original account unavailable"); return; }
-            let reserved = if native_link { wallet_repo::add_device(db, appkey, addr[..], u.user_id[..], plat[..], now) }
-                else { wallet_repo::reserve(db, appkey, addr[..], u.user_id[..], true, now) };
-            if !reserved {
-                http_envelope::err_json(resp, 409, 18110, "wallet already linked");
-                return;
-            }
-        }
-        if native_login && owner == 0 && !create_account {
-            let policy = admission_service::login_status(db, appkey);
-            if policy != admin_policy::ALLOW { admission_http::deny(resp, policy); return; }
-            if !wallet_link::may_pair(target_signed, owns_challenge, owner == 0, policy == admin_policy::ALLOW) ||
-               !wallet_repo::begin_pairing(db, cid[..], appkey, addr[..], plat[..], sig[..], submitted[..], now) {
-                http_envelope::err_json(resp, 409, 18021, "cannot start pairing"); return;
-            }
-            committed = kboot_orm::db_commit(db).is_ok();
-            if !committed { http_envelope::err_json(resp, 500, 18000, "pairing unavailable"); return; }
-            http_envelope::ok_json(resp, "{\"status\":\"pairing\"}");
-            return;
-        }
-        let member = linking || owner == 1;
-        let enroll = wallet_link::may_create(member, linking, sign_in_only);
-        if !member && !enroll {
-            http_envelope::err_json(resp, 404, 18111, "no account linked to this wallet");
-            return;
-        }
-        let entry = admission_service::check_entry(db, appkey, "wallet", addr[..], member, now);
+        let enroll = owner == 0;
+        let entry = admission_service::check_entry(db, appkey, "wallet", addr[..], owner == 1, now);
         if entry != admin_policy::ALLOW {
             // Consume the signed challenge and let the polling client see the same decision.
             if entry == admin_policy::UNAVAILABLE { admission_http::deny(resp, entry); return; }
@@ -565,23 +498,14 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let _ = kboot_orm::sqlite_bind_int(ist, 6, now);
             let inserted = kboot_orm::sqlite_step(ist) == kboot_orm::SQLITE_DONE;
             kboot_orm::sqlite_finalize(ist);
-            if !inserted || !wallet_repo::reserve(db, appkey, addr[..], uid[..], false, now) ||
+            if !inserted || !wallet_repo::reserve(db, appkey, addr[..], uid[..], now) ||
                !chat_repo::find_user(db, appkey, uid[..], u) {
                 http_envelope::err_json(resp, 500, 18000, "wallet registration failed");
                 return;
             }
         }
-        let account_banned = chat_repo::is_user_banned(db, appkey, u.user_id[..]);
-        if account_banned {
+        if chat_repo::is_user_banned(db, appkey, u.user_id[..]) {
             http_envelope::err_json(resp, 403, 11010, "user banned");
-            return;
-        }
-        let primary_address = if linking { source[..] } else { addr[..] };
-        let primary_signed = if linking { source_signed } else { target_signed };
-        let is_original = auth_service::eq_fold(u.login_account[..], primary_address);
-        if wallet_link::may_adopt_primary(member, is_original, primary_signed, account_banned) &&
-           !wallet_repo::ensure_primary(db, appkey, primary_address, u.user_id[..], now) {
-            http_envelope::err_json(resp, 409, 18110, "wallet identity conflict");
             return;
         }
 
@@ -613,7 +537,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
 
-        if native_link || native_login {
+        if native_login {
             http_envelope::ok_json(resp, "{\"status\":\"authorized\"}");
             return;
         }
@@ -742,10 +666,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    // Legacy password/SMS/email/QR auth disabled: MetaMask wallet-only sign-in enforced.
+    // Password/SMS/email/QR auth disabled: KChat Wallet sign-in is required.
     if sub == "/register" || sub == "/login" || sub == "/sms_login" || sub == "/sms/login" || sub == "/email/login" ||
        sub == "/sms/send" || sub == "/email/send" || sub == "/login/qrcode" || sub == "/login/qrcode/check" {
-        http_envelope::err_json(resp, 403, 18020, "wallet login required: use MetaMask");
+        http_envelope::err_json(resp, 403, 18020, "wallet login required: use KChat Wallet");
         return;
     }
 

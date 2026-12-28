@@ -239,7 +239,6 @@ const $ = selector => document.querySelector(selector);
 const paths = {
   apps:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   users:'M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M16 4q6 3 0 6M18 14q4 1 4 7',
-  bots:'M12 3v4M10 3h4M6 7h12q3 0 3 3v7q0 3-3 3H6q-3 0-3-3v-7q0-3 3-3M8 12v2M16 12v2M10 17h4',
   groups:'M3 17V9a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5v5a5 5 0 0 1-5 5H9l-6 3zM8 11h.2M12 11h.2M16 11h.2',
   sensitivewords:'M12 2l9 4v5q0 7-9 11-9-4-9-11V6zM8 12l3 3 5-6',
   reviews:'M9 5H5v16h14V5h-4M9 3h6v4H9zM8 14l3 3 5-6',
@@ -269,7 +268,6 @@ function tool(id,name,label,action) {
 const pages = {
   users:['用户管理','nickname user_id account status created_time'],
   groups:['群组管理','group_name group_id member_count created_time'],
-  bots:['机器人','nickname user_id status created_time'],
   sensitivewords:['敏感词','word word_type','添加敏感词'],
   reviews:['注册审核','subject source reviewState createdTime reviewedBy reviewedTime'],
   accounts:['管理账号','account role_type state parent_account created_time','新增管理账号']
@@ -537,7 +535,7 @@ function value(row,key) {
 function action(row) {
   if(page==='reviews'&&row.reviewState===1) return '审核';
   if(page==='users') return row.status?'解除封禁':'封禁';
-  if(page==='groups'||page==='bots') return '查看';
+  if(page==='groups') return '查看';
   if(page==='sensitivewords') return '删除';
   if(page==='accounts'&&session.role_type===0&&row.account!=='admin'&&row.account!==session.account)
     return row.state?'启用':'停用';

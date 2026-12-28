@@ -57,11 +57,12 @@ if [ "$(uname -s)" = Darwin ]; then
     contents="$bundle/Contents"
     mkdir -p "$contents/MacOS" "$contents/Resources/zh-Hans.lproj"
     if [ ! -x "$contents/MacOS/kchat" ] || [ build/kchat -nt "$contents/MacOS/kchat" ] ||
-       [ assets/Info.plist -nt "$contents/Info.plist" ] || [ assets/zh-Hans.lproj/InfoPlist.strings -nt "$contents/Resources/zh-Hans.lproj/InfoPlist.strings" ]; then
+       [ assets/Info.plist -nt "$contents/Info.plist" ] || [ assets/KChat.icns -nt "$contents/Resources/KChat.icns" ] ||
+       [ assets/zh-Hans.lproj/InfoPlist.strings -nt "$contents/Resources/zh-Hans.lproj/InfoPlist.strings" ]; then
         cp -f build/kchat "$contents/MacOS/kchat"
         cp -f assets/Info.plist "$contents/Info.plist"
         plutil -replace CFBundleIdentifier -string com.kense-labs.kchat.dev "$contents/Info.plist"
-        cp -f assets/KChat-Black.icns "$contents/Resources/KChat.icns"
+        cp -f assets/KChat.icns "$contents/Resources/KChat.icns"
         cp -f assets/zh-Hans.lproj/InfoPlist.strings "$contents/Resources/zh-Hans.lproj/"
         codesign --force --sign - --entitlements assets/entitlements.plist "$bundle"
     fi

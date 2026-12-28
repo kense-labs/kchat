@@ -350,7 +350,7 @@ fn main() {
     assert(api_client::resolve_org(server[..], "100001", setting, err));
     assert(setting.app_key[..] == "kchat");
 
-    // 2. MetaMask EIP-191 Wallet Login for Alice & Bob (and verify legacy password routes disabled)
+    // 2. KChat Wallet EIP-191 Login for Alice & Bob (and verify legacy password routes disabled)
     let ts = time::wall_ns() / 1000000;
     var a_priv: u8[>..] = []; var a_addr: u8[>..] = [];
     var b_priv: u8[>..] = []; var b_addr: u8[>..] = [];

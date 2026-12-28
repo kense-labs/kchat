@@ -22,7 +22,7 @@ fn check(name: const u8[:], input: const u8[:], route: const u8[:], payload: con
 fn main() {
     var ops: cli_contract::Operation[>..] = [];
     admin_commands::register(ops);
-    assert(ops.len == 41);
+    assert(ops.len == 39);
     for op in ops {
         assert(!op.authenticated && starts_with(op.name[..], "admin."));
         assert(find(op.schema[..], "token") < 0 && find(op.schema[..], "password") < 0);

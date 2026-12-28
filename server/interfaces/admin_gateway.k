@@ -238,7 +238,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
 
     var cur_role: i64 = -1;
     let policy_route = sub == "/apps/admission-policies" || sub == "/apps/registration-requests" || sub == "/apps/registration-requests/decisions";
-    if policy_route || sub == "/apps/bots/add" || sub == "/apps/bots/update" ||
+    if policy_route ||
        sub == "/accounts/add" || sub == "/accounts/delete" || sub == "/accounts/disable" {
         let rst, re = kboot_orm::db_prepare(db, "SELECT role_type FROM accounts WHERE account = ? LIMIT 1");
         if re.is_ok() {
@@ -468,16 +468,13 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         return;
     }
 
-    // ---- Users / Bots ----
-    if sub == "/apps/users/list" || sub == "/apps/bots/list" {
+    // ---- Users ----
+    if sub == "/apps/users/list" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
         var uid_q: u8[>..] = []; let _ = kboot_http::req_query(req, "user_id", uid_q);
-        let want_bot = sub == "/apps/bots/list";
         var out: u8[>..] = [];
         out.append("{\"items\":[");
-        let sql = if want_bot {
-            "SELECT user_id, nickname, user_portrait, user_type, phone, email, login_account, status, created_time, updated_time FROM users WHERE app_key = ? AND user_type = 1 ORDER BY id DESC LIMIT 100"
-        } else if uid_q.len > 0 {
+        let sql = if uid_q.len > 0 {
             "SELECT user_id, nickname, user_portrait, user_type, phone, email, login_account, status, created_time, updated_time FROM users WHERE app_key = ? AND user_id = ? ORDER BY id DESC LIMIT 100"
         } else {
             "SELECT user_id, nickname, user_portrait, user_type, phone, email, login_account, status, created_time, updated_time FROM users WHERE app_key = ? AND user_type != 1 ORDER BY id DESC LIMIT 100"
@@ -486,7 +483,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         var first = true;
         if e.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
-            if !want_bot && uid_q.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 2, uid_q[..]); }
+            if uid_q.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 2, uid_q[..]); }
             var u = types::UserRecord { .. };
             while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
                 if !first { out.push(','); }
@@ -544,24 +541,6 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             }
             if nl < 0 { break; }
             pos = end + 1;
-        }
-        http_envelope::ok_null(resp);
-        return;
-    }
-
-    if sub == "/apps/bots/add" || sub == "/apps/bots/update" {
-        var ak: u8[>..] = []; var bid: u8[>..] = []; var nick: u8[>..] = []; var av: u8[>..] = [];
-        let _ = json_codec::body_str(body, "app_key", ak);
-        if !json_codec::body_str(body, "bot_id", bid) { let _ = json_codec::body_str(body, "user_id", bid); }
-        json_codec::body_str_def(body, "nickname", bid[..], nick);
-        json_codec::body_str_def(body, "avatar", "", av);
-        if ak.len > 0 && bid.len > 0 {
-            var bot = types::UserRecord { .. };
-            if !chat_repo::find_user(db, ak[..], bid[..], bot) {
-                let entry = admission_service::check_entry(db, ak[..], "api", bid[..], false, now);
-                if entry != admin_policy::ALLOW { admission_http::deny(resp, entry); return; }
-            }
-            let _ = chat_repo::upsert_user(db, ak[..], bid[..], nick[..], av[..], 1, "{}");
         }
         http_envelope::ok_null(resp);
         return;

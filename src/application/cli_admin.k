@@ -41,7 +41,6 @@ fn bound(server: const u8[:], configured: const u8[:], token: const u8[:]) -> bo
 fn lookup_path(name: const u8[:], kind: const u8[:]) -> const u8[:] {
     if name == "admin.get-app" { return "info"; }
     if name == "admin.list-users" { return "users/list"; }
-    if name == "admin.list-bots" { return "bots/list"; }
     if name == "admin.list-groups" { return "groups/list"; }
     if name == "admin.list-conversations" { return "convers/list"; }
     if name == "admin.list-history" { return "historymsgs/list"; }
@@ -193,14 +192,6 @@ fn app_request(name: const u8[:], root: json::Node?, path: u8[>..]&, body: u8[>.
         body.append(",\"items\":[{");
         json_codec::jb_str(body, "user_id", user, false);
         body.append("}]");
-    } else if name == "admin.upsert-bot" {
-        path.append("bots/add");
-        let nick = trim(cli_social::field(root, "nickname"));
-        let portrait = cli_social::field(root, "avatar");
-        if nick.len == 0 || nick.len > 64 || (portrait.len > 0 && !social_commands::valid_portrait(portrait)) { return false; }
-        if !cli_social::put_id(body, "bot_id", cli_social::field(root, "botId")) { return false; }
-        cli_social::put(body, "nickname", nick);
-        if portrait.len > 0 { cli_social::put(body, "avatar", portrait); }
     } else if name == "admin.dissolve-group" {
         path.append("groups/dissolve");
         return cli_social::one_id(body, "group_ids", cli_social::field(root, "groupId"));

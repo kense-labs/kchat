@@ -79,8 +79,9 @@ def check_console(port=9000):
     app = api("apps/create", admin, {"app_name": "Console E2E"})
     key = app["app_key"]
     assert key in [r["app_key"] for r in api("apps/list", admin)["items"]]
-    for page in ["users", "groups", "bots"]:
+    for page in ["users", "groups"]:
         assert api(f"apps/{page}/list?app_key={key}", admin)["items"] == []
+    get(f"/admin/api/apps/bots/list?app_key={key}", 404, token=admin)
 
     def words():
         return [w["word"] for w in api("apps/sensitivewords/list?app_key=" + key, admin)["items"]]

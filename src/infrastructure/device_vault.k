@@ -6,7 +6,6 @@ import std;
 import os;
 import crypto;
 import server.domain.eth_wallet;
-import server.domain.wallet_link;
 import src.domain.device_wallet;
 import src.domain.json_codec;
 import src.infrastructure.api_client;
@@ -101,7 +100,7 @@ fn load_key(dir: const u8[:], scope: const u8[:], password: const u8[:], setup: 
 
 fn authenticate(client: const api_client::ApiClient&, ch: const api_client::WalletChallenge&,
                 dir: const u8[:], org: const u8[:], platform: const u8[:], password: const u8[:],
-                setup: bool, create_account: bool, address: u8[>..]&, pairing: bool&, err: u8[>..]&) -> bool {
+                setup: bool, address: u8[>..]&, pairing: bool&, err: u8[>..]&) -> bool {
     pairing = false;
     if ch.poll_secret.len == 0 || ch.challenge_id.len == 0 || client.app_key.len == 0 ||
        !starts_with(ch.message[..],"KChat Wallet Sign-In\nWorkspace: ") { return false; }
@@ -115,7 +114,8 @@ fn authenticate(client: const api_client::ApiClient&, ch: const api_client::Wall
             err.clear(); err.append("wallet_locked"); return false;
         }
         var proof: u8[>..] = [];
-        wallet_link::device_message(ch.message[..],client.app_key[..],address[..],platform,proof);
+        format(proof, "KChat device sign-in\nApplication: ", client.app_key[..], "\nPlatform: ", platform,
+               "\nDevice wallet: ", address[..], "\n\n", ch.message[..]);
         if !eth_wallet::sign_personal(key[..],proof[..],signature) { return false; }
     }
     var payload: u8[>..] = [];
@@ -126,12 +126,10 @@ fn authenticate(client: const api_client::ApiClient&, ch: const api_client::Wall
     json_codec::jb_str(payload,"label",if platform == "android" { "KChat Android" } else { "KChat Desktop" },true);
     json_codec::jb_str(payload,"address",address[..],true);
     json_codec::jb_str(payload,"signature",signature[..],true);
-    json_codec::jb_bool(payload,"createAccount",create_account,true);
     payload.push('}');
     var body: u8[>..] = [];
     if !api_client::post_envelope(client,"/kchat/v1/auth/wallet/device-logins",payload[..],body,err) { return false; }
     var status: u8[>..] = [];
     if !json_codec::data_str(body[..],"status",status) { return false; }
-    pairing = status[..] == "pairing";
-    return pairing || status[..] == "authorized";
+    return status[..] == "authorized";
 }

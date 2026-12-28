@@ -25,8 +25,6 @@ fn register(ops: cli_contract::Operation[>..]&) {
     cli_contract::add(ops, "admin.list-users", "List app users or find one by ID", "appKey:string,userId?:string", false, false);
     cli_contract::add(ops, "admin.ban-user", "Ban a user and disconnect active sessions", "appKey:string,userId:string", true, false);
     cli_contract::add(ops, "admin.unban-user", "Remove a user ban", "appKey:string,userId:string", true, false);
-    cli_contract::add(ops, "admin.list-bots", "List app bots", "appKey:string", false, false);
-    cli_contract::add(ops, "admin.upsert-bot", "Create or update a bot profile", "appKey:string,botId:string,nickname:string,avatar?:string", true, false);
     cli_contract::add(ops, "admin.list-groups", "List app groups", "appKey:string", false, false);
     cli_contract::add(ops, "admin.dissolve-group", "Dissolve an app group", "appKey:string,groupId:string", true, false);
     cli_contract::add(ops, "admin.list-conversations", "List recent conversations", "appKey:string", false, false);

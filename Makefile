@@ -144,7 +144,7 @@ clean:
 macos-app: build-client
 	mkdir -p build/KChat.app/Contents/MacOS build/KChat.app/Contents/Resources
 	cp build/kchat build/KChat.app/Contents/MacOS/
-	cp assets/KChat-Black.icns build/KChat.app/Contents/Resources/KChat.icns
+	cp assets/KChat.icns build/KChat.app/Contents/Resources/KChat.icns
 	cp assets/Info.plist build/KChat.app/Contents/
 
 .PHONY: check-models check-smt
