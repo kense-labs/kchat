@@ -106,6 +106,8 @@ var g_pending_perm_req_id: i32                  = 0;
 var g_record_selection = mobile_media::Selection { .. };
 var g_upd_dl_start_ms:  i64                     = 0;
 var g_system_motion_disabled: bool              = false;
+var g_settings_local_epoch: i64                 = 0;
+var g_settings_pull_epoch: i64                  = 0;
 
 // Route & tab transition change detectors (guarantees 100% of 18 screens animate automatically!)
 var g_last_screen:       i32                    = mobile_nav::SCREEN_AUTH;
@@ -249,6 +251,7 @@ fn queue_mobile_settings_sync() {
 }
 
 fn save_mobile_prefs_and_sync() {
+    g_settings_local_epoch += 1;
     save_mobile_prefs();
     queue_mobile_settings_sync();
 }
@@ -3348,6 +3351,7 @@ fn pump_runtime() {
         if g_st.async_settings_pull_pending {
             if async_net::request_settings_pull(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) {
                 g_st.async_settings_pull_pending = false;
+                g_settings_pull_epoch = g_settings_local_epoch;
             }
         }
         if g_st.async_group_sync_target.len > 0 {
@@ -3385,8 +3389,12 @@ fn pump_runtime() {
             mobile_feedback::receive(g_ui.feedback,g_st,nresp);
         } else if nresp.kind == async_net::RESP_SETTINGS_PULL {
             if nresp.ok && g_st.session.active {
-                chat_state::apply_settings_pull_raw(g_st, nresp.text[..]);
-                save_mobile_prefs();
+                if g_settings_pull_epoch == g_settings_local_epoch {
+                    chat_state::apply_settings_pull_raw(g_st, nresp.text[..]);
+                    save_mobile_prefs();
+                } else {
+                    queue_mobile_settings_sync();
+                }
             }
         } else if nresp.kind == async_net::RESP_HEALTH && nresp.seq == g_net.health_seq {
             chat_state::apply_health_result(g_st, nresp.ok);
