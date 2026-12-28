@@ -1193,9 +1193,19 @@ fn forward_mobile(target: const u8[:], channel: i32) -> bool {
     return true;
 }
 
+fn can_leave_chat() -> bool {
+    let modal = g_ui.confirm_action != 0 || g_ui.msg_menu_idx >= 0 || g_ui.update_sheet_open ||
+        g_ui.lang_sheet_open || g_ui.quick_menu_open || g_in_bg;
+    return mobile_nav::chat_up_allowed(mobile_nav::nav_current(g_ui.nav),g_ui.nav.depth,modal,g_ui.multi_select_mode);
+}
+
 fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
     if action == mobile_theme::ACT_NONE { return; }
+    if action == mobile_theme::ACT_CHAT_UP {
+        if can_leave_chat() && !g_ui.motion.edge_drag_settling { let _ = pop_mobile_screen(); }
+        return;
+    }
     if action == mobile_theme::ACT_FIRST_UNREAD && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT {
         g_ui.scroll_vel = 0;
         mobile_unread::toggle(g_ui.unread);
@@ -2871,7 +2881,7 @@ fn tick_mobile_motion() {
         if g_ui.motion.edge_drag_x == target_x && g_ui.motion.edge_drag_vel == 0 {
             g_ui.motion.edge_drag_settling = false;
             g_ui.motion.edge_drag_active = false;
-            if g_ui.motion.edge_drag_pop {
+            if g_ui.motion.edge_drag_pop && (curr_sc != mobile_nav::SCREEN_CHAT || can_leave_chat()) {
                 focus_field(mobile_theme::MFLD_NONE);
                 let _ = pop_mobile_screen();
                 g_last_screen = effective_mobile_screen();
@@ -3710,6 +3720,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
 
         // Interactive 1:1 Leading-Edge Swipe-Back (WeChat / iOS Parallax; RTL mirrored!)
         if !any_sheet && mobile_nav::nav_can_pop(g_ui.nav) && cur_sc_drag != mobile_nav::SCREEN_IMAGE_VIEWER &&
+           (cur_sc_drag != mobile_nav::SCREEN_CHAT || can_leave_chat()) &&
            g_ui.swipe_conv_idx < 0 {
             let from_lead = if g_st.rtl {
                 g_ui.touch_down_x >= g_ui.w - 56 && g_ui.touch_down_x - x > 10
@@ -3824,6 +3835,8 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             g_ui.scroll_vel = 0;
             var hz = mobile_kmob::HitZone { .. };
             if mobile_kmob::hit_test(g_fb, x, y, hz) {
+                if (hz.action == mobile_theme::ACT_CHAT_UP || down_action == mobile_theme::ACT_CHAT_UP) &&
+                   hz.action != down_action { return g_ui.tap_counter; }
                 if (member_action(hz.action) || member_action(down_action)) && hz.action != down_action { return g_ui.tap_counter; }
                 if hz.action == mobile_theme::ACT_MEMBER_MENU || hz.action == mobile_theme::ACT_OPEN_MEMBER_PROFILE ||
                    down_action == mobile_theme::ACT_MEMBER_MENU || down_action == mobile_theme::ACT_OPEN_MEMBER_PROFILE {
@@ -4153,6 +4166,10 @@ fn pop_mobile_screen() -> i32 {
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }
     if cur == mobile_nav::SCREEN_CHAT {
+        // Finish composing into the current draft before scheduling its write.
+        focus_field(mobile_theme::MFLD_NONE);
+        close_emoji_picker();
+        g_ui.plus_sheet_open = false;
         if g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
         mobile_dictation::cancel(g_dictation,g_st);
         mobile_ui_chat::remember_position(g_st,g_ui);

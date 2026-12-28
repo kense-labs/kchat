@@ -1292,6 +1292,11 @@ fn test_android_text_input() {
 }
 
 fn test_chat_layout_and_gestures() {
+    assert(mobile_nav::chat_up_allowed(mobile_nav::SCREEN_CHAT,2,false,false));
+    assert(!mobile_nav::chat_up_allowed(mobile_nav::SCREEN_CHAT,1,false,false));
+    assert(!mobile_nav::chat_up_allowed(mobile_nav::SCREEN_CHAT,2,true,false));
+    assert(!mobile_nav::chat_up_allowed(mobile_nav::SCREEN_CHAT,2,false,true));
+    assert(!mobile_nav::chat_up_allowed(mobile_nav::SCREEN_SEARCH,2,false,false));
     let l1 = mobile_nav::compute_chat_layout(852, 44, mobile_nav::keyboard_top(852, 24, 0), 58);
     assert(l1.header_y == 44);
     assert(l1.list_y == 96);
@@ -1317,6 +1322,8 @@ fn test_chat_layout_and_gestures() {
     var fb = mobile_kmob::FrameBuilder { .. };
     var frame: u8[>..] = [];
     let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    var header = mobile_kmob::HitZone { .. };
+    assert(mobile_kmob::hit_test(fb,1,65,header) && header.action == mobile_theme::ACT_CHAT_UP && header.w == 48);
     var saw_editor = false;
     for hz in fb.hits {
         if hz.action == mobile_theme::ACT_FOCUS_FIELD && hz.arg_i == mobile_theme::MFLD_COMPOSER {
@@ -1339,6 +1346,14 @@ fn test_chat_layout_and_gestures() {
         found_multiline = true;
     }
     assert(found_multiline);
+    st.rtl = true;
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    assert(mobile_kmob::hit_test(fb,392,65,header) && header.action == mobile_theme::ACT_CHAT_UP);
+    st.rtl = false;
+    ui.multi_select_mode = true;
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    assert(mobile_kmob::hit_test(fb,24,65,header) && header.action == mobile_theme::ACT_MULTI_EXIT);
+    ui.multi_select_mode = false;
     let compact = mobile_nav::compute_chat_layout(320, 24, mobile_nav::keyboard_top(320, 16, 205), 90);
     assert(compact.list_h == 0 && compact.composer_y + compact.composer_h == 115);
     st.in_composer.clear();

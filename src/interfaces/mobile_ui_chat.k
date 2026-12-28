@@ -403,7 +403,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     } else {
         let bx_hdr = if rtl { ui.w - 46 } else { 4 };
         mobile_theme::draw_back_chevron(fb, bx_hdr + 20, lay.header_y + hh / 2, p.strong, rtl);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, bx_hdr, lay.header_y, 46, hh, mobile_kmob::ROLE_BUTTON, "chat_back", "Back");
+        let back_label = if st.lang == message::LANG_FA { "بازگشت" } else { message::tr(zh, "Back", "返回") };
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_CHAT_UP, 0, if rtl { ui.w - 48 } else { 0 }, lay.header_y, 48, hh, mobile_kmob::ROLE_BUTTON, "chat_back", back_label);
 
         var typing_s: u8[>..] = [];
         let is_typing = chat_state::typing_label_for(st, st.active_target[..], st.active_ch_type, ui.now_ms, typing_s);

@@ -35,6 +35,7 @@
 | 删除好友与黑名单 | 同上 | 二次确认、服务端拒绝后保留资料、解除屏蔽、重新删除和对端列表 |
 | 退出登录 | EditorProbe 的 logout、android_ui_live.k、临时数据库和 mobile_test.k | 取消、系统返回、确认、两个账号的会话注销、同一联系人下的草稿隔离与重新登录恢复 |
 | 消息行情符号 | EditorProbe 的 symbols、android_ui_live.k 和 mobile_test.k | 去重、网页链接与代码片段、长按、多个图表目标、撤回、多选、切换账号后重置缩放及指标，行情为模拟数据 |
+| 聊天页顶部返回 | EditorProbe 的 chatUp、mentions、logout 与 mobile_test.k | 输入或组词时一次返回，保留当前会话草稿，拒绝旧连接，重新进入时没有残留面板。系统返回单独处理 |
 | 登录设备 | EditorProbe 的 devices 结果和 android_ui_live.k | 识别 Android、取消、服务端拒绝、刷新、单台与批量下线，核对保留的会话 |
 
 复现命令和 K 内置证明范围见 [Android 测试记录](android-ime.zh-CN.md)。

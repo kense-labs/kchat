@@ -340,6 +340,18 @@ fn nav_current(nav: const NavStack&) -> i32 {
     return nav.items[idx];
 }
 
+// Header and edge navigation leave the conversation, even with the IME open.
+// A modal or multi-selection must be resolved before leaving the room.
+fn chat_up_allowed(screen: i32, depth: i32, modal: bool, selecting: bool) -> bool
+    ensures chat_only: !result || screen == SCREEN_CHAT
+    ensures has_parent: !result || (depth > 1 && depth <= NAV_MAX_DEPTH)
+    ensures modal_blocks: !modal || !result
+    ensures selection_blocks: !selecting || !result
+    ensures available: screen != SCREEN_CHAT || depth <= 1 || depth > NAV_MAX_DEPTH || modal || selecting || result
+{
+    return screen == SCREEN_CHAT && depth > 1 && depth <= NAV_MAX_DEPTH && !modal && !selecting;
+}
+
 fn nav_can_pop(nav: const NavStack&) -> bool {
     return nav.depth > 1;
 }
