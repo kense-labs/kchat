@@ -127,7 +127,7 @@ mapped=1
 if [[ "$(adb -e shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -e shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
-adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_group_muted cache/probe_group_unmuted cache/probe_member_muted cache/probe_member_unmuted cache/probe_member_admin cache/probe_member_demoted cache/probe_member_returned cache/probe_member_removed cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
+adb -e shell run-as com.kense_labs.kchat rm -f cache/probe_history_ready cache/probe_history_unread cache/probe_group_saved cache/probe_group_cleared cache/probe_group_muted cache/probe_group_unmuted cache/probe_member_muted cache/probe_member_unmuted cache/probe_member_admin cache/probe_member_demoted cache/probe_owner_changed cache/probe_member_returned cache/probe_member_removed cache/probe_single_seen cache/probe_blocked_seen cache/probe_applied_seen
 # Opt in only on a disposable emulator started with -no-audio.
 voice=false
 if [[ "${KCHAT_TEST_VIRTUAL_AUDIO:-0}" == 1 ]]; then
@@ -163,7 +163,18 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
         sleep 0.25
     done
     # Do not race the peer's polling interval by immediately undoing a change.
-    for marker in probe_group_saved probe_group_cleared probe_group_muted probe_group_unmuted probe_member_muted probe_member_unmuted probe_member_admin probe_member_demoted probe_member_returned probe_member_removed probe_single_seen probe_blocked_seen probe_applied_seen; do
+    for marker in probe_group_saved probe_group_cleared probe_group_muted probe_group_unmuted probe_member_muted probe_member_unmuted probe_member_admin probe_member_demoted probe_owner_changed probe_member_returned probe_member_removed probe_single_seen probe_blocked_seen probe_applied_seen; do
+        if [[ "$marker" == probe_member_returned ]]; then
+            for signal in draft_ready group_blocked member_blocked; do
+                while kill -0 "$probe_pid" 2>/dev/null; do
+                    if grep -q "^INSTRUMENTATION_STATUS: stage=$signal" "$log"; then
+                        touch "$test_dir/$signal"
+                        break
+                    fi
+                    sleep 0.1
+                done
+            done
+        fi
         while kill -0 "$probe_pid" 2>/dev/null; do
             if grep -Fxq "android_ui_live: $marker" "$dir/peer.log"; then
                 adb -e shell run-as com.kense_labs.kchat touch "cache/$marker"
@@ -208,12 +219,14 @@ if [[ "$voice" == true ]]; then
     awk '/estimated duration:/ && $3 >= 2 && $3 < 10 { ok=1 } END { exit !ok }' "$dir/audio.log"
 fi
 grep -q 'INSTRUMENTATION_CODE: -1' "$log"
+grep -q 'INSTRUMENTATION_RESULT: speech_limits=passed' "$log"
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'speech aa')>0;")" == 1 ]]
 grep -q 'INSTRUMENTATION_RESULT: member_management=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM member_rejection;")" == 1 ]]
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'apk-member-muted')>0;")" == 0 ]]
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'apk-member-unmuted')>0;")" == 1 ]]
 grep -q 'INSTRUMENTATION_RESULT: group_management=passed' "$log"
-[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT value FROM group_management ORDER BY rowid;")" == $'title:Team aa 你好\nmute:1\nmute:0\ntitle:Portrait Group' ]]
+[[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT value FROM group_management ORDER BY rowid;")" == $'title:Team aa 你好\nmute:1\nmute:0\ntitle:Portrait Group\nmute:1\nmute:0' ]]
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM group_mute_rejection;")" == 1 ]]
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'apk-muted-attempt')>0;")" == 0 ]]
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM messages WHERE instr(msg_content,'apk-unmuted-attempt')>0;")" == 1 ]]

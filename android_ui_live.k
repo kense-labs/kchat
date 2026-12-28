@@ -92,6 +92,15 @@ fn switch_account(api: const api_client::ApiClient&, field: const u8[:], seed: i
     assert(api_client::wallet_verify(api,id[..],addr[..],sig[..],result_auth,err));
 }
 
+fn wait_speech_step(name: const u8[:]) {
+    var root: u8[>..] = [];
+    assert(env("KCHAT_SWITCH_DIR",root) && root.len > 0);
+    let path = str(root[..],"/",name);
+    let start = ws_client::mono_ms();
+    while !file_exists(path[..]) && ws_client::mono_ms()-start < 75000 { sleep_ms(150); }
+    assert(file_exists(path[..]));
+}
+
 fn main() {
     let origin = "http://127.0.0.1:9000";
     var id: u8[>..] = [];
@@ -428,6 +437,31 @@ fn main() {
             } else if phase == 2 { write_stdout("android_ui_live: probe_member_admin\n"); }
             else if phase == 3 { write_stdout("android_ui_live: probe_member_demoted\n"); }
             else if phase == 4 {
+                write_stdout("android_ui_live: probe_owner_changed\n");
+                wait_speech_step("draft_ready");
+                assert(api_client::set_group_mute(peer_api,group.group_id[..],true,err));
+                wait_speech_step("group_blocked");
+                assert(api_client::set_member_mute(peer_api,group.group_id[..],user.user_id[..],true,600,err));
+                assert(api_client::set_group_mute(peer_api,group.group_id[..],false,err));
+                wait_speech_step("member_blocked");
+                assert(api_client::set_member_mute(peer_api,group.group_id[..],user.user_id[..],false,0,err));
+                let sent_at = ws_client::mono_ms();
+                var received = false;
+                while !received && ws_client::mono_ms()-sent_at < 65000 {
+                    let _ = ws_client::poll(ws,100,events);
+                    for incoming in events {
+                        if incoming.kind != ws_client::EV_INCOMING_MSG || incoming.down_msg.channel_type != 2 ||
+                           incoming.down_msg.sender_id[..] != user.user_id[..] || incoming.down_msg.msg_type[..] != message::MSG_TEXT { continue; }
+                        var text: u8[>..] = [];
+                        message::parse_message_preview(message::MSG_TEXT,incoming.down_msg.msg_content[..],text);
+                        if !starts_with(text[..],"speech aa") { continue; }
+                        assert(!received && text[..] == "speech aa 你好");
+                        received = true;
+                    }
+                    sleep_ms(50);
+                }
+                assert(received);
+                write_stdout("android_ui_live: verified draft after both mute modes\n");
                 assert(api_client::transfer_group_owner(peer_api,group.group_id[..],user.user_id[..],err));
                 write_stdout("android_ui_live: probe_member_returned\n");
             } else {

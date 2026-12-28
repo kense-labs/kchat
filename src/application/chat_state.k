@@ -3124,8 +3124,13 @@ fn open_or_create_conversation(st: KChatState&, wsc: ws_client::WsClient&, targe
     select_conversation(st, wsc, target_id, ch_type, from_search);
 }
 
+fn target_speech_blocked(st: KChatState&, target: const u8[:], channel: i32) -> bool {
+    return channel == 2 && st.active_ch_type == 2 && target == st.active_target[..] && speech_blocked(st);
+}
+
 fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32,
                    msg_type: const u8[:], raw_content: const u8[:]) -> bool {
+    if target_speech_blocked(st,target_id,ch_type) { return false; }
     let topic = if ch_type == 2 { "g_msg" } else { "p_msg" };
     var cuid: u8[>..] = [];
     cuid.append("kc-");
@@ -3391,6 +3396,7 @@ fn retry_message(st: KChatState&, wsc: ws_client::WsClient&, idx: i64) -> bool {
     if idx < 0 || idx >= st.messages.len { return false; }
     let m = st.messages[idx];
     if !m.is_send || m.msg_id.len > 0 || (!m.rejected && !m.uncertain) { return false; }
+    if in_current_chat(st,m) && speech_blocked(st) { return false; }
     if st.demo {
         st.messages[idx].rejected = false;
         st.messages[idx].uncertain = false;
@@ -3643,12 +3649,55 @@ fn broadcast_token(st: const KChatState&, token: const u8[:]) -> bool {
     return false;
 }
 
+fn active_mute(flag: bool, until: i64, now: i64) -> bool
+    ensures exact: result == (flag && (until == 0 || until > now))
+{
+    return flag && (until == 0 || now < until);
+}
+
+const GROUP_SILENT: i32 = 1;
+const MEMBER_SILENT: i32 = 2;
+
+// Mirror ext_repo::is_group_send_muted for the currently known membership.
+// The server decides on publication, including changes not yet delivered here.
+fn speech_limit(role: i32, group_muted: bool, allowed: bool, muted: bool) -> i32
+    ensures range: result >= 0 && result <= 2
+    ensures individual: (result == MEMBER_SILENT) == (role < 2 && muted)
+    ensures group_rule: (result == GROUP_SILENT) == (role == 0 && group_muted && !allowed && !muted)
+    ensures free: (result == 0) == (role >= 2 || (!muted && (role != 0 || !group_muted || allowed)))
+{
+    if role >= 2 { return 0; }
+    if muted { return MEMBER_SILENT; }
+    if role == 0 && group_muted && !allowed { return GROUP_SILENT; }
+    return 0;
+}
+
+fn current_speech_limit(st: const KChatState&, now: i64) -> i32 {
+    if !st.session.active || !st.has_active_conv || st.active_ch_type != 2 || st.session.user_id.len == 0 { return 0; }
+    for i in st.group_members.len {
+        if st.group_members[i].user_id[..] != st.session.user_id[..] { continue; }
+        let u = st.group_members[i];
+        return speech_limit(st.group_role,st.group_silent,u.is_allow,active_mute(u.is_mute,u.mute_until,now));
+    }
+    return speech_limit(st.group_role,st.group_silent,false,false);
+}
+
+fn speech_label(limit: i32, zh: bool) -> const u8[:] {
+    if limit == MEMBER_SILENT { return message::tr(zh,"You are muted in this group","你已被禁言"); }
+    if limit == GROUP_SILENT { return message::tr(zh,"Group is muted","全员禁言中"); }
+    return "";
+}
+
+fn speech_blocked(st: KChatState&) -> bool {
+    let limit = current_speech_limit(st,ws_client::now_ms());
+    if limit == 0 { return false; }
+    notify_toast(st,speech_label(limit,st.zh));
+    return true;
+}
+
 fn send_composer(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !st.session.active || !st.has_active_conv { return false; }
-    if st.active_ch_type == 2 && st.group_silent && st.group_role == 0 {
-        notify_toast(st, message::tr(st.zh, "Group is muted · Only owner and admins can send messages", "全员禁言中 · 仅群主和管理员可发言"));
-        return false;
-    }
+    if speech_blocked(st) { return false; }
     let txt = trim(st.in_composer[..]);
     let with_files = !st.has_editing && draft_attachment_count(st) > 0;
     if txt.len == 0 && !with_files { return false; }
@@ -5692,7 +5741,7 @@ fn batch_delete_selected(st: KChatState&, wsc: ws_client::WsClient&) {
 }
 
 fn merge_forward_selected(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32) -> bool {
-    if st.selected_mids.len == 0 || target_id.len == 0 { return false; }
+    if st.selected_mids.len == 0 || target_id.len == 0 || target_speech_blocked(st,target_id,ch_type) { return false; }
     let conv_t = resolve_conv_title(st, st.active_target[..], st.active_ch_type, st.active_title[..]);
     var title: u8[>..] = [];
     if st.zh { format(title, conv_t, " 的聊天记录"); }

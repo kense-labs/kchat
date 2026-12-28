@@ -10,6 +10,7 @@
 | 图片查看和导出 | EditorProbe 的 photos 和 keyboard_photo、独立测试接收页面 | PNG、JPEG、四次旋转、切图重置、只读分享、系统相册、复制、键盘贴图仅进入草稿 |
 | 导入系统截图 | EditorProbe 的 screenshot、android_ui_live.k 和临时数据库 | Android 16 真实系统选择器导入与移除，另通过选择器测试替身重新选择并发送，接收端下载后比较摘要 |
 | 发送失败和待发送 | EditorProbe 的 delivery、android_ui_live.k、android_live.k 和 mobile_test.k | 离线消息冷启动恢复、重连后关闭旧操作、拒收与取消、保护已有草稿、恢复文字、确认重发及数据库条数核对 |
+| 禁言期间编辑与恢复发送 | EditorProbe 的 speech_limits、android_ui_live.k、mobile_test.k 和临时数据库 | 先起草文字，对端开启全员禁言再切换为个人禁言，两次键盘发送均保留草稿。继续编辑后解除禁言，接收端和数据库核对完整正文和单次写入。白名单与精确到期边界由 K 测试覆盖 |
 | 群成员搜索与管理 | EditorProbe 的 member_management、android_ui_live.k、mobile_test.k 和临时数据库 | 搜索与清空、同名重排、取消移出、禁言和解除后的发言回执、设管理员失败重试、撤销管理员、转让后对端归还群主、移出成员 |
 | 修改群名与全员禁言 | EditorProbe 的 group_management、android_ui_live.k、mobile_test.k 和临时数据库 | 群名非空与 64 字节限制、取消、改名保留头像、另一端改名同步。禁言取消、拒绝后重试和解除。普通成员分别尝试发言并核对服务端回执与实际写入。 |
 | 群昵称与群公告 | EditorProbe 的 group_fields、android_ui_live.k、mobile_test.k 和临时数据库 | 预填、取消、超长限制、拒绝后保留、重开组词、保存与清空。另一成员核对原文，数据库核对四次变更。普通成员只读公告的权限另由单元测试覆盖 |

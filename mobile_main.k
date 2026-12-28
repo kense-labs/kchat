@@ -608,6 +608,7 @@ fn launch_wallet_url(prefer_metamask: bool) {
 }
 
 fn trigger_send_composer() {
+    if chat_state::speech_blocked(g_st) { return; }
     if g_ui.focused_field == mobile_theme::MFLD_EMOJI_SEARCH { close_emoji_picker(); }
     if g_ui.ime_composing.len > 0 {
         composer_append(g_ui.ime_composing[..]);
@@ -693,6 +694,7 @@ fn recording_zone(x: i32, y: i32) -> i32 {
 
 fn start_mobile_recording() {
     if g_in_bg || g_ui.voice_recording || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
+    if chat_state::speech_blocked(g_st) { return; }
     if !mobile_media::can_record(g_st) {
         chat_state::notify_toast(g_st,message::tr(g_st.zh,"Finish editing or clear space for a voice note","请先完成编辑或腾出附件位置"));
         return;
@@ -760,11 +762,13 @@ fn stop_voice_recording_and_finish(zone: i32) {
         }
         return;
     }
-    let online = !g_st.demo && g_wsc.connected && g_st.async_net_enabled;
+    let muted = chat_state::current_speech_limit(g_st,ws_client::now_ms()) != 0;
+    let online = !muted && !g_st.demo && g_wsc.connected && g_st.async_net_enabled;
     if has_audio && mobile_media::stage_voice(g_st,basename_of(g_ui.voice_rec_path[..]),vbytes[..],online) {
         g_ui.attachment_ordinal = chat_state::draft_attachment_count(g_st)-1;
         if !online { g_ui.voice_mode = false; }
         chat_state::notify_toast(g_st,if online { message::tr(g_st.zh,"Sending voice…","正在发送语音…") }
+            else if muted { message::tr(g_st.zh,"Muted. Voice saved to draft","已禁言，语音已保留在草稿中") }
             else { message::tr(g_st.zh,"Voice kept. Send when online","语音已保留，联网后请发送") });
     } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not save voice","语音保存失败")); }
 }
@@ -1126,6 +1130,7 @@ fn confirm_mobile_action() {
         if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_FORWARD_PICK { return; }
         let target = g_ui.confirm_target;
         let channel = g_ui.confirm_channel;
+        if chat_state::target_speech_blocked(g_st,target[..],channel) { return; }
         if !mobile_session::recipient_available(g_st,target[..],channel) || !forward_mobile(target[..],channel) {
             chat_state::notify_toast(g_st,message::tr(g_st.zh,"Forward failed","转发失败"));
             return;
@@ -1704,6 +1709,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_TRANSLATION_REPLACE || action == mobile_theme::ACT_SEND_DRAFT_TR {
+        if action == mobile_theme::ACT_SEND_DRAFT_TR && chat_state::speech_blocked(g_st) { return; }
         if g_ui.ime_composing.len > 0 || trim(g_st.in_composer[..]) != g_st.draft_tr_source[..] { return; }
         var output: u8[>..] = [];
         if !chat_state::build_draft_send_text(g_st,output) { return; }

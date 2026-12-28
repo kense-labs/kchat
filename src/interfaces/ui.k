@@ -8944,7 +8944,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                         }
 
                                         let focused = active_field == FLD_COMPOSER && st.window_focused && st.modal == chat_state::MODAL_NONE;
-                                        let muted_locked = st.active_ch_type == 2 && st.group_silent && st.group_role == 0;
+                                        let speech = chat_state::current_speech_limit(st,ws_client::now_ms());
+                                        let muted_locked = speech != 0;
                                         let tr_bar_open = st.draft_tr_open && !muted_locked;
                                         let tr_ready = tr_bar_open && st.draft_tr_status == translator::STATUS_READY && st.draft_tr_text.len > 0;
                                         if tr_bar_open {
@@ -9090,7 +9091,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                                 if file_count > 0 { draft_attachment_strip(comp, cp, st, file_count, file_cols, strip_h, available, p, dpi); }
                                                 if muted_locked {
                                                     let _ = comp.child(cp, kgpui::div(2440).flex_1().w_full().foreground(p.faint, dp(13, dpi)),
-                                                        theme::tr(zh, "Group is muted · Only owner and admins can send messages", "全员禁言中 · 仅群主和管理员可发言"));
+                                                        chat_state::speech_label(speech,zh));
                                                 } else {
                                                     let _ = comp.container(cp, kgpui::div(244).relative().column(0).padding(dp(4,dpi),dp(2,dpi)).flex_1().w_full().track_scroll().overflow_hidden()
                                                         .on_click(ACT_FIELD_BASE + FLD_COMPOSER), "Draft") { field, fp =>

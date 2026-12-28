@@ -6,6 +6,7 @@ import kense_plugin_protocol;
 import src.domain.message;
 import src.domain.chat_links;
 import src.application.chat_state;
+import src.infrastructure.ws_client;
 import src.application.trade_analysis;
 
 const SYMBOLS: const u8[:][4] = ["BTCUSDT","ETHUSDT","SOLUSDT","ETH-PERP"];
@@ -73,7 +74,7 @@ fn shareable(active: bool, same: bool, ready: bool, online: bool, demo: bool, mu
 fn can_share(chart: const Chart&, st: const chat_state::KChatState&, online: bool) -> bool {
     return shareable(st.session.active && st.has_active_conv && chart.owner.len > 0 && chart.target.len > 0,
         chart.owner[..] == st.session.user_id[..] && chart.target[..] == st.active_target[..] && chart.channel == st.active_ch_type,
-        chart.bars.len == 240 && !st.trade_dirty,online,st.demo,chart.channel == 2 && st.group_silent && st.group_role == 0);
+        chart.bars.len == 240 && !st.trade_dirty,online,st.demo,chat_state::current_speech_limit(st,ws_client::now_ms()) != 0);
 }
 
 // A message supplies data only. Never open a sender-provided action URL or run a supplied script.

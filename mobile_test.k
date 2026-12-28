@@ -208,6 +208,23 @@ fn test_trade_chart() {
     assert(mobile_trade::open_chart(ui.chart,st,-1));
     assert(ui.chart.bars.len == 240 && ui.chart.volume.len == 24 && st.trade_last_price.len > 0);
     assert(mobile_trade::can_share(ui.chart,st,false));
+    let old_channel = st.active_ch_type;
+    let old_role = st.group_role;
+    let old_silent = st.group_silent;
+    st.active_ch_type = 2;
+    ui.chart.channel = 2;
+    st.group_role = 0;
+    st.group_silent = true;
+    st.group_members.clear();
+    st.group_members.push(api_client::UserItem { is_allow:true,user_id:st.session.user_id,.. });
+    assert(mobile_trade::can_share(ui.chart,st,false));
+    st.group_members[0].is_mute = true;
+    assert(!mobile_trade::can_share(ui.chart,st,false));
+    st.group_members.clear();
+    st.active_ch_type = old_channel;
+    ui.chart.channel = old_channel;
+    st.group_role = old_role;
+    st.group_silent = old_silent;
     assert(!mobile_trade::shareable(true,true,true,false,false,false));
     assert(!mobile_trade::shareable(true,true,true,true,false,true));
     assert(!mobile_trade::shareable(true,false,true,true,false,false));
@@ -570,6 +587,69 @@ fn test_devices() {
     st.session.user_id.clear();
     mobile_devices::receive(ui.devices,st,staged,reply);
     assert(staged.len == 2 && ui.devices.seq == 14 && !mobile_devices::ready(ui.devices,st));
+}
+
+fn test_speech_limit() {
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.session.user_id.append("me");
+    st.has_active_conv = true;
+    st.active_ch_type = 2;
+    st.active_target.append("team");
+    st.group_role = 0;
+    st.group_silent = true;
+    st.group_members.push(api_client::UserItem { user_id:"peer",is_allow:true,.. });
+    assert(chat_state::current_speech_limit(st,1) == chat_state::GROUP_SILENT);
+    st.group_members.push(api_client::UserItem { user_id:"me",is_allow:true,.. });
+    assert(chat_state::current_speech_limit(st,1) == 0);
+    st.group_members[1].is_mute = true;
+    st.group_members[1].mute_until = 100;
+    assert(chat_state::current_speech_limit(st,99) == chat_state::MEMBER_SILENT);
+    assert(chat_state::current_speech_limit(st,100) == 0);
+    st.group_members[1].is_allow = false;
+    assert(chat_state::current_speech_limit(st,100) == chat_state::GROUP_SILENT);
+    st.group_role = 1;
+    assert(chat_state::current_speech_limit(st,99) == chat_state::MEMBER_SILENT);
+    assert(chat_state::current_speech_limit(st,100) == 0);
+    st.group_role = 2;
+    assert(chat_state::current_speech_limit(st,99) == 0);
+    st.group_role = 0;
+    st.group_silent = false;
+    st.group_members[1].mute_until = 0;
+    st.active_ch_type = 1;
+    assert(chat_state::current_speech_limit(st,1) == 0);
+    st.active_ch_type = 2;
+    st.in_composer.append("keep aa 你好");
+    var ws = ws_client::WsClient { .. };
+    assert(!chat_state::send_composer(st,ws));
+    assert(st.in_composer[..] == "keep aa 你好" && st.messages.len == 0);
+    assert(!chat_state::publish_message(st,ws,"team",2,message::MSG_TEXT,"blocked"));
+    assert(st.outbox.len == 0 && st.messages.len == 0);
+    assert(!chat_state::target_speech_blocked(st,"team",1));
+    assert(!chat_state::target_speech_blocked(st,"other",2));
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,kb_height:274,now_ms:110,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_CHAT);
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var data: u8[>..] = [];
+    for side in 2 {
+        st.rtl = side == 1;
+        for phase in 3 {
+            st.group_members[1].is_mute = phase != 2;
+            ui.voice_mode = phase == 1;
+            let _ = mobile_ui::render_frame(fb,st,ui,data);
+            var send = false;
+            var edit = false;
+            for h in fb.hits {
+                assert(h.action != mobile_theme::ACT_VOICE_REC_TOGGLE && h.action != mobile_theme::ACT_SEND_DRAFT_TR);
+                if h.action == mobile_theme::ACT_SEND_MSG { send = true; }
+                if h.action == mobile_theme::ACT_FOCUS_FIELD && h.arg_i == mobile_theme::MFLD_COMPOSER {
+                    assert(h.y >= 0 && h.y+h.h <= 294);
+                    edit = true;
+                }
+            }
+            assert(send == (phase == 2) && edit == (phase != 1));
+        }
+    }
 }
 
 fn test_member_changes() {
@@ -2717,6 +2797,7 @@ fn main() {
     test_contacts();
     test_devices();
     test_group_editor();
+    test_speech_limit();
     test_member_changes();
     test_group_management();
     test_feedback();

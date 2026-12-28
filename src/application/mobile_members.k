@@ -24,12 +24,6 @@ struct Selection {
     seq: i64 = 0,
 }
 
-fn active_mute(flag: bool, until: i64, now: i64) -> bool
-    ensures exact: result == (flag && (until == 0 || until > now))
-{
-    return flag && (until == 0 || now < until);
-}
-
 fn mute_deadline(now: i64) -> i64
     ensures positive: result > 0
     ensures negative: now >= 0 || result == 600000
@@ -72,7 +66,7 @@ fn select(st: const chat_state::KChatState&, index: i64, generation: i64, now: i
         index < 0 || index >= st.group_members.len { return Selection { .. }; }
     let u = st.group_members[index];
     var pick = Selection { owner:st.session.user_id, group:st.active_target, uid:u.user_id, generation:generation,
-        actor_role:st.group_role, role:u.role, muted:active_mute(u.is_mute,u.mute_until,now), .. };
+        actor_role:st.group_role, role:u.role, muted:chat_state::active_mute(u.is_mute,u.mute_until,now), .. };
     chat_state::set128(pick.name,chat_state::resolve_user_name(st,u.user_id[..],u.nickname[..],true));
     return pick;
 }
@@ -88,7 +82,7 @@ fn resolve(p: const Selection&, st: const chat_state::KChatState&, generation: i
     for i in st.group_members.len {
         let u = st.group_members[i];
         if u.user_id[..] == p.uid[..] {
-            if u.role != p.role || active_mute(u.is_mute,u.mute_until,now) != p.muted { return -1; }
+            if u.role != p.role || chat_state::active_mute(u.is_mute,u.mute_until,now) != p.muted { return -1; }
             return i;
         }
     }

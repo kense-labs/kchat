@@ -338,7 +338,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let files = chat_state::draft_attachment_count(st);
     let busy = files > 0 && chat_state::draft_attachment_busy(st);
     let has_draft = draft_len > 0 || files > 0;
-    let send_w: i32 = if has_draft { 56 } else { 32 };
+    let speech = chat_state::current_speech_limit(st,ui.now_ms);
+    let muted = speech != 0;
+    let send_w: i32 = if has_draft || muted { 56 } else { 32 };
     let slot4_x = ui.w - 10 - send_w;
     let em_cx = slot4_x - 22;
     let inp_x: i32 = 46;
@@ -372,13 +374,15 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let input_h = if available >= desired_h + 20 { desired_h }
         else if available >= mobile_nav::COMPOSER_MIN_PT { available - 20 }
         else { mobile_nav::COMPOSER_INPUT_MIN_PT };
-    let strip = mobile_nav::strip_room(available,input_h);
+    let space = mobile_nav::strip_room(available,input_h);
+    let mute_h: i32 = if muted && space >= 28 { 28 } else { 0 };
+    let strip = space-mute_h;
     let file_h: i32 = if files > 0 && strip >= 60 { 60 } else { 0 };
     let room = strip-file_h;
     let rep_h = if room >= 32 { (32 * mobile_motion::ease_ios_decel(rep_p)) / 1000 } else { 0 };
     let men_h = if room >= rep_h + 42 { (42 * mobile_motion::ease_ios_decel(men_p)) / 1000 } else { 0 };
     let dtr_h = if room >= rep_h + men_h + 86 { (86 * mobile_motion::ease_ios_decel(dtr_p)) / 1000 } else { 0 };
-    let mut_comp = if ui.multi_select_mode { 58 } else { input_h + 20 + file_h + rep_h + dtr_h + men_h };
+    let mut_comp = if ui.multi_select_mode { 58 } else { input_h + 20 + mute_h + file_h + rep_h + dtr_h + men_h };
     let lay = mobile_nav::compute_chat_layout(ui.h, ui.safe_top, bottom, mut_comp);
     // Opaque full-screen chat canvas guarantees zero bleed-through during Push/Pop/Edge-Swipe parallax
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
@@ -1060,6 +1064,12 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     }
 
     var bar_y = lay.composer_y + 8;
+    if mute_h > 0 {
+        let label = chat_state::speech_label(speech,zh);
+        mobile_kmob::text(fb,12,bar_y,ui.w-24,mute_h,label,13,500,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,12,bar_y,ui.w-24,mute_h,"speech_limit",label);
+        bar_y += mute_h;
+    }
     if file_h > 0 {
         draw_attachment_strip(fb,p,st,ui,bar_y,files);
         bar_y += file_h;
@@ -1119,7 +1129,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             let tw = (ui.w-20)/3;
             for i in 3 {
                 let tx = 10 + tw*(i as! i32);
-                let enabled = i == 0 || ready;
+                let enabled = i == 0 || (ready && (i != 2 || !muted));
                 mobile_kmob::text(fb,tx,bar_y+40,tw,40,labels[i],13,500,if enabled { p.link } else { p.faint },mobile_kmob::ALIGN_CENTER,true,rtl,true);
                 if enabled { mobile_kmob::add_hit(fb,actions[i],0,tx,bar_y+40,tw,40,mobile_kmob::ROLE_BUTTON,"translation_action",labels[i]); }
             }
@@ -1165,14 +1175,14 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // Slot 2: White Input Box (with trailing inline '译' button when draft non-empty!) OR "按住 说话"
     if ui.voice_mode {
         let v_bg = if ui.voice_recording { p.tonal_pressed } else { p.surface };
-        let v_lbl = if ui.voice_recording {
+        let v_lbl = if muted { chat_state::speech_label(speech,zh) } else if ui.voice_recording {
             message::tr(zh, "Release to Send", "松开 发送")
         } else {
             message::tr(zh, "Hold to Talk", "按住 说话")
         };
         mobile_kmob::rect(fb, inp_x, bar_y, inp_w, input_h, 8, v_bg);
         mobile_kmob::text(fb, inp_x, bar_y, inp_w, input_h, v_lbl, 15, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_VOICE_REC_TOGGLE, 0, inp_x, bar_y, inp_w, input_h, mobile_kmob::ROLE_BUTTON, "comp_hold_talk", v_lbl);
+        if !muted { mobile_kmob::add_hit(fb, mobile_theme::ACT_VOICE_REC_TOGGLE, 0, inp_x, bar_y, inp_w, input_h, mobile_kmob::ROLE_BUTTON, "comp_hold_talk", v_lbl); }
     } else {
         mobile_kmob::rect(fb, inp_x, bar_y, inp_w, input_h, 8, p.surface);
         let tr_pad = text_pad;
@@ -1200,7 +1210,11 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
 
     // Slot 4: Circle-Plus '⊕' <-> KChat Blue "发送" Button (Elastic scale + cross-fade morph!)
     let sp_btn: i32 = if anim_ready { ui.motion.send_btn_p } else if has_draft { 1000 } else { 0 };
-    if has_draft || sp_btn > 500 {
+    if muted && (has_draft || mute_h == 0) {
+        let short_label = message::tr(zh,"Muted","禁言中");
+        mobile_kmob::text(fb,slot4_x,bar_y,send_w,input_h,short_label,12,500,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        if mute_h == 0 { mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,slot4_x,bar_y,send_w,input_h,"speech_limit",chat_state::speech_label(speech,zh)); }
+    } else if !muted && (has_draft || sp_btn > 500) {
         let s_lbl = if busy { "…" }
             else if files > 0 && file_h == 0 { message::tr(zh,"View","查看") }
             else if files > 0 && st.draft_attachments[chat_state::draft_attachment_index(st,0)].failed { message::tr(zh,"Retry","重试") }
