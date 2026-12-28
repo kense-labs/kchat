@@ -194,13 +194,6 @@ fn render_intro_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         }
     }
 
-    // High-contrast WCAG AAA subtitle (rgba(255,255,255,228))
-    let sub_a = mobile_aurora::clamp_alpha_byte((mobile_aurora::ease_out_expo((t - 1.44) / 0.62) * leave_fade * 228.0) as! i32);
-    if sub_a > 4 {
-        let sub_l = message::tr(zh, "KChat · Intelligent Native Messaging", "KChat · 纯 K 原生智能通信");
-        mobile_kmob::text(fb, 24, title_y + 52, ui.w - 48, 22, sub_l, 13, 400, mobile_kmob::rgba(0xffffff, sub_a), mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    }
-
     // 4. Desktop-Aligned Sculpted Heat-Flow CTA Capsule ("开始使用 >") with tactile press inset
     let cta_af = mobile_aurora::intro_cta_alpha(t, lp);
     if cta_af > 0.02 {
@@ -211,7 +204,7 @@ fn render_intro_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         let pdx: i32 = if cta_press { 2 } else { 0 };
         let pdy: i32 = if cta_press { 1 } else { 0 };
         let cta_x = (ui.w - cta_w) / 2 + pdx;
-        let cta_y: i32 = title_y + 92 + ((1.0 - cta_u) * 14.0) as! i32 + pdy;
+        let cta_y: i32 = title_y + 68 + ((1.0 - cta_u) * 14.0) as! i32 + pdy;
         let draw_w = cta_w - pdx * 2;
         let draw_h = cta_h - pdy * 2;
         let cta_a = mobile_aurora::clamp_alpha_byte((cta_af * 255.0) as! i32);
@@ -284,7 +277,9 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let compact = editing && ui.kb_height > 0;
     let local_wallet_exists = device_vault::exists(preferences::directory(), trim(st.in_server[..]), trim(st.in_org[..]), "android");
     if st.device_form { cy = ui.safe_top + (if compact { 52 } else { safe_h * 14 / 100 }); }
-    let logo_sz: i32 = if compact { 44 } else { 84 };
+    // Keep the brand mark readable above the password form when the IME is open.
+    // The uploaded desktop artwork already contains its own edge treatment.
+    let logo_sz: i32 = if compact { 60 } else { 84 };
     let lx = (ui.w - logo_sz) / 2;
     mobile_kmob::shadow(fb, lx + 4, cy + 8, logo_sz - 8, logo_sz - 4, 20, 20, mobile_kmob::rgba(0x2042b8, 138));
     if ui.logo_uploaded {
@@ -293,8 +288,10 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         mobile_kmob::rect_grad(fb, lx, cy, logo_sz, logo_sz, 20, p.primary, p.primary_deep);
         mobile_kmob::text(fb, lx, cy, logo_sz, logo_sz, "K", 40, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
     }
-    // Crisp 1dp glass specular rim separating the dark-navy icon edge cleanly from obsidian
-    mobile_kmob::rect(fb, lx, cy, logo_sz, logo_sz, 20, 0, mobile_kmob::rgba(0xffffff, 42), 1);
+    // The uploaded artwork has a baked-in rim. Draw the fallback rim only for the vector placeholder.
+    if !ui.logo_uploaded {
+        mobile_kmob::rect(fb, lx, cy, logo_sz, logo_sz, 20, 0, mobile_kmob::rgba(0xffffff, 42), 1);
+    }
     cy += logo_sz + 16;
 
     if !compact {
