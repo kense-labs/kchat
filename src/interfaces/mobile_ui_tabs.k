@@ -16,8 +16,21 @@ import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
 
+// A manual reminder has no message count. Muted chats also use a dot.
+fn has_unread(count: i64, tagged: bool) -> bool
+    ensures exact: result == (count > 0 || tagged)
+{
+    return count > 0 || tagged;
+}
+
+fn unread_dot(count: i64, tagged: bool, muted: bool) -> bool
+    ensures exact: result == ((count > 0 || tagged) && (muted || count <= 0))
+{
+    return if count > 0 { muted } else { tagged };
+}
+
 fn conv_matches_filter(st: const chat_state::KChatState&, c: const chat_state::ConversationItem&, flt: i32, q: const u8[:]) -> bool {
-    if flt == chat_state::FILTER_UNREAD && c.unread_count <= 0 { return false; }
+    if flt == chat_state::FILTER_UNREAD && !has_unread(c.unread_count, c.unread_tag) { return false; }
     if flt == chat_state::FILTER_GROUPS && c.channel_type != 2 { return false; }
     if flt == chat_state::FILTER_PINNED && !c.is_top { return false; }
     if q.len > 0 {
@@ -136,8 +149,8 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                     let bw: i32 = 60;
                     let ax0 = ui.w - 240;
                     let lbl_pin = if c.is_top { message::tr(zh, "Unpin", "取消") } else { message::tr(zh, "Pin", "置顶") };
-                    let lbl_unr = if c.unread_count > 0 { message::tr(zh, "Read", "已读") } else { message::tr(zh, "Unread", "未读") };
-                    let lbl_mut = if c.is_mute { message::tr(zh, "Sound", "提醒") } else { message::tr(zh, "Mute", "免打扰") };
+                    let lbl_unr = if has_unread(c.unread_count, c.unread_tag) { message::tr(zh, "Read", "已读") } else { message::tr(zh, "Unread", "未读") };
+                    let lbl_mut = if c.undisturb { message::tr(zh, "Sound", "提醒") } else { message::tr(zh, "Mute", "免打扰") };
                     let lbl_del = message::tr(zh, "Delete", "删除");
 
                     mobile_kmob::rect(fb, ax0, ry, bw, row_h, 0, mobile_kmob::rgba(0x64748b));
@@ -170,9 +183,8 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                 mobile_theme::draw_avatar(fb, p, st, ui, av_x, av_y, av_sz, c.target_id[..], tname, c.channel_type == 2);
 
                 // Unread badge perched cleanly on top-right corner of squircle avatar
-                if c.unread_count > 0 {
-                    if c.is_mute {
-                        // WeChat muted unread = subtle red dot
+                if has_unread(c.unread_count, c.unread_tag) {
+                    if unread_dot(c.unread_count, c.unread_tag, c.undisturb) {
                         let bx = if rtl { av_x - 3 } else { av_x + av_sz - 5 };
                         mobile_kmob::rect(fb, bx, av_y - 3, 10, 10, 5, p.danger);
                     } else {
@@ -201,7 +213,7 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
 
                 // Preview line with red [草稿] / amber [有人@我] prefix + right mute bell
                 let dr_i = find_draft_for(st, c.target_id[..], c.channel_type);
-                let prev_w = if c.is_mute { tw - 26 } else { tw - 8 };
+                let prev_w = if c.undisturb { tw - 26 } else { tw - 8 };
                 let current_draft = st.has_active_conv && c.channel_type == st.active_ch_type &&
                     c.target_id[..] == st.active_target[..] && st.in_composer.len > 0;
                 if current_draft || dr_i >= 0 {
@@ -223,7 +235,7 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                     mobile_kmob::text(fb, tx, ry + 41, prev_w, 19, prev, 13, 400, p.muted, if prev_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, prev_rtl, true);
                 }
 
-                if c.is_mute {
+                if c.undisturb {
                     mobile_theme::draw_mute_bell_icon(fb, row_x + (if rtl { mgn + 8 } else { ui.w - mgn - 8 }), ry + 50, p.faint);
                 }
 

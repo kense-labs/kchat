@@ -21,6 +21,7 @@ import src.domain.translator;
 import src.domain.mobile_nav;
 import src.domain.mobile_input;
 import src.interfaces.mobile_ui_chat;
+import src.interfaces.mobile_ui_tabs;
 import src.domain.mobile_motion;
 import src.domain.release_info;
 import src.domain.ios_iloader;
@@ -1441,6 +1442,26 @@ fn test_all_mobile_screens_and_rtl() {
     ui.tab = mobile_nav::TAB_CHATS;
     ui.swipe_conv_idx = 0;
     ui.swipe_offset = 240;
+    {
+        let original = st.conversations[0];
+        var demo_ws = ws_client::WsClient { .. };
+        assert(st.demo && original.unread_count > 0 && !original.undisturb);
+        chat_state::toggle_unread(st, demo_ws, 0);
+        assert(!mobile_ui_tabs::conv_matches_filter(st, st.conversations[0], chat_state::FILTER_UNREAD, ""));
+        chat_state::toggle_unread(st, demo_ws, 0);
+        assert(st.conversations[0].unread_tag && st.conversations[0].unread_count == 0);
+        assert(mobile_ui_tabs::conv_matches_filter(st, st.conversations[0], chat_state::FILTER_UNREAD, ""));
+        assert(mobile_ui_tabs::unread_dot(0, true, false) && !mobile_ui_tabs::unread_dot(0, false, true));
+        assert(mobile_ui_tabs::unread_dot(2, false, true) && !mobile_ui_tabs::unread_dot(2, true, false));
+        let before_mute = chat_state::total_unread(st);
+        chat_state::toggle_conv_mute(st, demo_ws, original.target_id[..], original.channel_type);
+        assert(st.conversations[0].undisturb && chat_state::total_unread(st) == before_mute - 1);
+        let _ = mobile_ui::render_frame(fb, st, ui, buf);
+        assert(find(buf[..], "已读") >= 0 && find(buf[..], "提醒") >= 0);
+        chat_state::toggle_unread(st, demo_ws, 0);
+        assert(!mobile_ui_tabs::conv_matches_filter(st, st.conversations[0], chat_state::FILTER_UNREAD, ""));
+        st.conversations[0] = original;
+    }
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
     ui.swipe_conv_idx = -1; ui.swipe_offset = 0;
