@@ -358,3 +358,9 @@ K v0.9.5-1-g1a1df044-dirty（runtime 25a5edaa6ce1）在 KMobile 目录运行 `k 
 - 登录联测通过，群聊发送 `@Android Peer aa 你好` 后点箭头退出，再打开群聊，正文保留且草稿为空。直接会话中输入草稿并退出，切换账号后隔离，再次登录原账号后恢复。
 - `mobile_nav::chat_up_allowed` 新增 5 项内置 SMT 证明，覆盖屏幕类型、栈深度、浮层与多选限制及正常返回可达性。K 测试覆盖左右布局的箭头命中范围和多选取消。组合文字、旧连接、跨账号草稿、消息持久化由模拟器与临时服务联测覆盖。
 - 同一 APK 的 12 个离线场景、28 项登录检查、另启进程的外观设置检查和弱网重连通过。Gboard 五次重新弹出耗时 677、529、583、538、597 毫秒，逐次输入 s 后长度从 1 增至 5。
+
+## 系统减少动效同步
+
+KMobile 在 Activity 恢复前台时读取 Android `ValueAnimator.areAnimatorsEnabled()`。系统动画关闭时，Android 设置页的“减少动效”保持开启，点击开关不会绕过系统限制。系统动画重新开启后，KChat 重新读取本机保存的用户偏好，设置文件不会被系统状态覆盖。
+
+Android 16 medium_phone 的专用探针在 `animator_duration_scale=0` 下通过 `system_motion=passed`，在恢复为 1 后的外观测试通过。系统状态只在前台恢复时同步，避免后台线程频繁访问平台 API。

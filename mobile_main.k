@@ -105,6 +105,7 @@ var g_pending_perm_action: i32                  = 0; // 1=camera, 3=voice_hold
 var g_pending_perm_req_id: i32                  = 0;
 var g_record_selection = mobile_media::Selection { .. };
 var g_upd_dl_start_ms:  i64                     = 0;
+var g_system_motion_disabled: bool              = false;
 
 // Route & tab transition change detectors (guarantees 100% of 18 screens animate automatically!)
 var g_last_screen:       i32                    = mobile_nav::SCREEN_AUTH;
@@ -123,6 +124,19 @@ var g_last_bg_upload_ms:   i64                  = 0;
 var g_last_heat_upload_ms: i64                  = 0;
 var g_last_bg_mode:        i32                  = -1;
 var g_last_heat_pressed:   bool                 = false;
+
+fn apply_system_motion_setting(disabled: bool) {
+    if disabled {
+        g_system_motion_disabled = true;
+        g_st.reduced_motion = true;
+        return;
+    }
+    if !g_system_motion_disabled { return; }
+    g_system_motion_disabled = false;
+    let dir = preferences::directory();
+    var prefs = preferences::Desktop { .. };
+    if dir.len > 0 && preferences::load(dir[..], prefs) { g_st.reduced_motion = prefs.reduced_motion; }
+}
 
 fn copy_c_utf8(ptr: u64, len: i32, out: u8[>..]&) {
     out.clear();
@@ -2526,8 +2540,10 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_COMPACT_DENSITY || action == mobile_theme::ACT_REDUCE_MOTION {
         if action == mobile_theme::ACT_COMPACT_DENSITY {
             g_st.compact_density = !g_st.compact_density;
-        } else {
+        } else if !g_system_motion_disabled {
             g_st.reduced_motion = !g_st.reduced_motion;
+        } else {
+            g_st.reduced_motion = true;
         }
         save_mobile_prefs();
         return;
@@ -3991,6 +4007,12 @@ fn allow_ime_photo(chat: bool, focused: bool, active: bool, busy: bool, editing:
 }
 
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if kind == 17 {
+        var setting: u8[>..] = [];
+        copy_c_utf8(utf8_ptr,len,setting);
+        apply_system_motion_setting(setting.len > 0 && setting[0] == 49);
+        return 1;
+    }
     if kind >= 10 && kind <= 12 {
         if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT || g_ui.focused_field != mobile_theme::MFLD_COMPOSER ||
            g_ui.multi_select_mode || g_ui.confirm_action != 0 || g_ui.msg_menu_idx >= 0 || len < 0 || len > 8192 { return 0; }
