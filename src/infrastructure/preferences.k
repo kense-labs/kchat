@@ -44,6 +44,8 @@ struct Desktop {
     activity_refresh_minutes: i32 = 15,
     activity_x_feed_url: u8[..512] = "",
     activity_github_feed_url: u8[..512] = "https://github.com/trending?since=daily",
+    kcode_provider_executable: u8[..4096] = "",
+    kcode_provider_args: u8[..4096] = "",
 }
 
 struct OutboxEntry {
@@ -233,6 +235,10 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let _ = json_codec::body_str(raw[..], "activity_x_feed_url", ax);
     var ag: u8[>..] = [];
     let _ = json_codec::body_str(raw[..], "activity_github_feed_url", ag);
+    var kexec: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..], "kcode_provider_executable", kexec);
+    var kargs: u8[>..] = [];
+    let _ = json_codec::body_str(raw[..], "kcode_provider_args", kargs);
     let ar_raw = json_codec::body_i64(raw[..], "activity_refresh_minutes", 15);
     let ar: i32 = if ar_raw < 5 { 5 } else if ar_raw > 120 { 120 } else { ar_raw as! i32 };
     out = Desktop {
@@ -277,6 +283,8 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     cpy512(out.activity_x_feed_url, ax[..]);
     let gh_eff = if ag.len > 0 && find(ag[..], "kense-labs/kchat/commits") < 0 { ag[..] } else { "https://github.com/trending?since=daily" };
     cpy512(out.activity_github_feed_url, gh_eff);
+    if kexec.len <= 4096 { out.kcode_provider_executable.clear(); out.kcode_provider_executable.append(kexec[..]); }
+    if kargs.len <= 4096 { out.kcode_provider_args.clear(); out.kcode_provider_args.append(kargs[..]); }
     return true;
 }
 
@@ -323,6 +331,8 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_i64(buf, "activity_refresh_minutes", prefs.activity_refresh_minutes, true);
     json_codec::jb_str(buf, "activity_x_feed_url", prefs.activity_x_feed_url[..], true);
     json_codec::jb_str(buf, "activity_github_feed_url", prefs.activity_github_feed_url[..], true);
+    json_codec::jb_str(buf, "kcode_provider_executable", prefs.kcode_provider_executable[..], true);
+    json_codec::jb_str(buf, "kcode_provider_args", prefs.kcode_provider_args[..], true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }

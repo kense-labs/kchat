@@ -3,6 +3,7 @@
 namespace schema;
 
 import std;
+import os;
 import kboot_ddd;
 import kboot_orm;
 import server.domain.types;
@@ -114,18 +115,10 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
 
     let now = kboot_ddd::now_ms();
 
-
-    // Seed default superadmin account: admin / 123456 (role_type = 0 = SuperAdmin)
-    var pass_hash: u8[>..] = [];
-    token::sha1_hex("123456", pass_hash);
-    let st_acc, e1 = kboot_orm::db_prepare(db,
-        "INSERT INTO accounts(account, password, state, role_type, parent_account, created_time, updated_time) VALUES('admin', ?, 0, 0, '', ?, ?) ON CONFLICT DO NOTHING");
-    if e1.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st_acc, 1, pass_hash[..]);
-        let _ = kboot_orm::sqlite_bind_int(st_acc, 2, now);
-        let _ = kboot_orm::sqlite_bind_int(st_acc, 3, now);
-        let _ = kboot_orm::sqlite_step(st_acc);
-        kboot_orm::sqlite_finalize(st_acc);
+    // Never install a shared fallback password or override a changed password on boot.
+    var initial: u8[>..] = [];
+    if env("KCHAT_ADMIN_INITIAL_PASSWORD", initial) && initial.len > 0 {
+        let _ = provision_admin(db, initial[..], false);
     }
 
     // Seed default connect_address for Navigator
@@ -201,4 +194,24 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     }
 
     return kboot_ddd::DomainError { .. };
+}
+
+// Explicit rotation is available only to the operator via kchat-server reset-admin.
+fn provision_admin(db: const kboot_orm::Db&, password: const u8[:], rotate: bool) -> bool {
+    if password.len == 0 { return false; }
+    var digest: u8[>..] = [];
+    token::sha1_hex(password, digest);
+    let sql = if rotate {
+        "INSERT INTO accounts(account,password,state,role_type,parent_account,created_time,updated_time) VALUES('admin',?,0,0,'',?,?) ON CONFLICT(account) DO UPDATE SET password=excluded.password,updated_time=excluded.updated_time"
+    } else {
+        "INSERT INTO accounts(account,password,state,role_type,parent_account,created_time,updated_time) VALUES('admin',?,0,0,'',?,?) ON CONFLICT DO NOTHING"
+    };
+    let st, e = kboot_orm::db_prepare(db, sql);
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let now = kboot_ddd::now_ms();
+    let _ = kboot_orm::sqlite_bind_text(st, 1, digest[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 2, now);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, now);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }

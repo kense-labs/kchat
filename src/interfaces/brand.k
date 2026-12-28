@@ -18,7 +18,7 @@ const AUTH_BG_W:      i64 = 320;
 const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
-    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 108,
+    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 108, 107,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
@@ -41,6 +41,8 @@ fn path_data(id: i64) -> const u8[:] {
     // ActivityBar feed pulse. Keep this as a vector asset so it remains crisp
     // at both standard and Retina scale instead of falling back to a text glyph.
     if id == 108 { return "M2 12H6L9 5L13 19L16 12H22"; }
+    // Work / KCode: angled code brackets with a central slash.
+    if id == 107 { return "M9 5L3 12L9 19M15 5L21 12L15 19M13 3L11 21"; }
     if id == 3061 || id == 902 { return "M14 8A4 4 0 1 1 6 8A4 4 0 1 1 14 8ZM2 20C2 12 18 12 18 20ZM17 10H23M20 7V13"; }
     if id == 3065 { return "M5 9L12 16L19 9"; }
     if id == 3066 || id == 3067 { return "M9 5L16 12L9 19"; }
@@ -147,7 +149,7 @@ fn glyph(id: i64) -> kgpui::Asset {
 }
 
 fn is_accent_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 104 || id == 105 || id == 108 || id == 227 || id == 925 || (id >= 550 && id <= 558);
+    return id == 102 || id == 103 || id == 104 || id == 105 || id == 107 || id == 108 || id == 227 || id == 925 || (id >= 550 && id <= 558);
 }
 
 fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_BLUE, dark: bool = true) -> kgpui::Asset {
@@ -566,7 +568,7 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
             let v = (iy + 0.5) * inv_h;
             let dy_c = (v - 0.5) * 1.45;
             let c_d2 = dx_c2 + dy_c * dy_c;
-            // Deep velvety obsidian center behind Logo + tagline + MetaMask pill
+            // Deep velvety obsidian center behind Logo + tagline + KChat Wallet pill
             let center_calm = 1.0 - 0.78 / (1.0 + c_d2 * 4.2);
             let v_neb = 1.0 / (1.0 + (v - 0.5) * (v - 0.5) * 6.0);
 

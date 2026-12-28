@@ -524,7 +524,9 @@ fn composer_deleted() {
 fn commit_text_to_focused(txt: const u8[:]) {
     if txt.len == 0 { return; }
     let f = g_ui.focused_field;
-    if f == mobile_theme::MFLD_COMPOSER {
+    if f == mobile_theme::MFLD_WALLET { append_fixed128(g_st.in_password,txt); g_st.auth_error.clear(); }
+    else if f == mobile_theme::MFLD_CONFIRM { append_fixed128(g_st.in_confirm,txt); g_st.auth_error.clear(); }
+    else if f == mobile_theme::MFLD_COMPOSER {
         let before = g_st.in_composer.len;
         composer_append(txt);
         g_st.drafts_dirty = true;
@@ -627,6 +629,7 @@ fn open_profile_card(uid: const u8[:], fallback_name: const u8[:]) {
     focus_field(mobile_theme::MFLD_NONE);
     let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_PROFILE_CARD);
 }
+
 
 fn trigger_send_composer() {
     if chat_state::speech_blocked(g_st) { return; }
@@ -3401,6 +3404,7 @@ fn pump_runtime() {
             chat_state::apply_health_result(g_st, nresp.ok);
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
             chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "android");
+
         } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == g_net.auth_seq {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
                 if g_st.session.active {
@@ -3975,7 +3979,9 @@ export fn kact_mobile_key(codepoint: i32, backspace: i32) -> i32 {
     if backspace != 0 { backspace_focused(); return 1; }
     if codepoint == 10 || codepoint == 13 {
         if g_ui.focused_field == mobile_theme::MFLD_FEEDBACK || g_ui.focused_field == mobile_theme::MFLD_GRP_ANNOUNCE { commit_text_to_focused("\n"); return 1; }
-        if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
+        if g_ui.focused_field == mobile_theme::MFLD_WALLET && g_st.device_setup { focus_field(mobile_theme::MFLD_CONFIRM); }
+        else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_WALLET,0); }
+        else if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
         else if g_ui.focused_field == mobile_theme::MFLD_USER_FIND { dispatch_action(mobile_theme::ACT_SEARCH_SUBMIT, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_CONTACT_REMARK { dispatch_action(mobile_theme::ACT_SAVE_CONTACT_REMARK, 0); }
         return 1;
@@ -4039,6 +4045,9 @@ fn allow_ime_photo(chat: bool, focused: bool, active: bool, busy: bool, editing:
 }
 
 export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if kind == 16 {
+        return if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { 1 } else { 0 };
+    }
     if kind == 17 {
         var setting: u8[>..] = [];
         copy_c_utf8(utf8_ptr,len,setting);
@@ -4170,7 +4179,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
     }
     if ev == 2 || ev == 4 { stop_voice_playback(); }
     if (ev == 2 || ev == 4) && g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
-    if ev == 2 { g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
+    if ev == 2 { if g_st.device_form && !g_st.auth_start_pending { chat_state::clear_wallet_input(g_st); } g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
     if ev == 3 { mobile_nav::lru_clear(g_ui.img_lru); return 1; }
     if ev == 4 {
         let _ = mobile_drafts::close(g_store, g_writer, g_st, ws_client::mono_ms());
@@ -4193,6 +4202,7 @@ export fn kmobile_back_pressed() -> i32 {
     if g_ui.multi_select_mode { g_ui.multi_select_mode = false; chat_state::exit_multi_select(g_st); return 1; }
     if g_ui.swipe_conv_idx >= 0 { g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0; return 1; }
     if g_ui.focused_field != mobile_theme::MFLD_NONE { focus_field(mobile_theme::MFLD_NONE); return 1; }
+    if !g_st.session.active && g_st.device_form { chat_state::cancel_wallet_login(g_st); return 1; }
     if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS &&
        g_ui.chat_filter != chat_state::FILTER_ALL {
         mobile_ui_tabs::select_chat_filter(g_ui,chat_state::FILTER_ALL);

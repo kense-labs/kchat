@@ -127,6 +127,11 @@ fn set2048(dst: u8[..2048]&, src: const u8[:]) {
     dst.append(src[..n]);
 }
 
+fn set65536(dst: u8[..65536]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 65536 { 65536 } else { src.len };
+    dst.append(src[..n]);
+}
 struct Session {
     active:        bool      = false,
     server_url:    u8[..512] = "",
@@ -345,8 +350,12 @@ root struct KChatState {
 
     kcode_rpc_ok:       bool       = false,
     kcode_rpc_method:   u8[..64]  = "",
-    kcode_rpc_response: u8[..2048] = "",
+    kcode_rpc_response: u8[..65536] = "",
     kcode_workspace_root: u8[..4096] = "",
+    kcode_provider_executable: u8[..4096] = "",
+    kcode_provider_args: u8[..4096] = "",
+    kcode_output_expanded: bool = false,
+    kcode_log_query: u8[..256] = "",
 
     // Appearance & preferences
     dark:            bool    = false,
@@ -1776,6 +1785,7 @@ fn has_device_key(st: const KChatState&, platform: const u8[:]) -> bool {
 fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
     if st.session.active { return false; }
     if st.wallet_pending {
+        if st.wallet_connect_url.len > 0 { st.wallet_launch_pending = true; }
         return false;
     }
     if !validate_server_field(st) || !validate_org_field(st) { return false; }
@@ -1984,9 +1994,14 @@ fn apply_device_result(st: KChatState&, ok: bool, app: const u8[:], ws: const u8
     }
     apply_auth_start_result(st,true,app,ws,cid,secret,"");
     set64(st.device_address,address);
-    let _ = pairing;
-    set128(st.server_status,message::tr(st.zh,"Signing in…","正在登录…"));
-    st.wallet_next_poll = 0;
+    st.wallet_launch_pending = device_wallet::open_provider(ok,st.wallet_pending,pairing);
+    if !st.wallet_launch_pending {
+        st.wallet_connect_url.clear();
+        set128(st.server_status,message::tr(st.zh,"Signing in…","正在登录…"));
+        st.wallet_next_poll = 0;
+    } else {
+        set128(st.server_status,message::tr(st.zh,"Confirm this address in KChat Wallet","请在 KChat Wallet 核对本机地址并授权"));
+    }
 }
 
 fn start_wallet_login(st: KChatState&) -> bool {

@@ -330,7 +330,10 @@ fn skeleton_clock_phase(now_ms: i64, row_idx: i32, step_ms: i32) -> i32 {
 
 // Staggered skeleton shimmer luminance pulse (0..1000) for chat message loading placeholders.
 // Period = 1400ms; returns calm static 320 under reduced motion.
-fn clamp_shimmer_phase(phase_ms: i32) -> i32 {
+fn clamp_shimmer_phase(phase_ms: i32) -> i32
+    ensures phase_range: result >= 0 && result < 1400
+    ensures phase_preserved: phase_ms < 0 || phase_ms >= 1400 || result == phase_ms
+{
     if phase_ms < 0 { return 0; }
     if phase_ms >= 1400 { return 1399; }
     return phase_ms;

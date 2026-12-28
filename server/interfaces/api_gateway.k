@@ -19,6 +19,9 @@ import server.infrastructure.ext_repo;
 import server.infrastructure.redis_cache;
 import server.infrastructure.activity_proxy;
 import server.application.auth_service;
+import server.domain.admin_policy;
+import server.application.admission_service;
+import server.interfaces.admission_http;
 import server.application.radar_service;
 import server.interfaces.http_envelope;
 
@@ -98,6 +101,20 @@ fn verify_signature(db: const kboot_orm::Db&, req: const kboot_http::Request&, r
     let nonce = trim(kboot_http::req_header(req, "x-kchat-nonce"));
     let ts_str = trim(kboot_http::req_header(req, "x-kchat-timestamp"));
     let sig = trim(kboot_http::req_header(req, "x-kchat-signature"));
+
+    // Desktop and mobile clients receive a user session token, while the
+    // app-secret signing key remains server-side. Accept a valid session token
+    // as the authenticated API path when signature headers are absent.
+    if nonce.len == 0 || ts_str.len == 0 || sig.len == 0 {
+        if app_key.len > 0 && chat_repo::find_app_by_key(db, app_key, app_out) {
+            var auth = trim(kboot_http::req_header(req, "authorization"));
+            if starts_with(auth, "Bearer ") { auth = auth[7..]; }
+            var uid: u8[>..] = []; var sid: u8[>..] = [];
+            if auth.len > 0 && auth_service::verify_user_session(db, auth[..], app_key, app_out.app_secure_key[..], uid, sid) {
+                return true;
+            }
+        }
+    }
 
     var ecode: i32 = 0;
     var emsg: u8[>..] = [];

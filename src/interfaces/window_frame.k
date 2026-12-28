@@ -141,6 +141,9 @@ extern fn sdl_set_window_bordered(w: u64, bordered: bool) -> bool = "SDL_SetWind
 extern fn sdl_set_window_title(w: u64, title: u64) = "SDL_SetWindowTitle";
 extern fn sdl_minimize_window(w: u64) = "SDL_MinimizeWindow";
 extern fn sdl_maximize_window(w: u64) = "SDL_MaximizeWindow";
+extern fn sdl_window_display(w: u64) -> u32 = "SDL_GetDisplayForWindow";
+extern fn sdl_work_area(display: u32, bounds: u64) -> bool = "SDL_GetDisplayUsableBounds";
+extern fn sdl_frame_size(w: u64, width: u64, height: u64) -> bool = "SDL_GetWindowSize";
 extern fn sdl_restore_window(w: u64) = "SDL_RestoreWindow";
 extern fn sdl_get_window_flags(w: u64) -> u64 = "SDL_GetWindowFlags";
 extern fn sdl_create_surface_from(w: i32, h: i32, fmt: u32, pixels: u64, pitch: i32) -> u64 = "SDL_CreateSurfaceFrom";
@@ -1003,12 +1006,37 @@ fn use_macos_ime(offscreen: bool, macos_host: bool) -> bool
     return macos_host && !offscreen;
 }
 
+fn needs_startup_maximize(w: i32, h: i32, usable_w: i32, usable_h: i32) -> bool
+    ensures valid_dimensions: !result || (w > 0 && h > 0 && usable_w > 0 && usable_h > 0)
+    ensures preserve_fitting_window: !result || w > usable_w || h > usable_h
+    ensures fit_oversized_window: w <= 0 || h <= 0 || usable_w <= 0 || usable_h <= 0 || (w <= usable_w && h <= usable_h) || result
+{
+    return w > 0 && h > 0 && usable_w > 0 && usable_h > 0 && (w > usable_w || h > usable_h);
+}
+
+// Compare SDL window coordinates on the selected monitor, excluding the taskbar.
+fn fit_windows_startup(handle: u64) {
+    let display = sdl_window_display(handle);
+    if display == 0 { return; }
+    let rect = ffi::alloc(16);
+    if rect == 0 { return; }
+    defer ffi::free(rect);
+    if !sdl_work_area(display, rect) { return; }
+    let usable_w = ffi::load_i32(rect + 8);
+    let usable_h = ffi::load_i32(rect + 12);
+    if !sdl_frame_size(handle, rect, rect + 4) { return; }
+    if needs_startup_maximize(ffi::load_i32(rect), ffi::load_i32(rect + 4), usable_w, usable_h) {
+        sdl_maximize_window(handle);
+    }
+}
+
 fn install(handle: u64) -> u64 {
     if handle == 0 { return 0; }
     g_sdl_window = handle;
     if is_windows_host() {
         let _ = sdl_set_window_bordered(handle, false);
         let _ = hit_test(handle, c_fn_ptr(frame_hit), 0);
+        fit_windows_startup(handle);
         return handle;
     }
     if !macos::load_appkit() { return 0; }

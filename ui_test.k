@@ -81,7 +81,7 @@ fn check_chat_recovery() {
     st.read_pending = true;
     chat_state::save_scroll(st, -240.0);
     var field = kchat_ui::FLD_COMPOSER;
-    for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
+    for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_KCODE, kchat_ui::ACT_NAV_SETTINGS] {
         assert(kchat_ui::handle_action(st,wsc,field,target));
         assert(kchat_ui::handle_action(st,wsc,field,kchat_ui::ACT_NAV_CHATS));
         assert(st.view_epoch == epoch && st.history_busy && st.history_before == 103);
@@ -343,7 +343,7 @@ fn check_voice_transcript_edits() {
     var wsc = ws_client::WsClient { .. };
     var field = kchat_ui::FLD_COMPOSER;
     for i in 10 {
-        for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
+        for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_KCODE, kchat_ui::ACT_NAV_SETTINGS] {
             assert(kchat_ui::handle_action(st, wsc, field, target));
             assert(st.voice_phase == voice::PHASE_IDLE && st.nav != chat_state::NAV_CHATS);
             assert(kchat_ui::handle_action(st, wsc, field, kchat_ui::ACT_NAV_CHATS));
@@ -870,6 +870,13 @@ fn check_desktop_regressions() {
     assert(fmt_a[..] == "hello");
     // Verify compact 60dp ActivityBar (120px @2x) and tightened macOS traffic-light placement inside it
     assert(bounds_of(tree, 100).w == 120.0);
+    assert(window_frame::needs_startup_maximize(1120, 740, 800, 552));
+    assert(window_frame::needs_startup_maximize(1120, 740, 1366, 720));
+    assert(window_frame::needs_startup_maximize(1120, 740, 1024, 900));
+    assert(!window_frame::needs_startup_maximize(1120, 740, 1120, 740));
+    assert(!window_frame::needs_startup_maximize(1120, 740, 1920, 1032));
+    assert(!window_frame::needs_startup_maximize(1120, 740, 0, 552));
+    assert(!window_frame::needs_startup_maximize(-1, 740, 800, 552));
     assert(window_frame::use_macos_ime(false, true));
     assert(!window_frame::use_macos_ime(false, false));
     assert(!window_frame::use_macos_ime(true, true));
@@ -1081,7 +1088,7 @@ fn main() {
     chat_state::resolve_ws_target("https://212.74.39.37", "https://212.74.39.37", false, resolved_ws);
     assert(resolved_ws[..] == "ws://212.74.39.37:80");
 
-    // 1) Minimalist MetaMask-only Auth screen: centered Logo (id=7) + primary CTA (id=39)
+    // 1) Minimalist KChat Wallet-only Auth screen: centered Logo (id=7) + primary CTA (id=39)
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     // Verify legacy password/account/register/bloat nodes are absent
     for n in tree.nodes {
@@ -1141,7 +1148,7 @@ fn main() {
     assert(st.zh && st.lang == message::LANG_ZH && !st.rtl && st.lang_manual);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
-    // Invalid server URL fails validation cleanly when clicking Connect MetaMask
+    // Invalid server URL fails validation cleanly when clicking Connect KChat Wallet
     st.in_server.clear();
     st.in_server.append("ftp://invalid");
     let submit_act = click_node(drv, app, tree, keymap, contexts, router, elements, 39);
@@ -1154,7 +1161,7 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_AUTH_SAVE_SRV));
     assert(!st.show_server_cfg);
 
-    // Pending MetaMask state shows waiting text + copy/cancel actions and cancels cleanly
+    // Pending KChat Wallet state shows waiting text + copy/cancel actions and cancels cleanly
     st.wallet_pending = true;
     chat_state::set512(st.wallet_connect_url, "http://127.0.0.1:9000/kchat/v1/auth/wallet/connect?id=testcid");
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
@@ -1166,9 +1173,52 @@ fn main() {
     assert(!st.wallet_pending && st.wallet_connect_url.len == 0);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
+    st.async_net_enabled = true;
+    st.in_server.clear();
+    st.in_server.append("https://native-test.invalid");
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_AUTH_SUBMIT));
+    assert(st.device_form && st.device_setup && !st.wallet_pending);
+    assert(kchat_ui::render_kchat(elements,tree,drv.state,drv.viewport,st,active_field));
+    assert(bounds_of(tree,81240).h > 0 && bounds_of(tree,81241).h > 0);
+    st.in_password.append("test-only-secret");
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_AUTH_SUBMIT));
+    assert(!st.wallet_pending && st.auth_error.len > 0);
+    st.in_confirm.append("test-only-secret");
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_AUTH_SUBMIT));
+    assert(st.wallet_pending && st.auth_start_pending && !st.wallet_launch_pending);
+    chat_state::apply_device_result(st,true,"kchat","","testcid","secret","","0x1111111111111111111111111111111111111111",false,"desktop");
+    assert(!st.wallet_launch_pending && st.wallet_connect_url.len == 0);
+    assert(kchat_ui::handle_action(st,wsc,active_field,kchat_ui::ACT_WALLET_CANCEL));
+    assert(!st.device_form && st.in_password.len == 0 && st.in_confirm.len == 0);
+    st.async_net_enabled = false;
+    st.in_server.clear();
+    st.in_server.append("http://127.0.0.1:9000");
+
     // Enter Demo Workspace for downstream chat/contacts/settings headless tests
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ENTER_DEMO));
     assert(st.session.active && chat_state::total_unread(st) == 2);
+
+    // Work menu provider smoke. Verify the real ActivityBar route, provider
+    // controls, search result rendering, recovery state and clear-log result.
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 107) == kchat_ui::ACT_NAV_KCODE);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE));
+    let _ = kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field);
+    assert(bounds_of(tree, 18600).w > 0 && bounds_of(tree, 18672).w > 0);
+    assert(bounds_of(tree, 18683).w > 0 && bounds_of(tree, 18684).w > 0);
+    chat_state::set64(st.kcode_rpc_method, "provider.search");
+    chat_state::set65536(st.kcode_rpc_response, "provider.search:hit:42");
+    st.kcode_rpc_ok = true;
+    st.kcode_output_expanded = true;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(bounds_of(tree, 18670).h >= 150.0);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 18684) == kchat_ui::ACT_KCODE_PROVIDER_SEARCH);
+    chat_state::set64(st.kcode_rpc_method, "provider.output");
+    chat_state::set65536(st.kcode_rpc_response, "provider.failed\nprovider.auto_recovered\nprovider.spawned:7");
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    chat_state::set64(st.kcode_rpc_method, "provider.logs.clear");
+    chat_state::set65536(st.kcode_rpc_response, "provider.logs_cleared");
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
     var stamp: u8[>..] = [];
     chat_state::format_chat_time(57599000,57600000,true,true,stamp);
@@ -1881,9 +1931,11 @@ fn main() {
 
     // Extended preferences & drafts.json persistence roundtrip
     let p_in = preferences::Desktop { dark: true, zh: true, reduced_motion: true, modified_return: true, accent: 2, lang_manual: true, notify_sound: false, notify_dnd: true };
+        p_in.kcode_provider_executable = "/bin/echo";
+        p_in.kcode_provider_args = "provider-output";
     assert(preferences::save(sdir, p_in));
     var p_out = preferences::Desktop { .. };
-    assert(preferences::load(sdir, p_out));
+        assert(preferences::load(sdir, p_out) && p_out.kcode_provider_executable[..] == "/bin/echo" && p_out.kcode_provider_args[..] == "provider-output");
     assert(p_out.notify_sound == false && p_out.notify_dnd == true && p_out.accent == 2);
     var d_in = preferences::SavedDrafts { .. };
     var de = preferences::DraftEntry { channel: 1, .. };

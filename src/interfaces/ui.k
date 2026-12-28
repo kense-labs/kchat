@@ -47,6 +47,7 @@ const RAIL_W: f32 = 60.0;
 const ACT_AUTH_MODE_LOGIN:   i64 = 101;
 const ACT_AUTH_MODE_REG:     i64 = 102;
 const ACT_AUTH_CHECK_SRV:    i64 = 103;
+const ACT_WEB_WALLET:        i64 = 113;
 const ACT_AUTH_SUBMIT:       i64 = 104;
 const ACT_TOGGLE_SRV_CFG:    i64 = 105;
 const ACT_ENTER_DEMO:        i64 = 106;
@@ -65,6 +66,19 @@ const ACT_NAV_CONTACTS:      i64 = 202;
 const ACT_NAV_TRADE:         i64 = 203;
 const ACT_NAV_SETTINGS:      i64 = 204;
 const ACT_NAV_ACTIVITY:      i64 = 205;
+const ACT_NAV_KCODE:         i64 = 6100;
+const ACT_KCODE_SCREEN_BASE: i64 = 6140;
+const ACT_KCODE_AGENT_RUN:   i64 = 6150;
+const ACT_KCODE_TERMINAL_WRITE: i64 = 6151;
+const ACT_KCODE_FILE_SAVE:   i64 = 6152;
+const ACT_KCODE_PROVIDER_STOP: i64 = 6153;
+const ACT_KCODE_PROVIDER_POLL: i64 = 6154;
+const ACT_KCODE_PROVIDER_RETRY: i64 = 6155;
+const ACT_KCODE_PROVIDER_RESTART: i64 = 6156;
+const ACT_KCODE_PROVIDER_HISTORY: i64 = 6157;
+const ACT_KCODE_PROVIDER_CLEAR_LOGS: i64 = 6158;
+const ACT_KCODE_PROVIDER_RECOVER: i64 = 6159;
+const ACT_KCODE_PROVIDER_SEARCH: i64 = 6160;
 const ACT_WINDOW_MINIMIZE:   i64 = 6200;
 const ACT_WINDOW_MAXIMIZE:   i64 = 6201;
 const ACT_WINDOW_CLOSE:      i64 = 6202;
@@ -377,6 +391,9 @@ const ACT_OTHER_DIRECTORY: i64 = 3400000000;
 const ACT_DIRECTORY_BASE:   i64 = 1300000000;
 const ACT_CLEAR_DIRECTORY:  i64 = 338;
 const FLD_DIRECTORY:        i32 = 18;
+const FLD_KCODE_EXECUTABLE: i32 = 30;
+const FLD_KCODE_ARGS:       i32 = 31;
+const FLD_KCODE_LOG_QUERY:  i32 = 32;
 
 // ---- Text input helpers ----
 
@@ -401,6 +418,13 @@ fn append_bounded_512(dst: u8[..512]&, s: const u8[:]) {
     dst.append(s[..take]);
 }
 
+fn append_bounded_4096(dst: u8[..4096]&, s: const u8[:]) {
+    let room = 4096 - dst.len;
+    if room <= 0 { return; }
+    let take = chat_state::text_prefix(s, room);
+    dst.append(s[..take]);
+}
+
 fn pop_utf8_64(dst: u8[..64]&) {
     if dst.len == 0 { return; }
     dst.resize(composer::previous(dst[..], dst.len), 0);
@@ -417,6 +441,11 @@ fn pop_utf8_256(dst: u8[..256]&) {
 }
 
 fn pop_utf8_512(dst: u8[..512]&) {
+    if dst.len == 0 { return; }
+    dst.resize(composer::previous(dst[..], dst.len), 0);
+}
+
+fn pop_utf8_4096(dst: u8[..4096]&) {
     if dst.len == 0 { return; }
     dst.resize(composer::previous(dst[..], dst.len), 0);
 }
@@ -533,6 +562,9 @@ fn field_text_copy(st: const chat_state::KChatState&, field: i32, out: u8[>..]&)
     if field == FLD_ZHIPU_KEY { out.append(st.in_zhipu_key[..]); return out.len > 0; }
     if field == FLD_ACTIVITY_X { out.append(st.in_activity_x_feed_url[..]); return out.len > 0; }
     if field == FLD_ACTIVITY_GITHUB { out.append(st.in_activity_github_feed_url[..]); return out.len > 0; }
+    if field == FLD_KCODE_EXECUTABLE { out.append(st.kcode_provider_executable[..]); return out.len > 0; }
+    if field == FLD_KCODE_ARGS { out.append(st.kcode_provider_args[..]); return out.len > 0; }
+    if field == FLD_KCODE_LOG_QUERY { out.append(st.kcode_log_query[..]); return out.len > 0; }
     return false;
 }
 
@@ -558,6 +590,9 @@ fn clear_single_line_field(st: chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_ZHIPU_KEY { if st.in_zhipu_key.len == 0 { return false; } st.in_zhipu_key.clear(); return true; }
     if field == FLD_ACTIVITY_X { if st.in_activity_x_feed_url.len == 0 { return false; } st.in_activity_x_feed_url.clear(); return true; }
     if field == FLD_ACTIVITY_GITHUB { if st.in_activity_github_feed_url.len == 0 { return false; } st.in_activity_github_feed_url.clear(); return true; }
+    if field == FLD_KCODE_EXECUTABLE { if st.kcode_provider_executable.len == 0 { return false; } st.kcode_provider_executable.clear(); return true; }
+    if field == FLD_KCODE_ARGS { if st.kcode_provider_args.len == 0 { return false; } st.kcode_provider_args.clear(); return true; }
+    if field == FLD_KCODE_LOG_QUERY { if st.kcode_log_query.len == 0 { return false; } st.kcode_log_query.clear(); return true; }
     return false;
 }
 
@@ -637,6 +672,9 @@ fn handle_text_input(st: chat_state::KChatState&, field: i32, text: const u8[:])
     }
     if field == FLD_ACTIVITY_X { append_bounded_512(st.in_activity_x_feed_url, clean); return true; }
     if field == FLD_ACTIVITY_GITHUB { append_bounded_512(st.in_activity_github_feed_url, clean); return true; }
+    if field == FLD_KCODE_EXECUTABLE { append_bounded_4096(st.kcode_provider_executable, clean); return true; }
+    if field == FLD_KCODE_ARGS { append_bounded_4096(st.kcode_provider_args, clean); return true; }
+    if field == FLD_KCODE_LOG_QUERY { append_bounded_256(st.kcode_log_query, clean); return true; }
     return false;
 }
 
@@ -676,6 +714,9 @@ fn handle_backspace(st: chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_ZHIPU_KEY { pop_utf8_128(st.in_zhipu_key); return true; }
     if field == FLD_ACTIVITY_X { pop_utf8_512(st.in_activity_x_feed_url); return true; }
     if field == FLD_ACTIVITY_GITHUB { pop_utf8_512(st.in_activity_github_feed_url); return true; }
+    if field == FLD_KCODE_EXECUTABLE { pop_utf8_4096(st.kcode_provider_executable); return true; }
+    if field == FLD_KCODE_ARGS { pop_utf8_4096(st.kcode_provider_args); return true; }
+    if field == FLD_KCODE_LOG_QUERY { pop_utf8_256(st.kcode_log_query); return true; }
     return false;
 }
 
@@ -768,9 +809,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_WINDOW_MINIMIZE || action == ACT_WINDOW_MAXIMIZE || action == ACT_WINDOW_CLOSE {
         return window_frame::native_window_action(action);
     }
-    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_TRADE || action == ACT_NAV_ACTIVITY || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD { st.inspector_open = false; }
+    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_TRADE || action == ACT_NAV_ACTIVITY || action == ACT_NAV_KCODE || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD { st.inspector_open = false; }
     if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS ||
-        action == ACT_NAV_TRADE || action == ACT_NAV_ACTIVITY || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD) {
+        action == ACT_NAV_TRADE || action == ACT_NAV_ACTIVITY || action == ACT_NAV_KCODE || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD) {
         close_picker(st, active_field);
     }
 
@@ -1109,6 +1150,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action == ACT_TOGGLE_SRV_CFG {
+        if st.device_form { chat_state::cancel_wallet_login(st); active_field = FLD_NONE; }
         st.show_server_cfg = !st.show_server_cfg;
         if st.show_server_cfg {
             st.saved_server = st.in_server;
@@ -1187,6 +1229,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action == ACT_WALLET_CANCEL {
+        active_field = FLD_NONE;
         chat_state::cancel_wallet_login(st);
         st.auth_error.clear();
         return true;
@@ -1195,6 +1238,18 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         st.gateway_online = 0;
         st.health_check_pending = true;
         chat_state::set128(st.server_status, theme::tr(st.zh, "Checking gateway…", "正在检测连通性…"));
+        return true;
+    }
+    if action == ACT_WEB_WALLET && !st.wallet_pending && !st.session.active {
+        chat_state::cancel_wallet_login(st);
+        active_field = FLD_NONE;
+        return chat_state::start_wallet_login(st);
+    }
+    if action == ACT_AUTH_SUBMIT && st.async_net_enabled {
+        let _ = chat_state::submit_device(st,"desktop");
+        if st.err_server.len > 0 || st.err_org.len > 0 { st.show_server_cfg = true; active_field = FLD_SERVER; }
+        else if st.device_form && !st.wallet_pending { active_field = FLD_PASSWORD; }
+        else { active_field = FLD_NONE; }
         return true;
     }
     if action == ACT_AUTH_SUBMIT {
@@ -1209,7 +1264,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
 
     // Global navigation & chrome
-    if st.nav == chat_state::NAV_SETTINGS && (action == ACT_SETTINGS_CLOSE || action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_ACTIVITY ||
+    if st.nav == chat_state::NAV_SETTINGS && (action == ACT_SETTINGS_CLOSE || action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_ACTIVITY || action == ACT_NAV_KCODE ||
         action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD ||
         (action >= ACT_PREFERENCES && action < ACT_PREFERENCES+4)) {
         st.in_old_pass.clear();
@@ -1276,6 +1331,11 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
     if action == ACT_NAV_ACTIVITY {
         chat_state::show_activity(st);
+        active_field = FLD_NONE;
+        return true;
+    }
+    if action == ACT_NAV_KCODE {
+        st.nav = chat_state::NAV_KCODE;
         active_field = FLD_NONE;
         return true;
     }
@@ -1395,6 +1455,10 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action == ACT_ACTIVITY_SAVE && st.nav == chat_state::NAV_ACTIVITY {
+        let c = chat_state::make_api(st);
+        var pref_err:u8[>..] = [];
+        let topics = if st.activity_show_github { "github" } else { "" };
+        let _ = api_client::set_radar_preferences(c, st.session.user_id[..], topics, 0, 30, if st.zh { "zh" } else { "en" }, pref_err);
         chat_state::activity_commit_preferences(st);
         active_field = FLD_NONE;
         return true;
@@ -1411,6 +1475,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action >= ACT_ACTIVITY_OPEN_ITEM_BASE && action < ACT_ACTIVITY_OPEN_ITEM_BASE + st.activity_items.len && st.nav == chat_state::NAV_ACTIVITY {
         let idx = action - ACT_ACTIVITY_OPEN_ITEM_BASE;
         if idx >= 0 && idx < st.activity_items.len && st.activity_items[idx].url.len > 0 {
+            let c = chat_state::make_api(st);
+            var read_err:u8[>..] = [];
+            let _ = api_client::mark_radar_read(c, st.session.user_id[..], st.activity_items[idx].url[..], read_err);
             let _ = window_frame::open_url(st.activity_items[idx].url[..]);
             return true;
         }
@@ -2900,6 +2967,10 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
 // ---- Keyboard Field Cycling (Tab Ergonomics) ----
 
 fn next_auth_field(st: const chat_state::KChatState&, current: i32) -> i32 {
+    if st.device_form && !st.wallet_pending && !st.show_server_cfg {
+        if current == FLD_PASSWORD && st.device_setup { return FLD_CONFIRM; }
+        return FLD_PASSWORD;
+    }
     if !st.show_server_cfg { return FLD_NONE; }
     if current == FLD_SERVER { return FLD_ORG; }
     return FLD_SERVER;
@@ -5085,7 +5156,7 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             };
                         } else if page == 1 {
                             let _ = sv.child(svp, kgpui::div(579).h(dp(26, dpi)).w_full().flex_none().text_left().px(dp(4, dpi))
-                                .foreground(p.muted, dp(12.5, dpi)).font_weight(600), theme::tr(zh, "MetaMask wallet identity", "MetaMask 钱包身份"));
+                                .foreground(p.muted, dp(12.5, dpi)).font_weight(600), theme::tr(zh, "Ethereum wallet identity", "以太坊钱包身份"));
                             let _ = sv.container(svp, kgpui::div(57311).column(0).w_full().flex_none().px(dp(16, dpi))
                                 .rounded(dp(10, dpi)).bg(kgpui::rgba(card_bg)).outline(kgpui::rgba(sep), dp(1, dpi)), "WalletCard") { c1, c1p =>
                                 let _ = c1.container(c1p, kgpui::div(5080).row(dp(12, dpi)).items_center().w_full().h(dp(62, dpi)).flex_none(), "WalletIdRow") { wr, wrp =>
@@ -5102,12 +5173,12 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                                 let _ = c1.container(c1p, kgpui::div(5085).column(dp(3, dpi)).w_full().flex_none().py(dp(14, dpi)), "AuthPolicy") { ap, app =>
                                     let _ = ap.child(app, kgpui::div(50851).h(dp(20, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)), theme::tr(zh, "EIP-191 signature verification", "EIP-191 离线签名认证"));
                                     let _ = ap.child(app, kgpui::div(5082).min_h(dp(18, dpi)).w_full().text_left().whitespace_normal().foreground(p.faint, dp(12, dpi)),
-                                        theme::tr(zh, "Password login is disabled. Sessions are authenticated exclusively via MetaMask EIP-191 personal_sign.",
-                                                  "已停用账号密码登录，仅支持通过 MetaMask 钱包签名（EIP-191）验证身份。"));
+                                        theme::tr(zh, "Password login is disabled. Sessions are authenticated via KChat Wallet or KChat Wallet (EIP-191).",
+                                                  "已停用账号密码登录，支持通过 KChat 钱包或 KChat Wallet 签名（EIP-191）验证身份。"));
                                     let _ = ap.container(app, kgpui::div(5083).row(dp(6, dpi)).items_center().h(dp(22, dpi)).pt(dp(4, dpi)).w_full(), "AuthStatusRow") { asr, asrp =>
                                         let _ = asr.child(asrp, kgpui::div(50830).w(dp(6, dpi)).h(dp(6, dpi)).rounded_full().bg(kgpui::rgba(p.green_ink)), "");
                                         let _ = asr.child(asrp, kgpui::div(50831).flex_1().h(dp(18, dpi)).text_left().foreground(p.muted, dp(12, dpi)),
-                                            theme::tr(zh, "MetaMask-only authentication active", "仅 MetaMask 钱包认证已启用"));
+                                            theme::tr(zh, "Wallet authentication active", "钱包签名认证已启用"));
                                     };
                                 };
                                 let _ = c1.child(c1p, kgpui::div(5732).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(sep)), "");
@@ -5878,8 +5949,8 @@ fn settings_view(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                     };
                     let _ = pc.child(pcp, kgpui::div(508694).w_full().flex_1().text_left().whitespace_normal()
                         .foreground(p.muted, dp(12, dpi)),
-                        theme::tr(zh, "This device's session token will be revoked. You will need MetaMask to sign in again.",
-                                  "本机会话凭证将立即吊销，下次需重新通过 MetaMask 签名登录。"));
+                        theme::tr(zh, "This device's session token will be revoked. Sign in again with your wallet.",
+                                  "本机会话凭证将立即吊销，下次需重新通过钱包签名登录。"));
                     let _ = pc.container(pcp, kgpui::div(508695).row(dp(8, dpi)).items_center().justify_end().h(dp(28, dpi)).w_full(), "PopActions") { pa, pap =>
                         let _ = pa.child(pap, paint_tone(kgpui::div(508696).w(dp(64, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)), 508696, ctrl_bg, ctrl_hv, p.line_strong)
                             .outline(kgpui::rgba(rim), dp(1, dpi)).foreground(p.ink, dp(12, dpi)).on_click(ACT_LOGOUT_CANCEL),
@@ -6994,6 +7065,103 @@ fn render_trade_drawer(cv: kgpui::Elements&, cvp: i64, st: const chat_state::KCh
     };
 }
 
+fn render_kcode_workspace(ac: kgpui::Elements&, acp: i64, st: const chat_state::KChatState&, active_field: i32, zh: bool, p: const theme::Palette&, dpi: f32) {
+    let workspace_field = active_field;
+    let _ = ac.container(acp, kgpui::div(18600).row(dp(10, dpi)).flex_1().h_full().bg(kgpui::rgba(p.card)).padding(dp(18, dpi), dp(18, dpi)), "KCodeWorkspace") { root, rp =>
+        let _ = root.container(rp, kgpui::div(18601).column(dp(4, dpi)).w(dp(188, dpi)).h_full().flex_none().padding(dp(12, dpi), dp(10, dpi)).rounded(dp(10, dpi)).bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)), "KCodeNav") { nav, np =>
+            let _ = nav.child(np, kgpui::div(18602).h(dp(26, dpi)).w_full().text_left().foreground(p.strong, dp(15, dpi)).font_weight(700), "KCode");
+            let _ = nav.child(np, kgpui::div(18603).h(dp(22, dpi)).w_full().text_left().foreground(p.muted, dp(11.5, dpi)), theme::tr(zh, "Pure-K command center", "纯 K 工作台"));
+            let _ = nav.child(np, kgpui::div(18604).h(dp(12, dpi)).w_full(), "");
+            let items = [theme::tr(zh, "Chat", "对话"), theme::tr(zh, "Workspace", "工作区"), theme::tr(zh, "Files", "文件"), theme::tr(zh, "Git", "Git"), theme::tr(zh, "Terminal", "终端"), theme::tr(zh, "Preview", "预览"), theme::tr(zh, "Plugins", "插件"), theme::tr(zh, "Templates", "模板")];
+            for i in items.len {
+                let active = i == 0;
+                let _ = nav.child(np, kgpui::div(18610 + i).h(dp(30, dpi)).w_full().px(dp(10, dpi)).rounded(dp(7, dpi))
+                    .bg(kgpui::rgba(if active { p.chip } else { p.sidebar }, if active { 1.0 } else { 0.0 }))
+                    .foreground(if active { p.ink } else { p.muted }, dp(12, dpi)).font_weight(if active { 600 } else { 500 }).on_click(ACT_KCODE_SCREEN_BASE + i), items[i]);
+            }
+            let _ = nav.child(np, kgpui::div(18630).flex_1().w_full(), "");
+            let _ = nav.child(np, kgpui::div(18631).h(dp(20, dpi)).w_full().text_left().foreground(p.faint, dp(10.5, dpi)), "KCode · Pure K");
+        };
+        let _ = root.container(rp, kgpui::div(18640).column(dp(12, dpi)).flex_1().h_full(), "KCodeMain") { main, mp =>
+            let _ = main.container(mp, kgpui::div(18641).row(dp(8, dpi)).items_center().w_full().h(dp(38, dpi)).flex_none(), "KCodeHeader") { head, hp =>
+                let _ = head.child(hp, kgpui::div(18642).flex_1().h(dp(24, dpi)).text_left().foreground(p.strong, dp(18, dpi)).font_weight(700), theme::tr(zh, "KCode", "KCode"));
+                let _ = head.child(hp, kgpui::div(18643).h(dp(24, dpi)).px(dp(9, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)).foreground(p.green_ink, dp(11, dpi)).font_weight(600), theme::tr(zh, "Pure K ready", "纯 K 已就绪"));
+            };
+            let _ = main.container(mp, kgpui::div(18650).row(dp(10, dpi)).w_full().h(dp(94, dpi)).flex_none(), "KCodeStatus") { row, rwp =>
+                kcode_status_card(row, rwp, 18651, theme::tr(zh, "Workspace", "工作区"), "KChat", p, dpi);
+                kcode_status_card(row, rwp, 18652, theme::tr(zh, "Engine", "引擎"), theme::tr(zh, "Ready", "就绪"), p, dpi);
+                kcode_status_card(row, rwp, 18653, theme::tr(zh, "Runtime", "运行时"), "K", p, dpi);
+                var provider_state: u8[>..] = [];
+                if find(st.kcode_rpc_response[..], "provider.auto_recovered") >= 0 { provider_state.append("Recovered"); }
+                else if find(st.kcode_rpc_method[..], "provider.search") >= 0 && find(st.kcode_rpc_response[..], "provider.search:hit:") >= 0 { provider_state.append("Search hit"); }
+                else if find(st.kcode_rpc_method[..], "provider.search") >= 0 && find(st.kcode_rpc_response[..], "provider.search:miss") >= 0 { provider_state.append("Search miss"); }
+                else if find(st.kcode_rpc_method[..], "provider.logs.clear") >= 0 && find(st.kcode_rpc_response[..], "provider.logs_cleared") >= 0 { provider_state.append("Logs cleared"); }
+                else if find(st.kcode_rpc_response[..], "provider.spawned") >= 0 || find(st.kcode_rpc_response[..], "provider.restarted") >= 0 || find(st.kcode_rpc_response[..], "provider.retry") >= 0 { provider_state.append("Running"); }
+                else if find(st.kcode_rpc_response[..], "provider.failed") >= 0 { provider_state.append("Failed"); }
+                else if find(st.kcode_rpc_method[..], "provider.output") >= 0 { provider_state.append("Output"); }
+                else if find(st.kcode_rpc_method[..], "provider.stop") >= 0 { provider_state.append("Stopped"); }
+                else { provider_state.append("Idle"); }
+                kcode_status_card(row, rwp, 18654, theme::tr(zh, "Provider", "代理"), provider_state[..], p, dpi);
+            };
+            let _ = main.container(mp, kgpui::div(18660).column(dp(8, dpi)).flex_1().w_full().padding(dp(16, dpi), dp(16, dpi)).rounded(dp(10, dpi)).bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)), "KCodePanel") { panel, pp =>
+                let _ = panel.child(pp, kgpui::div(18661).h(dp(24, dpi)).w_full().text_left().foreground(p.strong, dp(14, dpi)).font_weight(600), theme::tr(zh, "Start working with KCode", "开始使用 KCode"));
+                let _ = panel.child(pp, kgpui::div(18662).h(dp(22, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)), theme::tr(zh, "Pure-K workspace tools are embedded in KChat.", "纯 K 工作区工具已嵌入 KChat。"));
+                let _ = panel.child(pp, kgpui::div(18663).h(dp(22, dpi)).w_full().text_left().foreground(p.muted, dp(12, dpi)), theme::tr(zh, "Use Chat, Workspace, Files, Git, Terminal and Preview from one host.", "可在同一宿主中使用对话、工作区、文件、Git、终端和预览。"));
+                let _ = panel.child(pp, field_label(18671, p, dpi), theme::tr(zh, "Provider executable", "Provider 可执行文件"));
+                let exec_value = if st.kcode_provider_executable.len > 0 { st.kcode_provider_executable[..] } else { theme::tr(zh, "Set executable path", "设置可执行文件路径") };
+                let _ = panel.child(pp, input_el(18672, FLD_KCODE_EXECUTABLE, workspace_field, st.kcode_provider_executable.len > 0, p, dpi), exec_value);
+                let _ = panel.child(pp, field_label(18673, p, dpi), theme::tr(zh, "Provider arguments (space separated)", "Provider 参数（空格分隔）"));
+                let args_value = if st.kcode_provider_args.len > 0 { st.kcode_provider_args[..] } else { theme::tr(zh, "Optional arguments", "可选参数") };
+                let _ = panel.child(pp, input_el(18674, FLD_KCODE_ARGS, workspace_field, st.kcode_provider_args.len > 0, p, dpi), args_value);
+                let _ = panel.child(pp, field_label(18682, p, dpi), theme::tr(zh, "Search provider logs", "搜索 provider 日志"));
+                let query_value = if st.kcode_log_query.len > 0 { st.kcode_log_query[..] } else { theme::tr(zh, "Search text", "搜索文本") };
+                let _ = panel.child(pp, input_el(18683, FLD_KCODE_LOG_QUERY, workspace_field, st.kcode_log_query.len > 0, p, dpi), query_value);
+                let _ = panel.child(pp, kgpui::div(18664).flex_1().w_full(), "");
+                var rpc_label: u8[>..] = [];
+                if st.kcode_rpc_method.len > 0 { rpc_label.append(str(st.kcode_rpc_method[..], if st.kcode_rpc_ok { " · ok" } else { " · failed" })); }
+                else { rpc_label.append(theme::tr(zh, "RPC idle", "RPC 空闲")); }
+                let _ = panel.child(pp, kgpui::div(18665).h(dp(20, dpi)).w_full().text_left().foreground(p.faint, dp(11, dpi)), rpc_label[..]);
+                if st.kcode_rpc_response.len > 0 {
+                    let output_box = if st.kcode_output_expanded { kgpui::div(18670).h(dp(150, dpi)).w_full().text_left().whitespace_normal().foreground(p.muted, dp(10.5, dpi)) }
+                        else { kgpui::div(18670).h(dp(42, dpi)).w_full().text_left().truncate().foreground(p.muted, dp(10.5, dpi)) };
+                    let _ = panel.child(pp, output_box, st.kcode_rpc_response[..]);
+                }
+                let _ = panel.container(pp, kgpui::div(18666).row(dp(8, dpi)).items_center().w_full().h(dp(32, dpi)).flex_none(), "KCodeActions") { acts, ap =>
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18667).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18667, p.primary, p.primary_hover, p.primary_pressed)
+                        .foreground(p.on_primary, dp(11.5, dpi)).font_weight(600).on_click(ACT_KCODE_AGENT_RUN), theme::tr(zh, "Start provider", "启动代理"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18668).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18668, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_TERMINAL_WRITE), theme::tr(zh, "Terminal input", "终端输入"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18669).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18669, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_FILE_SAVE), theme::tr(zh, "Save file", "保存文件"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18675).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18675, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_POLL), theme::tr(zh, "Output", "输出"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18676).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18676, p.tray, p.hover, p.chip)
+                        .foreground(p.danger, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_STOP), theme::tr(zh, "Stop", "停止"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18677).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18677, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_RETRY), theme::tr(zh, "Retry", "重试"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18678).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18678, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_RESTART), theme::tr(zh, "Restart", "重启"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18679).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18679, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_HISTORY), theme::tr(zh, "History", "历史"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18680).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18680, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_CLEAR_LOGS), theme::tr(zh, "Clear logs", "清理日志"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18681).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18681, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_RECOVER), theme::tr(zh, "Recover", "恢复"));
+                    let _ = acts.child(ap, paint_tone(kgpui::div(18684).px(dp(10, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)), 18684, p.tray, p.hover, p.chip)
+                        .foreground(p.strong, dp(11.5, dpi)).on_click(ACT_KCODE_PROVIDER_SEARCH), theme::tr(zh, "Search", "搜索"));
+                };
+            };
+        };
+    };
+}
+
+fn kcode_status_card(parent: kgpui::Elements&, pid: i64, id: i64, title: const u8[:], value: const u8[:], p: const theme::Palette&, dpi: f32) {
+    let _ = parent.container(pid, kgpui::div(id).column(dp(4, dpi)).flex_1().h_full().padding(dp(10, dpi), dp(10, dpi)).rounded(dp(8, dpi)).bg(kgpui::rgba(p.sidebar)).outline(kgpui::rgba(p.line), dp(1, dpi)), "KCodeStatusCard") { card, cp =>
+        let _ = card.child(cp, kgpui::div(id + 100).h(dp(18, dpi)).w_full().text_left().foreground(p.muted, dp(11, dpi)), title);
+        let _ = card.child(cp, kgpui::div(id + 101).h(dp(24, dpi)).w_full().text_left().foreground(p.strong, dp(16, dpi)).font_weight(600), value);
+    };
+}
+
 fn render_trade_workspace(ac: kgpui::Elements&, acp: i64, st: const chat_state::KChatState&, zh: bool, p: const theme::Palette&, dpi: f32) {
     let _ = ac.container(acp, kgpui::div(18850).column(dp(8, dpi)).flex_1().h_full().bg(kgpui::rgba(p.card)).padding(dp(12, dpi), dp(12, dpi)), "TradeWorkspace") { tw, twp =>
         let _ = tw.container(twp, kgpui::div(18851).row(dp(8, dpi)).items_center().w_full().h(dp(36, dpi)).flex_none(), "TradeTopBar") { tb, tbp =>
@@ -7615,19 +7783,46 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                             kgpui::div(10).h(dp(24, dpi)).w_full().flex_none()
                                 .foreground(theme::hex(0xb8bdd0), dp(14, dpi))
                                 .font_weight(400),
-                            theme::tr(zh, "Connecting Humans & Intelligence", "连接人与智能"));
+                            if st.device_form && st.device_setup { theme::tr(zh,"Set a password, then approve in KChat Wallet","设置本机密码，首次使用 KChat Wallet 授权") }
+                            else if st.device_form { theme::tr(zh,"Unlock your device wallet","解锁本机钱包") }
+                            else { theme::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") });
 
+                        if st.device_form && !st.wallet_pending {
+                            let count: i64 = if st.device_setup { 2 } else { 1 };
+                            for ix in count {
+                                let field = if ix == 0 { FLD_PASSWORD } else { FLD_CONFIRM };
+                                var masked: u8[>..] = [];
+                                mask_password(if ix == 0 { st.in_password[..] } else { st.in_confirm[..] },masked);
+                                let placeholder = if ix == 1 { theme::tr(zh,"Confirm password","确认密码") }
+                                    else if st.device_setup { theme::tr(zh,"Local password · 12+ characters","本机钱包密码 · 至少 12 位") }
+                                    else { theme::tr(zh,"Wallet password","钱包密码") };
+                                let _ = col.child(card,kgpui::div(81230+ix).h(dp(12,dpi)).w_full().flex_none(),"");
+                                let _ = col.child(card,kgpui::div(81240+ix).h(dp(42,dpi)).w(dp(248,dpi)).px(dp(14,dpi))
+                                    .rounded(dp(13,dpi)).text_left().truncate().flex_none().bg(kgpui::rgba(theme::hex(0x20212b)))
+                                    .outline(kgpui::rgba(if active_field == field { theme::hex(0x89acff) } else { theme::hex(0x454652) }),dp(1,dpi))
+                                    .foreground(if masked.len > 0 { theme::hex(0xffffff) } else { theme::hex(0xb8bdd0) },dp(13,dpi))
+                                    .on_click(ACT_FIELD_BASE+field),if masked.len > 0 { masked[..] } else { placeholder });
+                            }
+                        }
                         let _ = col.child(card, kgpui::div(9).h(dp(28, dpi)).w_full().flex_none(), "");
 
                         let _ = col.child(card,
                             kgpui::div(39).h(dp(46, dpi)).w(dp(248, dpi)).flex_none().rounded_full()
                                 .foreground(theme::hex(0xffffff), dp(14.5, dpi)).font_weight(600)
                                 .focus_ring(blue).on_click(ACT_AUTH_SUBMIT),
-                            if st.wallet_pending {
-                                theme::tr(zh, "Reopen MetaMask  ›", "重新打开 MetaMask  ›")
-                            } else {
-                                theme::tr(zh, "Sign in with MetaMask  ›", "使用 MetaMask 钱包登录  ›")
-                            });
+                            if st.wallet_pending && st.wallet_connect_url.len == 0 { theme::tr(zh,"Signing in…","登录中…") }
+                            else if st.wallet_pending { theme::tr(zh,"Reopen wallet  ›","重新打开钱包  ›") }
+                            else if st.device_form && st.device_setup { theme::tr(zh,"Enable wallet  ›","启用本机钱包  ›") }
+                            else if st.device_form { theme::tr(zh,"Unlock and sign in  ›","解锁并登录  ›") }
+                            else { theme::tr(zh,"Sign in with KChat Wallet  ›","使用 KChat 钱包登录  ›") });
+                        if !st.wallet_pending {
+                            let _ = col.child(card,kgpui::div(81250).w(dp(236,dpi)).h(dp(42,dpi)).flex_none()
+                                .foreground(theme::hex(0xb8bdd0),dp(13,dpi)).on_click(if st.device_form { ACT_WALLET_CANCEL } else { ACT_WEB_WALLET }),
+                                if st.device_form { theme::tr(zh,"Back","返回") } else { theme::tr(zh,"Other wallets or sign up","其他钱包或注册") });
+                        }
+                        if st.device_address.len == 42 && st.wallet_connect_url.len > 0 {
+                            let _ = col.child(card,kgpui::div(81251).h(dp(24,dpi)).w_full().foreground(theme::hex(0xc9dfff),dp(12,dpi)),st.device_address[..]);
+                        }
 
                         if st.wallet_pending {
                             let _ = col.child(card, kgpui::div(27).h(dp(16, dpi)).w_full().flex_none(), "");
@@ -7636,13 +7831,15 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 "WalletPending") { wp, wpp =>
                                 let _ = wp.child(wpp,
                                     kgpui::div(281).h(dp(20, dpi)).w_full().foreground(theme::hex(0x9a9aa6), dp(12, dpi)),
-                                    if st.server_status.len > 0 { st.server_status[..] } else { theme::tr(zh, "Waiting for MetaMask signature…", "请在浏览器中完成 MetaMask 签名…") });
+                                    if st.server_status.len > 0 { st.server_status[..] } else { theme::tr(zh, "Waiting for wallet signature…", "请在浏览器中完成钱包签名…") });
                                 let _ = wp.container(wpp, kgpui::div(284).row(dp(10, dpi)).items_center().justify_center().h(dp(30, dpi)).w_full(), "WalletActions") { wa, wap =>
+                                    if st.wallet_connect_url.len > 0 {
                                     let _ = wa.child(wap,
                                         paint_tone(kgpui::div(285).w(dp(88, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi)), 285, theme::hex(0x1b1b20), auth_hover, auth_press)
                                             .outline(kgpui::rgba(theme::hex(0xffffff), 0.12), dp(1, dpi))
                                             .foreground(theme::hex(0xdcdce2), dp(12, dpi)).on_click(ACT_WALLET_COPY_URL),
                                         theme::tr(zh, "Copy link", "复制链接"));
+                                    }
                                     let _ = wa.child(wap,
                                         paint_tone(kgpui::div(286).w(dp(64, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi)), 286, theme::hex(0x1b1b20), auth_hover, auth_press)
                                             .outline(kgpui::rgba(theme::hex(0xffffff), 0.12), dp(1, dpi))
@@ -7874,7 +8071,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let rail_y_target: f32 = if st.nav == chat_state::NAV_CHATS { 92.0 }
                             else if st.nav == chat_state::NAV_CONTACTS { 140.0 }
                             else if st.nav == chat_state::NAV_ACTIVITY { 188.0 }
-                            else if st.nav == chat_state::NAV_TRADE { 236.0 }
+                            else if st.nav == chat_state::NAV_KCODE { 236.0 }
+                            else if st.nav == chat_state::NAV_TRADE { 284.0 }
                             else { rail_h - 50.0 };
                         let rail_ind_y = motion::follow_scalar(motion::engine.nav_ind, rail_y_target, 0.24);
                         let _ = nav.child(np, kgpui::div(1092).absolute().left(dp((RAIL_W - 40.0) / 2.0, dpi)).top(dp(rail_ind_y, dpi))
@@ -7883,6 +8081,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let _ = nav.child(np, rail_nav_btn(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, 40, p, dpi), "", theme::tr(zh, "Chats", "消息"));
                         let _ = nav.child(np, rail_nav_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, 40, p, dpi), "", theme::tr(zh, "Contacts", "通讯录"));
                         let _ = nav.child(np, rail_nav_btn(108, ACT_NAV_ACTIVITY, st.nav == chat_state::NAV_ACTIVITY, 40, p, dpi), "", theme::tr(zh, "Activity", "动态"));
+                        let _ = nav.child(np, rail_nav_btn(107, ACT_NAV_KCODE, st.nav == chat_state::NAV_KCODE, 40, p, dpi), "", theme::tr(zh, "Work", "工作"));
                         let _ = nav.child(np, kgpui::div(109).flex_1().w_full(), "");
                         let show_rail_upd = st.update_state == chat_state::UPD_AVAILABLE ||
                                             st.update_state == chat_state::UPD_DOWNLOADING ||
@@ -9446,6 +9645,8 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         directory(ac, acp, st, active_field, sidebar, blue, p, dpi);
                     } else if st.nav == chat_state::NAV_ACTIVITY {
                         render_activity_view(ac, acp, st, active_field, p, dpi, width, vp_h, now);
+                    } else if st.nav == chat_state::NAV_KCODE {
+                        render_kcode_workspace(ac, acp, st, active_field, zh, p, dpi);
                     } else if st.nav == chat_state::NAV_TRADE {
                         render_trade_workspace(ac, acp, st, zh, p, dpi);
                     } else {

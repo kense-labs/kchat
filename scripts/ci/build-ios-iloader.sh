@@ -59,7 +59,7 @@ manifest = {
             "bundleIdentifier": "com.kenselabs.kchat",
             "developerName": "Kense Labs",
             "subtitle": "Connecting Humans & Intelligence",
-            "localizedDescription": "Pure-K native iOS messenger with end-to-end Web3 MetaMask auth, live translation, voice messages, RTL support, and zero App Extensions (consumes only 1 App ID under iloader / Free Apple ID).",
+            "localizedDescription": "Pure-K native iOS messenger with end-to-end Web3 KChat Wallet auth, live translation, voice messages, RTL support, and zero App Extensions (consumes only 1 App ID under iloader / Free Apple ID).",
             "iconURL": icon_url,
             "tintColor": "#1668DC",
             "category": "social",

@@ -35,7 +35,7 @@ routers "kchat-api" {
 }
 
 routers "kchat-admin" {
-  rule = "PathPrefix(`/kchat/admin/`)"
+  rule = "Path(`/admin`) || PathPrefix(`/admin/`)"
   service = "kchat-admin"
   entrypoints = ["kchat"]
   priority = 60

@@ -1,4 +1,4 @@
-// KChat Server Interfaces Layer: Admin Management Service (:9004, /kchat/admin/*).
+// KChat Server Interfaces Layer: Admin Management Service (:9004, /admin/api/*).
 
 namespace admin_gateway;
 
@@ -9,17 +9,32 @@ import kboot_ddd;
 import kboot_http;
 import kboot_orm;
 import server.domain.types;
+import server.domain.admin_policy;
+import server.interfaces.admin_console;
+import server.application.admission_service;
+import server.interfaces.admission_http;
 import server.domain.json_codec;
 import server.domain.token;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
+import server.infrastructure.admission_repo;
 import server.infrastructure.ext_repo;
 import server.application.auth_service;
 import server.interfaces.http_envelope;
 
 fn check_admin_auth(db: const kboot_orm::Db&, req: const kboot_http::Request&,
                     account_out: u8[>..]&) -> bool {
-    let auth = trim(kboot_http::req_header(req, "Authorization"));
+    var auth = trim(kboot_http::req_header(req, "Authorization"));
+    if auth.len == 0 {
+        let cookies = kboot_http::req_header(req, "Cookie");
+        let marker = "kchat_admin=";
+        let at = find(cookies, marker);
+        if at >= 0 {
+            let start = at + marker.len;
+            let end = find(cookies[start..], ";");
+            auth = trim(if end < 0 { cookies[start..] } else { cookies[start..start + end] });
+        }
+    }
     let nonce = trim(kboot_http::req_header(req, "x-kchat-nonce"));
     let ts = trim(kboot_http::req_header(req, "x-kchat-timestamp"));
     let sig = trim(kboot_http::req_header(req, "x-kchat-signature"));
@@ -59,7 +74,11 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         kboot_http::resp_json(resp, 200, "{\"status\":\"ok\",\"service\":\"kchat-admin\"}");
         return;
     }
-    if !starts_with(p, "/kchat/admin") {
+    let is_page = p == "/admin" || p == "/admin/";
+    let is_icon = p == "/admin/kchat.png";
+    let is_backdrop = p == "/admin/auth-bg.png";
+    let is_asset = p == "/admin/console.js" || p == "/admin/console.css" || is_icon || is_backdrop;
+    if !is_page && !is_asset && !starts_with(p, "/admin/api/") {
         http_envelope::err_json(resp, 404, 10000, "not found");
         return;
     }
@@ -69,9 +88,21 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     id_gen::rand_alnum(11, rid);
     kboot_http::resp_set_header(resp, "x-kchat-request-id", rid[..]);
 
-    let sub = if p.len > 12 { p[12..] } else { "" };
+    let sub = if !is_page && !is_asset { p[10..] } else { "" };
     let now = kboot_ddd::now_ms();
     let body = req.body[..];
+
+    kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
+    kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+    if req.method[..] == "GET" && (is_page || is_asset) {
+        kboot_http::resp_set_header(resp, "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+        if is_page { kboot_http::resp_bytes(resp, 200, "text/html; charset=utf-8", admin_console::page()); }
+        else if is_icon { kboot_http::resp_bytes(resp, 200, "image/png", embed_file("../../assets/kchat-flat-128.png")); }
+        else if is_backdrop { kboot_http::resp_bytes(resp, 200, "image/png", embed_file("../../assets/auth-bg.png")); }
+        else if p == "/admin/console.css" { kboot_http::resp_bytes(resp, 200, "text/css; charset=utf-8", admin_console::styles()); }
+        else { kboot_http::resp_bytes(resp, 200, "text/javascript; charset=utf-8", admin_console::script()); }
+        return;
+    }
 
     // ---- Unauthenticated Login ----
     if sub == "/login" && req.method[..] == "POST" {
@@ -101,10 +132,11 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         }
         var tok: u8[>..] = [];
         let _ = auth_service::sign_admin_token(acc[..], now / 1000, tok);
+        kboot_http::resp_set_header(resp, "Set-Cookie", str("kchat_admin=", tok[..], "; Path=/admin; Max-Age=86400; HttpOnly; Secure; SameSite=Strict"));
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "account", acc[..], false);
-        json_codec::jb_str(data, "authorization", tok[..], true);
+        // The credential is HttpOnly. The browser receives identity metadata only.
         json_codec::jb_str(data, "env", "private", true);
         json_codec::jb_i64(data, "role_type", role_type, true);
         json_codec::jb_bool(data, "is_commercial", false, true);
@@ -112,11 +144,31 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         http_envelope::ok_json(resp, data[..]);
         return;
     }
+    if sub == "/logout" && req.method[..] == "POST" {
+        kboot_http::resp_set_header(resp, "Set-Cookie", "kchat_admin=; Path=/admin; Max-Age=0; HttpOnly; Secure; SameSite=Strict");
+        http_envelope::ok_json(resp, "{}");
+        return;
+    }
 
     // ---- Authenticated Admin Routes ----
     var cur_account: u8[>..] = [];
     if !check_admin_auth(db, req, cur_account) {
         http_envelope::err_json(resp, 401, 17003, "auth failed");
+        return;
+    }
+
+    if sub == "/session" && req.method[..] == "GET" {
+        var role: i64 = 1;
+        let st, e = kboot_orm::db_prepare(db, "SELECT role_type FROM accounts WHERE account = ? LIMIT 1");
+        if e.is_ok() {
+            defer kboot_orm::sqlite_finalize(st);
+            let _ = kboot_orm::sqlite_bind_text(st, 1, cur_account[..]);
+            if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW { role = kboot_orm::sqlite_col_int(st, 0); }
+        }
+        var data: u8[>..] = [];
+        data.push('{'); json_codec::jb_str(data, "account", cur_account[..], false);
+        json_codec::jb_i64(data, "role_type", role, true); data.push('}');
+        http_envelope::ok_json(resp, data[..]);
         return;
     }
 
@@ -184,15 +236,69 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         return;
     }
 
-    if sub == "/accounts/add" {
-        var cur_role: i64 = 1;
+    var cur_role: i64 = -1;
+    let policy_route = sub == "/apps/admission-policies" || sub == "/apps/registration-requests" || sub == "/apps/registration-requests/decisions";
+    if policy_route || sub == "/apps/bots/add" || sub == "/apps/bots/update" ||
+       sub == "/accounts/add" || sub == "/accounts/delete" || sub == "/accounts/disable" {
         let rst, re = kboot_orm::db_prepare(db, "SELECT role_type FROM accounts WHERE account = ? LIMIT 1");
         if re.is_ok() {
             let _ = kboot_orm::sqlite_bind_text(rst, 1, cur_account[..]);
             if kboot_orm::sqlite_step(rst) == kboot_orm::SQLITE_ROW { cur_role = kboot_orm::sqlite_col_int(rst, 0); }
             kboot_orm::sqlite_finalize(rst);
         }
-        if cur_role != 0 { http_envelope::err_json(resp, 403, 17005, "superadmin required"); return; }
+        if !admin_policy::can_manage_accounts(cur_role) { http_envelope::err_json(resp, 403, 17005, "superadmin required"); return; }
+    }
+
+    if policy_route {
+        var ak: u8[>..] = [];
+        let _ = kboot_http::req_query(req, "appKey", ak);
+        var login: i64 = 0; var mode: i64 = 0;
+        if ak.len == 0 || !admission_repo::settings(db, ak[..], login, mode) {
+            http_envelope::err_json(resp, 404, 17001, "application unavailable");
+            return;
+        }
+        var out: u8[>..] = [];
+        if sub == "/apps/admission-policies" && (req.method[..] == "GET" || req.method[..] == "POST") {
+            if req.method[..] == "POST" {
+                login = json_codec::body_i64(body, "loginEnabled", -1);
+                mode = json_codec::body_i64(body, "registrationMode", -1);
+                if !admin_policy::valid_settings(login, mode) {
+                    http_envelope::err_json(resp, 400, 17001, "invalid admission policy");
+                    return;
+                }
+                if !admission_repo::save(db, ak[..], login, mode, cur_account[..], now) {
+                    http_envelope::err_json(resp, 503, 17000, "policy update failed");
+                    return;
+                }
+            }
+            out.push('{');
+            json_codec::jb_i64(out, "loginEnabled", login, false);
+            json_codec::jb_i64(out, "registrationMode", mode, true);
+            out.push('}');
+            http_envelope::ok_json(resp, out[..]);
+        } else if sub == "/apps/registration-requests" && req.method[..] == "GET" {
+            if !admission_repo::requests(db, ak[..], out) {
+                http_envelope::err_json(resp, 503, 17000, "review list unavailable");
+                return;
+            }
+            http_envelope::ok_json(resp, out[..]);
+        } else if sub == "/apps/registration-requests/decisions" && req.method[..] == "POST" {
+            let request_id = json_codec::body_i64(body, "requestId", 0);
+            let decision = json_codec::body_i64(body, "decision", 0);
+            if request_id <= 0 || !admin_policy::review_allowed(cur_role, decision) {
+                http_envelope::err_json(resp, 400, 17001, "invalid review");
+                return;
+            }
+            if !admission_repo::decide(db, ak[..], request_id, decision, cur_account[..], now) {
+                http_envelope::err_json(resp, 409, 17001, "request no longer pending");
+                return;
+            }
+            http_envelope::ok_null(resp);
+        } else { http_envelope::err_json(resp, 405, 17001, "method not allowed"); }
+        return;
+    }
+
+    if sub == "/accounts/add" {
         var acc: u8[>..] = []; var pass: u8[>..] = [];
         let _ = json_codec::body_str(body, "account", acc);
         let _ = json_codec::body_str(body, "password", pass);
@@ -204,7 +310,15 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             let _ = kboot_orm::sqlite_bind_text(st, 1, acc[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, ph[..]);
             let _ = kboot_orm::sqlite_bind_int(st, 3, rt); let _ = kboot_orm::sqlite_bind_text(st, 4, cur_account[..]);
             let _ = kboot_orm::sqlite_bind_int(st, 5, now); let _ = kboot_orm::sqlite_bind_int(st, 6, now);
-            let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
+            let inserted = kboot_orm::sqlite_step(st);
+            kboot_orm::sqlite_finalize(st);
+            if inserted != kboot_orm::SQLITE_DONE {
+                http_envelope::err_json(resp, 409, 17001, "account creation failed");
+                return;
+            }
+        } else {
+            http_envelope::err_json(resp, 500, 17000, "account storage unavailable");
+            return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -237,7 +351,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             let nl = find(accs_nl[pos..], "\n");
             let end = if nl < 0 { accs_nl.len } else { pos + nl };
             let a = accs_nl[pos..end];
-            if a.len > 0 && a != "admin" {
+            if a.len > 0 && admin_policy::can_change_account(cur_role, a == cur_account[..], a == "admin") {
                 if sub == "/accounts/delete" {
                     let st, e = kboot_orm::db_prepare(db, "DELETE FROM accounts WHERE account = ?");
                     if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, a); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
@@ -442,6 +556,11 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         json_codec::body_str_def(body, "nickname", bid[..], nick);
         json_codec::body_str_def(body, "avatar", "", av);
         if ak.len > 0 && bid.len > 0 {
+            var bot = types::UserRecord { .. };
+            if !chat_repo::find_user(db, ak[..], bid[..], bot) {
+                let entry = admission_service::check_entry(db, ak[..], "api", bid[..], false, now);
+                if entry != admin_policy::ALLOW { admission_http::deny(resp, entry); return; }
+            }
             let _ = chat_repo::upsert_user(db, ak[..], bid[..], nick[..], av[..], 1, "{}");
         }
         http_envelope::ok_null(resp);
