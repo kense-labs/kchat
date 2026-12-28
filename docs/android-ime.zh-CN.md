@@ -55,15 +55,15 @@ K="$PWD/../klang/build/k" scripts/android-network-live.sh
 
 | 入口 | 证明义务 | 编译器证明 | 内置 SMT | 外部函数假设 |
 | --- | ---: | ---: | ---: | ---: |
-| mobile_main.k | 4557 | 4142 | 415 | 114 |
-| mobile_test.k | 3917 | 3477 | 440 | 88 |
-| android_live.k | 1470 | 1200 | 270 | 38 |
-| android_ui_live.k | 742 | 647 | 95 | 39 |
-| e2e_live.k | 5281 | 4976 | 305 | 117 |
-| server_main.k | 3288 | 3237 | 51 | 93 |
-| main.k | 7025 | 6774 | 251 | 398 |
-| cli_live.k | 1680 | 1449 | 231 | 76 |
-| session_live.k | 698 | 634 | 64 | 60 |
+| mobile_main.k | 4568 | 4142 | 426 | 114 |
+| mobile_test.k | 3945 | 3494 | 451 | 88 |
+| android_live.k | 1479 | 1200 | 279 | 38 |
+| android_ui_live.k | 744 | 647 | 97 | 39 |
+| e2e_live.k | 5306 | 4990 | 316 | 117 |
+| server_main.k | 3449 | 3385 | 64 | 93 |
+| main.k | 7047 | 6785 | 262 | 400 |
+| cli_live.k | 1689 | 1449 | 240 | 76 |
+| session_live.k | 700 | 634 | 66 | 60 |
 
 以上运行的 counterexamples、vacuous、weak_spec、unknown 和 failed 均为 0。生产代码检查了 `mobile_input::can_reopen` 与 `ordered_forward::valid_count`、`advance`、`expired` 的后置条件。游标推进前置条件还有运行时检查。证明未涵盖外部函数实现、网络活性或 Android 回调顺序。
 
@@ -302,3 +302,13 @@ Android 16 模拟器上用 Gboard 打开原生聊天输入框，连续收起再�
 本轮 `k task test` 有一次在 ui_test.k 的 60 帧富文本聊天渲染预算断言处失败。未调整 960 毫秒上限，原样重跑整套测试通过。场景包含 40 条会话和 60 条富文本消息，未填充群成员列表。失败原因尚未隔离，结果不代表大群的帧率。
 
 Android 16 模拟器与独立账号通过 KAct 和 KFik 联测。探针将群主转给测试对端，在原生编辑框写入 `speech aa`。对端先开启全员禁言，再切到个人禁言。两次都核对 Android 提示、发送按钮不可用、键盘发送被拦截和草稿不变。个人禁言期间继续输入 ` 你好`。解除后对端读到 `speech aa 你好`，临时数据库中带这个测试前缀的消息只有一条。观察标记为 `speech_limits=passed` 和 `verified draft after both mute modes`。
+
+## v0.2.23 签名版和输入回归
+
+KMobile 构建器使用本地提交 `03cbf79b18d997a486b4c9566551d5ddb7b1980d`。Android 16 ARM64 模拟器先装签名版 0.2.22，再覆盖安装 0.2.23 通用 APK 和 ARM64 APK。应用编号与首次安装时间保持一致。在通用 APK 离线预览中点按 Gboard 的 s 键一次，输入框出现一个 s。继续点 d、d、s，发送气泡为 `sdds`，随后立即点一次 s，新草稿为 `s`。
+
+同源调试版运行 micDenied、inline、gboard、input、messages、links、composing 和 trade，八组通过。发送后连按 12 键得到 `sddssdsddsds`，含注入间隔共 1258 毫秒。新旧连接切换时 late_commit 和 replaced_commit 均为 false。输入框从 100 增至 215 像素，底边位于 1486，键盘上沿为 1517。未在实体手机上复测。
+
+联测还将服务端返回的未读数交给桌面托盘绘制函数，检查读前图标变化和读后恢复。输入图标与输出缓冲区须独立。内置验证器在 main.k、ui_test.k 和 e2e_live.k 中均证明 render_tray_badge 保持图标字节长度。
+
+手动标记未读时，服务端可以返回未读数为零而 unread_tag 为真。会话筛选、左滑动作和头像角标均按同一规则判断。免打扰读取 undisturb，与会话操作及跨端同步一致。内置证明器验证 mobile_ui_tabs::has_unread 和 unread_dot 的精确条件。mobile_test.k 检查已读、手动未读、免打扰和清除标记后的筛选结果、总数和左滑文案。
