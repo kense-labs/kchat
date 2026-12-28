@@ -300,7 +300,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     cy += 38;
 
     }
-    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password, then confirm the one-time migration","设置本机密码，首次迁移需确认原钱包") }
+    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
         else if editing { message::tr(zh,"Unlock your device wallet","解锁本机钱包") }
         else { message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") };
     mobile_kmob::text(fb, mgn, cy, cw, 22, tag_l, 14, 400, mobile_kmob::rgba(0xb8bdd0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
