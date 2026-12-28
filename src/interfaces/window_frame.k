@@ -1102,6 +1102,7 @@ fn tray_badge_char(ch: u8, row: i32) -> u8 {
 }
 
 fn render_tray_badge(base: const u8[:], side: i64, count: i64, out: u8[>..]&)
+    requires distinct(out, base)
     requires valid_side: side >= 16 && side <= 128
     requires valid_base: base.len == side * side * 4
     ensures same_len: out.len == base.len

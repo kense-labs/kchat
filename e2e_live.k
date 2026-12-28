@@ -21,6 +21,7 @@ import src.application.chat_state;
 import src.application.mobile_session;
 import src.domain.mobile_nav;
 import src.interfaces.ui;
+import src.interfaces.window_frame;
 
 fn wait_event_kind(wsc: ws_client::WsClient&, kind: i32, tag_match: const u8[:], out: ws_client::WsEvent&) -> bool {
     let start = time::monotonic_ns();
@@ -1344,6 +1345,12 @@ fn main() {
             if c.channel_type == 1 && c.target_id[..] == bid[..] { unseen_count = c.unread_count; }
         }
         assert(unseen_count >= 0 && (unseen_count > 0) == (round == 0));
+        // Render the live count and check that reading restores the unbadged icon.
+        var icon: u8[>..] = [];
+        icon.resize(32 * 32 * 4, 0);
+        var rendered: u8[>..] = [];
+        window_frame::render_tray_badge(icon[..], 32, unseen_count, rendered);
+        assert(rendered.len == icon.len && (rendered[..] != icon[..]) == (round == 0));
         protocol::enc_qry_hismsgs(cid[..],1,0,10,q);
         assert(ws_client::query(ws_b,"visible-read","qry_hismsgs","",q[..]));
         assert(wait_event_kind(ws_b,ws_client::EV_QUERY_ACK,"visible-read",ev) && ev.code == 0);
