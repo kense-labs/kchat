@@ -24,6 +24,7 @@ import src.infrastructure.updater;
 import src.infrastructure.api_client;
 import src.infrastructure.ws_client;
 import src.infrastructure.async_net;
+import src.infrastructure.device_vault;
 import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
@@ -1511,6 +1512,23 @@ fn dispatch_action(action: i32, arg_i: i32) {
         if g_st.device_form && g_st.device_setup {
             g_st.wallet_migration_requested = true;
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Migration selected", "已选择迁移原钱包"));
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_WALLET_IMPORT {
+        if g_ui.wallet_backup_pick { return; }
+        g_ui.wallet_backup_req = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
+        g_ui.wallet_backup_pick = true;
+        mobile_host::pick_media(g_ui.wallet_backup_req, mobile_host::MEDIA_FILE);
+        return;
+    }
+    if action == mobile_theme::ACT_WALLET_EXPORT {
+        var backup_path: u8[>..] = [];
+        if device_vault::export_backup(preferences::directory(), trim(g_st.in_server[..]), trim(g_st.in_org[..]), "android", backup_path) &&
+           mobile_host::share_file(backup_path[..], "application/octet-stream") {
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Encrypted backup ready", "加密备份已准备好"));
+        } else {
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Could not export wallet backup", "无法导出钱包备份"));
         }
         return;
     }
@@ -4290,6 +4308,23 @@ export fn kmobile_media_limit() -> i32
 }
 
 export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if g_ui.wallet_backup_pick && req_id == g_ui.wallet_backup_req {
+        g_ui.wallet_backup_pick = false;
+        g_ui.wallet_backup_req = 0;
+        if status == 1 {
+            var source: u8[>..] = [];
+            copy_c_utf8(utf8_ptr, len, source);
+            if device_vault::import_backup(preferences::directory(), trim(g_st.in_server[..]), trim(g_st.in_org[..]), "android", source[..]) {
+                g_st.device_form = true;
+                g_st.device_setup = false;
+                g_st.wallet_migration_requested = false;
+                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Wallet backup imported", "钱包备份已导入"));
+                return 1;
+            }
+        }
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Invalid wallet backup", "钱包备份无效或不匹配"));
+        return 0;
+    }
     let pick = g_ui.media_selection;
     if req_id <= 0 || pick.id != req_id { return 0; }
     g_ui.media_selection = mobile_media::Selection { .. };

@@ -38,6 +38,8 @@ const ACT_SAVE_SERVER:       i32 = 6;
 const ACT_RESET_SERVER:      i32 = 7;
 const ACT_WALLET_BACK:       i32 = 9;
 const ACT_WALLET_MIGRATE:    i32 = 10;
+const ACT_WALLET_EXPORT:     i32 = 11;
+const ACT_WALLET_IMPORT:     i32 = 12;
 const ACT_BACK:              i32 = 8;
 const ACT_TAB_BASE:          i32 = 10; // + 0..3 (Chats, Contacts, Activity, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index
@@ -429,6 +431,8 @@ root struct MobileUiState {
     portrait: mobile_media::Selection = mobile_media::Selection { .. },
     portrait_bytes: u8[>..] = [],
     media_selection: mobile_media::Selection = mobile_media::Selection { .. },
+    wallet_backup_pick: bool = false,
+    wallet_backup_req: i32 = 0,
     attachment_ordinal: i64 = 0,
     motion:             mobile_motion::MotionState = mobile_motion::MotionState { .. },
     intro_active:       bool                 = false,

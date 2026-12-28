@@ -351,6 +351,18 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_METAMASK, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_metamask", cta_lbl);
     cy += pill_h + 18;
 
+    if !editing {
+        let imp = message::tr(zh,"Import KChat wallet backup","导入 KChat 钱包备份");
+        mobile_kmob::text(fb,mgn,cy,cw,28,imp,12,500,mobile_kmob::rgba(0x9bc0ff),mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_IMPORT,0,mgn,cy-4,cw,36,mobile_kmob::ROLE_BUTTON,"wallet_import",imp);
+        cy += 34;
+    } else if !st.device_setup {
+        let exp = message::tr(zh,"Export encrypted backup","导出加密备份");
+        mobile_kmob::text(fb,mgn,cy,cw,28,exp,12,500,mobile_kmob::rgba(0x9bc0ff),mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_EXPORT,0,mgn,cy-4,cw,36,mobile_kmob::ROLE_BUTTON,"wallet_export",exp);
+        cy += 34;
+    }
+
     if st.device_form {
         if st.device_setup && !st.wallet_migration_requested {
             let migrate = message::tr(zh,"Already have an account? Migrate","已有账号？迁移原钱包");

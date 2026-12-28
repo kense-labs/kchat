@@ -20,11 +20,25 @@ fn main() {
     let path = str(folder,"/key.v1");
     var raw: u8[>..] = [];
     assert(read_file(path,raw) && raw.len == 80 && find(raw[..],key[..]) < 0);
+    var backup_path: u8[>..] = [];
+    assert(device_vault::export_backup(dir[..],"https://example.org","100001","desktop",backup_path));
+    var backup_check: u8[>..] = [];
+    assert(read_file(backup_path[..],backup_check) && backup_check.len == 148 && backup_check[..4] == "KCB1");
+    var imported_dir: u8[>..] = [];
+    assert(create_temp_dir("kchat-wallet-import-",imported_dir));
+    assert(device_vault::import_backup(imported_dir[..],"https://example.org","100001","desktop",backup_path[..]));
+    var imported: u8[>..] = [];
+    assert(device_vault::load_key(imported_dir[..],scope[..],"disposable-test-password",false,imported));
+    assert(imported[..] == key[..]);
+    secure_zero(imported[..]);
     raw[35] ^= 1;
     assert(write_file_atomic(path,raw[..]));
     assert(!device_vault::load_key(dir[..],scope[..],"disposable-test-password",false,wrong));
     secure_zero(key[..]); secure_zero(restored[..]);
     let _ = delete_file(path); let _ = delete_dir(folder);
     let _ = delete_dir(str(dir[..],"/wallets")); let _ = delete_dir(dir[..]);
+    let _ = delete_file(backup_path[..]);
+    let _ = delete_file(str(imported_dir[..],"/wallets/",scope[..],"/key.v1"));
+    let _ = delete_dir(str(imported_dir[..],"/wallets/",scope[..])); let _ = delete_dir(str(imported_dir[..],"/wallets")); let _ = delete_dir(imported_dir[..]);
     print("PASS device vault creation, unlock, rejection, tamper and no overwrite\n");
 }

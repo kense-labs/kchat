@@ -35,6 +35,38 @@ fn valid_record(size: i64) -> bool
     return size == 80;
 }
 
+fn export_backup(dir: const u8[:], server: const u8[:], org: const u8[:], platform: const u8[:], out_path: u8[>..]&) -> bool {
+    var scope: u8[>..] = [];
+    scope_id(server,org,platform,scope);
+    let src = str(dir,"/wallets/",scope[..],"/key.v1");
+    var record: u8[>..] = [];
+    if dir.len == 0 || !read_file(src,record) || !valid_record(record.len) || record[..4] != "KCW1" { return false; }
+    let root = str(dir,"/wallet_backups");
+    if !make_dir_all(root) { return false; }
+    out_path.clear(); out_path.append(str(root,"/kchat-wallet-",scope[..],".kcb"));
+    var backup: u8[>..] = [];
+    backup.append("KCB1"); backup.append(scope[..]); backup.append(record[..]);
+    return write_file_atomic(out_path[..],backup[..]);
+}
+
+fn import_backup(dir: const u8[:], server: const u8[:], org: const u8[:], platform: const u8[:], source: const u8[:]) -> bool {
+    var scope: u8[>..] = [];
+    scope_id(server,org,platform,scope);
+    var backup: u8[>..] = [];
+    if dir.len == 0 || source.len == 0 || !read_file(source,backup) || backup.len != 148 || backup[..4] != "KCB1" || backup[4..68] != scope[..] { return false; }
+    let root = str(dir,"/wallets");
+    let folder = str(root,"/",scope);
+    if !make_dir_all(root) || file_exists(str(folder,"/key.v1")) { return false; }
+    if !os_detail::make_dir_exclusive(folder) { return false; }
+    var host: u8[>..] = [];
+    if host_os(host) && host[..] != "windows" && !chmod(folder,448) { let _ = delete_dir(folder); return false; }
+    let path = str(folder,"/key.v1");
+    if !write_file_atomic(path,backup[68..]) { let _ = delete_dir(folder); return false; }
+    var saved: u8[>..] = [];
+    if !read_file(path,saved) || saved[..] != backup[68..] { let _ = delete_dir(folder); return false; }
+    return true;
+}
+
 fn load_key(dir: const u8[:], scope: const u8[:], password: const u8[:], setup: bool, key: u8[>..]&) -> bool {
     if dir.len == 0 || scope.len != 64 || key.len != 0 { return false; }
     let root = str(dir,"/wallets");
