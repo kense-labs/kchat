@@ -29,10 +29,35 @@ fn unread_dot(count: i64, tagged: bool, muted: bool) -> bool
     return if count > 0 { muted } else { tagged };
 }
 
+fn filter_matches(filter: i32, unread: bool, group: bool, pinned: bool) -> bool
+    ensures all_rows: filter != 0 || result
+    ensures unread_only: filter != 1 || result == unread
+    ensures group_only: filter != 2 || result == group
+    ensures pinned_only: filter != 3 || result == pinned
+    ensures valid: !result || (filter >= 0 && filter <= 3)
+{
+    return filter == chat_state::FILTER_ALL ||
+        (filter == chat_state::FILTER_UNREAD && unread) ||
+        (filter == chat_state::FILTER_GROUPS && group) ||
+        (filter == chat_state::FILTER_PINNED && pinned);
+}
+
+// Keep the inbox selection separate from the global search scope.
+fn select_chat_filter(ui: mobile_theme::MobileUiState&, filter: i32) {
+    if filter < chat_state::FILTER_ALL || filter > chat_state::FILTER_PINNED { return; }
+    ui.chat_filter = filter;
+    ui.conv_scroll_y = 0;
+    ui.scroll_vel = 0;
+    ui.swipe_conv_idx = -1;
+    ui.swipe_row = chat_state::Removal { .. };
+    ui.swipe_offset = 0;
+    ui.motion.swipe_cached_idx = -1;
+    ui.motion.swipe_x_cur = 0;
+    ui.motion.swipe_x_vel = 0;
+}
+
 fn conv_matches_filter(st: const chat_state::KChatState&, c: const chat_state::ConversationItem&, flt: i32, q: const u8[:]) -> bool {
-    if flt == chat_state::FILTER_UNREAD && !has_unread(c.unread_count, c.unread_tag) { return false; }
-    if flt == chat_state::FILTER_GROUPS && c.channel_type != 2 { return false; }
-    if flt == chat_state::FILTER_PINNED && !c.is_top { return false; }
+    if !filter_matches(flt, has_unread(c.unread_count, c.unread_tag), c.channel_type == 2, c.is_top) { return false; }
     if q.len > 0 {
         let rt = chat_state::resolve_conv_title(st, c.target_id[..], c.channel_type, c.title[..]);
         if chat_state::matches_ci(rt, q) || chat_state::matches_ci(c.preview[..], q) || chat_state::matches_ci(c.target_id[..], q) { return true; }
@@ -90,6 +115,25 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_QUICK_MENU, 0, plus_cx - 20, hy, 40, hh, mobile_kmob::ROLE_BUTTON, "hdr_plus", "Actions");
 
     var y = hy + hh;
+    let slot = ui.w / 4;
+    for j in 4 {
+        let filter = j as! i32;
+        let pos = if rtl { 3 - filter } else { filter };
+        let x = pos * slot;
+        let w = if pos == 3 { ui.w - x } else { slot };
+        let selected = ui.chat_filter == filter;
+        let label = if filter == chat_state::FILTER_ALL { message::tr(zh,"All","全部") }
+            else if filter == chat_state::FILTER_UNREAD { message::tr(zh,"Unread","未读") }
+            else if filter == chat_state::FILTER_GROUPS { message::tr(zh,"Groups","群聊") }
+            else { message::tr(zh,"Pinned","置顶") };
+        if selected { mobile_kmob::rect(fb,x+4,y+7,w-8,34,17,p.tonal); }
+        mobile_kmob::text(fb,x,y,w,48,label,14,if selected { 600 } else { 400 },
+            if selected { p.primary } else { p.muted },mobile_kmob::ALIGN_CENTER,true,rtl,true);
+        mobile_kmob::add_hit(fb,mobile_theme::ACT_CONV_FILTER,filter,x,y,w,48,mobile_kmob::ROLE_TAB,
+            if selected { "inbox_selected" } else { "inbox_filter" },label);
+    }
+    y += 48;
+
 
     // Slim non-intrusive status strip (offline preview / connecting)
     if st.demo || !st.ws_connected {
@@ -119,21 +163,29 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
 
     var visible_cnt: i32 = 0;
     for i in st.conversations.len {
-        if conv_matches_filter(st, st.conversations[i], st.conv_filter, "") { visible_cnt += 1; }
+        if conv_matches_filter(st, st.conversations[i], ui.chat_filter, "") { visible_cnt += 1; }
     }
     let content_h = visible_cnt * row_h + 8;
     ui.conv_scroll_max = if content_h > list_h { content_h - list_h } else { 0 };
     ui.conv_scroll_y = mobile_nav::clamp_scroll(ui.conv_scroll_y, ui.conv_scroll_max);
 
+    let saved_top = fb.hit_top;
+    let saved_bottom = fb.hit_bottom;
+    fb.hit_top = y;
+    fb.hit_bottom = tab_y;
     mobile_kmob::clip_push(fb, 0, y, ui.w, list_h, 0);
     if visible_cnt == 0 {
-        mobile_kmob::text(fb, 32, y + list_h / 3, ui.w - 64, 24, message::tr(zh, "No conversations yet", "暂无聊天"), 15, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        let empty = if ui.chat_filter == chat_state::FILTER_UNREAD { message::tr(zh,"No unread chats","暂无未读会话") }
+            else if ui.chat_filter == chat_state::FILTER_GROUPS { message::tr(zh,"No group chats","暂无群聊") }
+            else if ui.chat_filter == chat_state::FILTER_PINNED { message::tr(zh,"No pinned chats","暂无置顶会话") }
+            else { message::tr(zh,"No conversations yet","暂无聊天") };
+        mobile_kmob::text(fb, 32, y + list_h / 3, ui.w - 64, 24, empty, 15, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     } else {
         var row_idx: i32 = 0;
         var tbuf: u8[>..] = [];
         for i in st.conversations.len {
             let c = st.conversations[i];
-            if !conv_matches_filter(st, c, st.conv_filter, "") { continue; }
+            if !conv_matches_filter(st, c, ui.chat_filter, "") { continue; }
             let ry = y + row_idx * row_h - ui.conv_scroll_y;
             row_idx += 1;
             if ry + row_h >= y && ry <= tab_y {
@@ -251,6 +303,8 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
         }
     }
     mobile_kmob::clip_pop(fb);
+    fb.hit_top = saved_top;
+    fb.hit_bottom = saved_bottom;
     mobile_theme::draw_bottom_tabs(fb, p, st, ui);
 
     // Iconic WeChat Dark Floating Top-Right '+' Popover Menu (Tip-Anchored Scale + Fade!)

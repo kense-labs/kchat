@@ -50,6 +50,7 @@ import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_aurora;
 import src.interfaces.mobile_ui_chat;
+import src.interfaces.mobile_ui_tabs;
 import src.interfaces.mobile_ui;
 
 // Global mobile runtime state (keep scalar g_booted at global slot 0 before root structs!)
@@ -976,7 +977,7 @@ fn logout_mobile() {
     g_pressed_link.clear();
     g_pressed_symbol_mid.clear();
     g_ui.list_scroll_y = 0;
-    g_ui.conv_scroll_y = 0;
+    mobile_ui_tabs::select_chat_filter(g_ui,chat_state::FILTER_ALL);
     g_contacts_inflight = false;
     g_staged_friends.clear();
     g_staged_requests.clear();
@@ -1491,6 +1492,13 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_st.dark = g_ui.sys_dark;
         mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
         g_ui.tab = mobile_nav::TAB_CHATS;
+        return;
+    }
+
+    if action == mobile_theme::ACT_CONV_FILTER {
+        if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS {
+            mobile_ui_tabs::select_chat_filter(g_ui,arg_i);
+        }
         return;
     }
 
@@ -3827,6 +3835,12 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
                     down_action != hz.action { return g_ui.tap_counter; }
                 if (hz.action == mobile_theme::ACT_PICK_MENTION || down_action == mobile_theme::ACT_PICK_MENTION) &&
                     (hz.action != down_action || hz.arg_i != down_index) { return g_ui.tap_counter; }
+                if hz.action == mobile_theme::ACT_CONV_FILTER || down_action == mobile_theme::ACT_CONV_FILTER ||
+                    hz.action == mobile_theme::ACT_OPEN_CONV || down_action == mobile_theme::ACT_OPEN_CONV {
+                    if hz.action != down_action || hz.arg_i != down_index { return g_ui.tap_counter; }
+                    if hz.action == mobile_theme::ACT_OPEN_CONV &&
+                       chat_state::removal_index(g_st,g_ui.swipe_row) != hz.arg_i { return g_ui.tap_counter; }
+                }
                 let row_button = hz.action == mobile_theme::ACT_CONV_DELETE || hz.action == mobile_theme::ACT_CONV_PIN ||
                     hz.action == mobile_theme::ACT_CONV_MUTE || hz.action == mobile_theme::ACT_CONV_UNREAD;
                 if row_button && (hz.action != down_action || hz.arg_i != down_index || g_ui.swipe_conv_idx != hz.arg_i ||
@@ -4097,6 +4111,11 @@ export fn kmobile_back_pressed() -> i32 {
     if g_ui.multi_select_mode { g_ui.multi_select_mode = false; chat_state::exit_multi_select(g_st); return 1; }
     if g_ui.swipe_conv_idx >= 0 { g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0; return 1; }
     if g_ui.focused_field != mobile_theme::MFLD_NONE { focus_field(mobile_theme::MFLD_NONE); return 1; }
+    if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS &&
+       g_ui.chat_filter != chat_state::FILTER_ALL {
+        mobile_ui_tabs::select_chat_filter(g_ui,chat_state::FILTER_ALL);
+        return 1;
+    }
     if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CONTACTS && g_st.contacts_tab != chat_state::TAB_FRIENDS {
         g_st.contacts_tab = chat_state::TAB_FRIENDS;
         g_ui.list_scroll_y = 0;

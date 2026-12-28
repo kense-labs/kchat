@@ -93,6 +93,9 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Select a conversation on the left." { return "یک گفتگو از فهرست انتخاب کنید."; }
     if en == "Add a contact or start a group to begin." { return "برای شروع مخاطب بیفزایید یا گروه بسازید."; }
     if en == "No matching conversations" { return "گفتگویی یافت نشد"; }
+    if en == "No unread chats" { return "گفتگوی خوانده‌نشده‌ای نیست"; }
+    if en == "No group chats" { return "گفتگوی گروهی وجود ندارد"; }
+    if en == "No pinned chats" { return "گفتگوی سنجاق‌شده‌ای نیست"; }
     if en == "No conversations yet" { return "هنوز گفتگویی وجود ندارد"; }
     if en == "Mark as read" { return "علامت به عنوان خوانده‌شده"; }
     if en == "Mark as unread" { return "علامت به عنوان خوانده‌نشده"; }

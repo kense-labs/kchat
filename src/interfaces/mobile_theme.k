@@ -43,6 +43,7 @@ const ACT_CONV_PIN:          i32 = 31; // arg_i = conversation index
 const ACT_CONV_MUTE:         i32 = 32; // arg_i = conversation index
 const ACT_CONV_UNREAD:       i32 = 33; // arg_i = conversation index
 const ACT_CONV_DELETE:       i32 = 34; // arg_i = conversation index
+const ACT_CONV_FILTER:       i32 = 35;
 const ACT_FOCUS_FIELD:       i32 = 40; // arg_i = MFLD_*
 const ACT_SEND_MSG:          i32 = 41;
 const ACT_TOGGLE_PLUS:       i32 = 42;
@@ -310,6 +311,7 @@ root struct MobileUiState {
     focused_field:      i32                  = MFLD_NONE,
     nav:                mobile_nav::NavStack = mobile_nav::NavStack { .. },
     tab:                i32                  = mobile_nav::TAB_CHATS,
+    chat_filter: i32 = chat_state::FILTER_ALL,
     conv_scroll_y:      i32                  = 0,
     conv_scroll_max:    i32                  = 0,
     chat_scroll_y:      i32                  = 0,

@@ -1414,6 +1414,103 @@ fn test_metamask_url_and_lru() {
     assert(find(packed[..], "x-kchat-token: kt2") >= 0);
 }
 
+fn deliver_inbox_event(st: chat_state::KChatState&, ws: ws_client::WsClient&, data: const u8[:]) {
+    ws.replies.clear();
+    ws.replies.append(data);
+    let event = ws_client::WsEvent { kind:ws_client::EV_CONV_SYNC, data_end:data.len, .. };
+    chat_state::handle_ws_event(st,ws,event);
+}
+
+fn test_inbox_sync() {
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { .. };
+    st.conversations.push(chat_state::ConversationItem { target_id:"same",channel_type:1,sort_time:2,.. });
+    st.conversations.push(chat_state::ConversationItem { target_id:"same",channel_type:2,sort_time:1,.. });
+    deliver_inbox_event(st,ws,"{\"kind\":\"top_convers\",\"channel_type\":2,\"target_id\":\"same\",\"flag\":1}");
+    assert(st.conversations[0].channel_type == 2 && st.conversations[0].is_top && !st.conversations[1].is_top);
+    deliver_inbox_event(st,ws,"{\"kind\":\"undisturb\",\"channel_type\":2,\"target_id\":\"same\",\"flag\":1}");
+    assert(st.conversations[0].undisturb && !st.conversations[1].undisturb);
+    deliver_inbox_event(st,ws,"{\"kind\":\"undisturb\",\"channel_type\":2,\"target_id\":\"same\",\"flag\":3,\"extra\":\"0\"}");
+    assert(st.conversations[0].undisturb);
+    deliver_inbox_event(st,ws,"{\"kind\":\"undisturb_convers\",\"channel_type\":2,\"target_id\":\"same\",\"extra\":\"0\"}");
+    assert(!st.conversations[0].undisturb);
+    deliver_inbox_event(st,ws,"{\"kind\":\"mark_unread\",\"channel_type\":2,\"target_id\":\"same\",\"flag\":1}");
+    assert(st.conversations[0].unread_tag && chat_state::total_unread(st) == 1);
+    deliver_inbox_event(st,ws,"{\"kind\":\"mark_unread\",\"channel_type\":2,\"target_id\":\"same\",\"flag\":0}");
+    assert(!st.conversations[0].unread_tag);
+    deliver_inbox_event(st,ws,"{\"kind\":\"top_convers\",\"channel_type\":2,\"target_id\":\"same\",\"flag\":0}");
+    assert(st.conversations[0].channel_type == 1 && !st.conversations[1].is_top);
+    st.messages.push(chat_state::ChatMessage { msg_id:"one",.. });
+    st.messages.push(chat_state::ChatMessage { msg_id:"two",.. });
+    deliver_inbox_event(st,ws,"{\"kind\":\"del_msg\",\"channel_type\":1,\"target_id\":\"one\"}");
+    assert(st.messages.len == 2);
+    deliver_inbox_event(st,ws,"{\"kind\":\"del_msg\",\"channel_type\":0,\"target_id\":\"one\",\"flag\":0}");
+    assert(st.messages.len == 1 && st.messages[0].msg_id[..] == "two");
+    deliver_inbox_event(st,ws,"{\"kind\":\"del_msg\",\"extra\":\"two\"}");
+    assert(st.messages.len == 0);
+}
+
+fn test_inbox_filters() {
+    var st = chat_state::KChatState { .. };
+    chat_state::seed_demo_state(st);
+    chat_state::set_language(st,message::LANG_ZH,false);
+    var ui = mobile_theme::MobileUiState { w:320,h:568,scale:2,safe_top:24,safe_bottom:16,.. };
+    mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TABS);
+    ui.tab = mobile_nav::TAB_CHATS;
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var buf: u8[>..] = [];
+    var hit = mobile_kmob::HitZone { .. };
+    ui.conv_scroll_y = 150;
+    ui.scroll_vel = -11;
+    ui.swipe_conv_idx = 0;
+    ui.motion.swipe_cached_idx = 0;
+    ui.motion.swipe_x_cur = 240;
+    mobile_ui_tabs::select_chat_filter(ui,chat_state::FILTER_GROUPS);
+    assert(ui.conv_scroll_y == 0 && ui.scroll_vel == 0 && ui.swipe_conv_idx == -1);
+    assert(ui.motion.swipe_cached_idx == -1 && ui.motion.swipe_x_cur == 0);
+    mobile_ui_tabs::select_chat_filter(ui,99);
+    assert(ui.chat_filter == chat_state::FILTER_GROUPS && st.conv_filter == chat_state::FILTER_ALL);
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    assert(mobile_kmob::hit_test(fb,160,190,hit) && hit.action == mobile_theme::ACT_OPEN_CONV && hit.arg_i == 1);
+    let pressed = chat_state::removal_snapshot(st,hit.arg_i);
+    let peer = st.conversations[0];
+    st.conversations[0] = st.conversations[1];
+    st.conversations[1] = peer;
+    assert(chat_state::removal_index(st,pressed) == 0 && chat_state::removal_index(st,pressed) != hit.arg_i);
+    mobile_ui_tabs::select_chat_filter(ui,chat_state::FILTER_PINNED);
+    st.conversations[1].is_top = false;
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    assert(find(buf[..],"暂无置顶会话") >= 0 && !mobile_kmob::hit_test(fb,160,190,hit));
+    st.conversations[1].is_top = true;
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    assert(mobile_kmob::hit_test(fb,160,190,hit) && hit.arg_i == 1);
+    mobile_ui_tabs::select_chat_filter(ui,chat_state::FILTER_UNREAD);
+    st.conversations[1].unread_count = 0;
+    st.conversations[1].unread_tag = true;
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    assert(mobile_kmob::hit_test(fb,160,190,hit) && hit.arg_i == 1);
+    st.conversations[1].unread_tag = false;
+    let _ = mobile_ui::render_frame(fb,st,ui,buf);
+    assert(find(buf[..],"暂无未读会话") >= 0);
+    for i in 12 { st.conversations.push(peer); }
+    mobile_ui_tabs::select_chat_filter(ui,chat_state::FILTER_ALL);
+    ui.conv_scroll_y = 61;
+    for direction in 2 {
+        chat_state::set_language(st,if direction == 0 { message::LANG_ZH } else { message::LANG_FA },false);
+        let _ = mobile_ui::render_frame(fb,st,ui,buf);
+        assert(st.rtl == (direction == 1));
+        for j in 4 {
+            assert(mobile_kmob::hit_test(fb,40+(j as! i32)*80,110,hit));
+            assert(hit.action == mobile_theme::ACT_CONV_FILTER && hit.arg_i == (if st.rtl { 3-j } else { j }));
+        }
+        assert(mobile_kmob::hit_test(fb,120,138,hit) && hit.action == mobile_theme::ACT_OPEN_SERVER_CFG);
+        for h in fb.hits {
+            if h.action == mobile_theme::ACT_OPEN_CONV { assert(h.y >= 156 && h.y+h.h <= 496); }
+        }
+    }
+    chat_state::set_language(st,message::LANG_ZH,false);
+}
+
 fn test_all_mobile_screens_and_rtl() {
     var st = chat_state::KChatState { .. };
     var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, safe_top: 44, safe_bottom: 24, sys_dark: false, .. };
@@ -2829,6 +2926,8 @@ fn main() {
     test_android_text_input();
     test_chat_layout_and_gestures();
     test_metamask_url_and_lru();
+    test_inbox_sync();
+    test_inbox_filters();
     test_all_mobile_screens_and_rtl();
     test_android_release_updater_and_voice_m4a();
     test_motion_engine_and_midframes();

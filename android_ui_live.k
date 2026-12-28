@@ -92,13 +92,52 @@ fn switch_account(api: const api_client::ApiClient&, field: const u8[:], seed: i
     assert(api_client::wallet_verify(api,id[..],addr[..],sig[..],result_auth,err));
 }
 
-fn wait_speech_step(name: const u8[:]) {
+fn wait_android_step(name: const u8[:]) {
     var root: u8[>..] = [];
     assert(env("KCHAT_SWITCH_DIR",root) && root.len > 0);
     let path = str(root[..],"/",name);
     let start = ws_client::mono_ms();
     while !file_exists(path[..]) && ws_client::mono_ms()-start < 75000 { sleep_ms(150); }
     assert(file_exists(path[..]));
+}
+
+fn inbox_state(ws: ws_client::WsClient&, peer: const u8[:], enabled: bool) -> bool {
+    var q: u8[>..] = [];
+    var ev = ws_client::WsEvent { .. };
+    protocol::enc_qry_convers(100,q);
+    assert(ws_client::query(ws,"inbox-state","qry_convers","",q[..]));
+    assert(wait_for(ws,ws_client::EV_QUERY_ACK,"inbox-state",ev) && ev.code == 0);
+    var rows: protocol::ConversationPb[>..] = [];
+    protocol::decode_conversations_list(ws_client::reply_data(ws,ev),rows);
+    for row in rows {
+        if row.channel_type == 1 && row.target_id[..] == peer {
+            return row.is_top == enabled && row.undisturb == enabled &&
+                row.unread_tag == enabled && row.unread_count == 0;
+        }
+    }
+    return false;
+}
+
+fn check_inbox_sync(tablet: ws_client::WsClient&, peer: const u8[:]) {
+    wait_android_step("inbox_ready");
+    let start = ws_client::mono_ms();
+    while !inbox_state(tablet,peer,true) {
+        assert(ws_client::mono_ms()-start < 12000);
+        sleep_ms(150);
+    }
+    var q: u8[>..] = [];
+    var ev = ws_client::WsEvent { .. };
+    protocol::enc_conver_action(peer,1,false,false,q);
+    assert(ws_client::query(tablet,"inbox-read","clear_unread","",q[..]));
+    assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"inbox-read",ev) && ev.code == 0);
+    protocol::enc_undisturb(peer,1,false,q);
+    assert(ws_client::query(tablet,"inbox-sound","undisturb_convers","",q[..]));
+    assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"inbox-sound",ev) && ev.code == 0);
+    protocol::enc_conver_action(peer,1,true,false,q);
+    assert(ws_client::query(tablet,"inbox-unpin","top_convers","",q[..]));
+    assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"inbox-unpin",ev) && ev.code == 0);
+    assert(inbox_state(tablet,peer,false));
+    write_stdout("android_ui_live: probe_inbox_restored\n");
 }
 
 fn main() {
@@ -438,12 +477,12 @@ fn main() {
             else if phase == 3 { write_stdout("android_ui_live: probe_member_demoted\n"); }
             else if phase == 4 {
                 write_stdout("android_ui_live: probe_owner_changed\n");
-                wait_speech_step("draft_ready");
+                wait_android_step("draft_ready");
                 assert(api_client::set_group_mute(peer_api,group.group_id[..],true,err));
-                wait_speech_step("group_blocked");
+                wait_android_step("group_blocked");
                 assert(api_client::set_member_mute(peer_api,group.group_id[..],user.user_id[..],true,600,err));
                 assert(api_client::set_group_mute(peer_api,group.group_id[..],false,err));
-                wait_speech_step("member_blocked");
+                wait_android_step("member_blocked");
                 assert(api_client::set_member_mute(peer_api,group.group_id[..],user.user_id[..],false,0,err));
                 let sent_at = ws_client::mono_ms();
                 var received = false;
@@ -472,6 +511,7 @@ fn main() {
         }
         assert(verified);
     }
+    check_inbox_sync(tablet,peer.user_id[..]);
     let sync_start = ws_client::mono_ms();
     var synced = false;
     while !synced && ws_client::mono_ms()-sync_start < 65000 {

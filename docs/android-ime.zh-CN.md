@@ -55,14 +55,14 @@ K="$PWD/../klang/build/k" scripts/android-network-live.sh
 
 | 入口 | 证明义务 | 编译器证明 | 内置 SMT | 外部函数假设 |
 | --- | ---: | ---: | ---: | ---: |
-| mobile_main.k | 4568 | 4142 | 426 | 114 |
-| mobile_test.k | 3945 | 3494 | 451 | 88 |
-| android_live.k | 1479 | 1200 | 279 | 38 |
-| android_ui_live.k | 744 | 647 | 97 | 39 |
-| e2e_live.k | 5306 | 4990 | 316 | 117 |
+| mobile_main.k | 4579 | 4145 | 434 | 114 |
+| mobile_test.k | 3964 | 3505 | 459 | 88 |
+| android_live.k | 1485 | 1203 | 282 | 38 |
+| android_ui_live.k | 751 | 654 | 97 | 39 |
+| e2e_live.k | 5316 | 4997 | 319 | 118 |
 | server_main.k | 3449 | 3385 | 64 | 93 |
-| main.k | 7047 | 6785 | 262 | 400 |
-| cli_live.k | 1689 | 1449 | 240 | 76 |
+| main.k | 7053 | 6788 | 265 | 400 |
+| cli_live.k | 1692 | 1449 | 243 | 76 |
 | session_live.k | 700 | 634 | 66 | 60 |
 
 以上运行的 counterexamples、vacuous、weak_spec、unknown 和 failed 均为 0。生产代码检查了 `mobile_input::can_reopen` 与 `ordered_forward::valid_count`、`advance`、`expired` 的后置条件。游标推进前置条件还有运行时检查。证明未涵盖外部函数实现、网络活性或 Android 回调顺序。
@@ -312,3 +312,17 @@ KMobile 构建器使用本地提交 `03cbf79b18d997a486b4c9566551d5ddb7b1980d`�
 联测还将服务端返回的未读数交给桌面托盘绘制函数，检查读前图标变化和读后恢复。输入图标与输出缓冲区须独立。内置验证器在 main.k、ui_test.k 和 e2e_live.k 中均证明 render_tray_badge 保持图标字节长度。
 
 手动标记未读时，服务端可以返回未读数为零而 unread_tag 为真。会话筛选、左滑动作和头像角标均按同一规则判断。免打扰读取 undisturb，与会话操作及跨端同步一致。内置证明器验证 mobile_ui_tabs::has_unread 和 unread_dot 的精确条件。mobile_test.k 检查已读、手动未读、免打扰和清除标记后的筛选结果、总数和左滑文案。
+
+## 会话筛选与多端同步
+
+会话列表的筛选状态独立于全局搜索。切换筛选时收起左滑区并清除滚动惯性。返回键先关闭已展开的操作，再返回全部会话。滚动后的列表点击区域限制在筛选栏和底部导航之间。移动端测试使用 320 × 568 的画布，检查中文和波斯语布局、半露出的会话、空列表与同一行号对应的会话发生变化。行号变化通过状态快照测试，未在指尖按住时注入真实网络重排。
+
+在与上文相同的编译器下，mobile_ui_tabs::filter_matches 的五条后置条件分别验证四种筛选和非法值。chat_state::synced_switch 的三条后置条件验证 0、1 以及无效标志保留原状态。内置求解器为八条条件给出可满足见证并检出变异。JSON 字段、客户端事件分发、列表排序和跨端时序另由测试检查。
+
+来自网关的 conv_sync 使用 flag 表示置顶、免打扰和手动未读，免打扰事件名为 undisturb。兼容旧版 extra 及 undisturb_convers。删除单条消息时，网关将消息 ID 放在 channel_type 为 0 的 target_id 中。回归需验证相同 ID 的私聊与群聊互不干扰，以及批量删除时仅移除选中的消息。
+
+模拟器探针参数为 `-e inbox true`。使用独立测试库运行 `scripts/android-ui-live.sh` 时，手机端先左滑设置未读、免打扰和置顶。另一台客户端读取服务端的会话列表后清除三个标记，手机端检查筛选结果和左滑按钮，再继续删除会话测试。
+
+新增探针 `-e favorites true`。离线预览已有一条示例收藏，测试按正文匹配所在行再操作。复制混排文字后逐字比较系统剪贴板，核对转发到群、跳回原消息、取消移除和确认移除。联网测试等待数据库出现接收方对该消息的收藏记录，跳转回原文，再取消收藏，核对记录已移除且原消息仍在。
+
+本轮 Android 16 模拟器运行 micDenied、inbox、favorites、inline、gboard、input、messages、links、composing、trade 十组测试。连续 12 键为 `sddssdsddsds`，两类旧连接提交均返回 false。KAct 和 KFik 联测已确认 inbox_sync 与 favorite_live，另在 150–250 毫秒延迟和飞行模式断网后核对排队、单次投递、草稿与已读。结果对应开发分支，已发布的 0.2.23 不含本节新增功能。
