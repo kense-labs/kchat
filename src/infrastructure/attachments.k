@@ -229,10 +229,10 @@ fn upload_progress_pct(sent: i64, total: i64, min_pct: i32, max_pct: i32) -> i32
     requires total > 0 && total <= 16777216 && sent >= 0 && sent <= total && min_pct >= 0 && min_pct <= max_pct && max_pct <= 100
     ensures result >= min_pct && result <= max_pct
 {
-    let raw = ((sent * max_pct) / total) as! i32;
+    let raw = (sent * max_pct) / total;
     if raw < min_pct { return min_pct; }
     if raw > max_pct { return max_pct; }
-    return raw;
+    return raw as! i32;
 }
 
 fn find_crlf2(buf: const u8[:]) -> i64
