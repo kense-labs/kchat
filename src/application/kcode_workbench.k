@@ -11,6 +11,7 @@ namespace kcode_workbench;
 import std;
 import os;
 import src.domain.kcode_model;
+import src.domain.workspace_motion;
 import src.infrastructure.kcode_pty;
 import src.infrastructure.kcode_runtime;
 
@@ -66,6 +67,9 @@ root struct Workbench {
     inspector_open:        bool                              = false,
     inspector_tab:         i32                               = kcode_model::TAB_GIT,
     inspector_width:       f32                               = 420.0,
+    workspace_panel_progress: i32                           = 0,
+    workspace_panel_kind:     i32                           = 0, // 0=none, 1=settings, 2=inspector
+    workspace_panel_last_ms:  i64                           = 0,
     resizing_inspector:    bool                              = false,
     hover_inspector_split: bool                              = false,
     settings_open:         bool                              = false,
@@ -609,6 +613,33 @@ fn close_open_session_tab(wb: Workbench&, slot: i64) -> bool {
     return true;
 }
 
+// Keep the workspace drawer mounted while it settles out so the close gesture
+// has the same spatial continuity as the open gesture. The progress domain is
+// integer milli-units so the contract can be checked by K's builtin prover.
+fn tick_workspace_panel(wb: Workbench&, now_ms: i64, reduced_motion: bool) -> bool
+    requires now_nonnegative: now_ms >= 0
+{
+    wb.workspace_panel_progress = workspace_motion::clamp_milli(wb.workspace_panel_progress);
+    let target_open = wb.inspector_open;
+    if target_open {
+        wb.workspace_panel_kind = 2;
+    }
+    if wb.workspace_panel_last_ms <= 0 {
+        wb.workspace_panel_last_ms = now_ms;
+        wb.workspace_panel_progress = 0;
+        if !target_open { wb.workspace_panel_kind = 0; }
+        return target_open;
+    }
+    let raw_dt = now_ms - wb.workspace_panel_last_ms;
+    wb.workspace_panel_last_ms = now_ms;
+    let dt: i32 = if raw_dt < 1 { 1 } else if raw_dt > 32 { 32 } else { raw_dt as! i32 };
+    let next = workspace_motion::clamp_milli(workspace_motion::step_progress(wb.workspace_panel_progress, target_open, dt, 180, 140, reduced_motion));
+    if next == wb.workspace_panel_progress { return false; }
+    wb.workspace_panel_progress = next;
+    if next == 0 && !target_open { wb.workspace_panel_kind = 0; }
+    return true;
+}
+
 fn nav_record(wb: Workbench&, kind: i32, arg: i32, sid: const u8[:]) {
     if wb.nav_cursor >= 0 && wb.nav_cursor < wb.nav_history.len {
         let cur = wb.nav_history[wb.nav_cursor];
@@ -935,6 +966,9 @@ fn init(wb: Workbench&, initial_root: const u8[:], state_path_override: const u8
     wb.active_tab = kcode_model::TAB_CHAT;
     wb.inspector_open = false;
     wb.inspector_tab = kcode_model::TAB_GIT;
+    wb.workspace_panel_progress = 0;
+    wb.workspace_panel_kind = 0;
+    wb.workspace_panel_last_ms = 0;
     wb.settings_open = false;
     wb.settings_tab = kcode_model::SET_TAB_GENERAL;
     wb.sidebar_collapsed = false;
@@ -2437,14 +2471,6 @@ fn try_execute_slash_command(wb: Workbench&, cmd_raw: const u8[:], now_ms: i64) 
     }
     if cmd == "/archive" {
         let _ = toggle_archive_session(wb, active_target_session(wb));
-        return true;
-    }
-    if cmd == "/prs" {
-        wb.settings_open = false;
-        wb.inspector_open = true;
-        wb.inspector_tab = kcode_model::TAB_GIT;
-        wb.active_tab = kcode_model::TAB_GIT;
-        let _ = load_gh_prs(wb);
         return true;
     }
     if cmd == "/dispatch" {

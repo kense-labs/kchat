@@ -1586,6 +1586,14 @@ fn main() {
         if kcode_workbench::pump(kcode_workbench::g_wb, ws_client::now_ms()) {
             changed = true;
         }
+        let work_panel_now = ws_client::now_ms();
+        if kcode_workbench::tick_workspace_panel(kcode_workbench::g_wb, work_panel_now, st.reduced_motion) {
+            changed = true;
+        }
+        if !smoke && kcode_workbench::g_wb.workspace_panel_progress < 1000 &&
+           (kcode_workbench::g_wb.inspector_open || kcode_workbench::g_wb.workspace_panel_progress > 0) {
+            let _ = host.request_animation_frame();
+        }
         // Keep the event loop awake while an agent, interactive PTY, shell command, or K toolchain is running
         // so streaming output renders immediately without waiting for mouse movement.
         if !smoke && kcode_workbench::has_active_background_work(kcode_workbench::g_wb) {
@@ -5723,8 +5731,8 @@ fn main() {
                         "请帮我检查 kcode_model.k 的形式化验证合约并运行 k verify。", 1000);
                     kcode_workbench::push_transcript_item(kcode_workbench::g_wb, sid0[..], kcode_model::ROLE_TOOL, "Bash",
                         "k verify --locked --offline src/domain/kcode_model.k --solver builtin --stats", kcode_model::TOOL_OK, "", 1001);
-                    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, sid0[..], kcode_model::ROLE_ASSISTANT, "", "", kcode_model::TOOL_OK,
-                        "已完成 `kcode_model.k` 全面检查，所有 SMT 合约均已通过（unknown=0, failed=0）：\n```k\nfn next_billet_override(current: i32) -> i32\n    requires valid: current == HARNESS_AUTO || (current >= 0 && current < HARNESS_COUNT)\n    ensures still_valid: result == HARNESS_AUTO || (result >= 0 && result < HARNESS_COUNT)\n    ensures changes: result != current\n```\n可继续点击右上角「检查器」查看 Git Diff、PRs 与 PTY 终端。", 1002);
+                kcode_workbench::push_transcript_item(kcode_workbench::g_wb, sid0[..], kcode_model::ROLE_ASSISTANT, "", "", kcode_model::TOOL_OK,
+                    "已完成 `kcode_model.k` 全面检查，所有 SMT 合约均已通过（unknown=0, failed=0）：\n```k\nfn next_billet_override(current: i32) -> i32\n    requires valid: current == HARNESS_AUTO || (current >= 0 && current < HARNESS_COUNT)\n    ensures still_valid: result == HARNESS_AUTO || (result >= 0 && result < HARNESS_COUNT)\n    ensures changes: result != current\n```\n可继续点击右上角「检查器」查看 Git Diff、文件、PTY 终端与 K 验证。", 1002);
                 }
                 if kcode_workbench::new_session(kcode_workbench::g_wb, kcode_model::HARNESS_CODEX) {
                     let s1 = kcode_workbench::g_wb.active_session;
@@ -5756,7 +5764,7 @@ fn main() {
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 host.dirty = true;
             } else if smoke_frame == 69 {
-                // Capture Work Dark PNG, then render Split Pane + Live Approval Card + Inspector Drawer (PRs/Diff)
+                // Capture Work Dark PNG, then render Split Pane + Live Approval Card + Inspector Drawer
                 var shot_dir: u8[>..] = [];
                 if env("KCHAT_WORK_SHOT_DIR", shot_dir) && shot_dir.len > 0 {
                     var png: u8[>..] = [];

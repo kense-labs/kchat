@@ -1252,6 +1252,10 @@ fn main() {
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     assert(tree.ids.get(192290));
     kcode_workbench::g_wb.chat_input.clear();
+    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_CHAT_INPUT, "/prs"));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(!tree.ids.get(192290));
+    kcode_workbench::g_wb.chat_input.clear();
     // Toggle inline `+` skill picker and agent harness bar cleanly
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SKILL_PICKER_TOGGLE));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
@@ -1295,7 +1299,7 @@ fn main() {
     assert(tree.ids.get(19421) && tree.ids.get(19061));
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_GIT_SUB_PRS));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19408));
+    assert(!tree.ids.get(19408) && kcode_workbench::g_wb.git_subtab == kcode_model::GIT_TAB_CHANGES);
     // Verify send_with_cmd_enter + handle_escape runtime settings hooks
     kcode_workbench::g_wb.settings.send_with_cmd_enter = true;
     kcode_workbench::g_wb.chat_input.clear();
@@ -1394,13 +1398,13 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_CMD_PALETTE_TOGGLE));
     assert(kcode_workbench::g_wb.cmd_palette_open && active_field == kcode_work_ui::FLD_CMD_PALETTE);
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(190800) && tree.ids.get(190805));
+    assert(tree.ids.get(190800) && tree.ids.get(190803) && !tree.ids.get(190805));
     assert(kcode_work_ui::palette_cycle_scope(kcode_workbench::g_wb) && kcode_workbench::g_wb.cmd_palette_scope == kcode_model::PALETTE_SCOPE_SESSIONS);
     assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field) && !kcode_workbench::g_wb.cmd_palette_open);
-    // Dedicated Pull Requests Main Stage (`190700`) + Inspector Expand (`ACT_INSPECTOR_EXPAND`)
+    // The retired GitHub board stays absent from Work. Legacy actions must not reopen a board stage.
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PR_PAGE_OPEN));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(190700) && tree.ids.get(190720));
+    assert(!kcode_workbench::g_wb.pr_page_open && !tree.ids.get(190700) && !tree.ids.get(190720) && !tree.ids.get(190151));
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PR_PAGE_CLOSE) && !kcode_workbench::g_wb.pr_page_open);
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND) && kcode_workbench::g_wb.inspector_expanded);
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND) && !kcode_workbench::g_wb.inspector_expanded);
@@ -1450,7 +1454,7 @@ fn main() {
     assert(wk_opts_b.w > 0 && !window_frame::draggable(((wk_opts_b.x + wk_opts_b.w * 0.5) / 2.0) as! i32, ((wk_opts_b.y + wk_opts_b.h * 0.5) / 2.0) as! i32));
     assert(wk_exp_b.w > 0 && !window_frame::draggable(((wk_exp_b.x + wk_exp_b.w * 0.5) / 2.0) as! i32, ((wk_exp_b.y + wk_exp_b.h * 0.5) / 2.0) as! i32));
     assert(wk_insp_b.w > 0 && !window_frame::draggable(((wk_insp_b.x + wk_insp_b.w * 0.5) / 2.0) as! i32, ((wk_insp_b.y + wk_insp_b.h * 0.5) / 2.0) as! i32));
-    // V2: Settings left-rail takeover (exactly one 19612), GitHub & Shortcuts pages, Full-stage Inspector, Multi-terminal tab
+    // V2: Settings left-rail takeover (exactly one 19612), PR-free legacy tab fallback, Full-stage Inspector, Multi-terminal tab
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTINGS_GENERAL_OPEN));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     var set_nav_cnt: i64 = 0;
@@ -1458,7 +1462,7 @@ fn main() {
     assert(set_nav_cnt == 1);
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_GITHUB));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19647));
+    assert(tree.ids.get(19641) && !tree.ids.get(19647));
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_SHORTCUTS));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     assert(tree.ids.get(19648));
@@ -4484,13 +4488,12 @@ fn main() {
         let b_theme = bounds_of(utree, 112);
         let b_settings = bounds_of(utree, 105);
         assert(b_avatar.w == 34.0 && b_avatar.y < b_chats.y && b_chats.y == 87.0 && b_settings.y > b_theme.y);
-        // Rust KCode Work V2 layout: WorkTopChrome (190050) holds View Options (190155) above sidebar New chat (19017) -> Search (190152) -> Pull requests (190151) -> Projects (19005)
+        // Aster-aligned Work layout: WorkTopChrome (190050) holds View Options (190155) above New chat (19017) -> Search (190152) -> Projects (19005), with no PR entry.
         let b_new = bounds_of(utree, 19017);
         let b_srch = bounds_of(utree, 190152);
-        let b_prs = bounds_of(utree, 190151);
         let b_proj = bounds_of(utree, 19005);
         let b_opts = bounds_of(utree, 190155);
-        assert(has_node(utree, 190050) && b_opts.y < b_new.y && b_new.y < b_srch.y && b_srch.y < b_prs.y && b_prs.y < b_proj.y);
+        assert(has_node(utree, 190050) && b_opts.y < b_new.y && b_new.y < b_srch.y && b_srch.y < b_proj.y && !has_node(utree, 190151));
         assert(!has_node(utree, 19015)); // search input hidden until toggled
 
         // Narrow desktop regression: Work remains usable below the 800px breakpoint

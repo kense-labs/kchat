@@ -10,7 +10,7 @@
 //     Project / Goal + quick Inspector shortcuts), spacious typing area with live IME preedit,
 //     and crisp WeChat bottom-right "发送" button
 //   - Expandable Tool Call cards with 1-click repo file jump & 1-click response copy
-//   - Resizable flush Right Inspector (Multi-File tabs, Git Commit/WT/PRs, ANSI 16-color PTY, K)
+//   - Resizable flush Right Inspector (Multi-File tabs, Git Commit/Worktrees, ANSI 16-color PTY, K)
 //   - Complete 7-page KCode Settings with search filter & 4-tier 7-Billet orchestration topology.
 
 namespace kcode_work_ui;
@@ -18,6 +18,7 @@ namespace kcode_work_ui;
 import std;
 import kgpui;
 import src.domain.kcode_model;
+import src.domain.workspace_motion;
 import src.application.kcode_workbench;
 import src.infrastructure.kcode_runtime;
 import src.interfaces.theme;
@@ -768,6 +769,7 @@ fn completion_collect(wb: const kcode_workbench::Workbench&, mode: i32, indices:
     if mode == 1 {
         let ci = trim(wb.chat_input[..]);
         for si in kcode_model::SLASH_CMD_COUNT {
+            if si == 13 { continue; }
             let cname = kcode_model::slash_cmd_name(si);
             if ci.len > 1 && find(cname, ci) < 0 { continue; }
             indices.push(si);
@@ -963,9 +965,6 @@ fn palette_collect_items(wb: const kcode_workbench::Workbench&, zh: bool,
     palette_push(out, kcode_model::PALETTE_SCOPE_COMMANDS, 2, ACT_CHAT_NEW,
         theme::tr(zh, "New chat", "新建对话"),
         theme::tr(zh, "Start a fresh agent conversation", "开启一段新的智能体对话"), "⌘N", sc, q, counts);
-    palette_push(out, kcode_model::PALETTE_SCOPE_COMMANDS, 2, ACT_PR_PAGE_OPEN,
-        theme::tr(zh, "Pull requests", "查看拉取请求 (PR)"),
-        theme::tr(zh, "Open Pull Requests board", "打开拉取请求主视图"), "", sc, q, counts);
     palette_push(out, kcode_model::PALETTE_SCOPE_COMMANDS, 2, ACT_DRAWER_TOGGLE,
         theme::tr(zh, "Toggle Inspector", "开关右侧检查器"),
         theme::tr(zh, "Diff, Files, PTY terminal & K verify", "查看代码变更、文件、终端与 K 验证"), "⌘J", sc, q, counts);
@@ -999,6 +998,7 @@ fn palette_collect_items(wb: const kcode_workbench::Workbench&, zh: bool,
 
     // 4. Settings pages
     for ti in kcode_model::SET_TAB_COUNT {
+        if ti == kcode_model::SET_TAB_GITHUB { continue; }
         palette_push(out, kcode_model::PALETTE_SCOPE_SETTINGS, 4, ti,
             kcode_model::settings_tab_label(ti, zh),
             theme::tr(zh, "Work Settings", "工作区设置"), if ti == 0 { "⌘," } else { "" }, sc, q, counts);
@@ -1051,10 +1051,6 @@ fn palette_exec_idx(wb: kcode_workbench::Workbench&, idx: i64, active_field: i32
             wb.pr_page_open = false;
             wb.active_tab = kcode_model::TAB_CHAT;
             active_field = FLD_CHAT_INPUT;
-        } else if cmd_act == ACT_PR_PAGE_OPEN {
-            wb.pr_page_open = true;
-            wb.settings_open = false;
-            let _ = kcode_workbench::load_gh_prs(wb);
         } else if cmd_act == ACT_DRAWER_TOGGLE {
             wb.settings_open = false;
             wb.inspector_open = !wb.inspector_open;
@@ -1507,7 +1503,8 @@ fn handle_action(wb: kcode_workbench::Workbench&, act: i64, active_field: i32&, 
         return true;
     }
     if act == ACT_GITHUB_OPEN_PRS_TOGGLE {
-        wb.github_open_prs_in_app = !wb.github_open_prs_in_app;
+        wb.github_open_prs_in_app = false;
+        wb.pr_page_open = false;
         return true;
     }
     if act == ACT_SETTINGS_GENERAL_OPEN {
@@ -1519,13 +1516,11 @@ fn handle_action(wb: kcode_workbench::Workbench&, act: i64, active_field: i32&, 
         return true;
     }
     if act == ACT_PR_PAGE_OPEN || act == ACT_OPEN_PRS_QUICK {
-        wb.pr_page_open = true;
+        wb.pr_page_open = false;
         wb.settings_open = false;
         wb.cmd_palette_open = false;
         wb.inspector_expanded = false;
-        kcode_workbench::nav_record(wb, 1, 0, "");
         kcode_workbench::close_all_popovers(wb);
-        let _ = kcode_workbench::load_gh_prs(wb);
         return true;
     }
     if act == ACT_PR_PAGE_CLOSE {
@@ -1534,7 +1529,7 @@ fn handle_action(wb: kcode_workbench::Workbench&, act: i64, active_field: i32&, 
         return true;
     }
     if act >= ACT_PR_FILTER_BASE && act < ACT_PR_FILTER_BASE + kcode_model::PR_FILTER_COUNT {
-        wb.pr_filter = kcode_model::clamp_pr_filter((act - ACT_PR_FILTER_BASE) as i32);
+        wb.pr_page_open = false;
         return true;
     }
     if act == ACT_INSPECTOR_EXPAND {
@@ -1984,14 +1979,14 @@ fn handle_action(wb: kcode_workbench::Workbench&, act: i64, active_field: i32&, 
         let _ = kcode_workbench::refresh_git(wb);
         if wb.git_subtab == kcode_model::GIT_TAB_HISTORY { let _ = kcode_workbench::load_git_history(wb, wb.git_query[..]); }
         else if wb.git_subtab == kcode_model::GIT_TAB_BRANCHES { let _ = kcode_workbench::load_git_branches(wb); }
-        else if wb.git_subtab == kcode_model::GIT_TAB_PRS { let _ = kcode_workbench::load_gh_prs(wb); }
+        else if wb.git_subtab == kcode_model::GIT_TAB_PRS { wb.git_subtab = kcode_model::GIT_TAB_CHANGES; let _ = kcode_workbench::refresh_git(wb); }
         else { let _ = kcode_workbench::load_full_git_diff(wb); }
         return true;
     }
     if act == ACT_GIT_SUB_CHANGES { wb.git_subtab = kcode_model::GIT_TAB_CHANGES; let _ = kcode_workbench::refresh_git(wb); return true; }
     if act == ACT_GIT_SUB_HISTORY { let _ = kcode_workbench::load_git_history(wb, wb.git_query[..]); return true; }
     if act == ACT_GIT_SUB_BRANCHES { let _ = kcode_workbench::load_git_branches(wb); return true; }
-    if act == ACT_GIT_SUB_PRS { let _ = kcode_workbench::load_gh_prs(wb); return true; }
+    if act == ACT_GIT_SUB_PRS { wb.git_subtab = kcode_model::GIT_TAB_CHANGES; let _ = kcode_workbench::refresh_git(wb); return true; }
     if act == ACT_GIT_FULL_DIFF { let _ = kcode_workbench::load_full_git_diff(wb); return true; }
     if act == ACT_GIT_SEARCH { let _ = kcode_workbench::load_git_history(wb, wb.git_query[..]); return true; }
     if act == ACT_WT_CREATE { let _ = kcode_workbench::create_worktree(wb, wb.worktree_branch_input[..]); return true; }
@@ -2101,12 +2096,7 @@ fn handle_action(wb: kcode_workbench::Workbench&, act: i64, active_field: i32&, 
         return true;
     }
     if act >= ACT_GIT_PR_BASE && act < ACT_GIT_PR_BASE + 20 {
-        let _ = kcode_workbench::select_gh_pr(wb, act - ACT_GIT_PR_BASE);
-        if wb.pr_page_open {
-            wb.inspector_open = true;
-            wb.inspector_tab = kcode_model::TAB_GIT;
-            wb.git_subtab = kcode_model::GIT_TAB_PRS;
-        }
+        wb.git_subtab = kcode_model::GIT_TAB_CHANGES;
         return true;
     }
     if act >= ACT_SKILL_USE_BASE && act < ACT_SKILL_USE_BASE + kcode_model::SKILL_COUNT {
@@ -2685,13 +2675,15 @@ fn render_kcode_thread_row(sl: kgpui::Elements&, slp: i64, i: i64, slot_n: i64,
                            zh: bool, p: const theme::Palette&, dpi: f32) {
     let tk = work_tokens(p);
     let highlighted = is_pri || is_sec;
-    let row_h: f32 = if compact { 30.0 } else { 42.0 };
+    // Aster keeps collection rows on a stable 36–40dp rhythm. The fixed
+    // height prevents the selected thread from becoming a visually heavy card.
+    let row_h: f32 = if compact { 36.0 } else { 37.0 };
     let row_id = 19110000 + i * 10;
     let row_bg = if highlighted { tk.row_active } else { tk.pane_bg };
     let pad_l: f32 = if indented { 20.0 } else { 8.0 };
 
     let _ = sl.container(slp, kgpui::div(row_id).relative().row(dp(7, dpi)).items_center().w_full().h(dp(row_h, dpi)).flex_none()
-        .pl(dp(pad_l, dpi)).pr(dp(6, dpi)).rounded(dp(8, dpi))
+        .pl(dp(pad_l, dpi)).pr(dp(4, dpi)).rounded(dp(6, dpi))
         .bg(kgpui::rgba(row_bg, if highlighted { 1.0 } else { 0.0 }))
         .hover(kgpui::rgba(if highlighted { row_bg } else { tk.row_hover }))
         .on_click(ACT_SESSION_SELECT_BASE + i), "SessRow") { sr, srp =>
@@ -2783,7 +2775,6 @@ fn render_settings_rail_body(sb: kgpui::Elements&, sbp: i64, wb: const kcode_wor
 
         let _ = sn.child(snp, kgpui::div(198204).w_full().h(dp(24, dpi)).pt(dp(6, dpi)).px(dp(9, dpi)).flex_none().text_left()
             .foreground(p.faint, dp(10.5, dpi)).font_weight(600), theme::tr(zh, "PLUGINS", "插件"));
-        render_settings_nav_item(sn, snp, kcode_model::SET_TAB_GITHUB, 943, wb, sq, zh, p, dpi);
     };
 }
 
@@ -2831,17 +2822,6 @@ fn render_left_rail(root: kgpui::Elements&, rp: i64, wb: const kcode_workbench::
                     };
                 }
 
-                let pr_on = wb.pr_page_open && !wb.settings_open;
-                let _ = st.container(stp, kgpui::div(190151).row(dp(8, dpi)).items_center().w_full().h(dp(30, dpi)).flex_none()
-                    .px(dp(8, dpi)).rounded(dp(8, dpi))
-                    .bg(kgpui::rgba(tk.row_active, if pr_on { 1.0 } else { 0.0 }))
-                    .hover(kgpui::rgba(tk.row_hover))
-                    .on_click(ACT_PR_PAGE_OPEN), theme::tr(zh, "Pull requests", "拉取请求")) { prb, prbp =>
-                    wk_icon(prb, prbp, 943, if pr_on { WK_IC_INK } else { WK_IC_MUTED }, 104, 13.5, dpi);
-                    let _ = prb.child(prbp, kgpui::div(190156).flex_1().text_left().truncate()
-                        .foreground(if pr_on { p.strong } else { p.ink }, dp(12.5, dpi))
-                        .font_weight(if pr_on { 500 } else { 400 }), theme::tr(zh, "Pull requests", "拉取请求"));
-                };
             };
 
             // 2. Scrollable Pinned + Project Tree / Sessions List
@@ -2856,7 +2836,7 @@ fn render_left_rail(root: kgpui::Elements&, rp: i64, wb: const kcode_workbench::
                     if wb.sessions[i].pinned && matches_sidebar_thread(wb, wb.sessions[i], tq) { pin_count += 1; }
                 }
                 if pin_count > 0 {
-                    let _ = sl.child(slp, kgpui::div(190160).w_full().h(dp(22, dpi)).flex_none().px(dp(8, dpi)).text_left()
+                    let _ = sl.child(slp, kgpui::div(190160).w_full().h(dp(28, dpi)).flex_none().px(dp(8, dpi)).text_left()
                         .foreground(p.faint, dp(11, dpi)).font_weight(500), theme::tr(zh, "Pinned", "置顶"));
                     for i in wb.sessions.len {
                         let s = wb.sessions[i];
@@ -2872,7 +2852,7 @@ fn render_left_rail(root: kgpui::Elements&, rp: i64, wb: const kcode_workbench::
                     else if wb.thread_filter == kcode_model::THREAD_FILTER_ACTIVE { theme::tr(zh, "Running", "运行中") }
                     else if wb.sidebar_grouped { theme::tr(zh, "Projects", "项目") }
                     else { theme::tr(zh, "Sessions", "对话") };
-                let _ = sl.container(slp, kgpui::div(19005).row(dp(2, dpi)).items_center().w_full().h(dp(24, dpi)).flex_none()
+                let _ = sl.container(slp, kgpui::div(19005).row(dp(2, dpi)).items_center().w_full().h(dp(32, dpi)).flex_none()
                     .pl(dp(8, dpi)).pr(dp(2, dpi)), "ProjSecHead") { sh, shp =>
                     let _ = sh.child(shp, kgpui::div(19006).flex_1().text_left().truncate()
                         .foreground(p.faint, dp(11, dpi)).font_weight(500), sec_lbl);
@@ -2904,7 +2884,7 @@ fn render_left_rail(root: kgpui::Elements&, rp: i64, wb: const kcode_workbench::
                             if s.workspace_id[..] == ws.id[..] && !s.pinned && matches_sidebar_thread(wb, s, tq) { ws_cnt += 1; }
                         }
                         let pid = 191000 + wi * 10;
-                        let _ = sl.container(slp, kgpui::div(pid).row(dp(7, dpi)).items_center().w_full().h(dp(30, dpi)).flex_none()
+                        let _ = sl.container(slp, kgpui::div(pid).row(dp(7, dpi)).items_center().w_full().h(dp(40, dpi)).flex_none()
                             .px(dp(6, dpi)).rounded(dp(8, dpi)).hover(kgpui::rgba(tk.row_hover))
                             .on_click(ACT_WS_COLLAPSE_BASE + wi), "ProjGroupHead") { pg, pgp =>
                             let _ = pg.container(pgp, kgpui::div(pid + 1).items_center().justify_center()
@@ -2979,10 +2959,10 @@ fn render_left_rail(root: kgpui::Elements&, rp: i64, wb: const kcode_workbench::
         }
 
         // 4. Rust KCode Quiet Borderless Footer (clickable `● 本地` + Settings Gear)
-        let _ = sb.container(sbp, kgpui::div(19003).row(dp(6, dpi)).items_center().w_full().h(dp(40, dpi)).flex_none().px(dp(8, dpi)), "RailFoot") { rf, rfp =>
+        let _ = sb.container(sbp, kgpui::div(19003).row(dp(6, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none().px(dp(8, dpi)), "RailFoot") { rf, rfp =>
             let live_cnt = kcode_workbench::running_agent_count(wb);
             let dot_c = if wb.status_is_error { p.danger } else if live_cnt > 0 { p.amber_ink } else { p.green_ink };
-            let _ = rf.container(rfp, kgpui::div(190031).row(dp(7, dpi)).items_center().flex_1().h(dp(28, dpi))
+            let _ = rf.container(rfp, kgpui::div(190031).row(dp(7, dpi)).items_center().flex_1().h(dp(30, dpi))
                 .px(dp(6, dpi)).rounded(dp(7, dpi)).hover(kgpui::rgba(tk.row_hover))
                 .on_click(ACT_SETTINGS_GENERAL_OPEN), "LocalHostBtn") { lh, lhp =>
                 let _ = lh.child(lhp, kgpui::div(19004).w(dp(8, dpi)).h(dp(8, dpi)).rounded_full().flex_none().bg(kgpui::rgba(dot_c)), "");
@@ -4042,115 +4022,8 @@ fn render_chat_stage(main: kgpui::Elements&, mp: i64, wb: const kcode_workbench:
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2: Dedicated Pull Requests Main Stage (`m03_prs`) & ⌘K Command Palette (`m02_search`)
+// Command Palette (`m02_search`)
 // ---------------------------------------------------------------------------
-
-fn render_pr_page(main: kgpui::Elements&, mp: i64, wb: const kcode_workbench::Workbench&,
-                  zh: bool, p: const theme::Palette&, dpi: f32) {
-    let tk = work_tokens(p);
-    let _ = main.container(mp, kgpui::div(190700).column(0).flex_1().w_full().h_full()
-        .bg(kgpui::rgba(tk.pane_bg)).overflow_hidden(), "PrMainPage") { prp, pp =>
-        // Clean header matching Rust KCode (`m03_prs.png`): Title + muted subtitle + borderless refresh
-        let _ = prp.container(pp, kgpui::div(190701).row(dp(8, dpi)).items_start().w_full().flex_none()
-            .px(dp(24, dpi)).pt(dp(20, dpi)).pb(dp(10, dpi)), "PrHead") { ph, php =>
-            let _ = ph.container(php, kgpui::div(190706).column(dp(4, dpi)).flex_1(), "PrTitleCol") { tc, tcp =>
-                let _ = tc.child(tcp, kgpui::div(190703).w_full().text_left().foreground(p.strong, dp(22, dpi)).font_weight(600),
-                    theme::tr(zh, "Pull requests", "拉取请求"));
-                let _ = tc.child(tcp, kgpui::div(190707).w_full().text_left().foreground(p.muted, dp(12.5, dpi)),
-                    theme::tr(zh, "Inspect open pull requests in the current project's GitHub repository.", "查看当前项目 GitHub 仓库中打开的拉取请求。"));
-            };
-            wk_icon_only(ph, php, 190704, false, ACT_GIT_SUB_PRS, 917, WK_IC_MUTED, 231, 28.0, 13.5,
-                theme::tr(zh, "Refresh PRs", "刷新拉取请求"), p, dpi);
-        };
-
-        // Compact inline project selector
-        let _ = prp.container(pp, kgpui::div(190710).row(dp(6, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none()
-            .px(dp(24, dpi)).overflow_hidden(), "PrWsRow") { pw, pwp =>
-            wk_icon(pw, pwp, 947, WK_IC_MUTED, 234, 12.5, dpi);
-            for wi in wb.workspaces.len {
-                if wi >= 6 { break; }
-                let act = wi == wb.active_workspace;
-                let _ = pw.child(pwp, kgpui::div(190711 + wi).h(dp(26, dpi)).px(dp(10, dpi)).rounded(dp(7, dpi)).flex_none()
-                    .bg(kgpui::rgba(if act { tk.row_active } else { tk.pane_bg }, if act { 1.0 } else { 0.0 }))
-                    .hover(kgpui::rgba(tk.row_hover))
-                    .foreground(if act { p.strong } else { p.muted }, dp(12, dpi)).font_weight(if act { 600 } else { 400 })
-                    .on_click(ACT_WORKSPACE_SELECT_BASE + wi), wb.workspaces[wi].name[..]);
-            }
-        };
-
-        let pf = kcode_model::clamp_pr_filter(wb.pr_filter);
-        let tab_lbls = [
-            theme::tr(zh, "Created by me", "我创建的"),
-            theme::tr(zh, "Review requested", "待我审查"),
-            theme::tr(zh, "All", "全部"),
-        ];
-        let _ = prp.container(pp, kgpui::div(190720).row(dp(18, dpi)).items_end().w_full().h(dp(36, dpi)).flex_none()
-            .px(dp(24, dpi)), "PrTabs") { pt, ptp =>
-            for ti in 3 {
-                let on = pf == (ti as i32);
-                let _ = pt.container(ptp, kgpui::div(190721 + ti * 3).column(dp(6, dpi)).items_center().flex_none()
-                    .on_click(ACT_PR_FILTER_BASE + ti), "PrTab") { tb, tbp =>
-                    let _ = tb.child(tbp, kgpui::div(190722 + ti * 3).px(dp(2, dpi)).h(dp(22, dpi))
-                        .foreground(if on { p.strong } else { p.muted }, dp(13, dpi)).font_weight(if on { 600 } else { 400 }), tab_lbls[ti]);
-                    let _ = tb.child(tbp, kgpui::div(190723 + ti * 3).w_full().h(dp(2, dpi))
-                        .bg(kgpui::rgba(if on { p.strong } else { tk.pane_bg }, if on { 1.0 } else { 0.0 })), "");
-                };
-            }
-        };
-        render_group_hairline(prp, pp, 190730, p, dpi);
-
-        // PR List or Calm Centered Empty State
-        let _ = prp.container(pp, kgpui::div(190740).column(dp(6, dpi)).flex_1().w_full()
-            .padding(dp(24, dpi), dp(16, dpi)).track_scroll().overflow_hidden(), "PrBody") { pb, pbp =>
-            if wb.gh_prs.len == 0 {
-                let _ = pb.container(pbp, kgpui::div(190741).column(dp(10, dpi)).items_center().justify_center().flex_1().w_full(), "PrEmpty") { pe, pep =>
-                    let _ = pe.container(pep, kgpui::div(190742).items_center().justify_center()
-                        .w(dp(44, dpi)).h(dp(44, dpi)).rounded(dp(12, dpi)).flex_none()
-                        .bg(kgpui::rgba(tk.group_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi)), "PrEmptyIcon") { pi, pip =>
-                        wk_icon(pi, pip, 943, WK_IC_MUTED, 233, 20.0, dpi);
-                    };
-                    let _ = pe.child(pep, kgpui::div(190743).w_full().text_center().foreground(p.strong, dp(14.5, dpi)).font_weight(600),
-                        theme::tr(zh, "No open pull requests", "暂无拉取请求"));
-                    let msg: u8[>..] = if wb.gh_pr_err.len > 0 { wb.gh_pr_err[..] }
-                        else { theme::tr(zh, "Open PRs from GitHub CLI (gh) will appear here. Click any PR to inspect its diff.", "通过本机 GitHub CLI (gh) 获取当前项目打开的 PR，点击任意项即可在右侧查看 Diff。") };
-                    let _ = pe.child(pep, kgpui::div(190744).max_w(dp(420, dpi)).text_center().whitespace_normal()
-                        .foreground(p.muted, dp(12, dpi)), msg[..]);
-                };
-            } else {
-                let _ = pb.container(pbp, kgpui::div(190745).column(0).w_full().flex_none()
-                    .rounded(dp(10, dpi)).bg(kgpui::rgba(tk.group_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi)).overflow_hidden(), "PrGroup") { pg, pgp =>
-                    for i in wb.gh_prs.len {
-                        if i >= 20 { break; }
-                        let pr = wb.gh_prs[i];
-                        let rid = 19740000 + i * 8;
-                        if i > 0 { render_group_hairline(pg, pgp, rid + 7, p, dpi); }
-                        let active = i == wb.selected_pr;
-                        let _ = pg.container(pgp, kgpui::div(rid).row(dp(10, dpi)).items_center().w_full().min_h(dp(50, dpi)).flex_none()
-                            .px(dp(14, dpi)).py(dp(8, dpi))
-                            .bg(kgpui::rgba(tk.row_active, if active { 1.0 } else { 0.0 })).hover(kgpui::rgba(tk.row_hover))
-                            .on_click(ACT_GIT_PR_BASE + i), "PrRow") { r, rp2 =>
-                            let _ = r.child(rp2, kgpui::div(rid + 1).w(dp(8, dpi)).h(dp(8, dpi)).rounded_full().flex_none()
-                                .bg(kgpui::rgba(p.green_ink)), "");
-                            let _ = r.container(rp2, kgpui::div(rid + 2).column(dp(2, dpi)).flex_1().overflow_hidden(), "PrMeta") { m, mp2 =>
-                                let _ = m.child(mp2, kgpui::div(rid + 3).w_full().text_left().truncate()
-                                    .foreground(p.strong, dp(13, dpi)).font_weight(500), pr.title[..]);
-                                var sub: u8[>..] = [];
-                                sub.append(str("#", pr.number));
-                                if pr.author.len > 0 { sub.append(str(" · @", pr.author[..])); }
-                                if pr.branch.len > 0 { sub.append(str(" · ", pr.branch[..])); }
-                                let _ = m.child(mp2, kgpui::div(rid + 4).w_full().text_left().truncate()
-                                    .foreground(p.muted, dp(11, dpi)).font_mono(), sub[..]);
-                            };
-                            let _ = r.child(rp2, kgpui::div(rid + 5).px(dp(7, dpi)).h(dp(20, dpi)).rounded_full().flex_none()
-                                .bg(kgpui::rgba(tk.badge_bg)).foreground(p.muted, dp(10.5, dpi)),
-                                theme::tr(zh, "View diff ›", "看 Diff ›"));
-                        };
-                    }
-                };
-            }
-        };
-    };
-}
 
 fn render_command_palette(root: kgpui::Elements&, rp: i64, wb: const kcode_workbench::Workbench&,
                           active_field: i32, preedit: const u8[:], zh: bool, p: const theme::Palette&, dpi: f32) {
@@ -4167,8 +4040,8 @@ fn render_command_palette(root: kgpui::Elements&, rp: i64, wb: const kcode_workb
         .column(0).items_center().pt(dp(58, dpi))
         .bg(kgpui::rgba(theme::hex(0x000000), if p.dark { 0.45 } else { 0.20 }))
         .on_click(ACT_CMD_PALETTE_CLOSE), "CmdPalScrim") { sc, scp =>
-        let _ = sc.container(scp, kgpui::div(190800).column(0).w(dp(620, dpi)).max_h(dp(476, dpi)).flex_none()
-            .rounded(dp(16, dpi)).bg(kgpui::rgba(tk.popover_bg))
+        let _ = sc.container(scp, kgpui::div(190800).column(0).w(dp(576, dpi)).max_h(dp(544, dpi)).flex_none()
+            .rounded(dp(14, dpi)).bg(kgpui::rgba(tk.popover_bg))
             .outline(kgpui::rgba(tk.pane_border), dp(1, dpi)).overflow_hidden(), "CmdPalModal") { md, mdp =>
 
             // 1. Clean Search Bar (no extra Esc pill)
@@ -4182,39 +4055,13 @@ fn render_command_palette(root: kgpui::Elements&, rp: i64, wb: const kcode_workb
                 let _ = ir.child(irp, kgpui::div(190802).flex_1().h(dp(30, dpi)).text_left().truncate()
                     .foreground(if qhas { p.strong } else { p.faint }, dp(14.5, dpi))
                     .on_click(FLD_FIELD_BASE + FLD_CMD_PALETTE), qdisp[..]);
+                let _ = ir.child(irp, kgpui::div(190803).px(dp(5, dpi)).h(dp(18, dpi)).rounded(dp(4, dpi)).flex_none()
+                    .bg(kgpui::rgba(tk.badge_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi))
+                    .foreground(p.muted, dp(10, dpi)).font_mono(), "Esc");
             };
             render_group_hairline(md, mdp, 190804, p, dpi);
 
-            // 2. 5 Monochrome Scope Pills + visual [⇥] hint
-            let sc_lbls = [
-                theme::tr(zh, "All", "全部"),
-                theme::tr(zh, "Sessions", "对话"),
-                theme::tr(zh, "Commands", "命令"),
-                theme::tr(zh, "Files", "文件"),
-                theme::tr(zh, "Settings", "设置"),
-            ];
-            let _ = md.container(mdp, kgpui::div(190805).row(dp(4, dpi)).items_center().w_full().h(dp(38, dpi)).flex_none()
-                .px(dp(14, dpi)), "CmdPalScopes") { sr, srp =>
-                for si in 5 {
-                    let on = cur_sc == (si as i32);
-                    let lbl: u8[>..] = str(sc_lbls[si], " ", counts[si]);
-                    let _ = sr.child(srp, kgpui::div(190806 + si).h(dp(24, dpi)).px(dp(9, dpi)).rounded(dp(7, dpi)).flex_none()
-                        .bg(kgpui::rgba(if on { tk.row_active } else { tk.popover_bg }, if on { 1.0 } else { 0.0 }))
-                        .hover(kgpui::rgba(tk.row_hover))
-                        .foreground(if on { p.strong } else { p.muted }, dp(11.5, dpi))
-                        .font_weight(if on { 600 } else { 500 })
-                        .on_click(ACT_CMD_PALETTE_SCOPE_BASE + si), lbl[..]);
-                }
-                let _ = sr.child(srp, kgpui::div(190812).flex_1(), "");
-                let _ = sr.child(srp, kgpui::div(1908130).px(dp(5, dpi)).h(dp(18, dpi)).rounded(dp(4, dpi)).flex_none()
-                    .bg(kgpui::rgba(tk.badge_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi))
-                    .foreground(p.muted, dp(10, dpi)).font_mono(), "⇥");
-                let _ = sr.child(srp, kgpui::div(190813).flex_none().foreground(p.faint, dp(10.5, dpi)),
-                    theme::tr(zh, "Next scope", "下一个范围"));
-            };
-            render_group_hairline(md, mdp, 190814, p, dpi);
-
-            // 3. Scrollable Grouped Results list with clean vector icons
+            // Aster keeps one search surface and uses compact grouped rows.
             let _ = md.container(mdp, kgpui::div(190815).column(dp(2, dpi)).flex_1().w_full()
                 .padding(dp(8, dpi), dp(6, dpi)).track_scroll().overflow_hidden(), "CmdPalList") { pl, plp =>
                 if items.len == 0 {
@@ -4237,7 +4084,7 @@ fn render_command_palette(root: kgpui::Elements&, rp: i64, wb: const kcode_workb
                         let is_sel = (idx as i32) == sel_idx;
                         let rid = 1908300 + idx * 6;
                         let ic_id: i64 = if e.kind == 1 { 949 } else if e.kind == 2 { 943 } else if e.kind == 3 { 947 } else { 946 };
-                        let _ = pl.container(plp, kgpui::div(rid).row(dp(9, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none()
+                        let _ = pl.container(plp, kgpui::div(rid).row(dp(9, dpi)).items_center().w_full().h(dp(40, dpi)).flex_none()
                             .px(dp(10, dpi)).rounded(dp(8, dpi))
                             .bg(kgpui::rgba(tk.row_active, if is_sel { 1.0 } else { 0.0 }))
                             .hover(kgpui::rgba(tk.row_hover))
@@ -4262,26 +4109,6 @@ fn render_command_palette(root: kgpui::Elements&, rp: i64, wb: const kcode_workb
                         };
                     }
                 }
-            };
-            render_group_hairline(md, mdp, 190895, p, dpi);
-            // 4. Visual keycap footer (`↵ 打开` | `↑ ↓ 导航` `esc 关闭`)
-            let _ = md.container(mdp, kgpui::div(190896).row(dp(6, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none()
-                .px(dp(14, dpi)), "CmdPalFoot") { ft, ftp =>
-                let _ = ft.child(ftp, kgpui::div(1908961).px(dp(5, dpi)).h(dp(18, dpi)).rounded(dp(4, dpi)).flex_none()
-                    .bg(kgpui::rgba(tk.badge_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi))
-                    .foreground(p.muted, dp(10, dpi)).font_mono(), "↵");
-                let _ = ft.child(ftp, kgpui::div(190897).flex_1().text_left().foreground(p.faint, dp(11, dpi)),
-                    theme::tr(zh, "Open", "打开"));
-                let _ = ft.child(ftp, kgpui::div(1908962).px(dp(5, dpi)).h(dp(18, dpi)).rounded(dp(4, dpi)).flex_none()
-                    .bg(kgpui::rgba(tk.badge_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi))
-                    .foreground(p.muted, dp(10, dpi)).font_mono(), "↑ ↓");
-                let _ = ft.child(ftp, kgpui::div(1908963).flex_none().foreground(p.faint, dp(11, dpi)),
-                    theme::tr(zh, "Navigate", "导航"));
-                let _ = ft.child(ftp, kgpui::div(1908964).px(dp(5, dpi)).h(dp(18, dpi)).rounded(dp(4, dpi)).flex_none()
-                    .bg(kgpui::rgba(tk.badge_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi))
-                    .foreground(p.muted, dp(10, dpi)).font_mono(), "esc");
-                let _ = ft.child(ftp, kgpui::div(1908965).flex_none().foreground(p.faint, dp(11, dpi)),
-                    theme::tr(zh, "Close", "关闭"));
             };
         };
     };
@@ -4425,10 +4252,6 @@ fn render_git_panel(main: kgpui::Elements&, mp: i64, wb: const kcode_workbench::
         let _ = gt.child(gtp, pill_btn(19402, wb.git_subtab == kcode_model::GIT_TAB_HISTORY, ACT_GIT_SUB_HISTORY, p, dpi), theme::tr(zh, "Log", "历史"));
         let _ = gt.child(gtp, pill_btn(19403, wb.git_subtab == kcode_model::GIT_TAB_BRANCHES, ACT_GIT_SUB_BRANCHES, p, dpi),
             str(theme::tr(zh, "WT", "工作树"), " (", wb.worktrees.len, ")"));
-        var pr_lbl: u8[>..] = [];
-        pr_lbl.append("PRs");
-        if wb.gh_prs.len > 0 { pr_lbl.append(str(" (", wb.gh_prs.len, ")")); }
-        let _ = gt.child(gtp, pill_btn(19408, wb.git_subtab == kcode_model::GIT_TAB_PRS, ACT_GIT_SUB_PRS, p, dpi), pr_lbl[..]);
         let _ = gt.child(gtp, kgpui::div(19404).flex_1(), "");
         wk_icon_only(gt, gtp, 19405, true, ACT_GIT_REFRESH, 917, WK_IC_MUTED, 155, 26.0, 12.5, theme::tr(zh, "Refresh", "刷新"), p, dpi);
     };
@@ -4516,25 +4339,6 @@ fn render_git_panel(main: kgpui::Elements&, mp: i64, wb: const kcode_workbench::
                 if wb.git_changes.len == 0 {
                     let _ = gl.child(glp, kgpui::div(19412).w_full().h(dp(22, dpi)).text_left().foreground(p.green_ink, dp(11.5, dpi)),
                         theme::tr(zh, "Working tree clean", "工作区干净"));
-                }
-            } else if wb.git_subtab == kcode_model::GIT_TAB_PRS {
-                for i in wb.gh_prs.len {
-                    if i >= 20 { break; }
-                    let pr = wb.gh_prs[i];
-                    let active = i == wb.selected_pr;
-                    var pr_row_txt: u8[>..] = [];
-                    pr_row_txt.append(str("#", pr.number, " ", pr.title[..]));
-                    if pr.author.len > 0 { pr_row_txt.append(str(" · @", pr.author[..])); }
-                    let _ = gl.child(glp, kgpui::div(19660000 + i).h(dp(25, dpi)).w_full().px(dp(6, dpi)).rounded(dp(5, dpi)).flex_none()
-                        .text_left().truncate().bg(kgpui::rgba(if active { p.chip } else { p.card }, if active { 1.0 } else { 0.0 }))
-                        .hover(kgpui::rgba(p.hover)).foreground(p.ink, dp(11, dpi)).font_mono()
-                        .on_click(ACT_GIT_PR_BASE + i), pr_row_txt[..]);
-                }
-                if wb.gh_prs.len == 0 {
-                    let msg: u8[>..] = if wb.gh_pr_err.len > 0 { wb.gh_pr_err[..] }
-                        else { theme::tr(zh, "No open pull requests", "当前仓库暂无打开的 Pull Request") };
-                    let _ = gl.child(glp, kgpui::div(19413).w_full().min_h(dp(22, dpi)).text_left().whitespace_normal()
-                        .foreground(p.faint, dp(11, dpi)), msg[..]);
                 }
             } else {
                 for i in wb.git_commits.len {
@@ -4703,7 +4507,7 @@ fn render_inspector_home(dr: kgpui::Elements&, drp: i64, zh: bool, p: const them
         theme::tr(zh, "K Verify", "K 验证"),
     ];
     let subs = [
-        theme::tr(zh, "Inspect working tree diffs, commits & PRs", "查看当前工作区 Diff、提交与拉取请求"),
+        theme::tr(zh, "Inspect working tree diffs and commits", "查看当前工作区 Diff 与提交"),
         theme::tr(zh, "Browse project directory and inspect source", "浏览项目文件树与高亮源码"),
         theme::tr(zh, "Open interactive POSIX PTY shell tabs", "打开交互式多标签 POSIX 终端"),
         theme::tr(zh, "Run k check / k verify / k test / k build", "执行原生 k verify 形式化验证与测试"),
@@ -4733,11 +4537,21 @@ fn render_inspector_drawer(root: kgpui::Elements&, rp: i64, wb: const kcode_work
                            active_field: i32, preedit: const u8[:], zh: bool, p: const theme::Palette&, dpi: f32) {
     let tk = work_tokens(p);
     let base_w = kcode_model::clamp_inspector_width(wb.inspector_width as! i64) as f32;
+    let raw_panel_p = if wb.workspace_panel_kind == 2 && wb.workspace_panel_progress > 0 {
+            wb.workspace_panel_progress
+        } else if wb.inspector_open { 1000 } else { 0 };
+    let panel_p = workspace_motion::ease_ios_decel(workspace_motion::clamp_milli(raw_panel_p));
+    let animated_w = base_w * panel_p / 1000.0;
     let split_hot = wb.hover_inspector_split || wb.resizing_inspector;
     let d0 = kgpui::div(19095).relative().column(dp(8, dpi)).h_full()
         .rounded(dp(12, dpi)).overflow_hidden().padding(dp(12, dpi), dp(10, dpi))
         .bg(kgpui::rgba(tk.pane_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi));
-    let d1 = if wb.inspector_expanded { d0.flex_1() } else { d0.w(dp(base_w, dpi)).flex_none() };
+    let panel_alpha = 0.12 + 0.88 * ((panel_p as f32) / 1000.0);
+    let d1 = if wb.inspector_expanded {
+        d0.flex_1().opacity(panel_alpha)
+    } else {
+        d0.w(dp(animated_w, dpi)).flex_none().opacity(panel_alpha)
+    };
     let _ = root.container(rp, d1, "InspectorDrawer") { dr, drp =>
         if !wb.inspector_expanded {
             let _ = dr.child(drp, kgpui::div(INSPECTOR_SPLITTER_ID).absolute().left(0).top(0)
@@ -5367,36 +5181,6 @@ fn render_settings_archived(sc: kgpui::Elements&, scp: i64, wb: const kcode_work
     }
 }
 
-fn render_settings_github(sc: kgpui::Elements&, scp: i64, wb: const kcode_workbench::Workbench&,
-                          zh: bool, p: const theme::Palette&, dpi: f32) {
-    let tk = work_tokens(p);
-    let _ = sc.container(scp, kgpui::div(198290).column(dp(3, dpi)).w_full().flex_none(), "GhHead") { gh, ghp =>
-        let _ = gh.child(ghp, kgpui::div(19647).w_full().text_left().foreground(p.strong, dp(20, dpi)).font_weight(600),
-            "GitHub");
-        let _ = gh.child(ghp, kgpui::div(198291).w_full().text_left().foreground(p.muted, dp(12.5, dpi)),
-            theme::tr(zh, "Pull request integration powered by local GitHub CLI (gh).", "通过本机 GitHub CLI (gh) 集成拉取请求审查与 Diff 预览。"));
-    };
-    let _ = sc.container(scp, kgpui::div(198292).column(0).w_full().flex_none()
-        .rounded(dp(10, dpi)).bg(kgpui::rgba(tk.group_bg)).outline(kgpui::rgba(tk.pane_border), dp(1, dpi)).overflow_hidden(), "GhGrp") { gg, ggp =>
-        let _ = gg.container(ggp, kgpui::div(198293).row(dp(10, dpi)).items_center().w_full().min_h(dp(50, dpi)).flex_none()
-            .px(dp(14, dpi)).py(dp(8, dpi)), "GhStatusRow") { sr, srp =>
-            let _ = sr.container(srp, kgpui::div(198294).column(dp(2, dpi)).flex_1(), "GhStatusMeta") { sm, smp =>
-                let _ = sm.child(smp, kgpui::div(198295).w_full().text_left().foreground(p.strong, dp(12.5, dpi)).font_weight(500),
-                    theme::tr(zh, "GitHub CLI (gh)", "GitHub CLI (gh)"));
-                let _ = sm.child(smp, kgpui::div(198296).w_full().text_left().foreground(p.muted, dp(11, dpi)),
-                    if wb.gh_pr_err.len > 0 { wb.gh_pr_err[..] } else { theme::tr(zh, "Ready to query pull requests for the active project.", "已就绪，可直接拉取当前项目的 Pull Requests。") });
-            };
-            let _ = sr.child(srp, pill_btn(198297, false, ACT_PR_PAGE_OPEN, p, dpi),
-                theme::tr(zh, "Open PRs →", "打开拉取请求 →"));
-        };
-        render_group_hairline(gg, ggp, 198298, p, dpi);
-        render_toggle_row(gg, ggp, 198300,
-            theme::tr(zh, "Open pull requests inside KChat Work", "在应用内打开拉取请求"),
-            theme::tr(zh, "View PR lists and inline diffs in the dedicated Pull requests stage.", "优先在工作区专属拉取请求视图中查看与审查 Diff。"),
-            wb.github_open_prs_in_app, ACT_GITHUB_OPEN_PRS_TOGGLE, p, dpi);
-    };
-}
-
 fn render_settings_shortcuts(sc: kgpui::Elements&, scp: i64, zh: bool, p: const theme::Palette&, dpi: f32) {
     let tk = work_tokens(p);
     let _ = sc.container(scp, kgpui::div(198310).column(dp(3, dpi)).w_full().flex_none(), "ScHead") { sh, shp =>
@@ -5457,7 +5241,9 @@ fn render_settings_view(main: kgpui::Elements&, mp: i64, wb: const kcode_workben
             } else if wb.settings_tab == kcode_model::SET_TAB_PROJECTS {
                 render_settings_projects(sc, scp, wb, active_field, preedit, zh, p, dpi);
             } else if wb.settings_tab == kcode_model::SET_TAB_GITHUB {
-                render_settings_github(sc, scp, wb, zh, p, dpi);
+                // Legacy persisted settings tabs fall back to the workspace
+                // page after the legacy GitHub integration was removed.
+                render_settings_projects(sc, scp, wb, active_field, preedit, zh, p, dpi);
             } else if wb.settings_tab == kcode_model::SET_TAB_SHORTCUTS {
                 render_settings_shortcuts(sc, scp, zh, p, dpi);
             } else {
@@ -5528,17 +5314,17 @@ fn render_work_top_chrome(root: kgpui::Elements&, rp: i64, wb: const kcode_workb
     let tk = work_tokens(p);
     let can_bk = kcode_model::can_nav_back(wb.nav_cursor, wb.nav_history.len as i32);
     let can_fw = kcode_model::can_nav_forward(wb.nav_cursor, wb.nav_history.len as i32);
-    let _ = root.container(rp, kgpui::div(190050).row(dp(4, dpi)).items_center().w_full().h(dp(36, dpi)).flex_none()
-        .px(dp(8, dpi)).bg(kgpui::rgba(tk.frame_bg)), "WorkTopChrome") { tc, tcp =>
+    let _ = root.container(rp, kgpui::div(190050).row(dp(6, dpi)).items_center().w_full().h(dp(48, dpi)).flex_none()
+        .px(dp(12, dpi)).bg(kgpui::rgba(tk.frame_bg)), "WorkTopChrome") { tc, tcp =>
         // Left navigation cluster: Sidebar toggle, Back/Forward, View options
         wk_icon_only(tc, tcp, if sb_hidden { 19203 } else { 19016 }, false, ACT_SIDEBAR_COLLAPSE, 941,
             if sb_hidden { WK_IC_INK } else { WK_IC_MUTED }, 102, 26.0, 14.0,
             if sb_hidden { theme::tr(zh, "Expand sidebar (⌘B)", "展开侧栏 (⌘B)") } else { theme::tr(zh, "Collapse sidebar (⌘B)", "收起侧栏 (⌘B)") }, p, dpi);
-        let _ = tc.child(tcp, kgpui::div(190052).w(dp(24, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi)).flex_none()
+        let _ = tc.child(tcp, kgpui::div(190052).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)).flex_none()
             .hover(kgpui::rgba(tk.row_hover))
             .foreground(if can_bk { p.ink } else { p.faint }, dp(14, dpi))
             .on_click(ACT_NAV_BACK), "‹");
-        let _ = tc.child(tcp, kgpui::div(190053).w(dp(24, dpi)).h(dp(24, dpi)).rounded(dp(6, dpi)).flex_none()
+        let _ = tc.child(tcp, kgpui::div(190053).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)).flex_none()
             .hover(kgpui::rgba(tk.row_hover))
             .foreground(if can_fw { p.ink } else { p.faint }, dp(14, dpi))
             .on_click(ACT_NAV_FORWARD), "›");
@@ -5584,13 +5370,13 @@ fn render_work_top_chrome(root: kgpui::Elements&, rp: i64, wb: const kcode_workb
         let _ = tc.child(tcp, kgpui::div(190059).flex_1().h_full(), "");
 
         // Right Inspector controls: Full-stage expand & Drawer toggle
-        let _ = tc.child(tcp, kgpui::div(190985).w(dp(26, dpi)).h(dp(26, dpi)).rounded(dp(6, dpi)).flex_none()
+        let _ = tc.child(tcp, kgpui::div(190985).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(6, dpi)).flex_none()
             .bg(kgpui::rgba(if wb.inspector_open && wb.inspector_expanded { tk.row_active } else { tk.frame_bg }, if wb.inspector_open && wb.inspector_expanded { 1.0 } else { 0.0 }))
             .hover(kgpui::rgba(tk.row_hover))
             .foreground(if wb.inspector_open && wb.inspector_expanded { p.strong } else { p.ink }, dp(15, dpi)).font_weight(600)
             .on_click(ACT_INSPECTOR_EXPAND), if wb.inspector_open && wb.inspector_expanded { "⤡" } else { "⤢" });
         wk_icon_only(tc, tcp, 19215, false, ACT_DRAWER_TOGGLE, 942,
-            if wb.inspector_open { WK_IC_INK } else { WK_IC_MUTED }, 115, 26.0, 14.0,
+            if wb.inspector_open { WK_IC_INK } else { WK_IC_MUTED }, 115, 28.0, 14.0,
             theme::tr(zh, "Toggle Inspector (⌘J)", "开关检查器 (⌘J)"), p, dpi);
     };
 }
@@ -5603,6 +5389,8 @@ fn render(ac: kgpui::Elements&, acp: i64, wb: const kcode_workbench::Workbench&,
         .bg(kgpui::rgba(tk.frame_bg)), "KCodeWorkbench") { root, rp =>
         let auto_hide_sb = wb.split_chat_open && wb.inspector_open && !wb.settings_open && !wb.pr_page_open;
         let sb_hidden = wb.sidebar_collapsed || auto_hide_sb;
+        let drawer_visible = wb.inspector_open ||
+            (wb.workspace_panel_kind == 2 && wb.workspace_panel_progress > 0);
         render_work_top_chrome(root, rp, wb, sb_hidden, zh, p, dpi);
 
         let _ = root.container(rp, kgpui::div(190001).row(dp(6, dpi)).flex_1().w_full()
@@ -5616,14 +5404,12 @@ fn render(ac: kgpui::Elements&, acp: i64, wb: const kcode_workbench::Workbench&,
                     .outline(kgpui::rgba(tk.pane_border), dp(1, dpi)), "KCodeStage") { main, mp =>
                     if wb.settings_open {
                         render_settings_view(main, mp, wb, active_field, preedit, zh, p, dpi);
-                    } else if wb.pr_page_open {
-                        render_pr_page(main, mp, wb, zh, p, dpi);
                     } else {
                         render_chat_stage(main, mp, wb, active_field, preedit, zh, p, dpi);
                     }
                 };
             }
-            if wb.inspector_open {
+            if drawer_visible {
                 render_inspector_drawer(body, bp, wb, active_field, preedit, zh, p, dpi);
             }
         };

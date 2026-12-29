@@ -385,6 +385,27 @@ fn main() {
     kcode_workbench::set_inspector_width(wb, 420.0);
     assert(wb.inspector_width == 420.0);
 
+    // Work drawer uses an interruptible Aster-style enter/exit transition.
+    wb.inspector_open = false;
+    wb.workspace_panel_progress = 0;
+    wb.workspace_panel_kind = 0;
+    wb.workspace_panel_last_ms = 0;
+    assert(!kcode_workbench::tick_workspace_panel(wb, 1000, false));
+    wb.inspector_open = true;
+    assert(kcode_workbench::tick_workspace_panel(wb, 1016, false));
+    assert(wb.workspace_panel_kind == 2 && wb.workspace_panel_progress > 0 && wb.workspace_panel_progress < 1000);
+    for i in 80 {
+        let _ = kcode_workbench::tick_workspace_panel(wb, 1032 + i * 16, false);
+    }
+    assert(wb.workspace_panel_progress == 1000);
+    wb.inspector_open = false;
+    assert(kcode_workbench::tick_workspace_panel(wb, 2216, false));
+    assert(wb.workspace_panel_progress < 1000 && wb.workspace_panel_progress > 0);
+    for i in 80 {
+        let _ = kcode_workbench::tick_workspace_panel(wb, 2232 + i * 16, false);
+    }
+    assert(wb.workspace_panel_progress == 0 && wb.workspace_panel_kind == 0);
+
     kcode_workbench::toggle_popover(wb, kcode_workbench::POP_ACCESS);
     assert(wb.open_popover == kcode_workbench::POP_ACCESS);
     kcode_workbench::toggle_popover(wb, kcode_workbench::POP_MODEL);
