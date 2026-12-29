@@ -24,8 +24,6 @@ import src.infrastructure.attachments;
 import src.infrastructure.ws_client;
 import src.interfaces.composer;
 import src.application.chat_state;
-import src.application.kcode_workbench;
-import src.interfaces.kcode_work_ui;
 import src.interfaces.theme;
 import src.interfaces.emoji;
 import src.interfaces.motion;
@@ -68,34 +66,10 @@ const ACT_NAV_CHATS:                 i64 = 201;
 const ACT_NAV_CONTACTS:              i64 = 202;
 const ACT_NAV_TRADE:                 i64 = 203;
 const ACT_NAV_SETTINGS:              i64 = 204;
-const ACT_NAV_ACTIVITY:              i64 = 205;
-const ACT_NAV_KCODE:                 i64 = 6100;
 const ACT_WINDOW_MINIMIZE:           i64 = 6200;
 const ACT_WINDOW_MAXIMIZE:           i64 = 6201;
 const ACT_WINDOW_CLOSE:              i64 = 6202;
-const ACT_ACTIVITY_REFRESH:          i64 = 206;
-const ACT_ACTIVITY_PREFS:            i64 = 207;
-const ACT_ACTIVITY_SAVE:             i64 = 208;
-const ACT_ACTIVITY_TOGGLE_X:         i64 = 209;
-const ACT_ACTIVITY_TOGGLE_GITHUB:    i64 = 6106;
-const ACT_ACTIVITY_TOGGLE_NOTIFY:    i64 = 6107;
-const ACT_ACTIVITY_CYCLE_REFRESH:    i64 = 6108;
-const ACT_ACTIVITY_TOGGLE_HN:        i64 = 6109;
-const ACT_ACTIVITY_TOGGLE_RSS:       i64 = 6210;
-const ACT_ACTIVITY_CYCLE_MIN_SCORE:  i64 = 6211;
-const ACT_ACTIVITY_SCROLL_TOP:       i64 = 6212;
-const ACT_ACTIVITY_MARK_ALL_READ:    i64 = 6213;
 const ACT_CLEAR_USER_SEARCH:         i64 = 6214;
-const ACT_ACTIVITY_OPEN_ITEM_BASE:   i64 = 6250;
-const ACT_ACTIVITY_TRANSLATE_BASE:   i64 = 6350;
-const ACT_ACTIVITY_BOOKMARK_BASE:    i64 = 6450;
-const ACT_ACTIVITY_FILTER_ALL:       i64 = 6203;
-const ACT_ACTIVITY_FILTER_GITHUB:    i64 = 6204;
-const ACT_ACTIVITY_FILTER_X:         i64 = 6205;
-const ACT_ACTIVITY_FILTER_HN:        i64 = 6206;
-const ACT_ACTIVITY_FILTER_RSS:       i64 = 6207;
-const ACT_ACTIVITY_FILTER_BOOKMARKED: i64 = 6208;
-const ACT_ACTIVITY_TOGGLE_UNREAD:    i64 = 6209;
 
 const BRAND_SLOT_BASE: i64 = 68000000;
 
@@ -232,9 +206,6 @@ const FLD_GROUP_NICK:            i32 = 26;
 const FLD_FAV_SEARCH:            i32 = 27;
 const FLD_MEMBER_FILTER:         i32 = 28;
 const FLD_ZHIPU_KEY:             i32 = 29;
-const FLD_ACTIVITY_X:            i32 = 40;
-const FLD_ACTIVITY_GITHUB:       i32 = 41;
-const FLD_RADAR_TOPICS:          i32 = 42;
 const ACT_FIND:                  i64 = 302;
 const ACT_FIND_TAB:              i64 = 390;
 const ACT_FIND_CLEAR:            i64 = 394;
@@ -569,10 +540,6 @@ fn field_text_copy(st: const chat_state::KChatState&, field: i32, out: u8[>..]&)
     if field == FLD_GROUP_NICK { out.append(st.in_group_nick[..]); return out.len > 0; }
     if field == FLD_FAV_SEARCH { out.append(st.in_fav_search[..]); return out.len > 0; }
     if field == FLD_ZHIPU_KEY { out.append(st.in_zhipu_key[..]); return out.len > 0; }
-    if field == FLD_ACTIVITY_X { out.append(st.in_activity_x_feed_url[..]); return out.len > 0; }
-    if field == FLD_ACTIVITY_GITHUB { out.append(st.in_activity_github_feed_url[..]); return out.len > 0; }
-    if field == FLD_RADAR_TOPICS { out.append(st.in_radar_topics[..]); return out.len > 0; }
-    if kcode_work_ui::is_work_field(field) { return kcode_work_ui::field_copy(kcode_workbench::g_wb, field, out); }
     return false;
 }
 
@@ -596,10 +563,6 @@ fn clear_single_line_field(st: chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_GROUP_NICK { if st.in_group_nick.len == 0 { return false; } st.in_group_nick.clear(); return true; }
     if field == FLD_FAV_SEARCH { if st.in_fav_search.len == 0 { return false; } st.in_fav_search.clear(); return true; }
     if field == FLD_ZHIPU_KEY { if st.in_zhipu_key.len == 0 { return false; } st.in_zhipu_key.clear(); return true; }
-    if field == FLD_ACTIVITY_X { if st.in_activity_x_feed_url.len == 0 { return false; } st.in_activity_x_feed_url.clear(); return true; }
-    if field == FLD_ACTIVITY_GITHUB { if st.in_activity_github_feed_url.len == 0 { return false; } st.in_activity_github_feed_url.clear(); return true; }
-    if field == FLD_RADAR_TOPICS { if st.in_radar_topics.len == 0 { return false; } st.in_radar_topics.clear(); return true; }
-    if kcode_work_ui::is_work_field(field) { return kcode_work_ui::field_clear(kcode_workbench::g_wb, field); }
     return false;
 }
 
@@ -677,10 +640,6 @@ fn handle_text_input(st: chat_state::KChatState&, field: i32, text: const u8[:])
         if room > 0 { st.in_zhipu_key.append(clean[..(chat_state::text_prefix(clean, room))]); }
         return true;
     }
-    if field == FLD_ACTIVITY_X { append_bounded_512(st.in_activity_x_feed_url, clean); return true; }
-    if field == FLD_ACTIVITY_GITHUB { append_bounded_512(st.in_activity_github_feed_url, clean); return true; }
-    if field == FLD_RADAR_TOPICS { append_bounded_256(st.in_radar_topics, clean); return true; }
-    if kcode_work_ui::is_work_field(field) { return kcode_work_ui::field_input(kcode_workbench::g_wb, field, text); }
     return false;
 }
 
@@ -718,10 +677,6 @@ fn handle_backspace(st: chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_FAV_SEARCH { pop_utf8_64(st.in_fav_search); return true; }
     if field == FLD_MEMBER_FILTER { pop_utf8_64(st.in_member_filter); return true; }
     if field == FLD_ZHIPU_KEY { pop_utf8_128(st.in_zhipu_key); return true; }
-    if field == FLD_ACTIVITY_X { pop_utf8_512(st.in_activity_x_feed_url); return true; }
-    if field == FLD_ACTIVITY_GITHUB { pop_utf8_512(st.in_activity_github_feed_url); return true; }
-    if field == FLD_RADAR_TOPICS { pop_utf8_256(st.in_radar_topics); return true; }
-    if kcode_work_ui::is_work_field(field) { return kcode_work_ui::field_backspace(kcode_workbench::g_wb, field); }
     return false;
 }
 
@@ -814,9 +769,9 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_WINDOW_MINIMIZE || action == ACT_WINDOW_MAXIMIZE || action == ACT_WINDOW_CLOSE {
         return window_frame::native_window_action(action);
     }
-    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_TRADE || action == ACT_NAV_ACTIVITY || action == ACT_NAV_KCODE || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD { st.inspector_open = false; }
+    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_TRADE || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD { st.inspector_open = false; }
     if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS ||
-        action == ACT_NAV_TRADE || action == ACT_NAV_ACTIVITY || action == ACT_NAV_KCODE || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD) {
+        action == ACT_NAV_TRADE || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD) {
         close_picker(st, active_field);
     }
 
@@ -1276,7 +1231,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
 
     // Global navigation & chrome
-    if st.nav == chat_state::NAV_SETTINGS && (action == ACT_SETTINGS_CLOSE || action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_ACTIVITY || action == ACT_NAV_KCODE ||
+    if st.nav == chat_state::NAV_SETTINGS && (action == ACT_SETTINGS_CLOSE || action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS ||
         action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD ||
         (action >= ACT_PREFERENCES && action < ACT_PREFERENCES + 4)) {
         st.in_old_pass.clear();
@@ -1340,22 +1295,6 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         if st.async_net_enabled && st.session.active && !st.demo { st.async_contacts_pending = true; }
         active_field = FLD_NONE;
         return true;
-    }
-    if action == ACT_NAV_ACTIVITY {
-        chat_state::show_activity(st);
-        active_field = FLD_NONE;
-        return true;
-    }
-    if action == ACT_NAV_KCODE {
-        st.nav = chat_state::NAV_KCODE;
-        kcode_workbench::ensure_initialized(kcode_workbench::g_wb, st.demo);
-        kcode_workbench::g_wb.settings_open = false;
-        active_field = kcode_work_ui::FLD_CHAT_INPUT;
-        return true;
-    }
-    if kcode_work_ui::is_work_action(action) {
-        kcode_workbench::ensure_initialized(kcode_workbench::g_wb, st.demo);
-        return kcode_work_ui::handle_action(kcode_workbench::g_wb, action, active_field, st.zh, ws_client::now_ms());
     }
     if action == ACT_NAV_TRADE {
         st.nav = chat_state::NAV_TRADE;
@@ -1444,106 +1383,6 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         st.settings_page = 0;
         active_field = FLD_NONE;
         return true;
-    }
-    if action == ACT_ACTIVITY_FILTER_ALL && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = activity::FILTER_ALL;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_FILTER_GITHUB && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = activity::FILTER_GITHUB;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_FILTER_HN && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = activity::FILTER_HN;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_FILTER_X && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = activity::FILTER_X;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_FILTER_RSS && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = activity::FILTER_RSS;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_FILTER_BOOKMARKED && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_filter = activity::FILTER_BOOKMARKED;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_TOGGLE_UNREAD && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_unread_only = !st.activity_unread_only;
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_SCROLL_TOP && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_scroll_top_pending = true;
-        st.activity_scroll_y = 0.0;
-        return true;
-    }
-    if action == ACT_ACTIVITY_MARK_ALL_READ && st.nav == chat_state::NAV_ACTIVITY {
-        let _ = chat_state::mark_all_activity_read(st);
-        return true;
-    }
-    if action == ACT_ACTIVITY_REFRESH && st.nav == chat_state::NAV_ACTIVITY {
-        chat_state::activity_request_refresh(st, true);
-        return true;
-    }
-    if action == ACT_ACTIVITY_PREFS && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_preferences_open = !st.activity_preferences_open;
-        st.in_activity_x_feed_url = st.activity_x_feed_url;
-        st.in_activity_github_feed_url = st.activity_github_feed_url;
-        st.in_radar_topics = st.radar_topics;
-        active_field = FLD_NONE;
-        return true;
-    }
-    if action == ACT_ACTIVITY_SAVE && st.nav == chat_state::NAV_ACTIVITY {
-        chat_state::activity_commit_preferences(st);
-        active_field = FLD_NONE;
-        return true;
-    }
-    if action == ACT_ACTIVITY_TOGGLE_X && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_x = !st.activity_show_x; st.radar_prefs_save_pending = st.session.active && !st.demo; chat_state::activity_request_refresh(st); return true; }
-    if action == ACT_ACTIVITY_TOGGLE_GITHUB && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_github = !st.activity_show_github; st.radar_prefs_save_pending = st.session.active && !st.demo; chat_state::activity_request_refresh(st); return true; }
-    if action == ACT_ACTIVITY_TOGGLE_HN && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_hn = !st.activity_show_hn; st.radar_prefs_save_pending = st.session.active && !st.demo; chat_state::activity_request_refresh(st); return true; }
-    if action == ACT_ACTIVITY_TOGGLE_RSS && st.nav == chat_state::NAV_ACTIVITY { st.activity_show_rss = !st.activity_show_rss; st.radar_prefs_save_pending = st.session.active && !st.demo; chat_state::activity_request_refresh(st); return true; }
-    if action == ACT_ACTIVITY_CYCLE_MIN_SCORE && st.nav == chat_state::NAV_ACTIVITY {
-        st.radar_min_score = activity::next_min_score(st.radar_min_score);
-        st.radar_prefs_save_pending = st.session.active && !st.demo;
-        chat_state::activity_request_refresh(st);
-        return true;
-    }
-    if action == ACT_ACTIVITY_TOGGLE_NOTIFY && st.nav == chat_state::NAV_ACTIVITY { st.activity_notify = !st.activity_notify; return true; }
-    if action == ACT_ACTIVITY_CYCLE_REFRESH && st.nav == chat_state::NAV_ACTIVITY {
-        st.activity_refresh_minutes = activity::next_refresh_minutes(st.activity_refresh_minutes);
-        st.activity_next_refresh_ms = 0;
-        return true;
-    }
-    if action >= ACT_ACTIVITY_OPEN_ITEM_BASE && action < ACT_ACTIVITY_OPEN_ITEM_BASE + st.activity_items.len && st.nav == chat_state::NAV_ACTIVITY {
-        let idx = action - ACT_ACTIVITY_OPEN_ITEM_BASE;
-        if idx >= 0 && idx < st.activity_items.len && st.activity_items[idx].url.len > 0 {
-            chat_state::mark_activity_item_read(st, idx);
-            let _ = window_frame::open_url(st.activity_items[idx].url[..]);
-            return true;
-        }
-    }
-    if action >= ACT_ACTIVITY_BOOKMARK_BASE && action < ACT_ACTIVITY_BOOKMARK_BASE + st.activity_items.len && st.nav == chat_state::NAV_ACTIVITY {
-        let idx = action - ACT_ACTIVITY_BOOKMARK_BASE;
-        return chat_state::toggle_activity_bookmark(st, idx);
-    }
-    if action >= ACT_ACTIVITY_TRANSLATE_BASE && action < ACT_ACTIVITY_TRANSLATE_BASE + st.activity_items.len && st.nav == chat_state::NAV_ACTIVITY {
-        let idx = action - ACT_ACTIVITY_TRANSLATE_BASE;
-        return chat_state::trigger_translate_activity(st, idx);
     }
     if action == ACT_SEND_KEY && st.nav == chat_state::NAV_SETTINGS { st.modified_return = !st.modified_return; st.settings_sync_dirty = true; return true; }
     if action == ACT_TOGGLE_SOUND { st.notify_sound = !st.notify_sound; st.settings_sync_dirty = true; return true; }
@@ -3547,7 +3386,6 @@ fn field_has_value(st: const chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_FRIEND_GREET { return st.in_friend_greeting.len > 0; }
     if field == FLD_FEEDBACK { return st.in_feedback.len > 0; }
     if field == FLD_GROUP_NICK { return st.in_group_nick.len > 0; }
-    if kcode_work_ui::is_work_field(field) { return kcode_work_ui::field_has_value(kcode_workbench::g_wb, field); }
     if field == FLD_FAV_SEARCH { return st.in_fav_search.len > 0; }
     if field == FLD_MEMBER_FILTER { return st.in_member_filter.len > 0; }
     if field == FLD_ZHIPU_KEY { return st.in_zhipu_key.len > 0; }
@@ -6734,13 +6572,6 @@ fn input_caret_and_clip(ui: const kgpui::Elements&, tree: const kgpui::Tree&, st
             for n in tree.nodes { if n.id == 244 { out_clip = n.bounds; break; } }
             return out_caret.h > 0.0;
         }
-        if field == kcode_work_ui::FLD_CHAT_INPUT {
-            if r.element.id != 19241 { continue; }
-            out_caret = composer::caret(ui, r.paragraph, box, index, dpi, false);
-            for n in tree.nodes { if n.id == kcode_work_ui::SCROLL_CHAT_INPUT { out_clip = n.bounds; break; } }
-            if out_clip.w <= 0.0 || out_clip.h <= 0.0 { out_clip = box; }
-            return out_caret.h > 0.0;
-        }
         let line: f32 = (if box.h <= 31.0 * dpi { 15.0 } else { 18.0 }) * dpi;
         let inset_left: f32 = (if r.element.id == 202 { 26.0 }
             else if r.element.id == 311 { 25.0 }
@@ -7137,11 +6968,6 @@ fn render_trade_drawer(cv: kgpui::Elements&, cvp: i64, st: const chat_state::KCh
     };
 }
 
-fn render_kcode_workspace(ac: kgpui::Elements&, acp: i64, st: const chat_state::KChatState&, active_field: i32, sidebar: f32, zh: bool, p: const theme::Palette&, dpi: f32) {
-    let split_hot = st.resizing_sidebar || st.hover_sidebar_split;
-    kcode_work_ui::render(ac, acp, kcode_workbench::g_wb, active_field, st.preedit[..], sidebar, split_hot, zh, p, dpi);
-}
-
 fn render_trade_workspace(ac: kgpui::Elements&, acp: i64, st: const chat_state::KChatState&, zh: bool, p: const theme::Palette&, dpi: f32) {
     let _ = ac.container(acp, kgpui::div(18850).column(dp(8, dpi)).flex_1().h_full().bg(kgpui::rgba(p.card)).padding(dp(12, dpi), dp(12, dpi)), "TradeWorkspace") { tw, twp =>
         let _ = tw.container(twp, kgpui::div(18851).row(dp(8, dpi)).items_center().w_full().h(dp(36, dpi)).flex_none(), "TradeTopBar") { tb, tbp =>
@@ -7265,545 +7091,6 @@ fn draft_attachment_strip(ui: kgpui::Elements&, parent: i64, st: const chat_stat
     };
 }
 
-fn activity_item_matches_filter(filter: i32, item: const activity::Item&) -> bool {
-    return activity::item_matches_filter(filter, item);
-}
-
-fn activity_visible_count(st: const chat_state::KChatState&) -> i64 {
-    var n: i64 = 0;
-    for item in st.activity_items { if activity::item_matches_view(st.activity_filter, st.activity_unread_only, item) { n += 1; } }
-    return n;
-}
-
-fn activity_cat_color(cat: i32, p: const theme::Palette&) -> kgpui::Color {
-    if cat == activity::CAT_RELEASE { return p.green_ink; }
-    if cat == activity::CAT_FEAT { return p.primary; }
-    if cat == activity::CAT_FIX { return theme::hex(0xd97706); }
-    if cat == activity::CAT_PERF { return theme::hex(0x7c3aed); }
-    if cat == activity::CAT_TEST { return theme::hex(0x0d9488); }
-    return p.muted;
-}
-
-const ACTIVITY_MAX_RENDER_ITEMS: i64 = 80;
-
-fn brand_slot_id(kind: i64, serial: i64) -> i64
-    requires valid_kind: kind >= 0 && kind < 10
-    requires valid_serial: serial >= 0 && serial < 1000
-    ensures in_brand_slot_range: result >= BRAND_SLOT_BASE && result < BRAND_SLOT_BASE + 10000
-{
-    return BRAND_SLOT_BASE + serial * 10 + kind;
-}
-
-fn activity_card_brand_serial(shown: i64) -> i64
-    requires valid_shown: shown >= 0 && shown < ACTIVITY_MAX_RENDER_ITEMS
-    ensures in_activity_clip_range: result >= 20 && result < 1000
-{
-    return 20 + shown;
-}
-
-fn activity_card_icon_serial(shown: i64, offset: i64) -> i64
-    requires valid_shown: shown >= 0 && shown < ACTIVITY_MAX_RENDER_ITEMS
-    requires valid_offset: offset >= 0 && offset < 2
-    ensures in_activity_clip_range: result >= 240 && result < 400
-{
-    return 240 + shown * 2 + offset;
-}
-
-fn brand_logo_box(ui: kgpui::Elements&, parent: i64, kind: i64, serial: i64, sz_pt: f32, dpi: f32) {
-    let sid = brand_slot_id(kind, serial);
-    let _ = ui.child(parent, kgpui::div(sid).w(dp(sz_pt, dpi)).h(dp(sz_pt, dpi)).flex_none(), "");
-}
-
-// Logical start alignment: ui.k's global RTL pass (line 9515) automatically mirrors TextAlign.Left <-> TextAlign.Right.
-fn activity_align(el: kgpui::Element, _rtl: bool) -> kgpui::Element {
-    return el.text_left();
-}
-
-fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&, active_field: i32,
-                        p: const theme::Palette&, dpi: f32, width: f32, height: f32, now_ms: i64) {
-    let zh = st.zh;
-    let rtl = st.rtl;
-    let stage_w = if width > RAIL_W + 56.0 { width - RAIL_W - 56.0 } else { 320.0 };
-    let feed_w = if stage_w > 760.0 { 760.0 } else { stage_w };
-    let card_bg = if p.dark { theme::hex(0x212226) } else { theme::hex(0xffffff) };
-    let page_bg = p.canvas;
-    let soft_rim = kgpui::rgba(p.line);
-    let tile_act_bg = if p.dark { theme::hex(0x2e2f35) } else { theme::hex(0xf0f1f4) };
-    let chevron_ic: i64 = if rtl { 923 } else { 924 };
-    let _ = height;
-
-    var github_count: i64 = 0;
-    var hn_count:     i64 = 0;
-    var rss_count:    i64 = 0;
-    var x_count:      i64 = 0;
-    var bmk_count:    i64 = 0;
-    var unread_count: i64 = 0;
-    for feed_item in st.activity_items {
-        let sk = activity::source_kind(feed_item.source[..]);
-        if sk == activity::SRC_GITHUB { github_count += 1; }
-        else if sk == activity::SRC_HN { hn_count += 1; }
-        else if sk == activity::SRC_X { x_count += 1; }
-        else { rss_count += 1; }
-        if feed_item.is_bookmarked { bmk_count += 1; }
-        if !feed_item.is_read { unread_count += 1; }
-    }
-    let visible_count = activity_visible_count(st);
-    let avg_sc = chat_state::activity_avg_score(st);
-    var avg_sc_buf: u8[>..] = [];
-    if avg_sc > 0 { activity::format_horizon_score(avg_sc, avg_sc_buf); }
-    var updated_text: u8[>..] = [];
-    if st.activity_last_refresh_ms > 0 {
-        var clock_text: u8[>..] = [];
-        chat_state::format_time_short(st.activity_last_refresh_ms, clock_text);
-        updated_text.append(str(theme::tr(zh, "Synced ", "已同步 "), clock_text[..], " · ", unread_count, theme::tr(zh, " unread", " 篇未读")));
-        if avg_sc_buf.len > 0 {
-            updated_text.append(str(theme::tr(zh, " · Avg ", " · 均分 "), avg_sc_buf[..]));
-        }
-    } else {
-        updated_text.append(theme::tr(zh, "Waiting for first sync", "等待首次同步"));
-    }
-
-    let _ = ac.container(parent, kgpui::div(6999).relative().column(0).w_full().h_full().bg(kgpui::rgba(page_bg)), "ActivityRoot") { root, rp_root =>
-        // 1. Minimal KStack Sticky Header
-        let _ = root.container(rp_root, kgpui::div(7001).row(dp(10, dpi)).items_center().w_full().h(dp(64, dpi)).flex_none()
-            .pl(dp(if rtl { 86.0 } else { 28.0 }, dpi)).pr(dp(28.0, dpi)).bg(kgpui::rgba(card_bg)), "ActivityHeader") { h, hp =>
-            let _ = h.container(hp, kgpui::div(7002).row(dp(12, dpi)).items_center().flex_1().min_w(0).h_full(), "ActivityTitle") { mark, mp =>
-                brand_logo_box(mark, mp, 0, 0, 34.0, dpi);
-                let _ = mark.container(mp, kgpui::div(7009).column(dp(2, dpi)).flex_1().min_w(0).h_full().justify_center(), "ActivityTitleCopy") { tc, tcp =>
-                    let _ = tc.child(tcp, activity_align(kgpui::div(7003).h(dp(22, dpi)).w_full().truncate().foreground(p.strong, dp(17.5, dpi)).font_weight(700), rtl), theme::tr(zh, "Subscriptions", "订阅动态"));
-                    let _ = tc.child(tcp, activity_align(kgpui::div(7004).h(dp(16, dpi)).w_full().truncate().foreground(p.faint, dp(11.5, dpi)), rtl), updated_text[..]);
-                };
-            };
-            let refresh_label = if st.activity_loading { theme::tr(zh, "Refreshing…", "刷新中…") } else { theme::tr(zh, "Refresh", "刷新") };
-            let refresh_el = kgpui::div(7005).row(dp(6, dpi)).items_center().justify_center().h(dp(32, dpi)).px(dp(13, dpi)).rounded(dp(8, dpi)).flex_none()
-                .bg(kgpui::rgba(p.tray)).hover(kgpui::rgba(p.hover)).outline(soft_rim, dp(1, dpi))
-                .foreground(p.ink, dp(12.5, dpi)).font_weight(500).on_click(ACT_ACTIVITY_REFRESH);
-            let _ = h.container(hp, refresh_el, "ActivityRefresh") { rb, rbp =>
-                icon_box(rb, rbp, 917, IC_TINT_MUTED, 221, 13.5, dpi);
-                let _ = rb.child(rbp, kgpui::div(7015).h(dp(18, dpi)).flex_none(), refresh_label);
-            };
-            let prefs_el = kgpui::div(7006).row(dp(6, dpi)).items_center().justify_center().h(dp(32, dpi)).px(dp(13, dpi)).rounded(dp(8, dpi)).flex_none()
-                .bg(kgpui::rgba(if st.activity_preferences_open { p.primary } else { p.tray }))
-                .hover(kgpui::rgba(if st.activity_preferences_open { p.primary_hover } else { p.hover }))
-                .outline(kgpui::rgba(if st.activity_preferences_open { p.primary } else { p.line }), dp(1, dpi))
-                .foreground(if st.activity_preferences_open { p.on_primary } else { p.ink }, dp(12.5, dpi)).font_weight(500).on_click(ACT_ACTIVITY_PREFS);
-            let _ = h.container(hp, prefs_el, "ActivityPrefsBtn") { pb, pbp =>
-                icon_box(pb, pbp, 936, if st.activity_preferences_open { IC_TINT_WHITE } else { IC_TINT_MUTED }, 222, 13.5, dpi);
-                let _ = pb.child(pbp, kgpui::div(7007).h(dp(18, dpi)).flex_none(), theme::tr(zh, "Sources", "订阅管理"));
-            };
-        };
-        let _ = root.child(rp_root, kgpui::div(7019).w_full().h(dp(1, dpi)).flex_none().bg(soft_rim), "");
-
-        // 2. Centered Editorial Reading Column (scroll viewport id = 7000)
-        let _ = root.container(rp_root, kgpui::div(7000).column(dp(16, dpi)).items_center().w_full().flex_1().min_h(0)
-            .track_scroll().overflow_hidden().px(dp(28, dpi)).py(dp(20, dpi)), "ActivityPage") { page, pp =>
-
-            // 2a. KStack Editorial Subscription Strip (常看订阅号)
-            let _ = page.container(pp, kgpui::div(7010).column(dp(14, dpi)).w(dp(feed_w, dpi)).flex_none()
-                .px(dp(20, dpi)).py(dp(16, dpi)).rounded(dp(16, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivitySubscriptionsBar") { sub_box, sbp =>
-                let _ = sub_box.container(sbp, kgpui::div(7011).row(dp(8, dpi)).items_center().w_full().h(dp(26, dpi)), "ActivitySubHeader") { sh, shp =>
-                    let _ = sh.child(shp, activity_align(kgpui::div(7012).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.strong, dp(12.5, dpi)).font_weight(600), rtl), theme::tr(zh, "Subscribed channels", "常看订阅号"));
-                    let cadence = str(theme::tr(zh, "Every ", "每 "), st.activity_refresh_minutes, theme::tr(zh, "m", " 分钟"));
-                    let _ = sh.child(shp, kgpui::div(7013).h(dp(18, dpi)).flex_none().text_right().foreground(p.faint, dp(11, dpi)), cadence[..]);
-                    if unread_count > 0 {
-                        let _ = sh.child(shp, kgpui::div(7014).h(dp(24, dpi)).px(dp(10, dpi)).flex_none().rounded_full()
-                            .bg(kgpui::rgba(p.tray)).hover(kgpui::rgba(p.hover)).outline(soft_rim, dp(1, dpi))
-                            .foreground(p.muted, dp(11, dpi)).font_weight(500)
-                            .on_click(ACT_ACTIVITY_MARK_ALL_READ), theme::tr(zh, "Mark all read", "全部已读"));
-                    }
-                    let unread_pill = kgpui::div(7026).h(dp(24, dpi)).px(dp(11, dpi)).flex_none().rounded_full()
-                        .bg(kgpui::rgba(if st.activity_unread_only { p.primary } else { p.tray }))
-                        .hover(kgpui::rgba(if st.activity_unread_only { p.primary_hover } else { p.hover }))
-                        .outline(kgpui::rgba(if st.activity_unread_only { p.primary } else { p.line }), dp(1, dpi))
-                        .foreground(if st.activity_unread_only { p.on_primary } else { p.ink }, dp(11, dpi))
-                        .font_weight(if st.activity_unread_only { 600 } else { 500 })
-                        .on_click(ACT_ACTIVITY_TOGGLE_UNREAD);
-                    let _ = sh.child(shp, unread_pill, theme::tr(zh, "Unread only", "仅看未读"));
-                };
-                let _ = sub_box.container(sbp, kgpui::div(7020).row(dp(8, dpi)).items_center().w_full().h(dp(68, dpi)), "ActivityAccountStrip") { strip, stp =>
-                    let all_active = st.activity_filter == activity::FILTER_ALL;
-                    let gh_active = st.activity_filter == activity::FILTER_GITHUB;
-                    let hn_active = st.activity_filter == activity::FILTER_HN;
-                    let rss_active = st.activity_filter == activity::FILTER_RSS;
-                    let x_active = st.activity_filter == activity::FILTER_X;
-                    let bmk_active = st.activity_filter == activity::FILTER_BOOKMARKED;
-
-                    // Tile 0: All Subscriptions
-                    let _ = strip.container(stp, kgpui::div(7022).column(dp(6, dpi)).items_center().justify_center().w(dp(86, dpi)).h(dp(68, dpi)).flex_none()
-                        .rounded(dp(12, dpi)).bg(kgpui::rgba(tile_act_bg, if all_active { 1.0 } else { 0.0 }))
-                        .outline(kgpui::rgba(p.strong, if all_active { 0.22 } else { 0.0 }), dp(1, dpi))
-                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_ALL), "SubAll") { a0, a0p =>
-                        let _ = a0.container(a0p, kgpui::div(70221).w(dp(38, dpi)).h(dp(38, dpi)).flex_none().rounded_full().items_center().justify_center()
-                            .outline(kgpui::rgba(p.strong, if all_active { 0.90 } else { 0.0 }), dp(1.8, dpi)), "SubAllAv") { av, avp =>
-                            brand_logo_box(av, avp, 0, 10, 32.0, dpi);
-                        };
-                        let l0 = str(theme::tr(zh, "All", "全部"), " · ", st.activity_items.len);
-                        let _ = a0.child(a0p, kgpui::div(70222).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if all_active { p.strong } else { p.muted }, dp(11.5, dpi)).font_weight(if all_active { 600 } else { 500 }), l0[..]);
-                    };
-
-                    // Tile 1: Official GitHub Trending (Octocat)
-                    let _ = strip.container(stp, kgpui::div(7023).column(dp(6, dpi)).items_center().justify_center().w(dp(96, dpi)).h(dp(68, dpi)).flex_none()
-                        .rounded(dp(12, dpi)).bg(kgpui::rgba(tile_act_bg, if gh_active { 1.0 } else { 0.0 }))
-                        .outline(kgpui::rgba(p.strong, if gh_active { 0.22 } else { 0.0 }), dp(1, dpi))
-                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_GITHUB), "SubGitHub") { a1, a1p =>
-                        let _ = a1.container(a1p, kgpui::div(70231).w(dp(38, dpi)).h(dp(38, dpi)).flex_none().rounded_full().items_center().justify_center()
-                            .outline(kgpui::rgba(p.strong, if gh_active { 0.90 } else { 0.0 }), dp(1.8, dpi)), "SubGhAv") { av, avp =>
-                            brand_logo_box(av, avp, 1, 11, 32.0, dpi);
-                        };
-                        let l1 = str("GitHub · ", github_count);
-                        let _ = a1.child(a1p, kgpui::div(70232).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if gh_active { p.strong } else { p.muted }, dp(11.5, dpi)).font_weight(if gh_active { 600 } else { 500 }), l1[..]);
-                    };
-
-                    // Tile 2: Official Hacker News
-                    let _ = strip.container(stp, kgpui::div(7027).column(dp(6, dpi)).items_center().justify_center().w(dp(94, dpi)).h(dp(68, dpi)).flex_none()
-                        .rounded(dp(12, dpi)).bg(kgpui::rgba(tile_act_bg, if hn_active { 1.0 } else { 0.0 }))
-                        .outline(kgpui::rgba(p.strong, if hn_active { 0.22 } else { 0.0 }), dp(1, dpi))
-                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_HN), "SubHN") { a2, a2p =>
-                        let _ = a2.container(a2p, kgpui::div(70271).w(dp(38, dpi)).h(dp(38, dpi)).flex_none().rounded_full().items_center().justify_center()
-                            .outline(kgpui::rgba(theme::hex(0xff6600), if hn_active { 0.90 } else { 0.0 }), dp(1.8, dpi)), "SubHnAv") { av, avp =>
-                            brand_logo_box(av, avp, 2, 12, 32.0, dpi);
-                        };
-                        let l2 = str("HN · ", hn_count);
-                        let _ = a2.child(a2p, kgpui::div(70272).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if hn_active { p.strong } else { p.muted }, dp(11.5, dpi)).font_weight(if hn_active { 600 } else { 500 }), l2[..]);
-                    };
-
-                    // Tile 3: AI & Tech RSS (Monochrome KStack badge)
-                    let _ = strip.container(stp, kgpui::div(7028).column(dp(6, dpi)).items_center().justify_center().w(dp(86, dpi)).h(dp(68, dpi)).flex_none()
-                        .rounded(dp(12, dpi)).bg(kgpui::rgba(tile_act_bg, if rss_active { 1.0 } else { 0.0 }))
-                        .outline(kgpui::rgba(p.strong, if rss_active { 0.22 } else { 0.0 }), dp(1, dpi))
-                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_RSS), "SubRSS") { ar, arp =>
-                        let _ = ar.container(arp, kgpui::div(70281).w(dp(38, dpi)).h(dp(38, dpi)).flex_none().rounded_full().items_center().justify_center()
-                            .outline(kgpui::rgba(p.strong, if rss_active { 0.90 } else { 0.0 }), dp(1.8, dpi)), "SubRssAv") { av, avp =>
-                            let _ = av.child(avp, kgpui::div(70283).w(dp(32, dpi)).h(dp(32, dpi)).rounded_full()
-                                .bg(kgpui::rgba(if p.dark { theme::hex(0x3a3b42) } else { theme::hex(0x27272a) }))
-                                .text_center().foreground(theme::hex(0xffffff), dp(11.5, dpi)).font_weight(700), "AI");
-                        };
-                        let lr = str(theme::tr(zh, "Tech/AI", "资讯"), " · ", rss_count);
-                        let _ = ar.child(arp, kgpui::div(70282).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if rss_active { p.strong } else { p.muted }, dp(11.5, dpi)).font_weight(if rss_active { 600 } else { 500 }), lr[..]);
-                    };
-
-                    // Tile 4: Official X
-                    let _ = strip.container(stp, kgpui::div(7024).column(dp(6, dpi)).items_center().justify_center().w(dp(74, dpi)).h(dp(68, dpi)).flex_none()
-                        .rounded(dp(12, dpi)).bg(kgpui::rgba(tile_act_bg, if x_active { 1.0 } else { 0.0 }))
-                        .outline(kgpui::rgba(p.strong, if x_active { 0.22 } else { 0.0 }), dp(1, dpi))
-                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_X), "SubX") { a3, a3p =>
-                        let _ = a3.container(a3p, kgpui::div(70241).w(dp(38, dpi)).h(dp(38, dpi)).flex_none().rounded_full().items_center().justify_center()
-                            .outline(kgpui::rgba(p.strong, if x_active { 0.90 } else { 0.0 }), dp(1.8, dpi)), "SubXAv") { av, avp =>
-                            brand_logo_box(av, avp, 3, 13, 32.0, dpi);
-                        };
-                        let l3 = str("X · ", x_count);
-                        let _ = a3.child(a3p, kgpui::div(70242).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if x_active { p.strong } else { p.muted }, dp(11.5, dpi)).font_weight(if x_active { 600 } else { 500 }), l3[..]);
-                    };
-
-                    // Tile 5: Saved Bookmarks (收藏)
-                    let _ = strip.container(stp, kgpui::div(7029).column(dp(6, dpi)).items_center().justify_center().w(dp(82, dpi)).h(dp(68, dpi)).flex_none()
-                        .rounded(dp(12, dpi)).bg(kgpui::rgba(tile_act_bg, if bmk_active { 1.0 } else { 0.0 }))
-                        .outline(kgpui::rgba(theme::hex(0xd97706), if bmk_active { 0.45 } else { 0.0 }), dp(1, dpi))
-                        .hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_FILTER_BOOKMARKED), "SubBmk") { ab, abp =>
-                        let _ = ab.container(abp, kgpui::div(70291).w(dp(38, dpi)).h(dp(38, dpi)).flex_none().rounded_full().items_center().justify_center()
-                            .outline(kgpui::rgba(theme::hex(0xd97706), if bmk_active { 0.90 } else { 0.0 }), dp(1.8, dpi)), "SubBmkAv") { av, avp =>
-                            let _ = av.child(avp, kgpui::div(70293).w(dp(32, dpi)).h(dp(32, dpi)).rounded_full()
-                                .bg(kgpui::rgba(theme::hex(0xd97706), if p.dark { 0.24 } else { 0.14 }))
-                                .text_center().foreground(theme::hex(0xd97706), dp(14, dpi)).font_weight(700), "★");
-                        };
-                        let lb = str(theme::tr(zh, "Saved", "收藏"), " · ", bmk_count);
-                        let _ = ab.child(abp, kgpui::div(70292).w_full().h(dp(16, dpi)).text_center().truncate().foreground(if bmk_active { p.strong } else { p.muted }, dp(11.5, dpi)).font_weight(if bmk_active { 600 } else { 500 }), lb[..]);
-                    };
-
-                    let _ = strip.child(stp, kgpui::div(7025).flex_1().h(dp(1, dpi)), "");
-                };
-            };
-
-            // 2b. Collapsible Subscription Sources Manager
-            if st.activity_preferences_open {
-                let _ = page.container(pp, kgpui::div(7030).column(dp(12, dpi)).w(dp(feed_w, dpi)).flex_none()
-                    .p(dp(20, dpi)).rounded(dp(16, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivityPrefs") { pref, prp =>
-                    let _ = pref.container(prp, kgpui::div(7031).row(dp(8, dpi)).items_center().h(dp(28, dpi)).w_full(), "ActivityPrefToggles") { row, rp =>
-                        let _ = row.child(rp, btn_quiet(7033, ACT_ACTIVITY_TOGGLE_GITHUB, st.activity_show_github, 102, p, dpi), "GitHub");
-                        let _ = row.child(rp, btn_quiet(7042, ACT_ACTIVITY_TOGGLE_HN, st.activity_show_hn, 96, p, dpi), "Hacker News");
-                        let _ = row.child(rp, btn_quiet(7043, ACT_ACTIVITY_TOGGLE_RSS, st.activity_show_rss, 92, p, dpi), theme::tr(zh, "Tech/AI RSS", "AI/科技源"));
-                        let _ = row.child(rp, btn_quiet(7032, ACT_ACTIVITY_TOGGLE_X, st.activity_show_x, 76, p, dpi), theme::tr(zh, "X source", "X 源"));
-                        var min_sc_s: u8[>..] = [];
-                        activity::format_horizon_score(st.radar_min_score, min_sc_s);
-                        let min_lbl = str(theme::tr(zh, "Score ≥ ", "信号分 ≥ "), min_sc_s[..]);
-                        let _ = row.child(rp, btn_quiet(7044, ACT_ACTIVITY_CYCLE_MIN_SCORE, st.radar_min_score > 0, 104, p, dpi), min_lbl[..]);
-                        let interval = str(theme::tr(zh, "Every ", "每 "), st.activity_refresh_minutes, theme::tr(zh, "m", " 分"));
-                        let _ = row.child(rp, btn_quiet(7035, ACT_ACTIVITY_CYCLE_REFRESH, false, 78, p, dpi), interval[..]);
-                    };
-                    let _ = pref.child(prp, field_label(7045, p, dpi), theme::tr(zh, "Focus topics (comma or newline separated)", "关注主题关键词（逗号或换行分隔，留空看全部）"));
-                    let tf = input_el(7046, FLD_RADAR_TOPICS, active_field, st.in_radar_topics.len > 0, p, dpi);
-                    let _ = pref.child(prp, tf, if st.in_radar_topics.len > 0 { st.in_radar_topics[..] } else { theme::tr(zh, "e.g. AI, Rust, LLM, security", "例如：AI, Rust, LLM, 开源") });
-                    let _ = pref.child(prp, field_label(7038, p, dpi), theme::tr(zh, "Custom X / RSS feed URL (HTTPS)", "自定义 X / RSS 订阅地址（HTTPS）"));
-                    let xf = input_el(7039, FLD_ACTIVITY_X, active_field, st.in_activity_x_feed_url.len > 0, p, dpi);
-                    let _ = pref.child(prp, xf, if st.in_activity_x_feed_url.len > 0 { st.in_activity_x_feed_url[..] } else { theme::tr(zh, "https://example.com/feed.xml", "填写公开 HTTPS RSS/Atom 地址同步至订阅服务") });
-                    let _ = pref.container(prp, kgpui::div(7040).row(0).items_center().justify_end().h(dp(32, dpi)).w_full(), "ActivityPrefActions") { ar, arp =>
-                        let _ = ar.child(arp, btn_sm(7041, ACT_ACTIVITY_SAVE, true, 92, p, dpi), theme::tr(zh, "Save & Sync", "保存并同步"));
-                    };
-                };
-            }
-
-            // 2c. Non-blocking warning strip
-            if st.activity_error.len > 0 && st.activity_items.len > 0 {
-                let _ = page.container(pp, kgpui::div(7050).row(dp(8, dpi)).items_center().w(dp(feed_w, dpi)).min_h(dp(38, dpi)).flex_none()
-                    .px(dp(14, dpi)).rounded(dp(12, dpi)).bg(kgpui::rgba(p.danger, 0.08)).outline(kgpui::rgba(p.danger, 0.22), dp(1, dpi)), "ActivityWarning") { warning, wp =>
-                    icon_box(warning, wp, 933, IC_TINT_DANGER, 233, 14.0, dpi);
-                    let _ = warning.child(wp, activity_align(kgpui::div(7051).flex_1().min_w(0).h(dp(20, dpi)).truncate().foreground(p.danger, dp(12, dpi)), rtl), st.activity_error[..]);
-                    let _ = warning.child(wp, btn_sm(7052, ACT_ACTIVITY_REFRESH, false, 64, p, dpi), theme::tr(zh, "Retry", "重试"));
-                };
-            }
-
-            // 2d. Skeleton Loading / Empty / Filtered Empty / Calm Editorial Subscription Cards
-            if st.activity_loading && st.activity_items.len == 0 {
-                for skeleton in 3 {
-                    let _ = page.container(pp, kgpui::div(7060 + skeleton).column(dp(12, dpi)).w(dp(feed_w, dpi)).h(dp(132, dpi)).flex_none()
-                        .p(dp(20, dpi)).rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivitySkeletonCard") { card, cp =>
-                        let _ = card.container(cp, kgpui::div(7064 + skeleton).row(dp(10, dpi)).items_center().w_full().h(dp(24, dpi)), "SkHead") { sh, shp =>
-                            let _ = sh.child(shp, kgpui::div(7068 + skeleton).w(dp(24, dpi)).h(dp(24, dpi)).flex_none().rounded_full().bg(kgpui::rgba(p.chip)), "");
-                            let _ = sh.child(shp, kgpui::div(7072 + skeleton).w(dp(120, dpi)).h(dp(12, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)), "");
-                        };
-                        let _ = card.child(cp, kgpui::div(7076 + skeleton).w(dp(feed_w * 0.68, dpi)).h(dp(16, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)), "");
-                        let _ = card.child(cp, kgpui::div(7080 + skeleton).w(dp(feed_w * 0.44, dpi)).h(dp(12, dpi)).rounded(dp(6, dpi)).bg(kgpui::rgba(p.chip)), "");
-                    };
-                }
-            } else if st.activity_items.len == 0 {
-                let _ = page.container(pp, kgpui::div(7090).column(dp(12, dpi)).w(dp(feed_w, dpi)).flex_none().py(dp(56, dpi)).items_center()
-                    .rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivityEmpty") { empty, ep =>
-                    brand_logo_box(empty, ep, 0, 14, 42.0, dpi);
-                    let title = if st.activity_error.len > 0 { theme::tr(zh, "Could not load feed", "订阅动态加载失败") } else { theme::tr(zh, "No activity yet", "暂时没有推送") };
-                    let _ = empty.child(ep, kgpui::div(7091).h(dp(24, dpi)).w_full().text_center().foreground(p.strong, dp(15.5, dpi)).font_weight(600), title);
-                    if st.activity_error.len > 0 { let _ = empty.child(ep, kgpui::div(7092).h(dp(20, dpi)).w_full().text_center().foreground(p.muted, dp(12, dpi)), st.activity_error[..]); }
-                    let _ = empty.child(ep, btn_sm(7093, ACT_ACTIVITY_REFRESH, true, 88, p, dpi), theme::tr(zh, "Try again", "重试"));
-                };
-            } else if visible_count == 0 {
-                let _ = page.container(pp, kgpui::div(7095).column(dp(10, dpi)).w(dp(feed_w, dpi)).flex_none().py(dp(52, dpi)).items_center()
-                    .rounded(dp(14, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi)), "ActivityFilteredEmpty") { empty, ep =>
-                    let empty_brand: i64 = if st.activity_filter == activity::FILTER_GITHUB { 1 }
-                        else if st.activity_filter == activity::FILTER_HN { 2 }
-                        else if st.activity_filter == activity::FILTER_X { 3 }
-                        else { 0 };
-                    brand_logo_box(empty, ep, empty_brand, 15, 40.0, dpi);
-                    let _ = empty.child(ep, kgpui::div(7096).h(dp(24, dpi)).w_full().text_center().foreground(p.strong, dp(15.5, dpi)).font_weight(600), theme::tr(zh, "No matching articles", "该订阅号暂无推送"));
-                    let fsub = if st.activity_filter == activity::FILTER_X && st.activity_x_feed_url.len == 0 {
-                        theme::tr(zh, "Connect an X feed URL in Sources to see X updates.", "在右上角「订阅管理」中添加 X 订阅地址即可查看。")
-                    } else {
-                        theme::tr(zh, "Try selecting another subscribed source.", "请切换其他订阅号查看。")
-                    };
-                    let _ = empty.child(ep, kgpui::div(7097).h(dp(20, dpi)).w_full().text_center().foreground(p.muted, dp(12, dpi)), fsub);
-                    let _ = empty.child(ep, btn_quiet(7098, ACT_ACTIVITY_FILTER_ALL, false, 88, p, dpi), theme::tr(zh, "Show all", "查看全部"));
-                };
-            } else {
-                var shown:     i64     = 0;
-                var time_buf:  u8[>..] = [];
-                var extra_sum: u8[>..] = [];
-                var repo_lbl:  u8[>..] = [];
-                var tr_key:    u8[>..] = [];
-                var delta_buf: u8[>..] = [];
-                var hero_rk:   u8[>..] = [];
-                var score_buf: u8[>..] = [];
-                for i in st.activity_items.len {
-                    if shown >= ACTIVITY_MAX_RENDER_ITEMS || i >= 100 { break; }
-                    let item = st.activity_items[i];
-                    if !activity::item_matches_view(st.activity_filter, st.activity_unread_only, item) { continue; }
-                    let src_k = activity::source_kind(item.source[..]);
-                    let brand_k: i64 = if src_k == activity::SRC_GITHUB { 1 }
-                        else if src_k == activity::SRC_HN { 2 }
-                        else if src_k == activity::SRC_X { 3 }
-                        else { 0 };
-                    let acc_name = if item.source_name.len > 0 { item.source_name[..] } else { activity::source_account_name(src_k, zh, st.lang) };
-                    let prof_lbl = activity::profile_label(item.profile[..], zh, st.lang);
-                    if item.score > 0 { activity::format_horizon_score(item.score, score_buf); } else { score_buf.clear(); }
-                    activity::format_published(item.published[..], now_ms, zh, st.lang, time_buf);
-                    let has_extra = activity::distinct_summary(item.title[..], item.summary[..], extra_sum);
-                    activity::extract_source_label(item.url[..], src_k, repo_lbl);
-                    let has_delta = activity::format_delta_badge(item, zh, st.lang, delta_buf);
-                    activity::item_translate_key(item, i, tr_key);
-                    let tr_idx = chat_state::find_translation(st, tr_key[..]);
-                    let tr_shown = tr_idx >= 0 && !st.translations[tr_idx].hidden &&
-                        (st.translations[tr_idx].status == translator::STATUS_LOADING ||
-                         st.translations[tr_idx].status == translator::STATUS_READY ||
-                         st.translations[tr_idx].status == translator::STATUS_FAILED);
-                    let is_hero = shown == 0;
-                    let base = 7100 + i * 40;
-                    let brand_serial = activity_card_brand_serial(shown);
-                    let tr_icon_serial = activity_card_icon_serial(shown, 0);
-                    let open_icon_serial = activity_card_icon_serial(shown, 1);
-                    let lang_col = theme::hex(activity::language_color_hex(item.lang[..]));
-                    let delta_col = if src_k == activity::SRC_HN { theme::hex(0xea580c) } else { p.green_ink };
-
-                    let card_el = kgpui::div(base).column(dp(12, dpi)).w(dp(feed_w, dpi)).flex_none()
-                        .p(dp(20, dpi)).rounded(dp(16, dpi)).bg(kgpui::rgba(card_bg)).outline(soft_rim, dp(1, dpi));
-                    let _ = page.container(pp, card_el, "ActivityArticleCard") { card, cp =>
-                        // Publisher Header: Brand Logo + Platform Name + Profile Tag + Signal Score
-                        let _ = card.container(cp, kgpui::div(base + 1).row(dp(8, dpi)).items_center().w_full().h(dp(24, dpi)).flex_none(), "ArticlePublisher") { pub_r, prp =>
-                            brand_logo_box(pub_r, prp, brand_k, brand_serial, 22.0, dpi);
-                            if !item.is_read {
-                                let _ = pub_r.child(prp, kgpui::div(base + 2).w(dp(6, dpi)).h(dp(6, dpi)).flex_none().rounded_full().bg(kgpui::rgba(p.strong)), "");
-                            }
-                            let _ = pub_r.child(prp, activity_align(kgpui::div(base + 3).h(dp(20, dpi)).flex_none().foreground(if item.is_read { p.muted } else { p.strong }, dp(13, dpi)).font_weight(600), rtl), acc_name);
-                            if prof_lbl.len > 0 {
-                                let _ = pub_r.child(prp, kgpui::div(base + 13).h(dp(20, dpi)).px(dp(7, dpi)).flex_none().rounded(dp(6, dpi))
-                                    .bg(kgpui::rgba(p.tray))
-                                    .foreground(p.muted, dp(10.5, dpi)).font_weight(500), prof_lbl);
-                            }
-                            if item.rank > 0 {
-                                let rk_str = str("#", item.rank);
-                                let _ = pub_r.child(prp, activity_align(kgpui::div(base + 4).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.faint, dp(11.5, dpi)).font_mono(), rtl), rk_str[..]);
-                            } else if item.author.len > 0 {
-                                let au_str = str("· ", item.author[..]);
-                                let _ = pub_r.child(prp, activity_align(kgpui::div(base + 4).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.muted, dp(11.5, dpi)), rtl), au_str[..]);
-                            } else {
-                                let _ = pub_r.child(prp, kgpui::div(base + 4).flex_1().h(dp(1, dpi)), "");
-                            }
-                            if score_buf.len > 0 {
-                                let sc_col = if item.score >= 85 { p.green_ink } else if item.score >= 70 { theme::hex(0xd97706) } else { p.muted };
-                                let _ = pub_r.child(prp, kgpui::div(base + 30).h(dp(20, dpi)).px(dp(7, dpi)).flex_none().rounded(dp(10, dpi))
-                                    .bg(kgpui::rgba(sc_col, if p.dark { 0.18 } else { 0.10 }))
-                                    .foreground(sc_col, dp(11, dpi)).font_weight(700), score_buf[..]);
-                            }
-                            if has_delta && !is_hero {
-                                let _ = pub_r.child(prp, kgpui::div(base + 5).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded(dp(11, dpi))
-                                    .bg(kgpui::rgba(delta_col, if p.dark { 0.16 } else { 0.10 })).foreground(delta_col, dp(11.5, dpi)).font_weight(600), delta_buf[..]);
-                            } else if time_buf.len > 0 {
-                                let _ = pub_r.child(prp, kgpui::div(base + 6).h(dp(18, dpi)).flex_none().text_right().foreground(p.faint, dp(11.5, dpi)), time_buf[..]);
-                            }
-                        };
-
-                        // Article Body: Featured Monochrome Obsidian Showcase Card (#1) vs Editorial Card (#2..#N)
-                        if is_hero {
-                            let hero_bg = if p.dark { theme::hex(0x16171b) } else { theme::hex(0x121316) };
-                            let hero_hv = if p.dark { theme::hex(0x1e2026) } else { theme::hex(0x1a1c21) };
-                            let hero_rim = kgpui::rgba(theme::hex(0xffffff), 0.10);
-                            let hero_el = kgpui::div(base + 7).column(dp(10, dpi)).w_full().flex_none().p(dp(22, dpi)).rounded(dp(13, dpi))
-                                .bg(kgpui::rgba(hero_bg)).outline(hero_rim, dp(1, dpi)).hover(kgpui::rgba(hero_hv)).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
-                            let _ = card.container(cp, hero_el, "ArticleHeroCover") { hero, hrp =>
-                                activity::format_hero_rank(item, zh, st.lang, hero_rk);
-                                let _ = hero.container(hrp, kgpui::div(base + 8).row(dp(8, dpi)).items_center().w_full().h(dp(22, dpi)), "HeroKicker") { hk, hkp =>
-                                    let _ = hk.child(hkp, kgpui::div(base + 9).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded(dp(6, dpi))
-                                        .bg(kgpui::rgba(theme::hex(0xffffff), 0.13)).foreground(theme::hex(0xf4f4f5), dp(11, dpi)).font_weight(600), hero_rk[..]);
-                                    if item.lang.len > 0 {
-                                        let _ = hk.container(hkp, kgpui::div(base + 24).row(dp(5, dpi)).items_center().h(dp(20, dpi)).flex_none(), "HeroLang") { hl, hlp =>
-                                            let _ = hl.child(hlp, kgpui::div(base + 25).w(dp(8, dpi)).h(dp(8, dpi)).flex_none().rounded_full().bg(kgpui::rgba(lang_col)), "");
-                                            let _ = hl.child(hlp, kgpui::div(base + 26).h(dp(18, dpi)).flex_none().foreground(theme::hex(0xd4d4d8), dp(11.5, dpi)).font_weight(500), item.lang[..]);
-                                        };
-                                    }
-                                    if item.metric_primary.len > 0 && src_k == activity::SRC_GITHUB {
-                                        let st_s = str("★ ", item.metric_primary[..]);
-                                        let _ = hk.child(hkp, kgpui::div(base + 27).h(dp(18, dpi)).flex_none().foreground(theme::hex(0xe3b341), dp(11.5, dpi)).font_weight(600), st_s[..]);
-                                    }
-                                    let _ = hk.child(hkp, kgpui::div(base + 10).flex_1().h(dp(1, dpi)), "");
-                                    if has_delta {
-                                        let hd_col = if src_k == activity::SRC_HN { theme::hex(0xff8c42) } else { theme::hex(0x4ade80) };
-                                        let _ = hk.child(hkp, kgpui::div(base + 28).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded(dp(11, dpi))
-                                            .bg(kgpui::rgba(hd_col, 0.16)).foreground(hd_col, dp(11.5, dpi)).font_weight(600), delta_buf[..]);
-                                    }
-                                };
-                                let _ = hero.child(hrp, activity_align(kgpui::div(base + 11).w_full().whitespace_normal().foreground(theme::hex(0xfafafa), dp(18.5, dpi)).font_weight(700), rtl), item.title[..]);
-                                if has_extra {
-                                    let _ = hero.child(hrp, activity_align(kgpui::div(base + 12).w_full().whitespace_normal().foreground(theme::hex(0xa1a1aa), dp(13.5, dpi)), rtl), extra_sum[..]);
-                                }
-                            };
-                        } else {
-                            let body_el = kgpui::div(base + 7).column(dp(7, dpi)).w_full().flex_none()
-                                .py(dp(6, dpi)).px(dp(8, dpi)).rounded(dp(10, dpi)).hover(kgpui::rgba(p.hover)).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
-                            let _ = card.container(cp, body_el, "ArticleRowBody") { body, bp =>
-                                let _ = body.child(bp, activity_align(kgpui::div(base + 11).w_full().whitespace_normal().foreground(if item.is_read { p.muted } else { p.strong }, dp(16, dpi)).font_weight(if item.is_read { 500 } else { 600 }), rtl), item.title[..]);
-                                if has_extra {
-                                    let _ = body.child(bp, activity_align(kgpui::div(base + 12).w_full().whitespace_normal().foreground(p.muted, dp(13.5, dpi)), rtl), extra_sum[..]);
-                                }
-                            };
-                        }
-
-                        // Optional Inline Translation Block (soft tinted surface, zero left blue bar)
-                        if tr_shown {
-                            let tr_rec = st.translations[tr_idx];
-                            let _ = card.container(cp, kgpui::div(base + 14).column(dp(4, dpi)).w_full().flex_none()
-                                .px(dp(14, dpi)).py(dp(10, dpi)).rounded(dp(10, dpi)).bg(kgpui::rgba(p.tray))
-                                .outline(soft_rim, dp(1, dpi)), "ArticleTranslation") { trb, trp =>
-                                let tr_body = if tr_rec.status == translator::STATUS_LOADING {
-                                    theme::tr(zh, "Translating…", "正在翻译…")
-                                } else if tr_rec.status == translator::STATUS_FAILED {
-                                    theme::tr(zh, "Translation failed", "翻译失败，请点击重试")
-                                } else {
-                                    tr_rec.translated[..]
-                                };
-                                let tr_col = if tr_rec.status == translator::STATUS_FAILED { p.danger } else { p.ink };
-                                let _ = trb.child(trp, activity_align(kgpui::div(base + 15).w_full().whitespace_normal().foreground(tr_col, dp(13, dpi)), rtl), tr_body);
-                                if tr_rec.status == translator::STATUS_READY {
-                                    let _ = trb.child(trp, activity_align(kgpui::div(base + 16).w_full().h(dp(15, dpi)).foreground(p.faint, dp(10.5, dpi)), rtl), theme::tr(zh, "Powered by free translation", "由免费翻译引擎提供支持"));
-                                }
-                            };
-                        }
-
-                        // Quiet Bottom Metadata + Actions Row (Linguist language dot & stars OR HN comments + Translate + Read Original)
-                        let _ = card.child(cp, kgpui::div(base + 23).w_full().h(dp(1, dpi)).flex_none().bg(soft_rim), "");
-                        let _ = card.container(cp, kgpui::div(base + 17).row(dp(10, dpi)).items_center().w_full().h(dp(26, dpi)).flex_none()
-                            .pt(dp(2, dpi)), "ArticleFooter") { ft, ftp =>
-                            if !is_hero && src_k == activity::SRC_GITHUB && (item.lang.len > 0 || item.metric_primary.len > 0) {
-                                if item.lang.len > 0 {
-                                    let _ = ft.container(ftp, kgpui::div(base + 24).row(dp(5, dpi)).items_center().h(dp(18, dpi)).flex_none(), "FootLang") { fl, flp =>
-                                        let _ = fl.child(flp, kgpui::div(base + 25).w(dp(8, dpi)).h(dp(8, dpi)).flex_none().rounded_full().bg(kgpui::rgba(lang_col)), "");
-                                        let _ = fl.child(flp, kgpui::div(base + 26).h(dp(18, dpi)).flex_none().foreground(p.muted, dp(12, dpi)).font_weight(500), item.lang[..]);
-                                    };
-                                }
-                                if item.metric_primary.len > 0 {
-                                    let st_lbl = str("★ ", item.metric_primary[..]);
-                                    let _ = ft.child(ftp, kgpui::div(base + 29).h(dp(18, dpi)).flex_none().foreground(p.muted, dp(12, dpi)).font_weight(500), st_lbl[..]);
-                                }
-                                let _ = ft.child(ftp, kgpui::div(base + 18).flex_1().h(dp(1, dpi)), "");
-                            } else if src_k == activity::SRC_HN && item.metric_delta.len > 0 {
-                                let hn_meta = str(item.metric_delta[..], " ", theme::tr(zh, "comments", "条评论"), " · ", repo_lbl[..]);
-                                let _ = ft.child(ftp, activity_align(kgpui::div(base + 18).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.faint, dp(11.5, dpi)), rtl), hn_meta[..]);
-                            } else {
-                                let _ = ft.child(ftp, activity_align(kgpui::div(base + 18).flex_1().min_w(0).h(dp(18, dpi)).truncate().foreground(p.faint, dp(11.5, dpi)), rtl), repo_lbl[..]);
-                            }
-                            let bmk_lbl = if item.is_bookmarked { theme::tr(zh, "★ Saved", "★ 已收藏") } else { theme::tr(zh, "☆ Save", "☆ 收藏") };
-                            let bmk_btn = paint_ghost(kgpui::div(base + 31).row(dp(3, dpi)).items_center().justify_center().h(dp(26, dpi)).px(dp(8, dpi)).rounded(dp(7, dpi)).flex_none(), p.hover, p.chip)
-                                .foreground(if item.is_bookmarked { theme::hex(0xd97706) } else { p.muted }, dp(12, dpi)).font_weight(500).on_click(ACT_ACTIVITY_BOOKMARK_BASE + i);
-                            let _ = ft.child(ftp, bmk_btn, bmk_lbl);
-                            let tr_btn_lbl = if tr_shown { theme::tr(zh, "Hide translation", "收起译文") } else { theme::tr(zh, "Translate", "翻译") };
-                            let tr_btn = paint_ghost(kgpui::div(base + 19).row(dp(4, dpi)).items_center().justify_center().h(dp(26, dpi)).px(dp(9, dpi)).rounded(dp(7, dpi)).flex_none(), p.hover, p.chip)
-                                .foreground(if tr_shown { p.strong } else { p.muted }, dp(12, dpi)).font_weight(500).on_click(ACT_ACTIVITY_TRANSLATE_BASE + i);
-                            let _ = ft.container(ftp, tr_btn, "ArticleTrBtn") { tb, tbp =>
-                                icon_box(tb, tbp, 919, if tr_shown { IC_TINT_INK } else { IC_TINT_MUTED }, tr_icon_serial, 13.0, dpi);
-                                let _ = tb.child(tbp, kgpui::div(base + 20).h(dp(16, dpi)).flex_none(), tr_btn_lbl);
-                            };
-                            let open_lbl = if src_k == activity::SRC_GITHUB { theme::tr(zh, "View repo", "查看项目") } else { theme::tr(zh, "Read original", "阅读原文") };
-                            let open_btn = kgpui::div(base + 21).row(dp(3, dpi)).items_center().justify_center().h(dp(26, dpi)).px(dp(10, dpi)).rounded(dp(7, dpi)).flex_none()
-                                .bg(kgpui::rgba(p.tray)).hover(kgpui::rgba(p.hover)).outline(soft_rim, dp(1, dpi))
-                                .foreground(p.strong, dp(12, dpi)).font_weight(600).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
-                            let _ = ft.container(ftp, open_btn, "ArticleOpenBtn") { ob, obp =>
-                                let _ = ob.child(obp, kgpui::div(base + 22).h(dp(16, dpi)).flex_none(), open_lbl);
-                                icon_box(ob, obp, chevron_ic, IC_TINT_INK, open_icon_serial, 11.5, dpi);
-                            };
-                        };
-                    };
-                    shown += 1;
-                }
-                if shown > 0 {
-                    let end_lbl = str(theme::tr(zh, "Showing all ", "已显示全部 "), shown, theme::tr(zh, " articles", " 篇动态"));
-                    let _ = page.child(pp, kgpui::div(7099).w(dp(feed_w, dpi)).h(dp(36, dpi)).flex_none().text_center()
-                        .foreground(p.faint, dp(11.5, dpi)), end_lbl[..]);
-                }
-            }
-        };
-
-        // 3. Floating Back-to-Top FAB (appears once scrolled down past 140dp)
-        if st.activity_scroll_y > 140.0 {
-            let fab_base = kgpui::div(7094).absolute().bottom(dp(24, dpi))
-                .w(dp(42, dpi)).h(dp(42, dpi)).rounded_full().items_center().justify_center()
-                .bg(kgpui::rgba(p.primary)).hover(kgpui::rgba(p.primary_hover))
-                .outline(kgpui::rgba(if p.dark { theme::hex(0xffffff) } else { theme::hex(0x000000) }, 0.12), dp(1, dpi))
-                .on_click(ACT_ACTIVITY_SCROLL_TOP);
-            let fab_el = elevate_popover(if rtl { fab_base.left(dp(24, dpi)) } else { fab_base.right(dp(24, dpi)) }, p.dark, dpi);
-            let _ = root.container(rp_root, fab_el, theme::tr(zh, "Back to top", "回到顶部")) { fb_c, fbp =>
-                icon_box(fb_c, fbp, 940, IC_TINT_WHITE, 223, 18.0, dpi);
-            };
-        }
-    };
-}
-
-// Read neighboring messages by reference. Each message owns several KiB
-// of inline payload buffers that grouping does not need to copy.
 fn joins_previous(previous: const chat_state::ChatMessage&, current: const chat_state::ChatMessage&) -> bool {
     if previous.is_recalled || current.is_recalled || previous.msg_type[..] == message::MSG_SYS ||
        current.msg_type[..] == message::MSG_SYS || current.sender_id.len == 0 ||
@@ -8197,9 +7484,7 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let rail_h = viewport.h / dpi;
                         let rail_y_target: f32 = if st.nav == chat_state::NAV_CHATS { 87.0 }
                             else if st.nav == chat_state::NAV_CONTACTS { 130.0 }
-                            else if st.nav == chat_state::NAV_ACTIVITY { 173.0 }
-                            else if st.nav == chat_state::NAV_KCODE { 216.0 }
-                            else if st.nav == chat_state::NAV_TRADE { 259.0 }
+                            else if st.nav == chat_state::NAV_TRADE { 173.0 }
                             else { rail_h - 45.0 };
                         let rail_ind_y = motion::follow_scalar(motion::engine.nav_ind, rail_y_target, 0.24);
                         let _ = nav.child(np, kgpui::div(1092).absolute().left(dp((RAIL_W - 34.0) / 2.0, dpi)).top(dp(rail_ind_y, dpi))
@@ -8210,8 +7495,6 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                             .on_click(ACT_NAV_SETTINGS), me[..], st.session.nickname[..]);
                         let _ = nav.child(np, rail_nav_btn(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, 34, p, dpi), "", theme::tr(zh, "Chats", "消息"));
                         let _ = nav.child(np, rail_nav_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, 34, p, dpi), "", theme::tr(zh, "Contacts", "通讯录"));
-                        let _ = nav.child(np, rail_nav_btn(108, ACT_NAV_ACTIVITY, st.nav == chat_state::NAV_ACTIVITY, 34, p, dpi), "", theme::tr(zh, "Activity", "动态"));
-                        let _ = nav.child(np, rail_nav_btn(107, ACT_NAV_KCODE, st.nav == chat_state::NAV_KCODE, 34, p, dpi), "", theme::tr(zh, "Work", "工作"));
                         let _ = nav.child(np, kgpui::div(109).flex_1().w_full(), "");
                         let show_rail_upd = st.update_state == chat_state::UPD_AVAILABLE ||
                                             st.update_state == chat_state::UPD_DOWNLOADING ||
@@ -8278,14 +7561,6 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 .w(dp(if unread > 99 { 26 } else if unread > 9 { 20 } else { 16 }, dpi)).h(dp(16, dpi)).rounded_full().bg(kgpui::rgba(theme::hex(0xf54e53)))
                                 .outline(kgpui::rgba(p.rail), dp(1.5, dpi))
                                 .foreground(theme::hex(0xffffff), dp(10, dpi)).font_weight(600).on_click(ACT_NAV_CHATS), unread_lbl[..]);
-                        }
-                        let act_unread = chat_state::activity_unread_count(st);
-                        if act_unread > 0 {
-                            let act_lbl: u8[>..] = if act_unread > 99 { str("99+") } else { str(act_unread) };
-                            let _ = nav.child(np, kgpui::div(13012).absolute().top(dp(168, dpi)).right(dp(if act_unread > 99 { 4 } else if act_unread > 9 { 6 } else { 8 }, dpi))
-                                .w(dp(if act_unread > 99 { 26 } else if act_unread > 9 { 20 } else { 16 }, dpi)).h(dp(16, dpi)).rounded_full().bg(kgpui::rgba(theme::hex(0xf54e53)))
-                                .outline(kgpui::rgba(p.rail), dp(1.5, dpi))
-                                .foreground(theme::hex(0xffffff), dp(10, dpi)).font_weight(600).on_click(ACT_NAV_ACTIVITY), act_lbl[..]);
                         }
                     };
 
@@ -9783,10 +9058,6 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                                 };
                             } else if st.nav == chat_state::NAV_CONTACTS {
                                 directory(ac, acp, st, active_field, sidebar, blue, p, dpi);
-                            } else if st.nav == chat_state::NAV_ACTIVITY {
-                                render_activity_view(ac, acp, st, active_field, p, dpi, width, vp_h, now);
-                            } else if st.nav == chat_state::NAV_KCODE {
-                                render_kcode_workspace(ac, acp, st, active_field, sidebar, zh, p, dpi);
                             } else if st.nav == chat_state::NAV_TRADE {
                                 render_trade_workspace(ac, acp, st, zh, p, dpi);
                             } else {

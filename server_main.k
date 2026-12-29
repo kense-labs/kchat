@@ -11,7 +11,6 @@ import os;
 import channel;
 import kboot_ddd;
 import kboot_orm;
-import server.application.radar_service;
 import server.infrastructure.db_dialect;
 import server.infrastructure.schema;
 import server.infrastructure.ws_hub;
@@ -23,39 +22,6 @@ import server.interfaces.api_gateway;
 import server.interfaces.admin_gateway;
 import server.interfaces.connect_gateway;
 import server.interfaces.plugin_broker;
-
-struct RadarWorkerCfg {
-    db_spec: u8[..512] = "",
-}
-
-// Background Horizon Radar ingestion thread for `kchat-api`.
-// Opens its own DB connection so periodic upstream fetching never blocks
-// the HTTP reactor or shares a connection handle across threads.
-thread_fn radar_sync_worker(cfg_ch: channel::Channel<RadarWorkerCfg>, stop_ch: channel::Channel<i32>) {
-    let cfg, ok = channel::recv_blocking<RadarWorkerCfg>(cfg_ch);
-    if !ok || cfg.db_spec.len == 0 { return; }
-    var wlabel: u8[>..] = [];
-    var wdb, werr = db_dialect::open_db(cfg.db_spec[..], wlabel);
-    if kboot_ddd::is_err(werr) { return; }
-    defer kboot_orm::db_close(wdb);
-    db_dialect::apply_session_pragmas(wdb);
-
-    var ticks: i32 = 58; // trigger initial sync ~2s after startup
-    loop {
-        if channel::is_closed<i32>(stop_ch) || is_cancelled() { break; }
-        let _, got = channel::try_recv<i32>(stop_ch);
-        if got > 0 { break; }
-        ticks += 1;
-        if ticks >= 60 {
-            ticks = 0;
-            let n = radar_service::sync_all_apps(wdb, kboot_ddd::now_ms(), false);
-            if n > 0 {
-                write_stdout(str("[kchat-api] Horizon Radar background synced ", n, " item(s)\n"));
-            }
-        }
-        sleep_ms(1000);
-    }
-}
 
 fn parse_port_from_url(url: const u8[:], def: i32) -> i32 {
     let last_colon = rfind(url, ":");
@@ -176,31 +142,6 @@ fn main() {
 
     if cmd[..] == "api" {
         if port <= 0 { port = 9001; }
-        if api_gateway::init_activity_cache() {
-            write_stdout("[kchat-api] Redis activity cache configured\n");
-        }
-        defer api_gateway::close_activity_cache();
-
-        var autosync_env: u8[>..] = [];
-        let run_radar_bg = !(env("KCHAT_RADAR_AUTOSYNC", autosync_env) && autosync_env[..] == "0");
-        var radar_cfg_ch = channel::open<RadarWorkerCfg>(1);
-        var radar_stop_ch = channel::open<i32>(1);
-        var radar_tid: i64 = 0;
-        if run_radar_bg && db_path.len <= 512 {
-            var rcfg = RadarWorkerCfg { .. };
-            rcfg.db_spec.append(db_path[..]);
-            let _ = channel::try_send<RadarWorkerCfg>(radar_cfg_ch, rcfg);
-            radar_tid = thread_spawn(radar_sync_worker, radar_cfg_ch, radar_stop_ch);
-            write_stdout("[kchat-api] Horizon Radar background sync worker started (10m cadence)\n");
-        }
-        defer {
-            channel::close<RadarWorkerCfg>(radar_cfg_ch);
-            channel::close<i32>(radar_stop_ch);
-            if radar_tid != 0 { thread_wait(radar_tid); }
-            channel::release<RadarWorkerCfg>(radar_cfg_ch);
-            channel::release<i32>(radar_stop_ch);
-        };
-
         write_stdout(str("[kchat-api] listening on http://", host[..], ":", port,
                          " (/kchat/api/*, ws_push_port=", ws_port, ")\n"));
         let rc = reactor::serve(host[..], port, 0) { is_tick, req, resp, now =>

@@ -18,7 +18,7 @@ const AUTH_BG_W:      i64 = 320;
 const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
-    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 108, 107, 111, 112,
+    160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 111, 112,
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
@@ -42,10 +42,6 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 208 || id == 905 { return "M15 4L20 9L16 13L17 17L13 13L6 20L11 13L7 9L11 10Z"; }
     if id == 554 { return "M18 8A6 6 0 1 0 6 8V15L3 18H21L18 15ZM10 21H14"; }
     if id == 555 { return "M4 6H20V10H4ZM4 14H20V18H4ZM7 8H7.5M7 16H7.5"; }
-    // ActivityBar Horizon / Activity card + pulse (outline when idle, filled + cutout pulse when active).
-    if id == 108 { return "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5"; }
-    // ActivityBar Work / Workbench: sleek 2x2 rounded bento grid + top-right 4-point AI sparkle (outline idle, filled active).
-    if id == 107 { return "M5 3H8.5Q10.5 3 10.5 5V8.5Q10.5 10.5 8.5 10.5H5Q3 10.5 3 8.5V5Q3 3 5 3ZM5 13.5H8.5Q10.5 13.5 10.5 15.5V19Q10.5 21 8.5 21H5Q3 21 3 19V15.5Q3 13.5 5 13.5ZM15.5 13.5H19Q21 13.5 21 15.5V19Q21 21 19 21H15.5Q13.5 21 13.5 19V15.5Q13.5 13.5 15.5 13.5ZM17.3 2.6Q17.3 6.7 21.4 6.7Q17.3 6.7 17.3 10.8Q17.3 6.7 13.2 6.7Q17.3 6.7 17.3 2.6Z"; }
     // ActivityBar top Search button (KStack shell search).
     if id == 111 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     // ActivityBar Theme toggle (Sun in light mode; Moon rendered for dark variant in load_icons).
@@ -192,19 +188,11 @@ fn glyph(id: i64) -> kgpui::Asset {
 }
 
 fn is_rail_icon(id: i64) -> bool {
-    return id == 102 || id == 103 || id == 105 || id == 107 || id == 108 || id == 111 || id == 112;
+    return id == 102 || id == 103 || id == 105 || id == 111 || id == 112;
 }
 
 fn is_accent_icon(id: i64) -> bool {
     return id == 104 || id == 227 || id == 925 || (id >= 550 && id <= 558);
-}
-
-fn subtract_mask(dst: kgpui::StrokeMask&, cut: const kgpui::StrokeMask&)
-    requires dst.bits.len == cut.bits.len
-{
-    for i in dst.bits.len {
-        dst.bits[i] = dst.bits[i] & (65535 ^ cut.bits[i]);
-    }
 }
 
 fn icon(id: i64, active: bool, accent: i32 = theme::ACCENT_NEUTRAL, dark: bool = true) -> kgpui::Asset {
@@ -242,16 +230,6 @@ fn load_icons(images: desktop::Images&) -> bool {
                         if !body.svg_path("M13.5 7A4.5 4.5 0 1 1 4.5 7A4.5 4.5 0 1 1 13.5 7ZM0.5 20.5C0.5 11.5 17.5 11.5 17.5 20.5Z", 3) ||
                            !bars.svg_path("M16 8H23M17 12H22M19 16H22", 3) { return false; }
                         if !mask.fill_svg(body) || !mask.stroke_svg(bars, 5.4) { return false; }
-                    } else if active && id == 107 {
-                        if !mask.fill_svg(path) { return false; }
-                    } else if active && id == 108 {
-                        var box = kgpui::SvgPath { .. };
-                        var inner = kgpui::SvgPath { .. };
-                        var cut = kgpui::StrokeMask { .. };
-                        if !box.svg_path("M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4Z", 3) ||
-                           !inner.svg_path("M5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5", 3) || !cut.reset(72, 72) { return false; }
-                        if !mask.fill_svg(box) || !cut.stroke_svg(inner, 5.4) { return false; }
-                        subtract_mask(mask, cut);
                     } else if active && id == 105 {
                         if !mask.fill_svg(path, kgpui::FillRule.EvenOdd) { return false; }
                     } else if active && id == 111 {

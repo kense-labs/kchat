@@ -16,7 +16,6 @@ import src.domain.message;
 import src.domain.chat_links;
 import src.domain.link_preview;
 import src.domain.emoji_catalog;
-import src.domain.activity;
 import src.domain.translator;
 import src.domain.mobile_nav;
 import src.domain.mobile_input;
@@ -1610,10 +1609,6 @@ fn test_all_mobile_screens_and_rtl() {
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
 
-    ui.tab = mobile_nav::TAB_ACTIVITY;
-    let _ = mobile_ui::render_frame(fb, st, ui, buf);
-    verify_kmob_frame(buf[..], false);
-
     ui.tab = mobile_nav::TAB_ME;
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
@@ -1636,13 +1631,6 @@ fn test_all_mobile_screens_and_rtl() {
         verify_kmob_frame(buf[..], false);
     }
 
-    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_SETTINGS_DETAIL);
-    ui.settings_sub = 4;
-    let _ = mobile_ui::render_frame(fb,st,ui,buf);
-    var source_rows: i32 = 0;
-    for h in fb.hits { if h.action == mobile_theme::ACT_FEED_SETTING { source_rows += 1; } }
-    assert(source_rows == 7);
-    ui.settings_sub = 0;
     // 4. Chat Room: Pre-Send Translation + Hold-to-Talk Overlay + Unicode Emoji Search + Multi-Select + RTL
     mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_CHAT);
     ui.focused_field = mobile_theme::MFLD_COMPOSER;
@@ -2123,118 +2111,6 @@ fn test_ios_iloader_compliance_and_updater() {
     assert(rel.has_update);
     assert(rel.asset_name[..] == "KChat-v0.2.20-ios-iloader.ipa");
     assert(rel.checksum_browser_url[..] == "https://github.com/dl/SHA256SUMS");
-}
-
-fn test_activity_feed_wechat_ui_and_i18n() {
-    // 1. Domain contract & multi-language assertions (ZH / EN / FA)
-    assert(mobile_nav::TAB_ACTIVITY == 2 && mobile_nav::TAB_ME == 3);
-    assert(mobile_nav::clamp_tab(-1) == 0 && mobile_nav::clamp_tab(2) == 2 && mobile_nav::clamp_tab(9) == 3);
-    assert(activity::clamp_filter(-5) == activity::FILTER_ALL);
-    assert(activity::clamp_filter(1) == activity::FILTER_GITHUB);
-    assert(activity::clamp_filter(2) == activity::FILTER_HN);
-    assert(activity::clamp_filter(3) == activity::FILTER_X);
-    assert(activity::clamp_filter(4) == activity::FILTER_RSS);
-    assert(activity::clamp_filter(5) == activity::FILTER_BOOKMARKED);
-    assert(activity::clamp_filter(99) == activity::FILTER_ALL);
-    var sc_fmt: u8[>..] = [];
-    activity::format_horizon_score(95, sc_fmt);
-    assert(sc_fmt[..] == "9.5");
-    assert(activity::profile_label("ai-frontier", true, message::LANG_ZH) == "AI 前沿");
-    assert(activity::profile_label("open-source", false, message::LANG_EN) == "Open Source");
-    assert(activity::clamp_rank(-3) == 0 && activity::clamp_rank(5) == 5 && activity::clamp_rank(250) == 100);
-    assert(activity::language_color_hex("Python") == 0x3572a5);
-    assert(activity::language_color_hex("Rust") == 0xdea584);
-    assert(activity::next_refresh_minutes(5) == 15);
-    assert(activity::next_refresh_minutes(15) == 30);
-    assert(activity::next_refresh_minutes(30) == 60);
-    assert(activity::next_refresh_minutes(60) == 5);
-    assert(activity::classify_category("release(v0.2.19): cross-platform 6-arch release") == activity::CAT_RELEASE);
-    assert(activity::classify_category("fix(desktop): keep Cocoa bridge off Linux") == activity::CAT_FIX);
-    assert(activity::classify_category("feat(mobile): add WeChat feed") == activity::CAT_FEAT);
-    assert(activity::classify_category("test(packaging): launch ARM64 DEB") == activity::CAT_TEST);
-
-    // Deduplicate summary when identical or prefix-matching title
-    var dsum: u8[>..] = [];
-    assert(!activity::distinct_summary("release(v0.2.19): cross-platform", "release(v0.2.19): cross-platform", dsum));
-    assert(activity::distinct_summary("release(v0.2.19): cross-platform", "Ships macOS, Linux, Windows, Android and iOS builds.", dsum));
-    assert(dsum.len > 10);
-
-    // Localized Official Platform names & human-friendly timestamps (no raw ISO-8601 UTC leak!)
-    assert(activity::source_account_name(activity::SRC_GITHUB, true, message::LANG_ZH) == "GitHub 趋势榜");
-    assert(activity::source_account_name(activity::SRC_GITHUB, false, message::LANG_EN) == "GitHub Trending");
-    assert(activity::source_account_name(activity::SRC_GITHUB, false, message::LANG_FA) == "ترند گیت‌هاب");
-    assert(activity::source_account_name(activity::SRC_HN, true, message::LANG_ZH) == "Hacker News");
-
-    var tfmt: u8[>..] = [];
-    var parsed_ms: i64 = 0; var pm: i32 = 0; var pd: i32 = 0;
-    assert(activity::parse_iso8601_ms("2026-12-26T20:10:47Z", parsed_ms, pm, pd));
-    assert(pm == 12 && pd == 26 && parsed_ms > 0);
-    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 300000, true, message::LANG_ZH, tfmt);
-    assert(tfmt[..] == "5分钟前");
-    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 300000, false, message::LANG_FA, tfmt);
-    assert(tfmt[..] == "5 دقیقه پیش");
-    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 7200000, false, message::LANG_EN, tfmt);
-    assert(tfmt[..] == "2h ago");
-    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 259200000, false, message::LANG_EN, tfmt);
-    assert(tfmt[..] == "3d ago");
-    activity::format_published("2026-12-26T20:10:47Z", parsed_ms + 864000000, false, message::LANG_EN, tfmt);
-    assert(tfmt[..] == "Dec 26");
-
-    // 2. Render Mobile WeChat Subscription Feed tab across Light, Dark, Persian RTL, Skeleton, Filter, and Inline Translation
-    var st = chat_state::KChatState { .. };
-    var ui = mobile_theme::MobileUiState { w: 393, h: 852, scale: 3, safe_top: 44, safe_bottom: 24, now_ms: parsed_ms + 3600000, .. };
-    var fb = mobile_kmob::FrameBuilder { .. };
-    var buf: u8[>..] = [];
-
-    chat_state::seed_demo_state(st);
-    assert(st.activity_items.len >= 3);
-    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_TABS);
-    ui.tab = mobile_nav::TAB_ACTIVITY;
-
-    // Light ZH
-    chat_state::set_language(st, message::LANG_ZH, false);
-    chat_state::set_rtl_mode(st, message::RTL_AUTO);
-    st.dark = false; st.theme_mode = 2;
-    let _ = mobile_ui::render_frame(fb, st, ui, buf);
-    verify_kmob_frame(buf[..], false);
-
-    // Inline translation + bookmark + unread toggle on hero article + re-render
-    assert(chat_state::trigger_translate_activity(st, 0));
-    assert(chat_state::toggle_activity_bookmark(st, 0) && st.activity_items[0].is_bookmarked);
-    assert(chat_state::activity_bookmarked_count(st) == 1);
-    chat_state::mark_activity_item_read(st, 0);
-    assert(st.activity_items[0].is_read);
-    st.activity_filter = activity::FILTER_BOOKMARKED;
-    let _ = mobile_ui::render_frame(fb, st, ui, buf);
-    verify_kmob_frame(buf[..], false);
-    st.activity_filter = activity::FILTER_ALL;
-    st.activity_unread_only = true;
-    let _ = mobile_ui::render_frame(fb, st, ui, buf);
-    verify_kmob_frame(buf[..], false);
-    st.activity_unread_only = false;
-
-    // Dark Persian RTL + X filter
-    chat_state::set_language(st, message::LANG_FA, true);
-    chat_state::set_rtl_mode(st, message::RTL_AUTO);
-    assert(st.rtl);
-    st.dark = true; st.theme_mode = 1;
-    st.activity_filter = activity::FILTER_X;
-    let _ = mobile_ui::render_frame(fb, st, ui, buf);
-    verify_kmob_frame(buf[..], false);
-
-    // Shimmer Skeleton Loading State
-    st.activity_items.clear();
-    st.activity_loading = true;
-    let _ = mobile_ui::render_frame(fb, st, ui, buf);
-    verify_kmob_frame(buf[..], false);
-    assert(fb.needs_tick);
-
-    // Hex address fallback glyph skips 0x prefix (matches Desktop avatar_label)
-    var hex_g: u8[>..] = [];
-    mobile_theme::first_utf8_glyph("0x8060...c22b", hex_g);
-    assert(hex_g[..] == "8");
-    mobile_theme::first_utf8_glyph("Ramin", hex_g);
-    assert(hex_g[..] == "R");
 }
 
 fn test_mobile_logout() {
@@ -2961,25 +2837,23 @@ fn test_mention_picker() {
 }
 
 fn test_wallet_password_fields() {
-    let fields: i32[23] = [
+    let fields: i32[20] = [
         mobile_theme::MFLD_NONE, mobile_theme::MFLD_COMPOSER, mobile_theme::MFLD_SERVER_URL,
         mobile_theme::MFLD_ORG_ID, mobile_theme::MFLD_SEARCH, mobile_theme::MFLD_USER_FIND,
         mobile_theme::MFLD_GROUP_NAME, mobile_theme::MFLD_ZHIPU_KEY, mobile_theme::MFLD_EMOJI_SEARCH,
         mobile_theme::MFLD_MY_NICK, mobile_theme::MFLD_GRP_ANNOUNCE, mobile_theme::MFLD_GRP_NICK,
         mobile_theme::MFLD_GREET, mobile_theme::MFLD_CONTACT_REMARK, mobile_theme::MFLD_GROUP_TITLE,
-        mobile_theme::MFLD_FEED_X, mobile_theme::MFLD_FEED_GITHUB, mobile_theme::MFLD_FEEDBACK,
-        mobile_theme::MFLD_MENTION, mobile_theme::MFLD_MEMBER_SEARCH, mobile_theme::MFLD_RADAR_TOPICS,
+        mobile_theme::MFLD_FEEDBACK, mobile_theme::MFLD_MENTION, mobile_theme::MFLD_MEMBER_SEARCH,
         mobile_theme::MFLD_WALLET, mobile_theme::MFLD_CONFIRM,
     ];
-    for i in 23 {
-        for j in 23 {
+    for i in 20 {
+        for j in 20 {
             if i != j { assert(fields[i] != fields[j]); }
         }
     }
     assert(mobile_theme::is_wallet_field(mobile_theme::MFLD_WALLET));
     assert(mobile_theme::is_wallet_field(mobile_theme::MFLD_CONFIRM));
     assert(!mobile_theme::is_wallet_field(mobile_theme::MFLD_GROUP_TITLE));
-    assert(!mobile_theme::is_wallet_field(mobile_theme::MFLD_FEED_X));
 
     var st = chat_state::KChatState { .. };
     st.device_form = true;
@@ -3043,7 +2917,6 @@ fn main() {
     test_motion_engine_and_midframes();
     test_contact_remark_sync_and_chat_skeleton();
     test_ios_iloader_compliance_and_updater();
-    test_activity_feed_wechat_ui_and_i18n();
     test_wallet_password_fields();
-    write_stdout("mobile_test: ALL PASS (18 screens, Activity WeChat feed, GPU motion, remark sync, chat skeleton, iOS iloader, Android/iOS updater, RTL)\n");
+    write_stdout("mobile_test: ALL PASS (chat, contacts, settings, GPU motion, voice, remark sync, Android/iOS updater, RTL)\n");
 }

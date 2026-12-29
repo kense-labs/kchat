@@ -21,7 +21,6 @@ import server.infrastructure.directory_cache;
 import server.infrastructure.ext_repo;
 import server.infrastructure.ws_hub;
 import server.infrastructure.update_proxy;
-import server.infrastructure.activity_proxy;
 import server.infrastructure.kfs_store;
 import server.application.auth_service;
 import server.domain.admin_policy;
@@ -164,33 +163,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     let sub = if p.len > 9 { p[9..] } else { "" };
     let now = kboot_ddd::now_ms();
     let body = req.body[..];
-
-    if sub == "/activity/feed" && req.method[..] == "GET" {
-        let appkey = http_envelope::header_app(req);
-        let auth = trim(kboot_http::req_header(req, "Authorization"));
-        var source: u8[>..] = [];
-        let _ = kboot_http::req_query(req, "source", source);
-        if (source[..] != "github" && source[..] != "hn" && source[..] != "x") || appkey.len == 0 || auth.len == 0 {
-            http_envelope::err_json(resp, 401, 18004, "not login");
-            return;
-        }
-        var app = types::AppInfo { .. };
-        var me_buf: u8[>..] = [];
-        var sid: u8[>..] = [];
-        if !chat_repo::find_app_by_key(db, appkey, app) ||
-           !auth_service::verify_user_session(db, auth, appkey, app.app_secure_key[..], me_buf, sid) {
-            http_envelope::err_json(resp, 401, 18004, "not login");
-            return;
-        }
-        var data: u8[>..] = [];
-        var ferr: u8[>..] = [];
-        if !activity_proxy::read(hub.cache, source[..], data, ferr) {
-            http_envelope::err_json(resp, 502, 18010, if ferr.len > 0 { ferr[..] } else { "activity unavailable" });
-            return;
-        }
-        http_envelope::ok_json(resp, data[..]);
-        return;
-    }
 
     if sub == "/serverinfos" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);

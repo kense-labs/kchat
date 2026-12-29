@@ -65,7 +65,7 @@ layers:
 check: layers
 	$(K) verify --locked --offline device_wallet_test.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/device_wallet.k --solver builtin --stats
-	@set -e; for entry in cli_main.k cli_test.k cli_*_test.k radar_test.k radar_service_test.k cli_live.k async_net_test.k perf_state_test.k server_perf_test.k perf_render_test.k redis_client_test.k redis_directory_test.k; do \
+	@set -e; for entry in cli_main.k cli_test.k cli_*_test.k cli_live.k async_net_test.k perf_state_test.k server_perf_test.k perf_render_test.k redis_client_test.k redis_directory_test.k; do \
 	  $(K) check --locked --offline "$$entry"; done
 	$(K) check --locked --offline admission_live.k
 	$(K) check --locked --offline server_main.k
@@ -74,16 +74,12 @@ check: layers
 	$(K) check --locked --offline draft_writer_test.k
 	$(K) check --locked --offline session_test.k
 	$(K) check --locked --offline ui_test.k
-	$(K) check --locked --offline kcode_bridge_test.k
-	$(K) check --locked --offline kcode_workbench_test.k
-	$(K) verify --locked --offline src/domain/kcode_model.k --solver builtin --stats
 	$(K) check --locked --offline update_e2e.k
 	$(K) check --locked --offline e2e_live.k
 	$(K) check --locked --offline session_live.k
 	$(K) check --locked --offline mobile_main.k
 	$(K) check --locked --offline mobile_test.k
 	$(K) verify --locked --offline src/domain/unread.k --solver builtin --stats
-	$(K) verify --locked --offline server/domain/radar.k --solver builtin --stats
 	$(K) verify --locked --offline server/domain/admin_policy.k --solver builtin --stats
 
 build/ui_test: scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server -name '*.k')
@@ -94,7 +90,7 @@ test: layers build/ui_test
 	$(K) build --locked --offline device_wallet_test.k -O2 -o build/device_wallet_test
 	./build/device_wallet_test
 	python3 -B scripts/test_e2e_ports.py
-	@set -e; for entry in cli_test.k cli_*_test.k radar_test.k radar_service_test.k; do \
+	@set -e; for entry in cli_test.k cli_*_test.k; do \
 	  $(K) --locked --offline --debug "$$entry"; done
 	# The large client-state fixtures exceed TinyCC's expression stack.
 	@set -e; for name in perf_state_test server_perf_test perf_render_test; do \
@@ -106,10 +102,6 @@ test: layers build/ui_test
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_test.k
 	./build/ui_test
-	$(K) build --locked --offline kcode_bridge_test.k -o build/kcode_bridge_test
-	./build/kcode_bridge_test
-	$(K) build --locked --offline kcode_workbench_test.k -o build/kcode_workbench_test
-	./build/kcode_workbench_test
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
 	./build/update_e2e
@@ -131,7 +123,7 @@ e2e: layers build/e2e_live build/cli_live build/session_live build/admission_liv
 	  test -s "$$test_dir/kchat.db"; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_LIVE_E2E=1 ./build/e2e_live; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/cli_live; \
-	  wait_for_api() { i=0; while [ $$i -lt 90 ]; do if curl --max-time 2 -fsS http://127.0.0.1:9001/health >/dev/null 2>&1; then return 0; fi; i=$$((i + 1)); sleep 1; done; echo 'kchat e2e: API did not drain after Radar sync' >&2; return 1; }; \
+	  wait_for_api() { i=0; while [ $$i -lt 90 ]; do if curl --max-time 2 -fsS http://127.0.0.1:9001/health >/dev/null 2>&1; then return 0; fi; i=$$((i + 1)); sleep 1; done; echo 'kchat e2e: API did not become ready' >&2; return 1; }; \
 	  wait_for_api; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live; \
 	  KCHAT_ADMIN_TEST_DB=isolated python3 -B scripts/test_admin_console.py
@@ -173,7 +165,6 @@ android-test: layers
 	$(K) build --locked --offline mobile_test.k -o build/mobile_test
 	./build/mobile_test
 	$(K) verify --locked --offline src/domain/mobile_nav.k --solver builtin --stats
-	$(K) verify --locked --offline src/domain/activity.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/mobile_motion.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/ios_iloader.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/emoji_catalog.k --solver builtin --stats

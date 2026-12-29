@@ -2344,64 +2344,11 @@ fn main() {
         assert(fr_st.nav == chat_state::NAV_CONTACTS && fr_st.contacts_tab == chat_state::TAB_REQUESTS && fr_st.notify_banner_until == 0);
     }
 
-    // 76. Live Horizon Radar E2E: sources, preferences persistence, IDOR isolation,
-    //     read receipts, bookmarks, built-in source protection, and live sync/feed.
-    {
-        var r_err: u8[>..] = [];
-        var r_peer_pk: u8[>..] = []; var r_peer_ad: u8[>..] = [];
-        live_wallet::make_test_privkey(ts, "radar-peer", r_peer_pk, r_peer_ad);
-        var r_peer = api_client::AuthResult { .. };
-        assert(live_wallet::wallet_login_e2e(base_api, r_peer_pk[..], r_peer_ad[..], r_peer, r_err));
-        let peer_api = api_client::make_client(server[..], setting.app_key[..], r_peer.authorization[..]);
-        let owner_uid = ui_st.session.user_id[..];
-
-        // Built-in default sources must be protected against regular user session overwrite
-        assert(!api_client::upsert_radar_source(owner_api, "github-trending", "github", "Hijack", "https://example.com/evil", "open-source", 99, r_err));
-        // Save & reload user Horizon Radar preferences
-        assert(api_client::set_radar_preferences(owner_api, owner_uid, "AI, Rust", 70, 30, "zh", r_err, "", "x"));
-        var got_rp = api_client::RadarPrefs { .. };
-        assert(api_client::get_radar_preferences(owner_api, owner_uid, got_rp, r_err));
-        assert(got_rp.topics[..] == "AI, Rust" && got_rp.min_score == 70 && got_rp.muted_sources[..] == "x");
-        // IDOR guard: authenticated peer passing owner_uid must write ONLY to peer's own prefs, never owner's
-        assert(api_client::set_radar_preferences(peer_api, owner_uid, "spoofed", 10, 10, "en", r_err, "", ""));
-        assert(api_client::get_radar_preferences(owner_api, owner_uid, got_rp, r_err));
-        assert(got_rp.topics[..] == "AI, Rust" && got_rp.min_score == 70);
-        // Reset owner preferences to open filter and verify read/bookmark endpoints + live WAN sync
-        assert(api_client::set_radar_preferences(owner_api, owner_uid, "", 0, 30, "zh", r_err, "", ""));
-        assert(api_client::mark_radar_read(owner_api, owner_uid, "radar:e2e-synthetic-item", r_err));
-        assert(api_client::set_radar_bookmark(owner_api, owner_uid, "radar:e2e-synthetic-item", true, r_err));
-        assert(api_client::set_radar_bookmark(owner_api, owner_uid, "radar:e2e-synthetic-item", false, r_err));
-        var synced_n: i64 = 0;
-        if api_client::sync_radar(owner_api, false, synced_n, r_err) {
-            var live_items: activity::Item[>..] = [];
-            var live_meta = api_client::RadarFeedMeta { .. };
-            if api_client::get_radar_feed(owner_api, owner_uid, live_items, r_err, true, live_meta) && live_items.len > 0 {
-                let first_key = live_items[0].item_key;
-                assert(first_key.len > 0 && live_items[0].score > 0);
-                assert(api_client::set_radar_bookmark(owner_api, owner_uid, first_key[..], true, r_err));
-                assert(api_client::mark_radar_read(owner_api, owner_uid, first_key[..], r_err));
-                var after_items: activity::Item[>..] = [];
-                var after_meta = api_client::RadarFeedMeta { .. };
-                assert(api_client::get_radar_feed(owner_api, owner_uid, after_items, r_err, true, after_meta));
-                var found_updated = false;
-                for it in after_items {
-                    if it.item_key[..] == first_key[..] {
-                        assert(it.is_read && it.is_bookmarked);
-                        found_updated = true;
-                        break;
-                    }
-                }
-                assert(found_updated);
-                print(str("horizon_radar_live_e2e: synced=", synced_n, " items=", live_items.len, " unread_after=", after_meta.unread_count, " avg_score=", after_meta.avg_score, "\n"));
-            }
-        }
-    }
-
     // Logout must revoke the live restored token at its issuer, even when the next login URL differs.
     assert(api_client::get_user_settings(owner_api, got_settings, err));
     chat_state::logout(restored_st, restored_ws);
     assert(!restored_st.session.active && restored_st.in_server[..] == "https://next-login.invalid");
     assert(!api_client::get_user_settings(owner_api, got_settings, err));
 
-    print("e2e_live_test: ALL 76 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Notifications + Horizon Radar + Persistence + live UI E2E)\n");
+    print("e2e_live_test: ALL 75 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Notifications + Persistence + live UI E2E)\n");
 }

@@ -10,7 +10,6 @@ import os;
 import sync;
 import channel;
 import src.domain.release_info;
-import src.domain.activity;
 import src.domain.link_preview;
 import src.domain.translator;
 import src.domain.voice;
@@ -22,7 +21,6 @@ import src.infrastructure.link_fetcher;
 import src.infrastructure.translate_client;
 import src.infrastructure.voice_client;
 import src.infrastructure.updater;
-import src.infrastructure.activity_fetcher;
 
 // Request kinds
 const REQ_SHUTDOWN:      i32 = 0;
@@ -67,12 +65,6 @@ const REQ_MEMBER_DEMOTE: i32 = 40;
 const REQ_MEMBER_TRANSFER: i32 = 41;
 const REQ_MEMBER_REMOVE: i32 = 42;
 const REQ_LOGOUT: i32 = 32;
-const REQ_ACTIVITY_FEED: i32 = 21;
-const REQ_RADAR_FEED: i32 = 43;
-const REQ_RADAR_READ: i32 = 44;
-const REQ_RADAR_BOOKMARK: i32 = 45;
-const REQ_RADAR_PREFS_GET: i32 = 46;
-const REQ_RADAR_PREFS_SET: i32 = 47;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -101,15 +93,11 @@ const RESP_ATT_DOWNLOAD:    i32 = 23;
 const RESP_ATT_PROGRESS:    i32 = 24;
 const RESP_LINK_PREVIEW:    i32 = 25;
 const RESP_TRANSLATE:       i32 = 26;
-const RESP_ACTIVITY_ITEM:   i32 = 30;
 const RESP_FEEDBACK: i32 = 32;
 const RESP_CONTACT_CHANGE: i32 = 33;
 const RESP_GROUP_EDIT: i32 = 35;
 const RESP_MEMBER_CHANGE: i32 = 36;
 const RESP_LOGOUT: i32 = 34;
-const RESP_ACTIVITY_DONE:   i32 = 31;
-const RESP_RADAR_PREFS:     i32 = 37;
-const RESP_RADAR_ACK:       i32 = 38;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -319,7 +307,6 @@ struct Worker {
     member_change_seq: i64 = 0,
     feedback_seq: i64 = 0,
     contact_change_seq: i64 = 0,
-    activity_seq:    i64                          = 0,
     update_seq:      i64                          = 0,
     att_up_seq:      i64                          = 0,
     att_dl_seq:      i64                          = 0,
@@ -602,187 +589,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             cpy256(done_r.err, err[..]);
             if !deliver<NetResp>(resp_ch, done_r) { return; }
 
-        } else if req.kind == REQ_ACTIVITY_FEED {
-            var entries: activity::Item[>..] = [];
-            var ferr: u8[>..] = [];
-            var ok_feed = false;
-            let sk = activity::source_kind(req.arg1[..]);
-            let api_src = if sk == activity::SRC_GITHUB { "github" }
-                else if sk == activity::SRC_HN { "hn" }
-                else { "x" };
-            let custom_url = req.payload[..];
-            let is_direct_public = (sk == activity::SRC_GITHUB && (custom_url.len == 0 || find(custom_url, "github.com/trending") >= 0)) ||
-                                   (sk == activity::SRC_HN && (custom_url.len == 0 || find(custom_url, "hn.algolia.com") >= 0));
-            if is_direct_public {
-                let u = if sk == activity::SRC_GITHUB {
-                    if custom_url.len > 0 && !activity::is_legacy_github_url(custom_url) { custom_url } else { activity::DEFAULT_GITHUB_TRENDING_URL }
-                } else {
-                    if custom_url.len > 0 { custom_url } else { activity::DEFAULT_HN_FEED_URL }
-                };
-                ok_feed = activity_fetcher::fetch(u, if sk == activity::SRC_GITHUB { "GitHub" } else { "HackerNews" }, entries, ferr);
-            }
-            if !ok_feed && req.server_url.len > 0 && req.app_key.len > 0 && req.auth_token.len > 0 {
-                ferr.clear();
-                let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-                ok_feed = api_client::get_activity_feed(c, api_src, entries, ferr);
-                if ok_feed && sk == activity::SRC_GITHUB && entries.len > 0 && activity::is_legacy_commit_item(entries[0]) {
-                    entries.clear();
-                    ok_feed = false;
-                }
-            }
-            if !ok_feed && !is_direct_public && custom_url.len > 0 {
-                ferr.clear();
-                ok_feed = activity_fetcher::fetch(custom_url, req.arg1[..], entries, ferr);
-            }
-            if ok_feed {
-                for entry in entries {
-                    var item_resp = NetResp { kind: RESP_ACTIVITY_ITEM, seq: req.seq, ok: true, done: false, int_a: entry.rank, .. };
-                    cpy128(item_resp.arg1, entry.source[..]);
-                    cpy256(item_resp.arg2, entry.title[..]);
-                    cpy512(item_resp.text, entry.summary[..]);
-                    cpy256(item_resp.server_url, entry.url[..]);
-                    cpy64(item_resp.status, entry.published[..]);
-                    cpy128(item_resp.user.nickname, entry.author[..]);
-                    cpy128(item_resp.user.user_id, entry.lang[..]);
-                    cpy128(item_resp.user.account, entry.metric_primary[..]);
-                    cpy512(item_resp.user.avatar, entry.metric_delta[..]);
-                    if !deliver<NetResp>(resp_ch, item_resp) { return; }
-                }
-            }
-            var done_feed = NetResp { kind: RESP_ACTIVITY_DONE, seq: req.seq, ok: ok_feed, done: true, .. };
-            cpy256(done_feed.err, ferr[..]);
-            cpy128(done_feed.arg1, req.arg1[..]);
-            if !deliver<NetResp>(resp_ch, done_feed) { return; }
 
-        } else if req.kind == REQ_RADAR_FEED {
-            var entries: activity::Item[>..] = [];
-            var ferr: u8[>..] = [];
-            var meta = api_client::RadarFeedMeta { .. };
-            var ok_feed = false;
-            var server_backed = false;
-            if req.server_url.len > 0 && req.app_key.len > 0 && req.auth_token.len > 0 {
-                let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-                if req.setup {
-                    var synced: i64 = 0; var serr: u8[>..] = [];
-                    let _ = api_client::sync_radar(c, true, synced, serr);
-                }
-                ok_feed = api_client::get_radar_feed(c, req.arg1[..], entries, ferr, true, meta);
-                if !ok_feed && entries.len == 0 {
-                    var synced: i64 = 0; var serr: u8[>..] = [];
-                    if api_client::sync_radar(c, false, synced, serr) && synced > 0 {
-                        ferr.clear();
-                        ok_feed = api_client::get_radar_feed(c, req.arg1[..], entries, ferr, true, meta);
-                    }
-                }
-                if ok_feed { server_backed = true; }
-            }
-            // Fallback to public GitHub Trending + HN only if server is unavailable
-            if !ok_feed && entries.len == 0 {
-                var gh_entries: activity::Item[>..] = []; var gh_err: u8[>..] = [];
-                if activity_fetcher::fetch(activity::DEFAULT_GITHUB_TRENDING_URL, "GitHub", gh_entries, gh_err) {
-                    for e in gh_entries { entries.push(e); }
-                }
-                var hn_entries: activity::Item[>..] = []; var hn_err: u8[>..] = [];
-                if activity_fetcher::fetch(activity::DEFAULT_HN_FEED_URL, "HackerNews", hn_entries, hn_err) {
-                    for e in hn_entries { entries.push(e); }
-                }
-                if entries.len > 0 { ok_feed = true; ferr.clear(); }
-            }
-            if ok_feed {
-                for entry in entries {
-                    var item_resp = NetResp {
-                        kind: RESP_ACTIVITY_ITEM, seq: req.seq, ok: true, done: false,
-                        int_a: entry.rank, int_b: entry.score,
-                        flag_a: entry.is_read, flag_b: entry.is_bookmarked,
-                        ..
-                    };
-                    cpy128(item_resp.arg1, entry.source[..]);
-                    cpy256(item_resp.arg2, entry.title[..]);
-                    cpy512(item_resp.text, entry.summary[..]);
-                    cpy256(item_resp.server_url, entry.url[..]);
-                    cpy64(item_resp.status, entry.published[..]);
-                    cpy64(item_resp.item_key, entry.item_key[..]);
-                    cpy64(item_resp.source_name, entry.source_name[..]);
-                    let pn = if entry.profile.len > 32 { 32 } else { entry.profile.len };
-                    if pn > 0 { item_resp.profile.append(entry.profile[..pn]); }
-                    cpy128(item_resp.user.nickname, entry.author[..]);
-                    cpy128(item_resp.user.user_id, entry.lang[..]);
-                    cpy128(item_resp.user.account, entry.metric_primary[..]);
-                    cpy512(item_resp.user.avatar, entry.metric_delta[..]);
-                    if !deliver<NetResp>(resp_ch, item_resp) { return; }
-                }
-            }
-            var done_feed = NetResp {
-                kind: RESP_ACTIVITY_DONE, seq: req.seq, ok: ok_feed, done: true,
-                flag_a: server_backed,
-                int_a: meta.unread_count as! i32,
-                int_b: meta.avg_score as! i32,
-                num_a: meta.last_sync_ms,
-                ..
-            };
-            cpy256(done_feed.err, ferr[..]);
-            cpy128(done_feed.arg1, "radar");
-            cpy256(done_feed.arg2, meta.top_title[..]);
-            if !deliver<NetResp>(resp_ch, done_feed) { return; }
-
-        } else if req.kind == REQ_RADAR_READ {
-            var rerr: u8[>..] = [];
-            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-            let ok_r = api_client::mark_radar_read(c, req.arg1[..], req.arg2[..], rerr);
-            var ack = NetResp { kind: RESP_RADAR_ACK, seq: req.seq, ok: ok_r, done: true, .. };
-            cpy128(ack.arg1, "read"); cpy256(ack.err, rerr[..]);
-            if !deliver<NetResp>(resp_ch, ack) { return; }
-
-        } else if req.kind == REQ_RADAR_BOOKMARK {
-            var rerr: u8[>..] = [];
-            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-            let ok_b = api_client::set_radar_bookmark(c, req.arg1[..], req.arg2[..], req.setup, rerr);
-            var ack = NetResp { kind: RESP_RADAR_ACK, seq: req.seq, ok: ok_b, done: true, flag_a: req.setup, .. };
-            cpy128(ack.arg1, "bookmark"); cpy256(ack.err, rerr[..]);
-            if !deliver<NetResp>(resp_ch, ack) { return; }
-
-        } else if req.kind == REQ_RADAR_PREFS_GET {
-            var rerr: u8[>..] = [];
-            var prefs = api_client::RadarPrefs { .. };
-            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-            let ok_p = api_client::get_radar_preferences(c, req.arg1[..], prefs, rerr);
-            var pr = NetResp { kind: RESP_RADAR_PREFS, seq: req.seq, ok: ok_p, done: true, int_a: prefs.min_score, int_b: prefs.max_items, .. };
-            cpy512(pr.text, prefs.topics[..]);
-            cpy256(pr.arg2, prefs.muted_sources[..]);
-            cpy128(pr.arg1, prefs.profiles[..]);
-            cpy256(pr.err, rerr[..]);
-            if !deliver<NetResp>(resp_ch, pr) { return; }
-
-        } else if req.kind == REQ_RADAR_PREFS_SET {
-            var rerr: u8[>..] = [];
-            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
-            let min_sc, ok_sc = parse_int(req.arg3[..]);
-            let eff_sc: i64 = if ok_sc { min_sc } else { 0 };
-            // payload format: topics \x1f muted_sources \x1f custom_x_url
-            var p_topics: u8[>..] = []; var p_muted: u8[>..] = []; var p_xurl: u8[>..] = [];
-            let sep1 = find(req.payload[..], "\x1f");
-            if sep1 < 0 {
-                p_topics.append(req.payload[..]);
-            } else {
-                p_topics.append(req.payload[..sep1]);
-                let tail1 = req.payload[sep1 + 1..];
-                let sep2 = find(tail1, "\x1f");
-                if sep2 < 0 {
-                    p_muted.append(tail1);
-                } else {
-                    p_muted.append(tail1[..sep2]);
-                    p_xurl.append(tail1[sep2 + 1..]);
-                }
-            }
-            if p_xurl.len > 0 && starts_with(p_xurl[..], "https://") {
-                var uerr: u8[>..] = [];
-                let sid = str("custom-x-", req.arg1[..if req.arg1.len > 20 { 20 } else { req.arg1.len }]);
-                let _ = api_client::upsert_radar_source(c, sid[..], "x", "X", p_xurl[..], "tech-news", 65, uerr);
-            }
-            let ok_p = api_client::set_radar_preferences(c, req.arg1[..], p_topics[..], eff_sc, 40, req.arg2[..], rerr, "", p_muted[..]);
-            var ack = NetResp { kind: RESP_RADAR_ACK, seq: req.seq, ok: ok_p, done: true, .. };
-            cpy128(ack.arg1, "prefs"); cpy256(ack.err, rerr[..]);
-            if !deliver<NetResp>(resp_ch, ack) { return; }
         }
     }
 }
@@ -1460,88 +1267,6 @@ fn request_search_users(w: Worker&, server_url: const u8[:], app_key: const u8[:
     cpy128(req.app_key, app_key);
     cpy512(req.auth_token, auth_token);
     cpy128(req.arg1, keyword);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
-}
-
-fn request_activity_feed(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                        feed_url: const u8[:], source: const u8[:]) -> bool {
-    if !w.started || source.len == 0 || (feed_url.len == 0 && (server_url.len == 0 || app_key.len == 0 || auth_token.len == 0)) { return false; }
-    w.activity_seq += 1;
-    var req = NetReq { kind: REQ_ACTIVITY_FEED, seq: w.activity_seq, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    cpy128(req.arg1, source);
-    req.payload.append(feed_url[..if feed_url.len > 512 { 512 } else { feed_url.len }]);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
-}
-
-fn request_radar_feed(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                      user_id: const u8[:], force_sync: bool = false) -> bool {
-    if !w.started { return false; }
-    w.activity_seq += 1;
-    var req = NetReq { kind: REQ_RADAR_FEED, seq: w.activity_seq, setup: force_sync, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    cpy128(req.arg1, user_id);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
-}
-
-fn request_radar_read(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                      user_id: const u8[:], item_key: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 || item_key.len == 0 { return false; }
-    var req = NetReq { kind: REQ_RADAR_READ, seq: w.activity_seq, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    cpy128(req.arg1, user_id);
-    cpy128(req.arg2, item_key);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
-}
-
-fn request_radar_bookmark(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                          user_id: const u8[:], item_key: const u8[:], bookmarked: bool) -> bool {
-    if !w.started || auth_token.len == 0 || item_key.len == 0 { return false; }
-    var req = NetReq { kind: REQ_RADAR_BOOKMARK, seq: w.activity_seq, setup: bookmarked, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    cpy128(req.arg1, user_id);
-    cpy128(req.arg2, item_key);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
-}
-
-fn request_radar_prefs_get(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                           user_id: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 || user_id.len == 0 { return false; }
-    var req = NetReq { kind: REQ_RADAR_PREFS_GET, seq: w.activity_seq, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    cpy128(req.arg1, user_id);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
-}
-
-fn request_radar_prefs_set(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:],
-                           user_id: const u8[:], topics: const u8[:], muted_sources: const u8[:],
-                           min_score: i32, language: const u8[:], custom_x_url: const u8[:] = "") -> bool {
-    if !w.started || auth_token.len == 0 || user_id.len == 0 { return false; }
-    var req = NetReq { kind: REQ_RADAR_PREFS_SET, seq: w.activity_seq, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    cpy128(req.arg1, user_id);
-    cpy128(req.arg2, language);
-    var sc_s: u8[>..] = []; format(sc_s, min_score);
-    cpy64(req.arg3, sc_s[..]);
-    var pl: u8[>..] = [];
-    pl.append(topics[..if topics.len > 400 { 400 } else { topics.len }]);
-    pl.push(31);
-    pl.append(muted_sources[..if muted_sources.len > 256 { 256 } else { muted_sources.len }]);
-    pl.push(31);
-    pl.append(custom_x_url[..if custom_x_url.len > 400 { 400 } else { custom_x_url.len }]);
-    req.payload.append(pl[..if pl.len > 1900 { 1900 } else { pl.len }]);
     return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 

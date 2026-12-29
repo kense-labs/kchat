@@ -36,16 +36,6 @@ struct Desktop {
     voice_model: u8[..64] = "whisper-tiny",
     voice_auto_translate: bool = false,
     screenshot_hide_window: bool = false,
-    activity_enabled: bool = true,
-    activity_show_x: bool = true,
-    activity_show_github: bool = true,
-    activity_show_hn: bool = true,
-    activity_notify: bool = false,
-    activity_refresh_minutes: i32 = 15,
-    activity_x_feed_url: u8[..512] = "",
-    activity_github_feed_url: u8[..512] = "https://github.com/trending?since=daily",
-    kcode_provider_executable: u8[..4096] = "",
-    kcode_provider_args: u8[..4096] = "",
 }
 
 struct OutboxEntry {
@@ -231,16 +221,6 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     let _ = json_codec::body_str(raw[..], "voice_device", vdev);
     var vmod: u8[>..] = [];
     let _ = json_codec::body_str(raw[..], "voice_model", vmod);
-    var ax: u8[>..] = [];
-    let _ = json_codec::body_str(raw[..], "activity_x_feed_url", ax);
-    var ag: u8[>..] = [];
-    let _ = json_codec::body_str(raw[..], "activity_github_feed_url", ag);
-    var kexec: u8[>..] = [];
-    let _ = json_codec::body_str(raw[..], "kcode_provider_executable", kexec);
-    var kargs: u8[>..] = [];
-    let _ = json_codec::body_str(raw[..], "kcode_provider_args", kargs);
-    let ar_raw = json_codec::body_i64(raw[..], "activity_refresh_minutes", 15);
-    let ar: i32 = if ar_raw < 5 { 5 } else if ar_raw > 120 { 120 } else { ar_raw as! i32 };
     out = Desktop {
         dark: dark_v,
         zh: resolved_lang == message::LANG_ZH,
@@ -264,12 +244,6 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
         voice_engine: ve,
         voice_auto_translate: json_codec::body_bool(raw[..],"voice_auto_translate",false),
         screenshot_hide_window: json_codec::body_bool(raw[..],"screenshot_hide_window",false),
-        activity_enabled: json_codec::body_bool(raw[..],"activity_enabled",true),
-        activity_show_x: json_codec::body_bool(raw[..],"activity_show_x",true),
-        activity_show_github: json_codec::body_bool(raw[..],"activity_show_github",true),
-        activity_show_hn: json_codec::body_bool(raw[..],"activity_show_hn",true),
-        activity_notify: json_codec::body_bool(raw[..],"activity_notify",false),
-        activity_refresh_minutes: ar,
         ..
     };
     out.notify_sound_name.clear();
@@ -280,11 +254,6 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     cpy128(out.zhipu_api_key, zkey[..]);
     cpy128(out.voice_device, vdev[..]);
     cpy64(out.voice_model, if vmod.len > 0 { vmod[..] } else { "whisper-tiny" });
-    cpy512(out.activity_x_feed_url, ax[..]);
-    let gh_eff = if ag.len > 0 && find(ag[..], "kense-labs/kchat/commits") < 0 { ag[..] } else { "https://github.com/trending?since=daily" };
-    cpy512(out.activity_github_feed_url, gh_eff);
-    if kexec.len <= 4096 { out.kcode_provider_executable.clear(); out.kcode_provider_executable.append(kexec[..]); }
-    if kargs.len <= 4096 { out.kcode_provider_args.clear(); out.kcode_provider_args.append(kargs[..]); }
     return true;
 }
 
@@ -323,16 +292,6 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_str(buf, "voice_model", if prefs.voice_model.len > 0 { prefs.voice_model[..] } else { "whisper-tiny" }, true);
     json_codec::jb_bool(buf, "voice_auto_translate", prefs.voice_auto_translate, true);
     json_codec::jb_bool(buf, "screenshot_hide_window", prefs.screenshot_hide_window, true);
-    json_codec::jb_bool(buf, "activity_enabled", prefs.activity_enabled, true);
-    json_codec::jb_bool(buf, "activity_show_x", prefs.activity_show_x, true);
-    json_codec::jb_bool(buf, "activity_show_hn", prefs.activity_show_hn, true);
-    json_codec::jb_bool(buf, "activity_show_github", prefs.activity_show_github, true);
-    json_codec::jb_bool(buf, "activity_notify", prefs.activity_notify, true);
-    json_codec::jb_i64(buf, "activity_refresh_minutes", prefs.activity_refresh_minutes, true);
-    json_codec::jb_str(buf, "activity_x_feed_url", prefs.activity_x_feed_url[..], true);
-    json_codec::jb_str(buf, "activity_github_feed_url", prefs.activity_github_feed_url[..], true);
-    json_codec::jb_str(buf, "kcode_provider_executable", prefs.kcode_provider_executable[..], true);
-    json_codec::jb_str(buf, "kcode_provider_args", prefs.kcode_provider_args[..], true);
     buf.append("}\n");
     return write_file_atomic(str(dir,"/desktop.json"),buf[..]);
 }

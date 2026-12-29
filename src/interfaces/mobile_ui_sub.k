@@ -1007,56 +1007,12 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
     let sub = ui.settings_sub;
     let htitle = if sub == 1 { message::tr(zh, "Translation & Voice", "消息翻译与语音") }
         else if sub == 2 { message::tr(zh, "Notifications & Privacy", "通知与隐私") }
-        else if sub == 4 { message::tr(zh,"Feed settings","订阅设置") }
         else if sub == 3 { message::tr(zh, "Network & Storage", "网络与存储") }
         else { message::tr(zh, "General & Appearance", "通用与外观") };
     var y = mobile_theme::draw_nav_header(fb, p, ui, htitle, rtl);
     y += 12;
 
-    if sub == 4 {
-        let labels: const u8[:][7] = [
-            message::tr(zh,"Enable subscriptions feed","启用订阅动态"),
-            "GitHub Trending",
-            "Hacker News",
-            "X",
-            message::tr(zh,"Refresh interval","刷新间隔"),
-            message::tr(zh,"AI & Tech RSS","AI / 科技资讯源"),
-            message::tr(zh,"Minimum signal score","最低信号分阈值")
-        ];
-        let flags: bool[6] = [st.activity_enabled,st.activity_show_github,st.activity_show_hn,st.activity_show_x,false,st.activity_show_rss];
-        var sc_lbl: u8[>..] = [];
-        activity::format_horizon_score(st.radar_min_score, sc_lbl);
-        for i in 7 {
-            mobile_kmob::rect(fb,0,y,ui.w,48,0,p.surface);
-            mobile_kmob::text(fb,16,y,ui.w-116,48,labels[i],15,400,p.strong,al,true,rtl,true);
-            if i < 4 || i == 5 { draw_toggle_pill(fb,p,ui,-1,ui.w-60,y+12,flags[i]); }
-            else if i == 4 { mobile_kmob::text(fb,ui.w-90,y,74,48,str(st.activity_refresh_minutes," min")[..],14,500,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,rtl,true); }
-            else { mobile_kmob::text(fb,ui.w-96,y,80,48,str("≥ ", sc_lbl[..])[..],14,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,false,true); }
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_FEED_SETTING,i as! i32,0,y,ui.w,48,mobile_kmob::ROLE_BUTTON,"feed_setting",labels[i]);
-            y += 48;
-        }
-        let fields: i32[3] = [mobile_theme::MFLD_RADAR_TOPICS,mobile_theme::MFLD_FEED_GITHUB,mobile_theme::MFLD_FEED_X];
-        let offset: i32 = if ui.kb_height > 0 { 260 } else { 0 };
-        y -= offset;
-        for i in 3 {
-            let val = if i == 0 { st.in_radar_topics[..] } else if i == 1 { st.in_activity_github_feed_url[..] } else { st.in_activity_x_feed_url[..] };
-            let label = if i == 0 { message::tr(zh,"Topics","关注主题") } else if i == 1 { "GitHub" } else { "X / RSS" };
-            let ph = if i == 0 { message::tr(zh,"AI, Rust, LLM","AI, Rust, 开源") } else { "https://" };
-            let fcur = ui.focused_field == fields[i];
-            var vbuf: u8[>..] = [];
-            vbuf.append(val);
-            if fcur && ui.ime_composing.len > 0 { vbuf.append(ui.ime_composing[..]); }
-            mobile_kmob::rect(fb,0,y,ui.w,54,0,p.surface, if fcur { p.primary } else { 0 }, if fcur { 1 } else { 0 });
-            mobile_kmob::text(fb,16,y,86,54,label,13,500,p.muted,al,true,rtl,true);
-            mobile_kmob::text(fb,104,y,ui.w-120,54,if vbuf.len > 0 { vbuf[..] } else { ph },13,400,if vbuf.len > 0 { p.strong } else { p.muted },al,true,false,true);
-            mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,fields[i],0,y,ui.w,54,mobile_kmob::ROLE_TEXT_INPUT,"feed_url",label);
-            y += 54;
-        }
-        let save = message::tr(zh,"Save & Sync","保存并同步");
-        mobile_kmob::rect(fb,0,y,ui.w,50,0,p.surface);
-        mobile_kmob::text(fb,0,y,ui.w,50,save,15,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,rtl,true);
-        mobile_kmob::add_hit(fb,mobile_theme::ACT_FEED_SAVE,0,0,y,ui.w,50,mobile_kmob::ROLE_BUTTON,"feed_save",save);
-    } else if sub == 0 {
+if sub == 0 {
         let top = fb.hit_top;
         let bottom = fb.hit_bottom;
         fb.hit_top = y;

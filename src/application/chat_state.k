@@ -17,7 +17,6 @@ import src.domain.link_preview;
 import src.domain.translator;
 import src.domain.voice;
 import src.domain.release_info;
-import src.domain.activity;
 import src.infrastructure.api_client;
 import src.infrastructure.device_vault;
 import src.domain.device_wallet;
@@ -36,9 +35,7 @@ const DEV_SERVER_URL:         const u8[:] = "http://127.0.0.1:9000";
 const NAV_CHATS:    i32 = 0;
 const NAV_CONTACTS: i32 = 1;
 const NAV_TRADE:    i32 = 2;
-const NAV_ACTIVITY: i32 = 3;
 const NAV_SETTINGS: i32 = 4;
-const NAV_KCODE:    i32 = 5;
 
 // Conversation filters
 const FILTER_ALL:    i32 = 0;
@@ -348,19 +345,6 @@ root struct KChatState {
     trade_pine_run_req: bool      = false,
     trade_share_req:    bool      = false,
 
-    kcode_rpc_ok:              bool        = false,
-    kcode_rpc_method:          u8[..64]    = "",
-    kcode_rpc_response:        u8[..65536] = "",
-    kcode_workspace_root:      u8[..4096]  = "",
-    kcode_provider_executable: u8[..4096]  = "",
-    kcode_provider_args:       u8[..4096]  = "",
-    kcode_output_expanded:     bool        = false,
-    kcode_log_query:           u8[..256]   = "",
-    kcode_file_path:           u8[..4096]  = ".kcode-kchat-note",
-    kcode_file_content:        u8[..65536] = "",
-    kcode_file_query:          u8[..256]   = "",
-    kcode_terminal_input:      u8[..65536] = "",
-
     // Appearance & preferences
     dark:                        bool      = false,
     accent:                      i32       = message::ACCENT_NEUTRAL,
@@ -385,47 +369,6 @@ root struct KChatState {
     async_settings_pull_pending: bool      = false,
     async_group_sync_target:     u8[..128] = "",
     async_search_kw:             u8[..128] = "",
-
-    // ActivityBar / Subscriptions feed center
-    activity_items:           activity::Item[>..] = [],
-    activity_enabled:         bool                = true,
-    activity_show_x:          bool                = true,
-    activity_show_github:     bool                = true,
-    activity_show_hn:         bool                = true,
-    activity_show_rss:        bool                = true,
-    activity_notify:          bool                = false,
-    activity_refresh_minutes: i32                 = 15,
-    // Transient feed view filter. 0=all, 1=GitHub, 2=HackerNews, 3=X, 4=Tech/AI RSS, 5=Bookmarked.
-    activity_filter:             i32                 = 0,
-    activity_unread_only:        bool                = false,
-    activity_force_sync:         bool                = false,
-    activity_server_backed:      bool                = false,
-    activity_avg_score:          i32                 = 0,
-    activity_top_title:          u8[..256]           = "",
-    radar_topics:                u8[..256]           = "",
-    in_radar_topics:             u8[..256]           = "",
-    radar_min_score:             i32                 = 0,
-    radar_prefs_pull_pending:    bool                = false,
-    radar_prefs_save_pending:    bool                = false,
-    radar_read_pending_key:      u8[..64]            = "",
-    radar_bmk_pending_key:       u8[..64]            = "",
-    radar_bmk_pending_val:       bool                = false,
-    activity_x_feed_url:         u8[..512]           = "",
-    activity_github_feed_url:    u8[..512]           = "https://github.com/trending?since=daily",
-    in_activity_x_feed_url:      u8[..512]           = "",
-    in_activity_github_feed_url: u8[..512]           = "https://github.com/trending?since=daily",
-    activity_preferences_open:   bool                = false,
-    activity_refresh_requested:  bool                = false,
-    activity_loading:            bool                = false,
-    activity_pending_count:      i32                 = 0,
-    activity_request_floor:      i64                 = 0,
-    activity_last_refresh_ms:    i64                 = 0,
-    activity_next_refresh_ms:    i64                 = 0,
-    activity_error:              u8[..256]           = "",
-    activity_pending_items:      activity::Item[>..] = [],
-    pending_activity_tr_idx:     i64                 = -1,
-    activity_scroll_y:           f32                 = 0.0,
-    activity_scroll_top_pending: bool                = false,
 
     // GitHub Releases update state
     update_state:            i32                        = 0,     // UPD_*
@@ -932,240 +875,6 @@ fn tick_notify_banner(st: KChatState&) -> bool {
 fn notify_toast(st: KChatState&, msg: const u8[:]) {
     st.toast_until = ws_client::now_ms() + 3200;
     set256(st.toast_text, msg);
-}
-
-fn activity_copy_defaults(st: KChatState&) {
-    if activity::is_legacy_github_url(st.activity_github_feed_url[..]) {
-        st.activity_github_feed_url.clear();
-        st.activity_github_feed_url.append(activity::DEFAULT_GITHUB_TRENDING_URL);
-    }
-    if activity::is_legacy_github_url(st.in_activity_github_feed_url[..]) {
-        st.in_activity_github_feed_url = st.activity_github_feed_url;
-    }
-    if st.in_activity_x_feed_url.len == 0 && st.activity_x_feed_url.len > 0 { st.in_activity_x_feed_url = st.activity_x_feed_url; }
-    if st.activity_refresh_minutes < 5 { st.activity_refresh_minutes = 5; }
-    if st.activity_refresh_minutes > 60 { st.activity_refresh_minutes = 60; }
-}
-
-fn seed_activity_demo_items(st: KChatState&) {
-    st.activity_items.clear();
-    let now_s = ws_client::now_ms();
-    st.activity_last_refresh_ms = now_s;
-    st.activity_avg_score = 88;
-    st.activity_items.push(activity::make_item(
-        "GitHub",
-        "kense-labs/kchat",
-        "Pure-K cross-platform messaging & technical intelligence workspace.",
-        "https://github.com/kense-labs/kchat",
-        "today",
-        "kense-labs",
-        "K",
-        "19,735",
-        "1,276",
-        1,
-        "radar:demo000000000001",
-        "GitHub Trending",
-        "open-source",
-        95,
-    ));
-    st.activity_items.push(activity::make_item(
-        "GitHub",
-        "nextlevelbuilder/ui-ux-pro-max-skill",
-        "An AI skill that provides design intelligence for building professional UI/UX across multiple platforms.",
-        "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
-        "today",
-        "nextlevelbuilder",
-        "Python",
-        "173,095",
-        "1,299",
-        2,
-        "radar:demo000000000002",
-        "GitHub Trending",
-        "ai-frontier",
-        92,
-    ));
-    st.activity_items.push(activity::make_item(
-        "GitHub",
-        "google/or-tools",
-        "Google's Operations Research tools for combinatorial optimization and linear programming.",
-        "https://github.com/google/or-tools",
-        "today",
-        "google",
-        "C++",
-        "15,381",
-        "207",
-        3,
-        "radar:demo000000000003",
-        "GitHub Trending",
-        "open-source",
-        86,
-    ));
-    st.activity_items.push(activity::make_item(
-        "HackerNews",
-        "Frontier AI arrives in laptop-sized open models",
-        "news.ycombinator.com · by ksec",
-        "https://news.ycombinator.com",
-        "2026-12-26T22:10:00Z",
-        "ksec",
-        "",
-        "820",
-        "345",
-        1,
-        "radar:demo000000000004",
-        "Hacker News",
-        "ai-frontier",
-        90,
-    ));
-    st.activity_items.push(activity::make_item(
-        "rss",
-        "Inside High-Signal Editorial News Radars",
-        "How profile-based scoring, deduplication, and quota balancing cut feed noise.",
-        "https://lobste.rs",
-        "2026-12-26T21:15:00Z",
-        "lobsters",
-        "",
-        "",
-        "",
-        1,
-        "radar:demo000000000005",
-        "Lobste.rs",
-        "tech-blog",
-        84,
-    ));
-    st.activity_items.push(activity::make_item(
-        "X",
-        "GitHub Trending & Hacker News are now integrated into KChat Subscriptions",
-        "Follow official GitHub Trending repos and top engineering stories with one-tap translation.",
-        "https://x.com",
-        "2026-12-26T20:00:00Z",
-        "@KenseLabs",
-        "",
-        "",
-        "",
-        1,
-        "radar:demo000000000006",
-        "X",
-        "tech-news",
-        81,
-    ));
-}
-
-fn activity_unread_count(st: const KChatState&) -> i64 {
-    var n: i64 = 0;
-    for it in st.activity_items {
-        if !it.is_read { n += 1; }
-    }
-    return n;
-}
-
-fn activity_bookmarked_count(st: const KChatState&) -> i64 {
-    var n: i64 = 0;
-    for it in st.activity_items {
-        if it.is_bookmarked { n += 1; }
-    }
-    return n;
-}
-
-fn activity_avg_score(st: const KChatState&) -> i32 {
-    if st.activity_avg_score > 0 { return activity::clamp_score(st.activity_avg_score); }
-    var sum: i64 = 0;
-    var cnt: i64 = 0;
-    for it in st.activity_items {
-        if it.score > 0 { sum += it.score; cnt += 1; }
-    }
-    if cnt == 0 { return 0; }
-    return activity::clamp_score((sum / cnt) as! i32);
-}
-
-fn build_radar_muted_sources(st: const KChatState&, out: u8[>..]&) {
-    out.clear();
-    if !st.activity_show_github { if out.len > 0 { out.push(','); } out.append("github"); }
-    if !st.activity_show_hn { if out.len > 0 { out.push(','); } out.append("hacker_news"); }
-    if !st.activity_show_rss {
-        if out.len > 0 { out.push(','); }
-        out.append("rss,atom,reddit");
-    }
-    if !st.activity_show_x { if out.len > 0 { out.push(','); } out.append("x"); }
-}
-
-fn apply_radar_prefs_from_server(st: KChatState&, topics: const u8[:], muted: const u8[:], min_score: i32) {
-    set256(st.radar_topics, topics);
-    set256(st.in_radar_topics, topics);
-    st.radar_min_score = activity::clamp_score(min_score);
-    st.activity_show_github = find(muted, "github") < 0;
-    st.activity_show_hn = find(muted, "hacker_news") < 0;
-    st.activity_show_rss = find(muted, "rss") < 0;
-    st.activity_show_x = find(muted, "x") < 0;
-}
-
-fn mark_all_activity_read(st: KChatState&) -> i64 {
-    var count: i64 = 0;
-    for i in st.activity_items.len {
-        if !st.activity_items[i].is_read {
-            st.activity_items[i].is_read = true;
-            count += 1;
-        }
-    }
-    if count > 0 {
-        notify_toast(st, message::tr(st.zh, "All subscriptions marked read", "已全部标为已读"));
-    }
-    return count;
-}
-
-fn mark_activity_item_read(st: KChatState&, idx: i64) {
-    if idx < 0 || idx >= st.activity_items.len { return; }
-    st.activity_items[idx].is_read = true;
-    if st.activity_items[idx].item_key.len > 0 && st.session.active && !st.demo {
-        st.radar_read_pending_key.clear();
-        let kn = if st.activity_items[idx].item_key.len > 64 { 64 } else { st.activity_items[idx].item_key.len };
-        st.radar_read_pending_key.append(st.activity_items[idx].item_key[..kn]);
-    }
-}
-
-fn toggle_activity_bookmark(st: KChatState&, idx: i64) -> bool {
-    if idx < 0 || idx >= st.activity_items.len { return false; }
-    let next = !st.activity_items[idx].is_bookmarked;
-    st.activity_items[idx].is_bookmarked = next;
-    if st.activity_items[idx].item_key.len > 0 && st.session.active && !st.demo {
-        st.radar_bmk_pending_key.clear();
-        let kn = if st.activity_items[idx].item_key.len > 64 { 64 } else { st.activity_items[idx].item_key.len };
-        st.radar_bmk_pending_key.append(st.activity_items[idx].item_key[..kn]);
-        st.radar_bmk_pending_val = next;
-    }
-    notify_toast(st, if next { message::tr(st.zh, "Saved to bookmarks", "已收藏") }
-        else { message::tr(st.zh, "Removed bookmark", "已取消收藏") });
-    return true;
-}
-
-fn show_activity(st: KChatState&) {
-    st.nav = NAV_ACTIVITY;
-    st.activity_preferences_open = false;
-    activity_copy_defaults(st);
-    if st.demo && st.activity_items.len == 0 {
-        seed_activity_demo_items(st);
-    }
-    if st.session.active && !st.demo {
-        st.radar_prefs_pull_pending = true;
-    }
-    st.activity_refresh_requested = true;
-}
-
-fn activity_request_refresh(st: KChatState&, force: bool = false) {
-    if force { st.activity_force_sync = true; }
-    st.activity_refresh_requested = true;
-}
-
-fn activity_commit_preferences(st: KChatState&) {
-    activity_copy_defaults(st);
-    st.activity_x_feed_url = st.in_activity_x_feed_url;
-    st.activity_github_feed_url = st.in_activity_github_feed_url;
-    st.radar_topics = st.in_radar_topics;
-    st.activity_preferences_open = false;
-    if st.session.active && !st.demo {
-        st.radar_prefs_save_pending = true;
-    }
-    activity_request_refresh(st, true);
-    notify_toast(st, message::tr(st.zh, "Feed preferences saved", "订阅源设置已保存"));
 }
 
 fn make_api(st: const KChatState&) -> api_client::ApiClient {
@@ -1874,10 +1583,6 @@ fn refresh_http_data(st: KChatState&) {
         st.async_groups_pending = true;
         st.async_blocked_pending = true;
         st.async_settings_pull_pending = true;
-        if st.activity_enabled {
-            st.radar_prefs_pull_pending = true;
-            st.activity_refresh_requested = true;
-        }
         return;
     }
     let c = make_api(st);
@@ -2328,15 +2033,6 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.translations.clear();
     st.pending_tr_idx = -1;
     st.link_previews.clear();
-    st.activity_items.clear();
-    st.activity_pending_items.clear();
-    st.activity_pending_count = 0;
-    st.activity_loading = false;
-    st.activity_refresh_requested = false;
-    st.activity_last_refresh_ms = 0;
-    st.activity_next_refresh_ms = 0;
-    st.activity_error.clear();
-    st.pending_activity_tr_idx = -1;
     st.async_group_sync_target.clear();
     st.async_groups_pending = false;
     st.async_blocked_pending = false;
@@ -5427,7 +5123,6 @@ fn seed_demo_state(st: KChatState&) {
     set4096(fv.msg.msg_content, fpl[..]);
     st.favorites.push(fv);
 
-    seed_activity_demo_items(st);
 }
 
 const DRAFT_ATTACHMENT_BYTES: i64 = 67108864;
@@ -6197,51 +5892,6 @@ fn trigger_translate_msg(st: KChatState&, msg_idx: i64) -> bool {
     }
     upsert_translation(st, stub);
     st.pending_tr_idx = msg_idx;
-    return true;
-}
-
-// Toggle or request inline translation for an Activity feed article (shared by Desktop & Mobile).
-fn trigger_translate_activity(st: KChatState&, idx: i64) -> bool {
-    if idx < 0 || idx >= st.activity_items.len { return false; }
-    let item = st.activity_items[idx];
-    if trim(item.title[..]).len == 0 { return false; }
-    var key: u8[>..] = [];
-    activity::item_translate_key(item, idx, key);
-    let existing = find_translation(st, key[..]);
-    if existing >= 0 {
-        if st.translations[existing].status == translator::STATUS_READY {
-            st.translations[existing].hidden = !st.translations[existing].hidden;
-            return true;
-        }
-        if st.translations[existing].status == translator::STATUS_LOADING {
-            return true;
-        }
-    }
-    var src_txt: u8[>..] = [];
-    src_txt.append(item.title[..]);
-    var extra: u8[>..] = [];
-    if activity::distinct_summary(item.title[..], item.summary[..], extra) {
-        src_txt.append("\n");
-        src_txt.append(extra[..]);
-    }
-    let target = translator::detect_target_lang(src_txt[..], st.zh, st.lang);
-    var stub = translator::Translation { target_lang: target, status: translator::STATUS_LOADING, hidden: false, .. };
-    translator::cpy128(stub.msg_key, key[..]);
-    if st.demo {
-        stub.status = translator::STATUS_READY;
-        stub.provider = translator::PROVIDER_ZHIPU;
-        if target == translator::TARGET_EN {
-            translator::cpy2048(stub.translated, str("[EN] ", src_txt[..]));
-        } else if target == translator::TARGET_FA {
-            translator::cpy2048(stub.translated, str("[FA] ", src_txt[..]));
-        } else {
-            translator::cpy2048(stub.translated, str("[译] ", src_txt[..]));
-        }
-        upsert_translation(st, stub);
-        return true;
-    }
-    upsert_translation(st, stub);
-    st.pending_activity_tr_idx = idx;
     return true;
 }
 

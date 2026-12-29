@@ -18,8 +18,6 @@ import src.interfaces.brand;
 import src.interfaces.emoji;
 import src.interfaces.composer;
 import src.application.chat_state;
-import src.application.kcode_workbench;
-import src.interfaces.kcode_work_ui;
 import src.infrastructure.ws_client;
 import src.interfaces.motion;
 import src.interfaces.syntax;
@@ -83,7 +81,7 @@ fn check_chat_recovery() {
     st.read_pending = true;
     chat_state::save_scroll(st, -240.0);
     var field = kchat_ui::FLD_COMPOSER;
-    for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_KCODE, kchat_ui::ACT_NAV_SETTINGS] {
+    for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
         assert(kchat_ui::handle_action(st, wsc, field, target));
         assert(kchat_ui::handle_action(st, wsc, field, kchat_ui::ACT_NAV_CHATS));
         assert(st.view_epoch == epoch && st.history_busy && st.history_before == 103);
@@ -359,11 +357,11 @@ fn check_voice_transcript_edits() {
     assert(selection.active && selection.anchor_node == 123 && selection.focus_node == 123 && selection.focus_off == 3);
     assert(selection.selected_text[..] == "Bob" && selection.click_count == 2);
 
-    // After dictation, moving between all three pages must preserve the editable draft.
+    // After dictation, moving between the remaining pages must preserve the editable draft.
     var wsc = ws_client::WsClient { .. };
     var field = kchat_ui::FLD_COMPOSER;
     for i in 10 {
-        for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_KCODE, kchat_ui::ACT_NAV_SETTINGS] {
+        for target in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
             assert(kchat_ui::handle_action(st, wsc, field, target));
             assert(st.voice_phase == voice::PHASE_IDLE && st.nav != chat_state::NAV_CHATS);
             assert(kchat_ui::handle_action(st, wsc, field, kchat_ui::ACT_NAV_CHATS));
@@ -1228,278 +1226,6 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_ENTER_DEMO));
     assert(st.session.active && chat_state::total_unread(st) == 2);
 
-    // Work menu (Pure-K KCode Workbench) full headless KGPUI test:
-    // verify ActivityBar route, collision-free fields/actions, all 6 real views,
-    // billet cycling, skill injection into Chat composer, and terminal input.
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 107) == kchat_ui::ACT_NAV_KCODE);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    // Flush KChat-consistent sidebar (with draggable splitter 19019) + KChat-style Chat stage (Inspector CLOSED by default)
-    assert(tree.ids.get(19000) && tree.ids.get(19001) && tree.ids.get(19019) && tree.ids.get(19017) && tree.ids.get(19240) && tree.ids.get(19241) && tree.ids.get(19124) && !tree.ids.get(19095));
-    // Collapse & expand Work sidebar cleanly
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SIDEBAR_COLLAPSE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(!tree.ids.get(19001) && tree.ids.get(19203));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SIDEBAR_COLLAPSE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19001) && tree.ids.get(19019));
-    // Goal Mode, Effort cycle, Fork & live `/` slash command bar
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_GOAL_TOGGLE));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_EFFORT_CYCLE));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_CHAT_FORK));
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_CHAT_INPUT, "/fi"));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(192290));
-    kcode_workbench::g_wb.chat_input.clear();
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_CHAT_INPUT, "/prs"));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(!tree.ids.get(192290));
-    kcode_workbench::g_wb.chat_input.clear();
-    // Toggle inline `+` skill picker and agent harness bar cleanly
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SKILL_PICKER_TOGGLE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19229) && tree.ids.get(19230));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_HARNESS_BAR_TOGGLE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19209) && tree.ids.get(192100));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_HARNESS_BAR_TOGGLE));
-    // Typing in Work Chat input must NOT collide with Activity feed fields
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_CHAT_INPUT, "inspect repo"));
-    assert(kcode_workbench::g_wb.chat_input[..] == "inspect repo");
-    assert(st.in_activity_x_feed_url.len == 0);
-    // Split-Pane Chat toggle, secondary pane focus & live approval banner card
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SPLIT_TOGGLE));
-    assert(kcode_workbench::has_valid_split(kcode_workbench::g_wb));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19020) && tree.ids.get(19021) && tree.ids.get(19227));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PANE_FOCUS_SECONDARY));
-    assert(kcode_workbench::g_wb.focused_pane == 1);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PANE_FOCUS_PRIMARY));
-    assert(kcode_workbench::g_wb.focused_pane == 0);
-    var ui_ap = kcode_model::StreamEvent { kind: kcode_model::EVT_APPROVAL_REQUEST, .. };
-    kcode_model::copy128(ui_ap.request_id, "req-ui-1");
-    kcode_model::copy64(ui_ap.tool_name, "Bash");
-    kcode_model::copy256(ui_ap.tool_summary, "k check");
-    kcode_workbench::apply_stream_event(kcode_workbench::g_wb, kcode_workbench::g_wb.active_session, ui_ap, 1);
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19250) && tree.ids.get(19255) && tree.ids.get(19256));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_APPROVAL_ALLOW));
-    assert(kcode_workbench::g_wb.approvals.len == 0);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SPLIT_TOGGLE));
-    // Switch through all 6 real KCode tabs and verify each renders real controls
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 1)); // Files & Search
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19300) && tree.ids.get(19304) && tree.ids.get(19320));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 2)); // Git & Worktrees
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19400) && tree.ids.get(19410));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_GIT_SUB_BRANCHES));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19421) && tree.ids.get(19061));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_GIT_SUB_PRS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(!tree.ids.get(19408) && kcode_workbench::g_wb.git_subtab == kcode_model::GIT_TAB_CHANGES);
-    // Verify send_with_cmd_enter + handle_escape runtime settings hooks
-    kcode_workbench::g_wb.settings.send_with_cmd_enter = true;
-    kcode_workbench::g_wb.chat_input.clear();
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_CHAT_INPUT, "line1"));
-    assert(kcode_work_ui::handle_return(kcode_workbench::g_wb, kcode_work_ui::FLD_CHAT_INPUT, false, false, 10));
-    assert(kcode_workbench::g_wb.chat_input[..] == "line1\n");
-    kcode_workbench::g_wb.settings.send_with_cmd_enter = false;
-    kcode_workbench::g_wb.chat_input.clear();
-    kcode_workbench::g_wb.settings_open = true;
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field) && !kcode_workbench::g_wb.settings_open);
-    // Verify 1-click Billet Dispatch prefill jumps cleanly into Chat composer
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_BILLET_DISPATCH_BASE + kcode_model::BILLET_B));
-    assert(!kcode_workbench::g_wb.settings_open && kcode_workbench::g_wb.chat_input[..] == "/dispatch B ");
-    kcode_workbench::g_wb.chat_input.clear();
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_WORKTREE_BRANCH, "feat/wt-ui"));
-    assert(kcode_workbench::g_wb.worktree_branch_input[..] == "feat/wt-ui");
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 3)); // PTY Terminal
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19500) && tree.ids.get(19505) && tree.ids.get(19507) && tree.ids.get(19508) && tree.ids.get(19532));
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_TERMINAL, "printf KCode"));
-    assert(kcode_workbench::g_wb.terminal_input[..] == "printf KCode");
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 4)); // KCode Settings -> Orchestration
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19601) && tree.ids.get(19604));
-    let old_b0 = kcode_workbench::g_wb.billet_overrides[0];
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_BILLET_CYCLE_BASE));
-    assert(kcode_workbench::g_wb.billet_overrides[0] != old_b0);
-    // Navigate across all 7 KCode Settings pages: General, Providers, Skills, MCP, Projects, Archived
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_GENERAL));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19630) && tree.ids.get(19830));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTING_TOGGLE_BASE + 1)); // compact_mode
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_PROVIDERS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19631) && tree.ids.get(19910));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_MCP));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19634));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_MCP_ADD_TOGGLE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19637));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_PROJECTS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19641));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_ARCHIVED));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19645));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_SKILLS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19780));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SKILL_USE_BASE + 12)); // $klang -> jumps to Chat
-    assert(kcode_workbench::g_wb.active_tab == 0 && !kcode_workbench::g_wb.settings_open && find(kcode_workbench::g_wb.chat_input[..], "$klang") >= 0);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 5)); // K Toolchain
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19800) && tree.ids.get(19811) && tree.ids.get(19813) && tree.ids.get(kcode_work_ui::INSPECTOR_SPLITTER_ID));
-    // Phase 1-3 Work UI verification: semantic popovers, Plan Mode, Find bar, Billet edit modal
-    // Regression: clicking ANY Work text field (60..80) must focus active_field (was broken by < ACT_FIELD_BASE + 50)
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::FLD_FIELD_BASE + kcode_work_ui::FLD_THREAD_SEARCH));
-    assert(active_field == kcode_work_ui::FLD_THREAD_SEARCH);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::FLD_FIELD_BASE + kcode_work_ui::FLD_CHAT_INPUT));
-    assert(active_field == kcode_work_ui::FLD_CHAT_INPUT);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_ACCESS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(192900));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PLAN_MODE_TOGGLE));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_MODEL));
-    assert(kcode_workbench::g_wb.open_popover == kcode_workbench::POP_MODEL);
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field) && kcode_workbench::g_wb.open_popover == kcode_workbench::POP_NONE);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TRANSCRIPT_FIND_TOGGLE));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19280));
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field) && !kcode_workbench::g_wb.transcript_find_open);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 4)); // Orchestration
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_BILLET_EDIT_BASE + kcode_model::BILLET_B));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    // All 8 harnesses rendered across 2 clean rows in BilletEditModal
-    assert(tree.ids.get(196050) && tree.ids.get(196056) && tree.ids.get(196074) && tree.ids.get(196077));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_BILLET_RESET_ALL));
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
-    // Phase A+B & KCode Redesign checks: calm empty state, + Action Menu, ⌘K 5-Scope Palette, Dedicated PR Page, Inspector Expand, Permanent Topology Inspector
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + kcode_model::TAB_CHAT));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_CHAT_NEW));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19265) && tree.ids.get(19240) && tree.ids.get(192440));
-    // Searchable + Action Menu (`POP_PLUS_MENU`)
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_PLUS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(192900) && tree.ids.get(192991));
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
-    // Floating Sidebar Options (`POP_SIDEBAR_OPTS`)
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_SIDEBAR_OPTS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(190280) && tree.ids.get(190285));
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
-    // ⌘K 5-Scope Command Palette (`190800`) + scope cycling + Esc close
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_CMD_PALETTE_TOGGLE));
-    assert(kcode_workbench::g_wb.cmd_palette_open && active_field == kcode_work_ui::FLD_CMD_PALETTE);
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(190800) && tree.ids.get(190803) && !tree.ids.get(190805));
-    assert(kcode_work_ui::palette_cycle_scope(kcode_workbench::g_wb) && kcode_workbench::g_wb.cmd_palette_scope == kcode_model::PALETTE_SCOPE_SESSIONS);
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field) && !kcode_workbench::g_wb.cmd_palette_open);
-    // The retired GitHub board stays absent from Work. Legacy actions must not reopen a board stage.
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PR_PAGE_OPEN));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(!kcode_workbench::g_wb.pr_page_open && !tree.ids.get(190700) && !tree.ids.get(190720) && !tree.ids.get(190151));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PR_PAGE_CLOSE) && !kcode_workbench::g_wb.pr_page_open);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND) && kcode_workbench::g_wb.inspector_expanded);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND) && !kcode_workbench::g_wb.inspector_expanded);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_QUICK_PROMPT_BASE));
-    assert(kcode_workbench::g_wb.chat_input.len > 0);
-    // Queue tray + activity group + FindBar match count & prev/next + rich markdown code copy
-    let ui_sid = kcode_workbench::g_wb.sessions[kcode_workbench::g_wb.active_session].id;
-    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, ui_sid[..], kcode_model::ROLE_THINKING, "", "", kcode_model::TOOL_OK, "plan step", 10);
-    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, ui_sid[..], kcode_model::ROLE_TOOL, "Read", "main.k:12", kcode_model::TOOL_OK, "", 11);
-    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, ui_sid[..], kcode_model::ROLE_ASSISTANT, "", "", kcode_model::TOOL_OK, "## Summary\n- Checked main.k:12\n```k\nfn ok() {}\n```", 12);
-    var ui_qp = kcode_model::QueuedPrompt { .. };
-    kcode_model::copy64(ui_qp.session_id, ui_sid[..]);
-    kcode_model::copy4096(ui_qp.text, "next step");
-    kcode_workbench::g_wb.queued_prompts.push(ui_qp);
-    kcode_workbench::g_wb.transcript_detached = true;
-    kcode_workbench::g_wb.tooltip_id = 19215;
-    kcode_workbench::g_wb.tooltip_x = 400.0;
-    kcode_workbench::g_wb.tooltip_y = 60.0;
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(192700) && tree.ids.get(192379) && tree.ids.get(19480000) && tree.ids.get(190299));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TRANSCRIPT_FIND_TOGGLE));
-    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_TRANSCRIPT_FIND, "main.k"));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19284) && tree.ids.get(19285) && tree.ids.get(19286));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_FIND_NEXT));
-    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
-    // Context menu render check
-    kcode_workbench::g_wb.open_popover = kcode_workbench::POP_CONTEXT_MENU;
-    kcode_workbench::g_wb.context_menu_kind = 1;
-    kcode_workbench::g_wb.context_menu_idx = kcode_workbench::g_wb.active_session;
-    kcode_workbench::g_wb.context_menu_x = 120.0;
-    kcode_workbench::g_wb.context_menu_y = 120.0;
-    // Regression: window_frame drag hit-test must NEVER swallow top-bar controls on Work or Contacts
-    kcode_workbench::g_wb.open_popover = kcode_workbench::POP_NONE;
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(190050) && tree.ids.get(190052) && tree.ids.get(190053) && tree.ids.get(190985));
-    window_frame::layout(tree, 2.0, false);
-    let wk_new_b = bounds_of(tree, 19017);
-    let wk_col_b = bounds_of(tree, 19016);
-    let wk_bk_b = bounds_of(tree, 190052);
-    let wk_opts_b = bounds_of(tree, 190155);
-    let wk_exp_b = bounds_of(tree, 190985);
-    let wk_insp_b = bounds_of(tree, 19215);
-    assert(wk_new_b.w > 0 && !window_frame::draggable(((wk_new_b.x + wk_new_b.w * 0.5) / 2.0) as! i32, ((wk_new_b.y + wk_new_b.h * 0.5) / 2.0) as! i32));
-    assert(wk_col_b.w > 0 && !window_frame::draggable(((wk_col_b.x + wk_col_b.w * 0.5) / 2.0) as! i32, ((wk_col_b.y + wk_col_b.h * 0.5) / 2.0) as! i32));
-    assert(wk_bk_b.w > 0 && !window_frame::draggable(((wk_bk_b.x + wk_bk_b.w * 0.5) / 2.0) as! i32, ((wk_bk_b.y + wk_bk_b.h * 0.5) / 2.0) as! i32));
-    assert(wk_opts_b.w > 0 && !window_frame::draggable(((wk_opts_b.x + wk_opts_b.w * 0.5) / 2.0) as! i32, ((wk_opts_b.y + wk_opts_b.h * 0.5) / 2.0) as! i32));
-    assert(wk_exp_b.w > 0 && !window_frame::draggable(((wk_exp_b.x + wk_exp_b.w * 0.5) / 2.0) as! i32, ((wk_exp_b.y + wk_exp_b.h * 0.5) / 2.0) as! i32));
-    assert(wk_insp_b.w > 0 && !window_frame::draggable(((wk_insp_b.x + wk_insp_b.w * 0.5) / 2.0) as! i32, ((wk_insp_b.y + wk_insp_b.h * 0.5) / 2.0) as! i32));
-    // V2: Settings left-rail takeover (exactly one 19612), PR-free legacy tab fallback, Full-stage Inspector, Multi-terminal tab
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTINGS_GENERAL_OPEN));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    var set_nav_cnt: i64 = 0;
-    for tn in tree.nodes { if tn.id == 19612 { set_nav_cnt += 1; } }
-    assert(set_nav_cnt == 1);
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_GITHUB));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19641) && !tree.ids.get(19647));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_SHORTCUTS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19648));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_NAV_BACK));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTINGS_TOGGLE));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + kcode_model::TAB_TERMINAL));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TERM_TAB_NEW));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(!tree.ids.get(19099) && tree.ids.get(19095) && tree.ids.get(19544));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_DRAWER_TOGGLE));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CONTACTS));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_INBOX));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    window_frame::layout(tree, 2.0, false);
-    let dir_s_b = bounds_of(tree, 311);
-    let dir_p_b = bounds_of(tree, 210);
-    let dir_bk_b = bounds_of(tree, 3209);
-    assert(dir_s_b.w > 0 && !window_frame::draggable(((dir_s_b.x + dir_s_b.w * 0.85) / 2.0) as! i32, ((dir_s_b.y + dir_s_b.h * 0.5) / 2.0) as! i32));
-    assert(dir_p_b.w > 0 && !window_frame::draggable(((dir_p_b.x + dir_p_b.w * 0.5) / 2.0) as! i32, ((dir_p_b.y + dir_p_b.h * 0.5) / 2.0) as! i32));
-    assert(dir_bk_b.w > 0 && !window_frame::draggable(((dir_bk_b.x + dir_bk_b.w * 0.5) / 2.0) as! i32, ((dir_bk_b.y + dir_bk_b.h * 0.5) / 2.0) as! i32));
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE));
-    kcode_workbench::g_wb.open_popover = kcode_workbench::POP_CONTEXT_MENU;
-    kcode_workbench::g_wb.context_menu_kind = 1;
-    kcode_workbench::g_wb.context_menu_idx = kcode_workbench::g_wb.active_session;
-    kcode_workbench::g_wb.context_menu_x = 120.0;
-    kcode_workbench::g_wb.context_menu_y = 120.0;
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(190290) && tree.ids.get(190291) && tree.ids.get(190297));
-    kcode_workbench::close_all_popovers(kcode_workbench::g_wb);
-    kcode_workbench::g_wb.queued_prompts.clear();
-    kcode_workbench::g_wb.transcript_detached = false;
-    kcode_workbench::g_wb.tooltip_id = 0;
-    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS));
-    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-
     var stamp: u8[>..] = [];
     chat_state::format_chat_time(57599000, 57600000, true, true, stamp);
     assert(stamp[..] == "昨天 23:59");
@@ -2211,11 +1937,9 @@ fn main() {
 
     // Extended preferences & drafts.json persistence roundtrip
     let p_in = preferences::Desktop { dark: true, zh: true, reduced_motion: true, modified_return: true, accent: 2, lang_manual: true, notify_sound: false, notify_dnd: true };
-    p_in.kcode_provider_executable = "/bin/echo";
-    p_in.kcode_provider_args = "provider-output";
     assert(preferences::save(sdir, p_in));
     var p_out = preferences::Desktop { .. };
-    assert(preferences::load(sdir, p_out) && p_out.kcode_provider_executable[..] == "/bin/echo" && p_out.kcode_provider_args[..] == "provider-output");
+    assert(preferences::load(sdir, p_out));
     assert(p_out.notify_sound == false && p_out.notify_dnd == true && p_out.accent == 2);
     var d_in = preferences::SavedDrafts { .. };
     var de = preferences::DraftEntry { channel: 1, .. };
@@ -4370,157 +4094,6 @@ fn main() {
         gallery::suppress_avatar_backdrop(gsc, gbox);
         assert(gsc.commands[0].opacity == 0.0 && gsc.commands[1].opacity == 1.0 && gsc.commands[2].opacity == 1.0);
 
-        // Horizon Radar WeChat-style Desktop Subscriptions: filter strip, unread toggle, bookmark, preferences
-        ux.demo = true;
-        chat_state::seed_activity_demo_items(ux);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_NAV_ACTIVITY));
-        assert(ux.nav == chat_state::NAV_ACTIVITY && ux.activity_items.len >= 5);
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        assert(bounds_of(utree, 7028).w > 40.0 && bounds_of(utree, 7029).w > 40.0);
-        // Bookmark first item, switch to Saved filter, then verify visible count == 1
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_BOOKMARK_BASE));
-        assert(ux.activity_items[0].is_bookmarked && chat_state::activity_bookmarked_count(ux) == 1);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_FILTER_BOOKMARKED));
-        assert(ux.activity_filter == activity::FILTER_BOOKMARKED && kchat_ui::activity_visible_count(ux) == 1);
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        // Switch to All + toggle unread-only + open prefs panel & cycle min_score
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_FILTER_ALL));
-        chat_state::mark_activity_item_read(ux, 0);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_TOGGLE_UNREAD));
-        assert(ux.activity_unread_only && kchat_ui::activity_visible_count(ux) == ux.activity_items.len - 1);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_PREFS) && ux.activity_preferences_open);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_CYCLE_MIN_SCORE) && ux.radar_min_score == 50);
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        assert(bounds_of(utree, 7046).w > 100.0);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_SAVE) && !ux.activity_preferences_open);
-        // Back-to-top FAB visibility + zero "Horizon" brand leakage in Subscriptions UI
-        ux.activity_unread_only = false;
-        ux.activity_scroll_y = 0.0;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        for n in utree.nodes { assert(n.id != 7094); }
-        for rec in uui.records {
-            let txt = uui.bytes[rec.text..rec.name];
-            assert(find(txt, "Horizon") < 0 && find(txt, "horizon") < 0);
-        }
-        ux.activity_scroll_y = 260.0;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        let fab_b = bounds_of(utree, 7094);
-        assert(fab_b.w == 42.0 && fab_b.h == 42.0);
-        assert(kchat_ui::handle_action(ux, wsc, dummy_fld, kchat_ui::ACT_ACTIVITY_SCROLL_TOP));
-        assert(ux.activity_scroll_top_pending && ux.activity_scroll_y == 0.0);
-
-        // Regression: 60+ live feed items (past the old 24-slot duplicate-ID cliff) + multi-byte UTF-8 truncation
-        ux.activity_items.clear();
-        var long_zh_title: u8[>..] = [];
-        var long_zh_summary: u8[>..] = [];
-        for _ in 36 { long_zh_title.append("动态订阅标题测试🚀"); }
-        for _ in 48 { long_zh_summary.append("这是一段包含中文和表情🔥的超长订阅摘要内容用于验证截断不会破坏编码。"); }
-        for idx in 60 {
-            let src_name = if idx % 4 == 0 { "GitHub" }
-                else if idx % 4 == 1 { "HackerNews" }
-                else if idx % 4 == 2 { "X" }
-                else { "rss" };
-            let fb_title = str("Feed item #", idx, " 中文标题");
-            let fb_summary = str("Summary #", idx, " ", long_zh_summary[..]);
-            let it_url = str("https://github.com/kense-labs/repo-", idx);
-            let it_key = str("key-", idx);
-            let it = activity::make_item(
-                src_name,
-                if idx == 0 { long_zh_title[..] } else { fb_title[..] },
-                if idx == 0 { long_zh_summary[..] } else { fb_summary[..] },
-                it_url[..],
-                "2026-12-28T09:00:00Z",
-                "author-中文名称测试作者",
-                "Rust", "12,340", "480", (idx + 1) as! i32,
-                it_key[..], src_name, "github-trending", 88, idx % 3 == 0, idx % 5 == 0
-            );
-            assert(kgpui::valid_utf8(it.title[..]) && kgpui::valid_utf8(it.summary[..]));
-            ux.activity_items.push(it);
-        }
-        var sum_out: u8[>..] = [];
-        assert(activity::distinct_summary(ux.activity_items[0].title[..], ux.activity_items[0].summary[..], sum_out));
-        assert(kgpui::valid_utf8(sum_out[..]));
-        // Regression: raw/escaped HTML boilerplate like Lobste.rs "<p><a ...>Comments</a></p>" is stripped/suppressed
-        assert(!activity::distinct_summary("galaxy.ansible.com down", "<p><a href=\"https://lobste.rs/s/zjot2h/galaxy\">Comments</a></p>", sum_out));
-        assert(!activity::distinct_summary("galaxy.ansible.com down", "&lt;p&gt;&lt;a href=&quot;https://lobste.rs/s/zjot2h&quot;&gt;Comments&lt;/a&gt;&lt;/p&gt;", sum_out));
-        assert(activity::distinct_summary("Incident", "<p>Ansible &amp; <b>Linux</b> summary text.</p>", sum_out) && sum_out[..] == "Ansible & Linux summary text.");
-        ux.activity_scroll_y = 260.0;
-        ux.dark = false;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        ux.dark = true;
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, dummy_fld, 1.0));
-        ux.dark = false;
-
-        // Regression: Work page multi-line caret tracking, cursor editing, collapsible thinking, & text selection
-        var wfld: i32 = kchat_ui::FLD_NONE;
-        assert(kchat_ui::handle_action(ux, wsc, wfld, kchat_ui::ACT_NAV_KCODE));
-        assert(ux.nav == chat_state::NAV_KCODE && wfld == kcode_work_ui::FLD_CHAT_INPUT);
-        kcode_workbench::clear_chat_draft(kcode_workbench::g_wb);
-        assert(kchat_ui::handle_text_input(ux, wfld, "hello world"));
-        kcode_work_ui::chat_move_cursor(kcode_workbench::g_wb, false, false, false);
-        assert(kcode_workbench::g_wb.chat_cursor == 10);
-        assert(kchat_ui::handle_text_input(ux, wfld, "!"));
-        assert(kcode_workbench::g_wb.chat_input[..] == "hello worl!d");
-        var wfaces: kgpui::TrueTypeFace[>..] = [];
-        let wf_reg, wf_ok = kgpui::truetype(embed_file("assets/fonts/FiraCode-Regular.ttf"), 0);
-        assert(wf_ok);
-        wfaces.push(wf_reg);
-        assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, wfld, 1.0, wfaces[..], 14.0, 1, wfaces[..]));
-        var wcaret = kgpui::Rect { .. };
-        var wclip = kgpui::Rect { .. };
-        let wcl = kcode_work_ui::chat_cluster_index(kcode_workbench::g_wb, 0);
-        assert(kchat_ui::input_caret_and_clip(uui, utree, ux, wfld, 1.0, wcl, wcaret, wclip));
-        assert(wcaret.h > 10.0 && wclip.h > 40.0);
-        // Verify caret moves horizontally vs empty draft (not stuck on DraftWrap container)
-        let wcaret_x_mid = wcaret.x;
-        kcode_work_ui::chat_place_cursor(kcode_workbench::g_wb, 0, false);
-        var wcaret0 = kgpui::Rect { .. };
-        var wclip0 = kgpui::Rect { .. };
-        assert(kchat_ui::input_caret_and_clip(uui, utree, ux, wfld, 1.0, 0, wcaret0, wclip0));
-        assert(wcaret_x_mid > wcaret0.x);
-        // Verify Work input actions & Work transcript/code lines are selectable by text_select
-        assert(text_select::is_input_action(kchat_ui::ACT_FIELD_BASE + kcode_work_ui::FLD_CHAT_INPUT));
-        assert(text_select::is_code_line_id(19300001) && text_select::is_code_line_id(19600005) && text_select::is_code_line_id(195102));
-        // ActivityBar layout: no rail search button (111); user avatar (101) sits at top above Chats (102), Settings (105) at bottom
-        assert(!has_node(utree, 111));
-        let b_avatar = bounds_of(utree, 101);
-        let b_chats = bounds_of(utree, 102);
-        let b_theme = bounds_of(utree, 112);
-        let b_settings = bounds_of(utree, 105);
-        assert(b_avatar.w == 34.0 && b_avatar.y < b_chats.y && b_chats.y == 87.0 && b_settings.y > b_theme.y);
-        // Aster-aligned Work layout: WorkTopChrome (190050) holds View Options (190155) above New chat (19017) -> Search (190152) -> Projects (19005), with no PR entry.
-        let b_new = bounds_of(utree, 19017);
-        let b_srch = bounds_of(utree, 190152);
-        let b_proj = bounds_of(utree, 19005);
-        let b_opts = bounds_of(utree, 190155);
-        assert(has_node(utree, 190050) && b_opts.y < b_new.y && b_new.y < b_srch.y && b_srch.y < b_proj.y && !has_node(utree, 190151));
-        assert(!has_node(utree, 19015)); // search input hidden until toggled
-
-        // Narrow desktop regression: Work remains usable below the 800px breakpoint
-        // without pushing the sidebar or composer beyond the viewport.
-        {
-            let narrow_vp = kgpui::Rect { 0, 0, 760, 560 };
-            ux.nav = chat_state::NAV_KCODE;
-            ux.dark = false;
-            ux.theme_mode = 2;
-            ux.inspector_open = false;
-            ux.quick_open = false;
-            kcode_workbench::close_all_popovers(kcode_workbench::g_wb);
-            kcode_workbench::g_wb.settings_open = false;
-            kcode_workbench::g_wb.inspector_open = false;
-            kcode_workbench::g_wb.split_chat_open = false;
-            kcode_workbench::g_wb.pr_page_open = false;
-            assert(kchat_ui::render_kchat(uui, utree, ustate, narrow_vp, ux, kcode_work_ui::FLD_CHAT_INPUT));
-            let narrow_rail = bounds_of(utree, 19001);
-            let narrow_new = bounds_of(utree, 19017);
-            let narrow_search = bounds_of(utree, 190152);
-            let narrow_composer = bounds_of(utree, 19239);
-            assert(narrow_rail.w > 0 && narrow_rail.x + narrow_rail.w <= narrow_vp.w + 1);
-            assert(narrow_new.w > 0 && narrow_new.x + narrow_new.w <= narrow_vp.w + 1);
-            assert(narrow_search.w > 0 && narrow_search.x + narrow_search.w <= narrow_vp.w + 1);
-            assert(narrow_composer.w > 0 && narrow_composer.x + narrow_composer.w <= narrow_vp.w + 1);
-        }
-        kcode_workbench::clear_chat_draft(kcode_workbench::g_wb);
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

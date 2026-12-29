@@ -60,8 +60,6 @@ fn render_tab_by_id(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                     st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&, tab_id: i32) {
     if tab_id == mobile_nav::TAB_CONTACTS {
         mobile_ui_tabs::render_contacts_tab(fb, p, st, ui);
-    } else if tab_id == mobile_nav::TAB_ACTIVITY {
-        mobile_ui_tabs::render_activity_tab(fb, p, st, ui);
     } else if tab_id == mobile_nav::TAB_ME {
         mobile_ui_tabs::render_settings_tab(fb, p, st, ui);
     } else {
@@ -169,7 +167,6 @@ fn render_frame(fb: mobile_kmob::FrameBuilder&, st: const chat_state::KChatState
         st.health_check_pending || st.auth_start_pending || st.gateway_online == 0 ||
         st.session.active || ui.voice_recording || st.draft_tr_pending ||
         st.update_state == chat_state::UPD_CHECKING || st.update_state == chat_state::UPD_DOWNLOADING ||
-        st.activity_loading ||
         ui.update_sheet_open || mobile_motion::has_active_motion(ui.motion) ||
         (st.toast_text.len > 0 && st.toast_until > ui.now_ms);
 

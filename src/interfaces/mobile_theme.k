@@ -38,7 +38,7 @@ const ACT_WALLET_BACK:       i32 = 9;
 const ACT_WALLET_EXPORT:     i32 = 11;
 const ACT_WALLET_IMPORT:     i32 = 12;
 const ACT_BACK:              i32 = 8;
-const ACT_TAB_BASE:          i32 = 10; // + 0..3 (Chats, Contacts, Activity, Me)
+const ACT_TAB_BASE:          i32 = 10; // + 0..2 (Chats, Contacts, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index
 const ACT_CONV_PIN:          i32 = 31; // arg_i = conversation index
 const ACT_CONV_MUTE:         i32 = 32; // arg_i = conversation index
@@ -74,7 +74,6 @@ const ACT_DISMISS_CONFIRM: i32 = 190;
 const ACT_TRANSLATION_REPLACE: i32 = 201;
 const ACT_TRANSLATION_BILINGUAL: i32 = 202;
 const ACT_MENTION_ONLY: i32 = 203;
-const ACT_FEED_SETTING: i32 = 204;
 const ACT_DOCUMENT_RETRY: i32 = 210;
 const ACT_OPEN_TRADE: i32 = 216;
 const ACT_TRADE_SYMBOL: i32 = 217;
@@ -110,11 +109,7 @@ const ACT_HISTORY_TAB: i32 = 208;
 const ACT_SEARCH_CLEAR: i32 = 209;
 const ACT_MULTI_FORWARD: i32 = 207;
 const ACT_RECONNECT: i32 = 206;
-const ACT_FEED_SAVE: i32 = 205;
-const MFLD_FEED_X: i32 = 15;
 const MFLD_FEEDBACK: i32 = 17;
-const MFLD_FEED_GITHUB: i32 = 16;
-const MFLD_RADAR_TOPICS: i32 = 25;
 const ACT_MEMBERS: i32 = 192;
 const ACT_INVITE: i32 = 193;
 const ACT_ADMIN: i32 = 194;
@@ -230,14 +225,6 @@ const ACT_UPDATE_OPEN_WEB:      i32 = 168; // Open GitHub Releases page in brows
 const ACT_SAVE_CONTACT_REMARK:  i32 = 169; // Save friend remark from Profile Card
 const ACT_CLEAR_CONTACT_REMARK: i32 = 170; // Clear friend remark from Profile Card
 const ACT_OPEN_MEMBER_PROFILE:  i32 = 171; // arg_i = st.group_members index
-const ACT_ACTIVITY_REFRESH:       i32 = 172; // Refresh WeChat-style subscription feed
-const ACT_ACTIVITY_FILTER:        i32 = 173; // arg_i = 0(All), 1(GitHub), 2(HN), 3(X), 4(RSS), 5(Bookmarked)
-const ACT_ACTIVITY_OPEN_ITEM:     i32 = 174; // arg_i = st.activity_items index
-const ACT_ACTIVITY_TRANSLATE:     i32 = 175; // arg_i = st.activity_items index
-const ACT_ACTIVITY_BOOKMARK:      i32 = 260; // arg_i = st.activity_items index
-const ACT_ACTIVITY_UNREAD_TOGGLE: i32 = 261; // Toggle unread-only filter
-const ACT_ACTIVITY_SCROLL_TOP:    i32 = 262; // Scroll subscriptions feed back to top (FAB)
-const ACT_ACTIVITY_MARK_ALL_READ: i32 = 263; // Mark all subscription items read
 
 // Active text input fields on mobile
 const MFLD_NONE:           i32 = 0;
@@ -260,7 +247,7 @@ const MFLD_CONTACT_REMARK: i32 = 13;
 fn is_wallet_field(field: i32) -> bool
     ensures disjoint_from_other_fields:
         result == (field == MFLD_WALLET || field == MFLD_CONFIRM) &&
-        (!result || (field != MFLD_NONE && field != MFLD_GROUP_TITLE && field != MFLD_GRP_NICK && field != MFLD_GRP_ANNOUNCE && field != MFLD_FEED_X && field != MFLD_FEED_GITHUB && field != MFLD_RADAR_TOPICS))
+        (!result || (field != MFLD_NONE && field != MFLD_GROUP_TITLE && field != MFLD_GRP_NICK && field != MFLD_GRP_ANNOUNCE))
 {
     return field == MFLD_WALLET || field == MFLD_CONFIRM;
 }
@@ -845,19 +832,6 @@ fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32,
             mobile_kmob::line(fb, cx + 4, cy + 3, cx + 10, cy + 3, 15, col);
             mobile_kmob::line(fb, cx + 10, cy + 3, cx + 10, cy + 8, 15, col);
         }
-    } else if tab_idx == 2 {
-        // Subscription Feed / Activity icon (clean editorial card + pulse bars)
-        if filled {
-            mobile_kmob::rect(fb, cx - 9, cy - 9, 18, 18, 5, col);
-            mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 18, cut_col);
-            mobile_kmob::line(fb, cx - 5, cy + 1, cx + 5, cy + 1, 18, cut_col);
-            mobile_kmob::line(fb, cx - 5, cy + 5, cx + 1, cy + 5, 18, cut_col);
-        } else {
-            mobile_kmob::rect(fb, cx - 9, cy - 9, 18, 18, 5, 0, col, 1);
-            mobile_kmob::line(fb, cx - 5, cy - 3, cx + 5, cy - 3, 15, col);
-            mobile_kmob::line(fb, cx - 5, cy + 1, cx + 5, cy + 1, 15, col);
-            mobile_kmob::line(fb, cx - 5, cy + 5, cx + 1, cy + 5, 15, col);
-        }
     } else {
         if filled {
             mobile_kmob::rect(fb, cx - 4, cy - 9, 8, 8, 4, col);
@@ -1014,21 +988,20 @@ fn draw_bottom_tabs(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const
     mobile_kmob::rect(fb, 0, y0, ui.w, total_h, 0, p.bar);
     mobile_kmob::line(fb, 0, y0, ui.w, y0, 6, p.divider);
 
-    let cw = ui.w / 4;
+    let cw = ui.w / 3;
     let unread = chat_state::total_unread(st);
     let reqs = chat_state::incoming_count(st);
-    let labels: const u8[:][4] = [
+    let labels: const u8[:][3] = [
         message::tr(st.zh, "Chats", "消息"),
         message::tr(st.zh, "Contacts", "通讯录"),
-        message::tr(st.zh, "Feed", "动态"),
         message::tr(st.zh, "Me", "我")
     ];
-    let ids: const u8[:][4] = ["tab_chats", "tab_contacts", "tab_activity", "tab_me"];
+    let ids: const u8[:][3] = ["tab_chats", "tab_contacts", "tab_me"];
 
-    for ti in 4 {
-        let slot: i32 = if st.rtl { 3 - (ti as! i32) } else { ti as! i32 };
+    for ti in 3 {
+        let slot: i32 = if st.rtl { 2 - (ti as! i32) } else { ti as! i32 };
         let x: i32 = slot * cw;
-        let w_tab: i32 = if slot == 3 { ui.w - x } else { cw };
+        let w_tab: i32 = if slot == 2 { ui.w - x } else { cw };
         let active = ui.tab == (ti as! i32);
         let col = if active { p.primary_fg } else { p.muted };
         let cx = x + w_tab / 2;
@@ -1043,8 +1016,7 @@ fn draw_bottom_tabs(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const
         }
         mobile_kmob::text(fb, x, y0 + 36, w_tab, 15, labels[ti], 10, if active { 600 } else { 400 }, col, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
 
-        let act_unread = chat_state::activity_unread_count(st);
-        let badge: i64 = if ti == 0 { unread } else if ti == 1 { reqs } else if ti == 2 { act_unread } else { 0 };
+        let badge: i64 = if ti == 0 { unread } else if ti == 1 { reqs } else { 0 };
         if badge > 0 {
             var bs: u8[>..] = [];
             if badge > 99 { bs.append("99+"); } else { format(bs, badge); }
