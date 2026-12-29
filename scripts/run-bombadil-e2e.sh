@@ -33,7 +33,7 @@ for path in sorted(glob.glob(f"{run_dir}/client-fuzz*.bin")):
     out = subprocess.check_output([bombadil, "trace", "--screen", path], text=True)
     for m in re.finditer(r"OP name=([a-z0-9_]+)", out):
         counts[m.group(1)] = counts.get(m.group(1), 0) + 1
-required = ["fab_top", "bmk_toggle", "mark_all_read", "send_msg", "send_empty", "settings_esc", "scroll_down", "nav_chats", "nav_contacts", "nav_activity", "nav_settings", "toggle_theme", "cycle_accent"]
+required = ["fab_top", "bmk_toggle", "mark_all_read", "send_msg", "send_empty", "settings_esc", "scroll_down", "nav_chats", "nav_contacts", "nav_activity", "nav_settings", "nav_work", "work_pop_access", "work_pop_esc", "work_inspector", "work_resize_wide", "work_resize_narrow", "toggle_theme", "cycle_accent"]
 missing = [k for k in required if counts.get(k, 0) == 0]
 print("[bombadil-e2e] Client op coverage:", {k: counts.get(k, 0) for k in required})
 if missing:

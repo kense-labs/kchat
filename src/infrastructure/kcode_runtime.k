@@ -8,6 +8,7 @@ namespace kcode_runtime;
 
 import std;
 import os;
+import ffi;
 import json;
 import src.domain.kcode_model;
 import src.infrastructure.kcode_pty;
@@ -21,15 +22,83 @@ extern fn rt_proc_poll(id: i64, timeout_ms: i32) -> i32 = "k_os_proc_poll";
 extern fn rt_proc_wait(id: i64) -> i32 = "k_os_proc_wait";
 extern fn rt_proc_kill(id: i64, sig: i32) -> bool = "k_os_proc_kill";
 extern fn rt_proc_close(id: i64) = "k_os_proc_close";
+extern ptr fn call_setenv(fp: u64, name: const u8&, value: const u8&, overwrite: i32) -> i32;
+
+var g_path_enriched: bool = false;
+
+fn path_contains_entry(path_env: const u8[:], dir: const u8[:]) -> bool {
+    if dir.len == 0 { return true; }
+    var pos: i64 = 0;
+    while pos < path_env.len {
+        var end = pos;
+        while end < path_env.len && path_env[end] != ':' { end += 1; }
+        if end - pos == dir.len && path_env[pos..end] == dir { return true; }
+        pos = end + 1;
+    }
+    return false;
+}
+
+fn append_path_if_dir(cur: u8[>..]&, dir: const u8[:]) {
+    if dir.len == 0 || !os::is_dir(dir) || path_contains_entry(cur[..], dir) { return; }
+    if cur.len > 0 { cur.push(':'); }
+    cur.append(dir);
+}
+
+// Ensures macOS LaunchServices `.app` bundles inherit real developer CLI directories in PATH
+// so spawned agents (`claude`/`codex`), Bash tool calls, and PTY shells can invoke `k`, `rg`, `git`, `node`, etc.
+fn ensure_developer_path() {
+    if g_path_enriched { return; }
+    g_path_enriched = true;
+    var cur: u8[>..] = [];
+    let _ = env("PATH", cur);
+    var next: u8[>..] = [];
+    var home: u8[>..] = [];
+    if env("HOME", home) && home.len > 0 {
+        let h = home[..];
+        let p1 = str(h, "/.local/bin"); append_path_if_dir(next, p1[..]);
+        let p2 = str(h, "/.klang/current"); append_path_if_dir(next, p2[..]);
+        let p3 = str(h, "/.cargo/bin"); append_path_if_dir(next, p3[..]);
+        let p4 = str(h, "/.bun/bin"); append_path_if_dir(next, p4[..]);
+        let p5 = str(h, "/.npm-global/bin"); append_path_if_dir(next, p5[..]);
+        let p6 = str(h, "/.volta/bin"); append_path_if_dir(next, p6[..]);
+        let p7 = str(h, "/.opencode/bin"); append_path_if_dir(next, p7[..]);
+    }
+    append_path_if_dir(next, "/opt/homebrew/bin");
+    append_path_if_dir(next, "/opt/homebrew/sbin");
+    append_path_if_dir(next, "/usr/local/bin");
+    if cur.len > 0 {
+        var pos: i64 = 0;
+        while pos < cur.len {
+            var end = pos;
+            while end < cur.len && cur[end] != ':' { end += 1; }
+            if end > pos && !path_contains_entry(next[..], cur[pos..end]) {
+                if next.len > 0 { next.push(':'); }
+                next.append(cur[pos..end]);
+            }
+            pos = end + 1;
+        }
+    }
+    if next.len == 0 { return; }
+    let lib = kcode_pty::ensure_libc();
+    if lib == 0 { return; }
+    let fp = ffi::dlsym(lib, "setenv");
+    if fp == 0 { return; }
+    var key_c: u8[>..] = [];
+    key_c.append("PATH");
+    key_c.push(0);
+    next.push(0);
+    let _ = call_setenv(fp, key_c[0], next[0], 1);
+}
 
 struct ToolEnv {
-    harnesses:       kcode_model::HarnessInfo[4] = [kcode_model::HarnessInfo { .. }; 4],
+    harnesses:       kcode_model::HarnessInfo[8] = [kcode_model::HarnessInfo { .. }; 8],
     k_available:     bool                        = false,
     k_lsp_available: bool                        = false,
     k_path:          u8[..512]                   = "",
     k_version:       u8[..128]                   = "",
     git_path:        u8[..512]                   = "",
     rg_path:         u8[..512]                   = "",
+    gh_path:         u8[..512]                   = "",
     probed:          bool                        = false,
 }
 
@@ -149,6 +218,10 @@ fn find_executable(name: const u8[:], out: u8[>..]&) -> bool {
         if check_candidate(str(home[..], "/.local/bin"), name, out) { return true; }
         if check_candidate(str(home[..], "/.klang/current"), name, out) { return true; }
         if check_candidate(str(home[..], "/.cargo/bin"), name, out) { return true; }
+        if check_candidate(str(home[..], "/.bun/bin"), name, out) { return true; }
+        if check_candidate(str(home[..], "/.npm-global/bin"), name, out) { return true; }
+        if check_candidate(str(home[..], "/.volta/bin"), name, out) { return true; }
+        if check_candidate(str(home[..], "/.opencode/bin"), name, out) { return true; }
     }
     if check_candidate("/opt/homebrew/bin", name, out) { return true; }
     if check_candidate("/usr/local/bin", name, out) { return true; }
@@ -185,11 +258,16 @@ fn probe_cli_version(exe: const u8[:], out_ver: u8[..128]&) {
 }
 
 fn discover_environment(env_out: ToolEnv&, custom_exec: const u8[:]) {
+    ensure_developer_path();
     env_out = ToolEnv { .. };
     env_out.harnesses[0].kind = kcode_model::HARNESS_CLAUDE;
     env_out.harnesses[1].kind = kcode_model::HARNESS_CODEX;
     env_out.harnesses[2].kind = kcode_model::HARNESS_OPENCODE;
     env_out.harnesses[3].kind = kcode_model::HARNESS_CUSTOM;
+    env_out.harnesses[4].kind = kcode_model::HARNESS_CURSOR;
+    env_out.harnesses[5].kind = kcode_model::HARNESS_DEVIN;
+    env_out.harnesses[6].kind = kcode_model::HARNESS_HERMES;
+    env_out.harnesses[7].kind = kcode_model::HARNESS_PI;
 
     var found: u8[>..] = [];
     if find_executable("claude", found) {
@@ -210,6 +288,22 @@ fn discover_environment(env_out: ToolEnv&, custom_exec: const u8[:]) {
         env_out.harnesses[3].available = true;
         kcode_model::copy512(env_out.harnesses[3].executable, found[..]);
     }
+    if find_executable("cursor-agent", found) || find_executable("agent", found) {
+        env_out.harnesses[4].available = true;
+        kcode_model::copy512(env_out.harnesses[4].executable, found[..]);
+    }
+    if find_executable("devin", found) {
+        env_out.harnesses[5].available = true;
+        kcode_model::copy512(env_out.harnesses[5].executable, found[..]);
+    }
+    if find_executable("hermes", found) {
+        env_out.harnesses[6].available = true;
+        kcode_model::copy512(env_out.harnesses[6].executable, found[..]);
+    }
+    if find_executable("pi", found) {
+        env_out.harnesses[7].available = true;
+        kcode_model::copy512(env_out.harnesses[7].executable, found[..]);
+    }
 
     if find_executable("k", found) {
         env_out.k_available = true;
@@ -229,6 +323,7 @@ fn discover_environment(env_out: ToolEnv&, custom_exec: const u8[:]) {
     if find_executable("git", found) { kcode_model::copy512(env_out.git_path, found[..]); }
     else { kcode_model::copy512(env_out.git_path, "/usr/bin/git"); }
     if find_executable("rg", found) { kcode_model::copy512(env_out.rg_path, found[..]); }
+    if find_executable("gh", found) { kcode_model::copy512(env_out.gh_path, found[..]); }
     env_out.probed = true;
 }
 
@@ -252,6 +347,7 @@ fn build_agent_argv(
     custom_args:     const u8[:],
     out_argv:        u8[>..]&,
     out_err:         u8[>..]&,
+    plan_mode:       bool = false,
 ) -> bool {
     out_argv.clear();
     out_err.clear();
@@ -276,9 +372,11 @@ fn build_agent_argv(
         push_arg(out_argv, "--permission-prompt-tool");
         push_arg(out_argv, "stdio");
         push_arg(out_argv, "--permission-mode");
-        if access_mode == kcode_model::ACCESS_FULL {
+        if plan_mode {
+            push_arg(out_argv, "plan");
+        } else if access_mode == kcode_model::ACCESS_FULL {
             push_arg(out_argv, "bypassPermissions");
-        } else if access_mode == kcode_model::ACCESS_AUTO_EDIT {
+        } else if access_mode == kcode_model::ACCESS_AUTO_EDIT || access_mode == kcode_model::ACCESS_AUTO {
             push_arg(out_argv, "acceptEdits");
         } else {
             push_arg(out_argv, "default");
@@ -324,9 +422,14 @@ fn build_agent_argv(
             push_arg(out_argv, "--cd");
             push_arg(out_argv, cwd_path);
         }
-        if access_mode == kcode_model::ACCESS_FULL {
+        if plan_mode {
+            if resume_id.len == 0 {
+                push_arg(out_argv, "--sandbox");
+                push_arg(out_argv, "read-only");
+            }
+        } else if access_mode == kcode_model::ACCESS_FULL {
             push_arg(out_argv, "--dangerously-bypass-approvals-and-sandbox");
-        } else if access_mode == kcode_model::ACCESS_AUTO_EDIT {
+        } else if access_mode == kcode_model::ACCESS_AUTO_EDIT || access_mode == kcode_model::ACCESS_AUTO {
             if resume_id.len == 0 {
                 push_arg(out_argv, "--sandbox");
                 push_arg(out_argv, "workspace-write");
@@ -362,6 +465,68 @@ fn build_agent_argv(
         push_arg(out_argv, "run");
         push_arg(out_argv, "--format");
         push_arg(out_argv, "json");
+        if model.len > 0 {
+            push_arg(out_argv, "--model");
+            push_arg(out_argv, model);
+        }
+        push_arg(out_argv, prompt);
+        out_argv.push(0);
+        return true;
+    }
+
+    if harness == kcode_model::HARNESS_CURSOR {
+        if !env_info.harnesses[4].available || env_info.harnesses[4].executable.len == 0 {
+            out_err.append("Cursor Agent CLI (`cursor-agent`) not found in PATH");
+            return false;
+        }
+        push_arg(out_argv, env_info.harnesses[4].executable[..]);
+        push_arg(out_argv, "-p");
+        push_arg(out_argv, "--output-format");
+        push_arg(out_argv, "stream-json");
+        if model.len > 0 {
+            push_arg(out_argv, "--model");
+            push_arg(out_argv, model);
+        }
+        push_arg(out_argv, prompt);
+        out_argv.push(0);
+        return true;
+    }
+
+    if harness == kcode_model::HARNESS_DEVIN {
+        if !env_info.harnesses[5].available || env_info.harnesses[5].executable.len == 0 {
+            out_err.append("Devin CLI (`devin`) not found in PATH");
+            return false;
+        }
+        push_arg(out_argv, env_info.harnesses[5].executable[..]);
+        push_arg(out_argv, "-p");
+        if model.len > 0 {
+            push_arg(out_argv, "--model");
+            push_arg(out_argv, model);
+        }
+        push_arg(out_argv, prompt);
+        out_argv.push(0);
+        return true;
+    }
+
+    if harness == kcode_model::HARNESS_HERMES {
+        if !env_info.harnesses[6].available || env_info.harnesses[6].executable.len == 0 {
+            out_err.append("Hermes CLI (`hermes`) not found in PATH");
+            return false;
+        }
+        push_arg(out_argv, env_info.harnesses[6].executable[..]);
+        push_arg(out_argv, "-q");
+        push_arg(out_argv, prompt);
+        out_argv.push(0);
+        return true;
+    }
+
+    if harness == kcode_model::HARNESS_PI {
+        if !env_info.harnesses[7].available || env_info.harnesses[7].executable.len == 0 {
+            out_err.append("Pi CLI (`pi`) not found in PATH");
+            return false;
+        }
+        push_arg(out_argv, env_info.harnesses[7].executable[..]);
+        push_arg(out_argv, "-p");
         if model.len > 0 {
             push_arg(out_argv, "--model");
             push_arg(out_argv, model);
@@ -437,6 +602,7 @@ fn start_agent(
     custom_args:     const u8[:],
     now_ms:          i64,
     err_out:         u8[>..]&,
+    plan_mode:       bool = false,
 ) -> bool {
     if proc.active {
         err_out.clear();
@@ -444,7 +610,7 @@ fn start_agent(
         return false;
     }
     var argv: u8[>..] = [];
-    if !build_agent_argv(env_info, harness, cwd_path, prompt, model, access_mode, effort, k_first, resume_id, mcp_config_path, strict_mcp, custom_exec, custom_args, argv, err_out) {
+    if !build_agent_argv(env_info, harness, cwd_path, prompt, model, access_mode, effort, k_first, resume_id, mcp_config_path, strict_mcp, custom_exec, custom_args, argv, err_out, plan_mode) {
         return false;
     }
 
@@ -1127,6 +1293,39 @@ fn git_stage_file(env_info: const ToolEnv&, root: const u8[:], path: const u8[:]
     return ok;
 }
 
+fn git_commit(env_info: const ToolEnv&, root: const u8[:], message: const u8[:],
+              commit_credit: bool, out_err: u8[>..]&) -> bool {
+    out_err.clear();
+    let msg = trim(message);
+    if msg.len == 0 || msg.len > 512 {
+        out_err.append("Commit message is empty or too long");
+        return false;
+    }
+    let git = if env_info.git_path.len > 0 { env_info.git_path[..] } else { "/usr/bin/git" };
+    var full_msg: u8[>..] = [];
+    full_msg.append(msg);
+    if commit_credit {
+        full_msg.append("\n\nCo-Authored-By: KCode Agent <kcode@kense.dev>");
+    }
+    var argv: u8[>..] = [];
+    push_arg(argv, git);
+    push_arg(argv, "--no-optional-locks");
+    push_arg(argv, "commit");
+    push_arg(argv, "-m");
+    push_arg(argv, full_msg[..]);
+    argv.push(0);
+    var out_b: u8[>..] = [];
+    var err_b: u8[>..] = [];
+    let ok, code = run_capture(argv[..], root, 16384, 150, out_b, err_b);
+    if !ok || code != 0 {
+        if err_b.len > 0 { out_err.append(err_b[..]); }
+        else if out_b.len > 0 { out_err.append(out_b[..]); }
+        else { out_err.append("git commit failed (stage changes first)"); }
+        return false;
+    }
+    return true;
+}
+
 fn git_worktree_list(env_info: const ToolEnv&, root: const u8[:], out: kcode_model::WorktreeItem[>..]&) -> bool {
     out.clear();
     let git = if env_info.git_path.len > 0 { env_info.git_path[..] } else { "/usr/bin/git" };
@@ -1219,6 +1418,67 @@ fn git_worktree_remove(env_info: const ToolEnv&, root: const u8[:], wt_path: con
     var out_b: u8[>..] = [];
     let ok, _ = run_capture(argv[..], root, 4096, 150, out_b, out_err);
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Real GitHub Pull Requests Panel Adapter (`gh pr list` / `gh pr view` / `diff`)
+// ---------------------------------------------------------------------------
+
+fn gh_pr_list(env_info: const ToolEnv&, root: const u8[:], out_prs: kcode_model::PullRequestItem[>..]&, out_err: u8[>..]&) -> bool {
+    out_prs.clear();
+    out_err.clear();
+    if env_info.gh_path.len == 0 {
+        out_err.append("GitHub CLI (`gh`) not found in PATH");
+        return false;
+    }
+    var argv: u8[>..] = [];
+    push_arg(argv, env_info.gh_path[..]);
+    push_arg(argv, "pr");
+    push_arg(argv, "list");
+    push_arg(argv, "--json");
+    push_arg(argv, "number,title,state,headRefName,author");
+    push_arg(argv, "--limit");
+    push_arg(argv, "20");
+    argv.push(0);
+    var out_b: u8[>..] = [];
+    let ok, _ = run_capture(argv[..], root, 65536, 300, out_b, out_err);
+    if !ok {
+        if out_err.len == 0 { out_err.append("No GitHub pull requests (or repository not linked to GitHub)"); }
+        return false;
+    }
+    kcode_model::parse_gh_pr_list_json(out_b[..], out_prs);
+    return true;
+}
+
+fn gh_pr_view(env_info: const ToolEnv&, root: const u8[:], number: i64, out_text: u8[>..]&) -> bool {
+    out_text.clear();
+    if env_info.gh_path.len == 0 || number <= 0 { return false; }
+    let num_s = str(number);
+    var argv: u8[>..] = [];
+    push_arg(argv, env_info.gh_path[..]);
+    push_arg(argv, "pr");
+    push_arg(argv, "view");
+    push_arg(argv, num_s);
+    argv.push(0);
+    var view_out: u8[>..] = [];
+    var err_out: u8[>..] = [];
+    let ok1, _ = run_capture(argv[..], root, 32768, 300, view_out, err_out);
+    if view_out.len > 0 { out_text.append(view_out[..]); }
+
+    argv.clear();
+    push_arg(argv, env_info.gh_path[..]);
+    push_arg(argv, "pr");
+    push_arg(argv, "diff");
+    push_arg(argv, num_s);
+    argv.push(0);
+    var diff_out: u8[>..] = [];
+    err_out.clear();
+    let ok2, _ = run_capture(argv[..], root, 49152, 300, diff_out, err_out);
+    if diff_out.len > 0 {
+        if out_text.len > 0 { out_text.append("\n--- PR Diff ---\n"); }
+        out_text.append(diff_out[..]);
+    }
+    return ok1 || ok2;
 }
 
 // ---------------------------------------------------------------------------

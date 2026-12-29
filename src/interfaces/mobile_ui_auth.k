@@ -340,9 +340,12 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 else { message::tr(zh,"Wallet password","钱包密码") };
             var mask: u8[>..] = [];
             for c in value { if (c & 192) != 128 { mask.append("•"); } }
+            if ui.focused_field == field && ui.ime_composing.len > 0 {
+                for c in ui.ime_composing[..] { if (c & 192) != 128 { mask.append("•"); } }
+            }
             mobile_kmob::rect(fb,form_x,cy,form_w,48,14,mobile_kmob::rgba(0x20212b,235),
                 if ui.focused_field == field { mobile_kmob::rgba(0x89acff) } else { mobile_kmob::rgba(0xffffff,40) },1);
-            mobile_kmob::text(fb,form_x+15,cy,form_w-30,48,if value.len == 0 { hint } else { mask[..] },14,400,
+            mobile_kmob::text(fb,form_x+15,cy,form_w-30,48,if mask.len == 0 { hint } else { mask[..] },14,400,
                 mobile_kmob::rgba(0xcdd3e2),mobile_kmob::ALIGN_LEFT,true,rtl,true);
             mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,field,form_x,cy,form_w,48,mobile_kmob::ROLE_TEXT_INPUT,
                 if ix == 0 { "wallet_password" } else { "wallet_confirm" },hint);

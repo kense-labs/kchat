@@ -6,12 +6,16 @@ namespace radar_fetcher;
 import std;
 import json;
 import http.client;
+import kxtract;
 import kboot_ddd;
 import server.domain.json_codec;
 import server.domain.radar;
 
 const MAX_RESPONSE_BYTES: i64 = 1048576;
+const MAX_ARTICLE_BYTES: i64 = 524288;
 const MAX_ITEMS: i64 = 40;
+const MAX_KXTRACT_ENRICH_PER_SOURCE: i64 = 8;
+const EXCERPT_MAX_BYTES: i64 = 280;
 
 fn copy_digits_commas(src: const u8[:], out: u8[>..]&) {
     out.clear();
@@ -30,40 +34,70 @@ fn parse_digits_i64(src: const u8[:]) -> i64 {
     return acc;
 }
 
+fn decode_html_entities(src: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var i: i64 = 0;
+    while i < src.len {
+        if src[i] == '&' {
+            let rem = src[i..];
+            if starts_with(rem, "&amp;") { out.push('&'); i += 5; continue; }
+            if starts_with(rem, "&quot;") { out.push('"'); i += 6; continue; }
+            if starts_with(rem, "&#39;") || starts_with(rem, "&apos;") { out.push(39); i += 5; continue; }
+            if starts_with(rem, "&#x27;") || starts_with(rem, "&#X27;") { out.push(39); i += 6; continue; }
+            if starts_with(rem, "&#34;") { out.push('"'); i += 5; continue; }
+            if starts_with(rem, "&lt;") { out.push('<'); i += 4; continue; }
+            if starts_with(rem, "&gt;") { out.push('>'); i += 4; continue; }
+            if starts_with(rem, "&nbsp;") || starts_with(rem, "&#160;") { out.push(' '); i += 6; continue; }
+            if starts_with(rem, "&mdash;") { out.append("—"); i += 7; continue; }
+            if starts_with(rem, "&ndash;") { out.append("–"); i += 7; continue; }
+            if starts_with(rem, "&hellip;") { out.append("..."); i += 8; continue; }
+            if starts_with(rem, "&lsquo;") || starts_with(rem, "&rsquo;") { out.push(39); i += 7; continue; }
+            if starts_with(rem, "&ldquo;") || starts_with(rem, "&rdquo;") { out.push('"'); i += 7; continue; }
+        }
+        out.push(src[i]);
+        i += 1;
+    }
+}
+
 fn clean_text(src: const u8[:], out: u8[>..]&, cap: i64) {
     out.clear();
+    if cap <= 0 { return; }
     var work = trim(src);
     if starts_with(work, "<![CDATA[") {
         work = work[9..];
         let cend = rfind(work, "]]>");
         if cend >= 0 { work = work[..cend]; }
     }
+    // Decode XML/HTML entities BEFORE stripping tags so escaped RSS HTML (`&lt;p&gt;&lt;a ...&gt;`) never leaks.
+    var dec1: u8[>..] = [];
+    decode_html_entities(work, dec1);
+    var dec2: u8[>..] = [];
+    if find(dec1[..], "&lt;") >= 0 || find(dec1[..], "&gt;") >= 0 || find(dec1[..], "&amp;") >= 0 {
+        decode_html_entities(dec1[..], dec2);
+    }
+    let decoded = if dec2.len > 0 { dec2[..] } else { dec1[..] };
+
     var in_tag = false;
     var plain: u8[>..] = [];
-    for b in work {
+    for b in decoded {
         if b == '<' { in_tag = true; continue; }
         if b == '>' { in_tag = false; plain.push(' '); continue; }
         if !in_tag { plain.push(b); }
     }
-    var i: i64 = 0;
+    var compact: u8[>..] = [];
     var last_space = false;
-    while i < plain.len && out.len < cap {
-        if starts_with(plain[i..], "&amp;") { out.push('&'); i += 5; last_space = false; }
-        else if starts_with(plain[i..], "&quot;") { out.push('"'); i += 6; last_space = false; }
-        else if starts_with(plain[i..], "&#39;") { out.push(39); i += 5; last_space = false; }
-        else if starts_with(plain[i..], "&#x27;") { out.push(39); i += 6; last_space = false; }
-        else if starts_with(plain[i..], "&apos;") { out.push(39); i += 6; last_space = false; }
-        else if starts_with(plain[i..], "&lt;") { out.push('<'); i += 4; last_space = false; }
-        else if starts_with(plain[i..], "&gt;") { out.push('>'); i += 4; last_space = false; }
-        else if starts_with(plain[i..], "&nbsp;") { if !last_space && out.len > 0 { out.push(' '); } i += 6; last_space = true; }
-        else {
-            let b = plain[i]; i += 1;
-            if b == '\r' || b == '\n' || b == '\t' || b == ' ' {
-                if !last_space && out.len > 0 { out.push(' '); }
-                last_space = true;
-            } else { out.push(b); last_space = false; }
+    for b in plain {
+        if b == '\r' || b == '\n' || b == '\t' || b == ' ' {
+            if !last_space && compact.len > 0 { compact.push(' '); }
+            last_space = true;
+        } else {
+            compact.push(b);
+            last_space = false;
         }
     }
+    while compact.len > 0 && compact[compact.len - 1] == ' ' { compact.pop(); }
+    let take = radar::utf8_prefix_len(compact[..], cap);
+    if take > 0 { out.append(compact[..take]); }
     while out.len > 0 && out[out.len - 1] == ' ' { out.pop(); }
 }
 
@@ -152,6 +186,141 @@ fn http_get(url: const u8[:], accept: const u8[:], out: u8[>..]&, err: u8[>..]&)
     }
     out.append(resp.body[..]);
     return out.len > 0;
+}
+
+fn http_get_article(url: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
+    out.clear(); err.clear();
+    if !radar::is_extractable_article_url(url) { err.append("article URL not extractable"); return false; }
+    var req = http::Request { .. };
+    req.method.clear();
+    req.method.append("GET");
+    req.url.append(url);
+    req.allow_private = false;
+    req.follow_redirects = true;
+    req.use_env_proxy = true;
+    req.connect_timeout_ms = 2000;
+    req.timeout_ms = 3500;
+    req.max_response_bytes = MAX_ARTICLE_BYTES;
+    req.headers.append("Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\n");
+    req.headers.append("User-Agent: Mozilla/5.0 (compatible; KChat-Radar/2.0)\r\n");
+    var resp = http::Response { .. };
+    var herr: u8[>..] = [];
+    if !http::request(req, resp, herr) || resp.status < 200 || resp.status >= 300 {
+        if herr.len > 0 { err.append(herr[..]); }
+        return false;
+    }
+    if resp.body.len == 0 { return false; }
+    out.append(resp.body[..]);
+    return true;
+}
+
+fn format_excerpt_line(raw: const u8[:], title: const u8[:], out: u8[>..]&, cap: i64) -> bool {
+    out.clear();
+    var cleaned: u8[>..] = [];
+    clean_text(raw, cleaned, cap + 160);
+    var body = trim(cleaned[..]);
+    let t = trim(title);
+    if t.len > 0 && starts_with(body, t) && body.len > t.len {
+        body = trim(body[t.len..]);
+        while body.len > 0 && (body[0] == ':' || body[0] == '-' || body[0] == '|' || body[0] == ' ') {
+            body = body[1..];
+        }
+        body = trim(body);
+    }
+    if body.len < 20 { return false; }
+    let take = radar::utf8_prefix_len(body, cap);
+    if take < 20 { return false; }
+    // Prefer ending cleanly at a word/sentence boundary when truncated.
+    var cut = take;
+    if take < body.len {
+        var back = take;
+        while back > 40 && body[back - 1] != ' ' && body[back - 1] != '.' && body[back - 1] != '!' && body[back - 1] != '?' {
+            back -= 1;
+        }
+        if back > 40 { cut = back; }
+        while cut > 0 && body[cut - 1] == ' ' { cut -= 1; }
+    }
+    out.append(body[..cut]);
+    if cut < body.len && out.len + 3 <= cap + 4 { out.append("..."); }
+    return out.len >= 20;
+}
+
+// Extracts clean article excerpt and optional author from raw HTML using Pure-K `kxtract`.
+fn extract_excerpt_with(kx: kxtract::Extractor&, html: const u8[:], url: const u8[:], title: const u8[:],
+                        out_summary: u8[>..]&, out_author: u8[>..]&) -> bool {
+    out_summary.clear();
+    out_author.clear();
+    if html.len == 0 { return false; }
+    var res = kxtract::ExtractionResult { .. };
+    if kxtract::extract_with(kx, html, kxtract::options_text(url), res) && res.ok {
+        if res.authors.len > 0 {
+            let auth = kxtract::pool_get(res.pool[..], res.authors[0]);
+            if auth.len > 0 { clean_text(auth, out_author, 128); }
+        }
+        if res.has_body_text && format_excerpt_line(res.body_text[..], title, out_summary, EXCERPT_MAX_BYTES) {
+            return true;
+        }
+    }
+    // Fallback to rich metadata mode (`description` / og:description) for forum/landing pages.
+    var rich_res = kxtract::ExtractionResult { .. };
+    if kxtract::extract_with(kx, html, kxtract::options_all(url), rich_res) && rich_res.ok {
+        if out_author.len == 0 && rich_res.author_str.len > 0 {
+            clean_text(rich_res.author_str[..], out_author, 128);
+        }
+        if rich_res.description.len > 0 && format_excerpt_line(rich_res.description[..], title, out_summary, EXCERPT_MAX_BYTES) {
+            return true;
+        }
+        if rich_res.has_body_text && format_excerpt_line(rich_res.body_text[..], title, out_summary, EXCERPT_MAX_BYTES) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn extract_excerpt_with_kxtract(html: const u8[:], url: const u8[:], title: const u8[:],
+                                out_summary: u8[>..]&, out_author: u8[>..]&) -> bool {
+    var kx = kxtract::Extractor { .. };
+    return extract_excerpt_with(kx, html, url, title, out_summary, out_author);
+}
+
+fn enrich_items_with_kxtract(source: const radar::Source&, now_ms: i64, items: radar::Item[>..]&, max_fetches: i64) {
+    let budget = radar::clamp_kxtract_budget(max_fetches);
+    var fetched: i64 = 0;
+    var kx = kxtract::Extractor { .. };
+    var html: u8[>..] = [];
+    var ferr: u8[>..] = [];
+    var excerpt: u8[>..] = [];
+    var author: u8[>..] = [];
+    for i in items.len {
+        let cur_sum = items[i].summary[..];
+        let cur_title = items[i].title[..];
+        if !radar::is_boilerplate_summary(cur_sum, cur_title) { continue; }
+        let is_raw_boilerplate = cur_sum.len == 0 || radar::eq_ascii_ci(trim(cur_sum), "comments") ||
+            find(cur_sum, "<p>") >= 0 || find(cur_sum, "<a ") >= 0;
+        var enriched = false;
+        if fetched < budget && radar::is_extractable_article_url(items[i].url[..]) {
+            fetched += 1;
+            if http_get_article(items[i].url[..], html, ferr) &&
+               extract_excerpt_with(kx, html[..], items[i].url[..], cur_title, excerpt, author) {
+                items[i].summary.clear();
+                let sn = radar::utf8_prefix_len(excerpt[..], 1024);
+                if sn > 0 { items[i].summary.append(excerpt[..sn]); }
+                if items[i].author.len == 0 && author.len > 0 {
+                    let an = radar::utf8_prefix_len(author[..], 128);
+                    if an > 0 { items[i].author.append(author[..an]); }
+                }
+                let next_prof = radar::classify_profile(items[i].source_type, source.profile[..], cur_title, items[i].summary[..], items[i].url[..]);
+                items[i].profile.clear();
+                items[i].profile.append(next_prof);
+                let enriched_score = radar::score_horizon_item(source.weight, now_ms, items[i].published_time, 0, 0, cur_title, items[i].summary[..]);
+                if enriched_score > items[i].score { items[i].score = enriched_score; }
+                enriched = true;
+            }
+        }
+        if !enriched && is_raw_boilerplate {
+            items[i].summary.clear();
+        }
+    }
 }
 
 fn date_to_ms(year: i64, month: i64, day: i64, hour: i64, minute: i64, sec: i64) -> i64 {
@@ -387,8 +556,12 @@ fn parse_feed(source: const radar::Source&, body: const u8[:], now_ms: i64,
             rank += 1;
             var canon: u8[>..] = [];
             let _ = radar::canonical_url(link[..], canon);
-            if source.source_type == radar::SOURCE_HACKER_NEWS && (summary.len == 0 || summary[..] == "Comments") {
-                extract_host(canon[..], summary);
+            if radar::is_boilerplate_summary(summary[..], title[..]) {
+                if source.source_type == radar::SOURCE_HACKER_NEWS {
+                    extract_host(canon[..], summary);
+                } else {
+                    summary.clear();
+                }
             }
             let prof = radar::classify_profile(source.source_type, source.profile[..], title[..], summary[..], canon[..]);
             let pub_ms = parse_time(published[..]);
@@ -540,7 +713,7 @@ fn parse_reddit_json(source: const radar::Source&, body: const u8[:], now_ms: i6
     return true;
 }
 
-fn fetch(source: const radar::Source&, now_ms: i64, out: radar::Item[>..]&, err: u8[>..]&) -> bool {
+fn fetch(source: const radar::Source&, now_ms: i64, out: radar::Item[>..]&, err: u8[>..]&, enrich: bool = true) -> bool {
     out.clear(); err.clear();
     let is_gh_trending = find(source.url[..], "github.com/trending") >= 0;
     let is_hn_algolia = find(source.url[..], "hn.algolia.com") >= 0;
@@ -554,13 +727,19 @@ fn fetch(source: const radar::Source&, now_ms: i64, out: radar::Item[>..]&, err:
             var fb_err: u8[>..] = [];
             if http_get("https://news.ycombinator.com/rss", "application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.1", body, fb_err) {
                 err.clear();
-                return parse_feed(source, body[..], now_ms, out, err);
+                if !parse_feed(source, body[..], now_ms, out, err) { return false; }
+                if enrich { enrich_items_with_kxtract(source, now_ms, out, MAX_KXTRACT_ENRICH_PER_SOURCE); }
+                return true;
             }
         }
         return false;
     }
     if is_gh_trending { return parse_github_trending(source, body[..], now_ms, out, err); }
-    if is_hn_algolia { return parse_hacker_news(source, body[..], now_ms, out, err); }
-    if is_reddit_json { return parse_reddit_json(source, body[..], now_ms, out, err); }
-    return parse_feed(source, body[..], now_ms, out, err);
+    let ok = if is_hn_algolia { parse_hacker_news(source, body[..], now_ms, out, err) }
+        else if is_reddit_json { parse_reddit_json(source, body[..], now_ms, out, err) }
+        else { parse_feed(source, body[..], now_ms, out, err) };
+    if ok && enrich {
+        enrich_items_with_kxtract(source, now_ms, out, MAX_KXTRACT_ENRICH_PER_SOURCE);
+    }
+    return ok;
 }

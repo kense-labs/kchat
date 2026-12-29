@@ -22,12 +22,16 @@ const ICON_IDS = [
     202, 311, 102, 103, 104, 105, 106, 210, 224, 227,
     243, 247, 248, 249, 250, 24040, 24041, 24042, 2701,
     3061, 3065, 3066, 3067,
-    // Action menu & utility vector icons (901..937)
+    // Action menu & utility vector icons (901..966)
     901, 902, 903, 904, 905, 906, 907, 908,
     909, 910, 911, 912, 913, 914, 915, 916,
     917, 918, 919, 920, 921, 922, 923, 924,
     925, 926, 927, 928, 929, 930, 931, 932,
     933, 934, 935, 936, 937, 938, 939, 940,
+    941, 942, 943, 944, 945, 946, 947, 948,
+    949, 950, 951, 952, 953, 954, 955, 956,
+    957, 958, 959, 960, 961, 962, 963, 964,
+    965, 966,
 ];
 
 fn path_data(id: i64) -> const u8[:] {
@@ -40,8 +44,8 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 555 { return "M4 6H20V10H4ZM4 14H20V18H4ZM7 8H7.5M7 16H7.5"; }
     // ActivityBar Horizon / Activity card + pulse (outline when idle, filled + cutout pulse when active).
     if id == 108 { return "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5"; }
-    // ActivityBar Work / KCode: KStack terminal window + `>_` prompt (outline idle, filled + cutout active).
-    if id == 107 { return "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM7 9L10.5 12L7 15M12.5 15H17"; }
+    // ActivityBar Work / Workbench: sleek 2x2 rounded bento grid + top-right 4-point AI sparkle (outline idle, filled active).
+    if id == 107 { return "M5 3H8.5Q10.5 3 10.5 5V8.5Q10.5 10.5 8.5 10.5H5Q3 10.5 3 8.5V5Q3 3 5 3ZM5 13.5H8.5Q10.5 13.5 10.5 15.5V19Q10.5 21 8.5 21H5Q3 21 3 19V15.5Q3 13.5 5 13.5ZM15.5 13.5H19Q21 13.5 21 15.5V19Q21 21 19 21H15.5Q13.5 21 13.5 19V15.5Q13.5 13.5 15.5 13.5ZM17.3 2.6Q17.3 6.7 21.4 6.7Q17.3 6.7 17.3 10.8Q17.3 6.7 13.2 6.7Q17.3 6.7 17.3 2.6Z"; }
     // ActivityBar top Search button (KStack shell search).
     if id == 111 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     // ActivityBar Theme toggle (Sun in light mode; Moon rendered for dark variant in load_icons).
@@ -140,11 +144,46 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 938 { return "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM7 7H17V10H7ZM7 12H17V14H7ZM7 16H13V18H7Z"; }
     if id == 939 { return "M5 4L19 20M19 4L5 20M8 4H5L16 20H19Z"; }
     if id == 940 { return "M12 19V5M6 11L12 5L18 11"; }
+    // 941: Sidebar left panel (collapse/expand). 942: Inspector right panel.
+    if id == 941 { return "M4 4H20Q21 4 21 5V19Q21 20 20 20H4Q3 20 3 19V5Q3 4 4 4ZM9 4V20"; }
+    if id == 942 { return "M4 4H20Q21 4 21 5V19Q21 20 20 20H4Q3 20 3 19V5Q3 4 4 4ZM15 4V20"; }
+    // 943: Git branch / Fork. 944: Split pane (2 columns).
+    if id == 943 { return "M9.2 6.8A2.2 2.2 0 1 1 4.8 6.8A2.2 2.2 0 1 1 9.2 6.8ZM9.2 17.2A2.2 2.2 0 1 1 4.8 17.2A2.2 2.2 0 1 1 9.2 17.2ZM19.2 7.8A2.2 2.2 0 1 1 14.8 7.8A2.2 2.2 0 1 1 19.2 7.8ZM7 9V15M17 10Q17 15.2 9.2 16.5"; }
+    if id == 944 { return "M4 4H20Q21 4 21 5V19Q21 20 20 20H4Q3 20 3 19V5Q3 4 4 4ZM12 4V20"; }
+    // 945: Archive box. 946: Settings gear.
+    if id == 945 { return "M3 5H21V9H3ZM5 9V18.5Q5 20 6.5 20H17.5Q19 20 19 18.5V9M9.5 13H14.5"; }
+    if id == 946 { return "M15.4 12A3.4 3.4 0 1 1 8.6 12A3.4 3.4 0 1 1 15.4 12ZM10.4 3H13.6L14.2 5.4L15.7 6.3L18.1 5.6L19.7 8.4L17.9 10.1V13.9L19.7 15.6L18.1 18.4L15.7 17.7L14.2 18.6L13.6 21H10.4L9.8 18.6L8.3 17.7L5.9 18.4L4.3 15.6L6.1 13.9V10.1L4.3 8.4L5.9 5.6L8.3 6.3L9.8 5.4Z"; }
+    // 947: Folder / Files. 948: Terminal / PTY.
+    if id == 947 { return "M3 6.5Q3 5 4.5 5H9.5L11.5 7.5H19.5Q21 7.5 21 9V17.5Q21 19 19.5 19H4.5Q3 19 3 17.5Z"; }
+    if id == 948 { return "M4 5H20Q21 5 21 6V18Q21 19 20 19H4Q3 19 3 18V6Q3 5 4 5ZM7.5 9.5L10.5 12L7.5 14.5M12.5 14.5H16.5"; }
+    // 949: Sparkles / AI skills. 950: Sliders / Reasoning effort.
+    if id == 949 { return "M11 3L12.7 8.4L18 10L12.7 11.6L11 17L9.3 11.6L4 10L9.3 8.4ZM17.8 14.2L18.6 16.6L21 17.4L18.6 18.2L17.8 20.6L17 18.2L14.6 17.4L17 16.6Z"; }
+    if id == 950 { return "M4 7H8.5M13.5 7H20M13 7A2 2 0 1 1 9 7A2 2 0 1 1 13 7ZM4 17H12.5M17.5 17H20M17 17A2 2 0 1 1 13 17A2 2 0 1 1 17 17Z"; }
+    // 951: Diff / Code changes. 952: Briefcase emblem. 953: Agent chip (CPU). 954: Chevron down.
+    if id == 951 { return "M6 3H14L19 8V19Q19 21 17 21H6Q4 21 4 19V5Q4 3 6 3ZM9 11H15M12 8V14M9 17H15"; }
+    if id == 952 { return "M4 7.5H20Q22 7.5 22 9.5V18Q22 20 20 20H4Q2 20 2 18V9.5Q2 7.5 4 7.5ZM8.5 7.5V5.5Q8.5 3.8 10.2 3.8H13.8Q15.5 3.8 15.5 5.5V7.5M2.5 12.6Q12 15.0 21.5 12.6"; }
+    if id == 953 { return "M7 7H17V17H7ZM10 10H14V14H10ZM9.5 3.5V7M14.5 3.5V7M9.5 17V20.5M14.5 17V20.5M3.5 9.5H7M3.5 14.5H7M17 9.5H20.5M17 14.5H20.5"; }
+    if id == 954 { return "M6 9L12 15L18 9"; }
+    // 955: Pin. 956: Paperclip attach. 957: Parent dir corner-up. 958: Chevron right small.
+    if id == 955 { return "M12 17V22M8 4H16L15 10L18 13V15H6V13L9 10Z"; }
+    if id == 956 { return "M18 10L11 17A3.5 3.5 0 0 1 6 12L14 4A2.2 2.2 0 0 1 17 7L9.5 14.5A1 1 0 0 1 8 13L15 6"; }
+    if id == 957 { return "M9 14L4 9L9 4M4 9H15Q20 9 20 14V20"; }
+    if id == 958 { return "M9 6L15 12L9 18"; }
+    // 959: Code file. 960: Plan list. 961: Stop square. 962: Git commit.
+    if id == 959 { return "M6 3H14L19 8V19Q19 21 17 21H6Q4 21 4 19V5Q4 3 6 3ZM14 3V8H19"; }
+    if id == 960 { return "M9 6H20M9 12H20M9 18H20M4.5 6H5.2M4.5 12H5.2M4.5 18H5.2"; }
+    if id == 961 { return "M7 7H17V17H7Z"; }
+    if id == 962 { return "M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12ZM3 12H8.5M15.5 12H21"; }
+    // 963: Open/jump file. 964: Clear/trash. 965: Access lock. 966: Display filter options.
+    if id == 963 { return "M14 4H20V10M20 4L11 13M18 14V19Q18 20 17 20H5Q4 20 4 19V7Q4 6 5 6H10"; }
+    if id == 964 { return "M4 6.5H20M9.5 6.5V4.2H14.5V6.5M6.5 6.5L7.4 19.5H16.6L17.5 6.5"; }
+    if id == 965 { return "M6 11H18Q19.5 11 19.5 12.5V19Q19.5 20.5 18 20.5H6Q4.5 20.5 4.5 19V12.5Q4.5 11 6 11ZM8 11V7.5A4 4 0 0 1 16 7.5V11"; }
+    if id == 966 { return "M4 6H20M7 12H17M10 18H14"; }
     return "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM8 9V11M16 9V11M7 14Q12 21 17 14Z";
 }
 
 fn is_menu_icon(id: i64) -> bool {
-    return id >= 901 && id <= 940;
+    return id >= 901 && id <= 966;
 }
 
 // Pure-white mask asset for dynamic tinting via scene.draw(..., color, Paint.Asset { ... }).
@@ -203,13 +242,14 @@ fn load_icons(images: desktop::Images&) -> bool {
                         if !body.svg_path("M13.5 7A4.5 4.5 0 1 1 4.5 7A4.5 4.5 0 1 1 13.5 7ZM0.5 20.5C0.5 11.5 17.5 11.5 17.5 20.5Z", 3) ||
                            !bars.svg_path("M16 8H23M17 12H22M19 16H22", 3) { return false; }
                         if !mask.fill_svg(body) || !mask.stroke_svg(bars, 5.4) { return false; }
-                    } else if active && (id == 107 || id == 108) {
+                    } else if active && id == 107 {
+                        if !mask.fill_svg(path) { return false; }
+                    } else if active && id == 108 {
                         var box = kgpui::SvgPath { .. };
                         var inner = kgpui::SvgPath { .. };
                         var cut = kgpui::StrokeMask { .. };
-                        let inner_d = if id == 107 { "M7 9L10.5 12L7 15M12.5 15H17" } else { "M5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5" };
                         if !box.svg_path("M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4Z", 3) ||
-                           !inner.svg_path(inner_d, 3) || !cut.reset(72, 72) { return false; }
+                           !inner.svg_path("M5.5 12H8.5L10.5 8L13.5 16L15.5 12H18.5", 3) || !cut.reset(72, 72) { return false; }
                         if !mask.fill_svg(box) || !cut.stroke_svg(inner, 5.4) { return false; }
                         subtract_mask(mask, cut);
                     } else if active && id == 105 {

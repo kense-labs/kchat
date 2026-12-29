@@ -20,9 +20,18 @@ fn main() {
     assert(parsed.len == 1 && parsed[0].title[..] == "Thysrael/Horizon" && parsed[0].lang[..] == "Python" && parsed[0].metric_primary[..] == "19,735" && parsed[0].metric_delta[..] == "1,276" && parsed[0].score >= 80);
 
     let rss_src = radar::Source { source_id: "lobsters", source_type: radar::SOURCE_RSS, name: "Lobste.rs", profile: "tech-blog", weight: 66, .. };
-    let rss_xml = "<rss><channel><item><title><![CDATA[Pure K Compiler Benchmarks]]></title><link>https://lobste.rs/s/abc?utm_source=rss</link><description><![CDATA[Deep dive into native verification &amp; performance.]]></description><pubDate>Mon, 28 Dec 2026 12:00:00 GMT</pubDate><dc:creator>kense</dc:creator></item></channel></rss>";
+    let rss_xml = "<rss><channel><item><title><![CDATA[Pure K Compiler Benchmarks]]></title><link>https://lobste.rs/s/abc?utm_source=rss</link><description><![CDATA[Deep dive into native verification &amp; performance.]]></description><pubDate>Mon, 28 Dec 2026 12:00:00 GMT</pubDate><dc:creator>kense</dc:creator></item><item><title>galaxy.ansible.com currently down due to a security breach</title><link>https://forum.ansible.com/t/galaxy-down/123</link><description>&lt;p&gt;&lt;a href=&quot;https://lobste.rs/s/zjot2h/galaxy&quot;&gt;Comments&lt;/a&gt;&lt;/p&gt;</description><pubDate>Mon, 28 Dec 2026 13:00:00 GMT</pubDate></item></channel></rss>";
     assert(radar_fetcher::parse_feed(rss_src, rss_xml, now, parsed, ferr));
-    assert(parsed.len == 1 && parsed[0].title[..] == "Pure K Compiler Benchmarks" && parsed[0].url[..] == "https://lobste.rs/s/abc" && parsed[0].published_time > 1700000000000 && parsed[0].profile[..] == "tech-blog");
+    assert(parsed.len == 2 && parsed[0].title[..] == "Pure K Compiler Benchmarks" && parsed[0].url[..] == "https://lobste.rs/s/abc" && parsed[0].published_time > 1700000000000 && parsed[0].profile[..] == "tech-blog");
+    // Escaped Lobste.rs HTML `<p><a ...>Comments</a></p>` must NEVER leak raw tags or "Comments" boilerplate
+    assert(parsed[1].summary.len == 0 && find(parsed[1].summary[..], "<p>") < 0);
+
+    // Pure-K kxtract article extraction from full HTML page (strips nav/chrome, extracts real body excerpt + author)
+    let sample_article_html = "<!doctype html><html><head><title>Ansible Galaxy Incident</title><meta name=\"author\" content=\"Ansible Security Team\"></head><body><nav><a href=\"/\">Home</a> <a href=\"/login\">Login</a></nav><article><h1>galaxy.ansible.com currently down due to a security breach</h1><p>Maintainers took Ansible Galaxy offline early Monday morning after detecting unauthorized access to a staging credential store. Investigation and key rotation are underway, and community collections are being audited before service restoration.</p><p>Users should verify checksums on recently downloaded collections until the incident report is published.</p></article><footer>Copyright 2026</footer></body></html>";
+    var kx_sum: u8[>..] = [];
+    var kx_auth: u8[>..] = [];
+    assert(radar_fetcher::extract_excerpt_with_kxtract(sample_article_html, "https://forum.ansible.com/t/galaxy-down/123", parsed[1].title[..], kx_sum, kx_auth));
+    assert(kx_sum.len >= 40 && find(kx_sum[..], "Ansible Galaxy offline") >= 0 && find(kx_sum[..], "<p>") < 0 && find(kx_sum[..], "Login") < 0);
 
     let hn_src = radar::Source { source_id: "hacker-news", source_type: radar::SOURCE_HACKER_NEWS, name: "Hacker News", profile: "tech-news", weight: 72, .. };
     let hn_json = "{\"hits\":[{\"title\":\"OpenAI releases new LLM benchmark\",\"url\":\"https://openai.com/blog/llm\",\"author\":\"pg\",\"points\":420,\"num_comments\":185,\"created_at\":\"2026-12-28T11:00:00Z\",\"objectID\":\"999\"}]}";
@@ -87,5 +96,33 @@ fn main() {
     assert(find(feed[..], "\"count\":1") >= 0 && find(feed[..], "\"is_read\":true") >= 0 && find(feed[..], "\"unread_count\":0") >= 0);
     assert(radar_service::feed_json(db, "fixture-app", "user-3", 10, 1000004, feed));
     assert(find(feed[..], "KChat Radar") >= 0);
+
+    // 3. DB summary cache & conflict preservation:
+    //    - Re-upserting an enriched item with an empty summary must preserve the enriched summary.
+    //    - Re-upserting a legacy dirty HTML summary with an empty summary must scrub it to "".
+    let rich_item = radar::Item { item_key: "radar:kx-cached", source_id: "fixture", source_type: radar::SOURCE_RSS,
+        source_name: "Fixture", profile: "tech-blog", title: "Cached Excerpt Test",
+        summary: "Maintainers took Ansible Galaxy offline after detecting unauthorized credential access.",
+        url: "https://example.com/cached", author: "kense", published_time: 1000005, score: 85, .. };
+    assert(radar_repo::upsert_item(db, "fixture-app", rich_item, 1000005));
+    let empty_again = radar::Item { item_key: "radar:kx-cached", source_id: "fixture", source_type: radar::SOURCE_RSS,
+        source_name: "Fixture", profile: "tech-blog", title: "Cached Excerpt Test",
+        summary: "", url: "https://example.com/cached", author: "kense", published_time: 1000005, score: 85, .. };
+    assert(radar_repo::upsert_item(db, "fixture-app", empty_again, 1000006));
+    var got_sum: u8[>..] = [];
+    assert(radar_repo::find_item_summary(db, "fixture-app", "radar:kx-cached", got_sum));
+    assert(find(got_sum[..], "Ansible Galaxy offline") >= 0);
+
+    let dirty_item = radar::Item { item_key: "radar:kx-dirty", source_id: "fixture", source_type: radar::SOURCE_RSS,
+        source_name: "Fixture", profile: "tech-blog", title: "Legacy Dirty HTML Test",
+        summary: "<p><a href=\"https://lobste.rs/s/abc\">Comments</a></p>",
+        url: "https://example.com/dirty", author: "kense", published_time: 1000005, score: 80, .. };
+    assert(radar_repo::upsert_item(db, "fixture-app", dirty_item, 1000005));
+    let scrub_item = radar::Item { item_key: "radar:kx-dirty", source_id: "fixture", source_type: radar::SOURCE_RSS,
+        source_name: "Fixture", profile: "tech-blog", title: "Legacy Dirty HTML Test",
+        summary: "", url: "https://example.com/dirty", author: "kense", published_time: 1000005, score: 80, .. };
+    assert(radar_repo::upsert_item(db, "fixture-app", scrub_item, 1000006));
+    assert(radar_repo::find_item_summary(db, "fixture-app", "radar:kx-dirty", got_sum) && got_sum.len == 0);
+
     print("radar_service_test: Horizon parsers, default sources, briefing, bookmarks, preferences and read state passed\n");
 }

@@ -1134,7 +1134,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         active_field = if st.finding { FLD_FIND } else if st.has_active_conv { FLD_COMPOSER } else { FLD_NONE };
         return true;
     }
-    if action >= ACT_FIELD_BASE && action < ACT_FIELD_BASE + 50 {
+    if action >= ACT_FIELD_BASE && action < ACT_FIELD_BASE + 90 {
         active_field = (action - ACT_FIELD_BASE) as! i32;
         if active_field == FLD_DIRECTORY &&
            (st.contacts_tab == chat_state::TAB_COLLAPSED || st.contacts_tab == chat_state::TAB_SEARCH || st.contacts_tab == chat_state::TAB_REQUESTS) {
@@ -1349,6 +1349,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_NAV_KCODE {
         st.nav = chat_state::NAV_KCODE;
         kcode_workbench::ensure_initialized(kcode_workbench::g_wb, st.demo);
+        kcode_workbench::g_wb.settings_open = false;
         active_field = kcode_work_ui::FLD_CHAT_INPUT;
         return true;
     }
@@ -3546,6 +3547,7 @@ fn field_has_value(st: const chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_FRIEND_GREET { return st.in_friend_greeting.len > 0; }
     if field == FLD_FEEDBACK { return st.in_feedback.len > 0; }
     if field == FLD_GROUP_NICK { return st.in_group_nick.len > 0; }
+    if kcode_work_ui::is_work_field(field) { return kcode_work_ui::field_has_value(kcode_workbench::g_wb, field); }
     if field == FLD_FAV_SEARCH { return st.in_fav_search.len > 0; }
     if field == FLD_MEMBER_FILTER { return st.in_member_filter.len > 0; }
     if field == FLD_ZHIPU_KEY { return st.in_zhipu_key.len > 0; }
@@ -6732,11 +6734,18 @@ fn input_caret_and_clip(ui: const kgpui::Elements&, tree: const kgpui::Tree&, st
             for n in tree.nodes { if n.id == 244 { out_clip = n.bounds; break; } }
             return out_caret.h > 0.0;
         }
+        if field == kcode_work_ui::FLD_CHAT_INPUT {
+            if r.element.id != 19241 { continue; }
+            out_caret = composer::caret(ui, r.paragraph, box, index, dpi, false);
+            for n in tree.nodes { if n.id == kcode_work_ui::SCROLL_CHAT_INPUT { out_clip = n.bounds; break; } }
+            if out_clip.w <= 0.0 || out_clip.h <= 0.0 { out_clip = box; }
+            return out_caret.h > 0.0;
+        }
         let line: f32 = (if box.h <= 31.0 * dpi { 15.0 } else { 18.0 }) * dpi;
         let inset_left: f32 = (if r.element.id == 202 { 26.0 }
             else if r.element.id == 311 { 25.0 }
             else if r.element.id == 27901 || r.element.id == 3112 || r.element.id == 27006 || r.element.id == 28012 || r.element.id == 28607 { 28.0 }
-            else if r.element.id == 24002 { 4.0 }
+            else if r.element.id == 24002 || r.element.id == 19241 { 4.0 }
             else if r.element.id == 503 || r.element.id == 52522 { 9.0 }
             else if r.element.id == 406 || r.element.id == 408 { 10.0 }
             else { 12.0 }) * dpi;
@@ -6746,7 +6755,8 @@ fn input_caret_and_clip(ui: const kgpui::Elements&, tree: const kgpui::Tree&, st
         let raw_w:       f32 = if has_val { r.element.content.width } else { 0.0 };
         let max_w = box.w - inset_left - inset_right;
         let width = if max_w <= 0.0 { 0.0 } else if raw_w < max_w { raw_w } else { max_w };
-        out_caret = kgpui::Rect { box.x + inset_left + width, box.y + (box.h - line) / 2.0, 1.5 * dpi, line };
+        let caret_y = if r.element.id == 19241 && !has_val && box.h > 30.0 * dpi { box.y + 6.0 * dpi } else { box.y + (box.h - line) / 2.0 };
+        out_caret = kgpui::Rect { box.x + inset_left + width, caret_y, 1.5 * dpi, line };
         out_clip = kgpui::Rect { box.x + 2.0 * dpi, box.y + 2.0 * dpi, box.w - 4.0 * dpi, box.h - 4.0 * dpi };
         return out_clip.w > 0.0 && out_clip.h > 0.0;
     }
@@ -7129,7 +7139,7 @@ fn render_trade_drawer(cv: kgpui::Elements&, cvp: i64, st: const chat_state::KCh
 
 fn render_kcode_workspace(ac: kgpui::Elements&, acp: i64, st: const chat_state::KChatState&, active_field: i32, sidebar: f32, zh: bool, p: const theme::Palette&, dpi: f32) {
     let split_hot = st.resizing_sidebar || st.hover_sidebar_split;
-    kcode_work_ui::render(ac, acp, kcode_workbench::g_wb, active_field, sidebar, split_hot, zh, p, dpi);
+    kcode_work_ui::render(ac, acp, kcode_workbench::g_wb, active_field, st.preedit[..], sidebar, split_hot, zh, p, dpi);
 }
 
 fn render_trade_workspace(ac: kgpui::Elements&, acp: i64, st: const chat_state::KChatState&, zh: bool, p: const theme::Palette&, dpi: f32) {
@@ -7274,8 +7284,29 @@ fn activity_cat_color(cat: i32, p: const theme::Palette&) -> kgpui::Color {
     return p.muted;
 }
 
-fn brand_slot_id(kind: i64, serial: i64) -> i64 {
+const ACTIVITY_MAX_RENDER_ITEMS: i64 = 80;
+
+fn brand_slot_id(kind: i64, serial: i64) -> i64
+    requires valid_kind: kind >= 0 && kind < 10
+    requires valid_serial: serial >= 0 && serial < 1000
+    ensures in_brand_slot_range: result >= BRAND_SLOT_BASE && result < BRAND_SLOT_BASE + 10000
+{
     return BRAND_SLOT_BASE + serial * 10 + kind;
+}
+
+fn activity_card_brand_serial(shown: i64) -> i64
+    requires valid_shown: shown >= 0 && shown < ACTIVITY_MAX_RENDER_ITEMS
+    ensures in_activity_clip_range: result >= 20 && result < 1000
+{
+    return 20 + shown;
+}
+
+fn activity_card_icon_serial(shown: i64, offset: i64) -> i64
+    requires valid_shown: shown >= 0 && shown < ACTIVITY_MAX_RENDER_ITEMS
+    requires valid_offset: offset >= 0 && offset < 2
+    ensures in_activity_clip_range: result >= 240 && result < 400
+{
+    return 240 + shown * 2 + offset;
 }
 
 fn brand_logo_box(ui: kgpui::Elements&, parent: i64, kind: i64, serial: i64, sz_pt: f32, dpi: f32) {
@@ -7570,6 +7601,7 @@ fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state:
                 var hero_rk:   u8[>..] = [];
                 var score_buf: u8[>..] = [];
                 for i in st.activity_items.len {
+                    if shown >= ACTIVITY_MAX_RENDER_ITEMS || i >= 100 { break; }
                     let item = st.activity_items[i];
                     if !activity::item_matches_view(st.activity_filter, st.activity_unread_only, item) { continue; }
                     let src_k = activity::source_kind(item.source[..]);
@@ -7592,7 +7624,9 @@ fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state:
                          st.translations[tr_idx].status == translator::STATUS_FAILED);
                     let is_hero = shown == 0;
                     let base = 7100 + i * 40;
-                    let slot_idx = if shown < 24 { shown } else { 23 };
+                    let brand_serial = activity_card_brand_serial(shown);
+                    let tr_icon_serial = activity_card_icon_serial(shown, 0);
+                    let open_icon_serial = activity_card_icon_serial(shown, 1);
                     let lang_col = theme::hex(activity::language_color_hex(item.lang[..]));
                     let delta_col = if src_k == activity::SRC_HN { theme::hex(0xea580c) } else { p.green_ink };
 
@@ -7601,7 +7635,7 @@ fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state:
                     let _ = page.container(pp, card_el, "ActivityArticleCard") { card, cp =>
                         // Publisher Header: Brand Logo + Platform Name + Profile Tag + Signal Score
                         let _ = card.container(cp, kgpui::div(base + 1).row(dp(8, dpi)).items_center().w_full().h(dp(24, dpi)).flex_none(), "ArticlePublisher") { pub_r, prp =>
-                            brand_logo_box(pub_r, prp, brand_k, 20 + slot_idx, 22.0, dpi);
+                            brand_logo_box(pub_r, prp, brand_k, brand_serial, 22.0, dpi);
                             if !item.is_read {
                                 let _ = pub_r.child(prp, kgpui::div(base + 2).w(dp(6, dpi)).h(dp(6, dpi)).flex_none().rounded_full().bg(kgpui::rgba(p.strong)), "");
                             }
@@ -7730,7 +7764,7 @@ fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state:
                             let tr_btn = paint_ghost(kgpui::div(base + 19).row(dp(4, dpi)).items_center().justify_center().h(dp(26, dpi)).px(dp(9, dpi)).rounded(dp(7, dpi)).flex_none(), p.hover, p.chip)
                                 .foreground(if tr_shown { p.strong } else { p.muted }, dp(12, dpi)).font_weight(500).on_click(ACT_ACTIVITY_TRANSLATE_BASE + i);
                             let _ = ft.container(ftp, tr_btn, "ArticleTrBtn") { tb, tbp =>
-                                icon_box(tb, tbp, 919, if tr_shown { IC_TINT_INK } else { IC_TINT_MUTED }, 300 + slot_idx, 13.0, dpi);
+                                icon_box(tb, tbp, 919, if tr_shown { IC_TINT_INK } else { IC_TINT_MUTED }, tr_icon_serial, 13.0, dpi);
                                 let _ = tb.child(tbp, kgpui::div(base + 20).h(dp(16, dpi)).flex_none(), tr_btn_lbl);
                             };
                             let open_lbl = if src_k == activity::SRC_GITHUB { theme::tr(zh, "View repo", "查看项目") } else { theme::tr(zh, "Read original", "阅读原文") };
@@ -7739,7 +7773,7 @@ fn render_activity_view(ac: kgpui::Elements&, parent: i64, st: const chat_state:
                                 .foreground(p.strong, dp(12, dpi)).font_weight(600).on_click(ACT_ACTIVITY_OPEN_ITEM_BASE + i);
                             let _ = ft.container(ftp, open_btn, "ArticleOpenBtn") { ob, obp =>
                                 let _ = ob.child(obp, kgpui::div(base + 22).h(dp(16, dpi)).flex_none(), open_lbl);
-                                icon_box(ob, obp, chevron_ic, IC_TINT_INK, 330 + slot_idx, 11.5, dpi);
+                                icon_box(ob, obp, chevron_ic, IC_TINT_INK, open_icon_serial, 11.5, dpi);
                             };
                         };
                     };
@@ -8166,12 +8200,14 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                             else if st.nav == chat_state::NAV_ACTIVITY { 173.0 }
                             else if st.nav == chat_state::NAV_KCODE { 216.0 }
                             else if st.nav == chat_state::NAV_TRADE { 259.0 }
-                            else { rail_h - 84.0 };
+                            else { rail_h - 45.0 };
                         let rail_ind_y = motion::follow_scalar(motion::engine.nav_ind, rail_y_target, 0.24);
                         let _ = nav.child(np, kgpui::div(1092).absolute().left(dp((RAIL_W - 34.0) / 2.0, dpi)).top(dp(rail_ind_y, dpi))
                             .w(dp(34, dpi)).h(dp(34, dpi)).rounded(dp(9, dpi))
                             .bg(kgpui::rgba(theme::hex(theme::rail_selected_hex(st.dark)))), "");
-                        let _ = nav.child(np, rail_nav_btn(111, ACT_OPEN_CMD, active_field == FLD_SEARCH, 34, p, dpi), "", theme::tr(zh, "Search", "搜索"));
+                        let _ = nav.child(np, avatar_sm(101, st.session.nickname[..], 34, dpi, st.session.user_id[..]).rounded_full()
+                            .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
+                            .on_click(ACT_NAV_SETTINGS), me[..], st.session.nickname[..]);
                         let _ = nav.child(np, rail_nav_btn(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, 34, p, dpi), "", theme::tr(zh, "Chats", "消息"));
                         let _ = nav.child(np, rail_nav_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, 34, p, dpi), "", theme::tr(zh, "Contacts", "通讯录"));
                         let _ = nav.child(np, rail_nav_btn(108, ACT_NAV_ACTIVITY, st.nav == chat_state::NAV_ACTIVITY, 34, p, dpi), "", theme::tr(zh, "Activity", "动态"));
@@ -8225,9 +8261,6 @@ fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                         let _ = nav.child(np, rail_nav_btn(112, ACT_TOGGLE_THEME, false, 34, p, dpi), "",
                             if st.dark { theme::tr(zh, "Switch to light mode", "切换到浅色模式") } else { theme::tr(zh, "Switch to dark mode", "切换到深色模式") });
                         let _ = nav.child(np, rail_nav_btn(105, ACT_NAV_SETTINGS, st.nav == chat_state::NAV_SETTINGS, 34, p, dpi), "", theme::tr(zh, "Settings", "设置"));
-                        let _ = nav.child(np, avatar_sm(101, st.session.nickname[..], 30, dpi, st.session.user_id[..]).rounded_full()
-                            .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
-                            .on_click(ACT_NAV_SETTINGS), me[..], st.session.nickname[..]);
                         let _ = nav.child(np, kgpui::div(1091).absolute().right(0).top(0).w(dp(1, dpi)).h_full()
                             .bg(kgpui::rgba(theme::hex(theme::rail_border_hex(st.dark)))), "");
                         let pending = chat_state::incoming_count(st);

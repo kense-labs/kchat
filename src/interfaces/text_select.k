@@ -8,9 +8,11 @@ namespace text_select;
 import std;
 import kgpui;
 import src.application.chat_state;
+import src.application.kcode_workbench;
 import src.interfaces.composer;
 import src.interfaces.theme;
 import src.interfaces.ui;
+import src.interfaces.kcode_work_ui;
 
 root struct State {
     active:            bool     = false,
@@ -57,15 +59,27 @@ fn clear(s: State&) {
 }
 
 fn is_code_line_id(id: i64) -> bool {
-    return id >= 25610000 && id < 26600000;
+    if id >= 25610000 && id < 26600000 { return true; }
+    // Work page markdown code blocks (primary/secondary panes), file viewer code lines, diff lines, terminal lines
+    if (id >= 19300000 && id < 19400000) || (id >= 19800000 && id < 19900000) { return true; }
+    if id >= 19550000 && id < 19560000 && (id - 19550000) % 3 == 2 { return true; }
+    if id >= 19600000 && id < 19610000 { return true; }
+    if id >= 195100 && id < 195300 { return true; }
+    return false;
 }
 
 fn code_block_key(id: i64) -> i64 {
-    return (id - 25610000) / 32;
+    if id >= 25610000 && id < 26600000 { return (id - 25610000) / 32; }
+    if id >= 19300000 && id < 19400000 { return 1000000 + (id - 19300000) / 40; }
+    if id >= 19800000 && id < 19900000 { return 2000000 + (id - 19800000) / 40; }
+    if id >= 19550000 && id < 19560000 { return 3000000; }
+    if id >= 19600000 && id < 19610000 { return 3000001; }
+    if id >= 195100 && id < 195300 { return 3000002; }
+    return 0;
 }
 
 fn is_input_action(action: i64) -> bool {
-    return action >= kchat_ui::ACT_FIELD_BASE && action < kchat_ui::ACT_FIELD_BASE + 50;
+    return action >= kchat_ui::ACT_FIELD_BASE && action < kchat_ui::ACT_FIELD_BASE + 90;
 }
 
 fn is_modal_node(id: i64) -> bool {
@@ -81,9 +95,16 @@ fn is_selectable_record(rec: const kgpui::ElementRecord&, bounds: kgpui::Rect, t
     let _ = dpi;
     let id = rec.element.id;
     let act = rec.element.action;
-    if id == 241 || id == 244 { return false; } // Composer handled via composer::hit
+    if id == 241 || id == 244 || id == 19241 || id == kcode_work_ui::SCROLL_CHAT_INPUT { return false; } // Multi-line composers handled directly
     if is_input_action(act) { return true; }
     if is_code_line_id(id) { return true; }
+    // Work page transcript prose, user bubbles, tool inputs/outputs, thinking/errors, and K toolchain output
+    if (id >= 19200000 && id < 19250000) || (id >= 19700000 && id < 19750000) { return true; }
+    if id >= 19400000 && id < 20000000 {
+        let m = (id - 19400000) % 16;
+        if m == 1 || m == 3 || m == 8 || m == 9 { return true; }
+    }
+    if id == 19820 { return true; }
     // Chat message bubbles (base+1), mixed pre/post bubbles, quote/merged text, and chat history snippets
     if id >= 100000 && id < 20000000 && ((id - 100000) % 16 == 1 || (id - 100000) % 16 == 2 || (id - 100000) % 16 == 4) { return true; }
     if id >= 21750000 && id < 21780000 { return true; } // translated message text card
@@ -355,6 +376,33 @@ fn on_mouse_down(s: State&, st: chat_state::KChatState&, ui: const kgpui::Elemen
         }
     }
 
+    // 1b) Check Work multi-line composer (19241) when on NAV_KCODE
+    if !any_modal && st.session.active && st.nav == chat_state::NAV_KCODE {
+        for i in ui.records.len {
+            if ui.records[i].element.id != 19241 { continue; }
+            let n = tree.nodes[i];
+            let vis = kgpui::intersection(n.bounds, n.mask);
+            if vis.w > 0.0 && vis.h > 0.0 && x >= vis.x && x <= vis.x + vis.w && y >= vis.y && y <= vis.y + vis.h {
+                clear(s);
+                active_field = kcode_work_ui::FLD_CHAT_INPUT;
+                if s.click_count == 3 {
+                    kcode_work_ui::chat_select_all(kcode_workbench::g_wb);
+                } else if s.click_count == 2 && kcode_workbench::g_wb.chat_input.len > 0 {
+                    kcode_work_ui::chat_hit(kcode_workbench::g_wb, ui, tree, x, y, false);
+                    let pos = kcode_workbench::chat_cursor_at(kcode_workbench::g_wb);
+                    let wa, wb = select_word_at(kcode_workbench::g_wb.chat_input[..], pos);
+                    kcode_work_ui::chat_place_cursor(kcode_workbench::g_wb, wa, false);
+                    kcode_work_ui::chat_place_cursor(kcode_workbench::g_wb, wb, true);
+                } else {
+                    kcode_work_ui::chat_hit(kcode_workbench::g_wb, ui, tree, x, y, shift);
+                    s.dragging_composer = true;
+                }
+                return true;
+            }
+            break;
+        }
+    }
+
     // 2) Check any selectable text element (messages, code lines, inputs, history, profiles, wallets)
     let hit = hit_selectable(ui, tree, x, y, dpi, any_modal);
     if hit < 0 {
@@ -416,6 +464,12 @@ fn on_mouse_down(s: State&, st: chat_state::KChatState&, ui: const kgpui::Elemen
 fn on_mouse_move(s: State&, st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpui::Tree&,
                  x: f32, y: f32, dpi: f32, any_modal: bool) -> bool {
     if s.dragging_composer {
+        if st.nav == chat_state::NAV_KCODE {
+            let before_c = kcode_workbench::g_wb.chat_cursor;
+            let before_a = kcode_workbench::g_wb.chat_anchor;
+            kcode_work_ui::chat_hit(kcode_workbench::g_wb, ui, tree, x, y, true);
+            return kcode_workbench::g_wb.chat_cursor != before_c || kcode_workbench::g_wb.chat_anchor != before_a;
+        }
         let before_c = st.draft_cursor;
         let before_a = st.draft_anchor;
         composer::hit(st, ui, tree, x, y, true);
@@ -469,12 +523,11 @@ fn on_mouse_up(s: State&) -> bool {
 fn wants_ibeam(ui: const kgpui::Elements&, tree: const kgpui::Tree&, x: f32, y: f32, dpi: f32, any_modal: bool) -> bool {
     if !any_modal {
         for i in ui.records.len {
-            if ui.records[i].element.id == 241 {
+            if ui.records[i].element.id == 241 || ui.records[i].element.id == 19241 {
                 let vis = kgpui::intersection(tree.nodes[i].bounds, tree.nodes[i].mask);
                 if vis.w > 0.0 && vis.h > 0.0 && x >= vis.x && x <= vis.x + vis.w && y >= vis.y && y <= vis.y + vis.h {
                     return true;
                 }
-                break;
             }
         }
     }
@@ -578,6 +631,8 @@ struct HighlightContext {
     accent: i32,
     start: i64 = 0,
     end: i64 = 0,
+    node_id: i64 = 241,
+    clip_id: i64 = 244,
 }
 
 fn highlight_draft(active: bool, start: i64, end: i64, size: i64) -> bool
@@ -589,6 +644,16 @@ fn highlight_draft(active: bool, start: i64, end: i64, size: i64) -> bool
 
 fn highlight_context(st: const chat_state::KChatState&) -> HighlightContext {
     var ctx = HighlightContext { dark: st.dark, accent: st.accent, .. };
+    if st.session.active && st.nav == chat_state::NAV_KCODE {
+        let a, b = kcode_workbench::chat_draft_range(kcode_workbench::g_wb);
+        if highlight_draft(true, a, b, kcode_workbench::g_wb.chat_input.len) {
+            ctx.start = a;
+            ctx.end = b;
+            ctx.node_id = 19241;
+            ctx.clip_id = kcode_work_ui::SCROLL_CHAT_INPUT;
+        }
+        return ctx;
+    }
     let active = st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv;
     let a, b = chat_state::draft_range(st);
     if highlight_draft(active, a, b, st.in_composer.len) {
@@ -598,21 +663,22 @@ fn highlight_context(st: const chat_state::KChatState&) -> HighlightContext {
     return ctx;
 }
 
-// Paints visual selection highlights for both Composer (241) and universal selected text.
+// Paints visual selection highlights for Composer (241 / 19241) and universal selected text.
 fn paint_highlights(s: const State&, st: HighlightContext, scene: kgpui::Scene&,
                     ui: const kgpui::Elements&, tree: const kgpui::Tree&, modal_only: bool) {
     // 1) Composer visual selection highlight (in non-modal pass)
     if !modal_only && st.start < st.end {
-        var clip244 = kgpui::Rect { .. };
-        var idx241: i64 = -1;
+        var clip_rect = kgpui::Rect { .. };
+        var idx_node: i64 = -1;
         for i in ui.records.len {
-            if ui.records[i].element.id == 244 { clip244 = tree.nodes[i].bounds; }
-            if ui.records[i].element.id == 241 { idx241 = i; }
+            if ui.records[i].element.id == st.clip_id { clip_rect = tree.nodes[i].bounds; }
+            if ui.records[i].element.id == st.node_id { idx_node = i; }
         }
-        if idx241 >= 0 && clip244.w > 0.0 && clip244.h > 0.0 {
-            let rec = ui.records[idx241];
+        if idx_node >= 0 {
+            if clip_rect.w <= 0.0 || clip_rect.h <= 0.0 { clip_rect = tree.nodes[idx_node].bounds; }
+            let rec = ui.records[idx_node];
             let txt = ui.bytes[rec.text..rec.name];
-            paint_range_rects(scene, ui, rec, tree.nodes[idx241].bounds, clip244, txt, st.start, st.end, st.dark, st.accent);
+            paint_range_rects(scene, ui, rec, tree.nodes[idx_node].bounds, clip_rect, txt, st.start, st.end, st.dark, st.accent);
         }
     }
 

@@ -9,18 +9,31 @@ import std;
 import json;
 import .json_codec;
 
-// Supported coding-agent harnesses
+// Supported coding-agent harnesses (full KCode roster: 8 harnesses)
 const HARNESS_CLAUDE:   i32 = 0;
 const HARNESS_CODEX:    i32 = 1;
 const HARNESS_OPENCODE: i32 = 2;
 const HARNESS_CUSTOM:   i32 = 3;
-const HARNESS_COUNT:    i32 = 4;
+const HARNESS_CURSOR:   i32 = 4;
+const HARNESS_DEVIN:    i32 = 5;
+const HARNESS_HERMES:   i32 = 6;
+const HARNESS_PI:       i32 = 7;
+const HARNESS_COUNT:    i32 = 8;
 const HARNESS_AUTO:     i32 = -1;
 
-// Execution permission modes (matches Rust KCode AccessMode)
-const ACCESS_SUPERVISED: i32 = 0;
-const ACCESS_AUTO_EDIT:  i32 = 1;
-const ACCESS_FULL:       i32 = 2;
+// Execution permission modes (exact 4-tier parity with real KCode AccessMode)
+const ACCESS_SUPERVISED: i32 = 0; // 需批准: ask before commands & file edits
+const ACCESS_AUTO_EDIT:  i32 = 1; // 自动接受编辑: auto-apply edits, ask before commands
+const ACCESS_AUTO:       i32 = 2; // 自动: agent reviews risk, asks only when risky
+const ACCESS_FULL:       i32 = 3; // 完全访问: run commands & edits without asking
+
+// Inspector width & multi-file tab / attachment bounds
+const INSPECTOR_MIN_W:       i64 = 300;
+const INSPECTOR_MAX_W:       i64 = 720;
+const INSPECTOR_DEFAULT_W:   i64 = 420;
+const MAX_WORK_ATTACHMENTS:  i64 = 8;
+const MAX_OPEN_FILE_TABS:    i64 = 8;
+const MAX_PROMPT_HISTORY:    i64 = 64;
 
 // Reasoning effort levels
 const EFFORT_LOW:    i32 = 0;
@@ -55,7 +68,7 @@ const MIN_GOAL_BUDGET: i64 = 10000;
 const MAX_GOAL_BUDGET: i64 = 2000000;
 
 // Built-in KCode `/` slash command catalog size
-const SLASH_CMD_COUNT: i32 = 10;
+const SLASH_CMD_COUNT: i32 = 11;
 
 // Transcript item roles
 const ROLE_USER:      i32 = 0;
@@ -130,6 +143,7 @@ const TAB_COUNT:         i32 = 6;
 const GIT_TAB_CHANGES:  i32 = 0;
 const GIT_TAB_HISTORY:  i32 = 1;
 const GIT_TAB_BRANCHES: i32 = 2;
+const GIT_TAB_PRS:      i32 = 3;
 
 // Safety bounds
 const MAX_PATH_BYTES:     i64 = 1024;
@@ -163,6 +177,10 @@ struct TranscriptItem {
     tool_status:  i32        = TOOL_OK,
     tool_name:    u8[..64]   = "",
     tool_summary: u8[..256]  = "",
+    tool_input:   u8[..2048] = "",
+    tool_output:  u8[..4096] = "",
+    duration_ms:  i64        = 0,
+    expanded:     bool       = false,
     text:         u8[..8192] = "",
     timestamp_ms: i64        = 0,
 }
@@ -177,6 +195,11 @@ struct AgentSession {
     access_mode:         i32       = ACCESS_AUTO_EDIT,
     effort:              i32       = EFFORT_MEDIUM,
     k_first:             bool      = true,
+    plan_mode:           bool      = false,
+    pinned:              bool      = false,
+    auto_titled:         bool      = false,
+    checkout_worktree:   bool      = false,
+    worktree_branch:     u8[..128] = "",
     archived:            bool      = false,
     goal_enabled:        bool      = false,
     goal_budget_tokens:  i64       = 100000,
@@ -189,8 +212,31 @@ struct AgentSession {
     created_ms:          i64       = 0,
     updated_ms:          i64       = 0,
     input_tokens:        i64       = 0,
+    cache_read_tokens:   i64       = 0,
     output_tokens:       i64       = 0,
     cost_micro_usd:      i64       = 0,
+}
+
+struct WorkAttachment {
+    path:       u8[..1024] = "",
+    name:       u8[..128]  = "",
+    size_bytes: i64        = 0,
+    is_image:   bool       = false,
+}
+
+struct OpenFileTab {
+    rel_path:    u8[..1024] = "",
+    lang:        u8[..32]   = "TEXT",
+    line_anchor: i64        = 0,
+    dirty:       bool       = false,
+}
+
+struct AnsiSpan {
+    start:   i64  = 0,
+    end:     i64  = 0,
+    fg_code: i32  = -1,
+    bold:    bool = false,
+    dim:     bool = false,
 }
 
 struct McpServerConfig {
@@ -208,7 +254,7 @@ struct KCodeSettings {
     default_effort:          i32       = EFFORT_MEDIUM,
     default_k_first:         bool      = true,
     send_with_cmd_enter:     bool      = false,
-    compact_mode:            bool      = false,
+    compact_mode:            bool      = true,
     escape_stops_run:        bool      = true,
     keep_running_after_quit: bool      = false,
     commit_credit:           bool      = true,
@@ -249,11 +295,12 @@ struct StreamEvent {
     tool_name:      u8[..64]   = "",
     tool_summary:   u8[..256]  = "",
     raw_input_json: u8[..4096] = "",
-    is_error:       bool       = false,
-    input_tokens:   i64        = 0,
-    output_tokens:  i64        = 0,
-    cost_micro_usd: i64        = 0,
-    text:           u8[..8192] = "",
+    is_error:          bool       = false,
+    input_tokens:      i64        = 0,
+    cache_read_tokens: i64        = 0,
+    output_tokens:     i64        = 0,
+    cost_micro_usd:    i64        = 0,
+    text:              u8[..8192] = "",
 }
 
 struct FileEntry {
@@ -280,6 +327,14 @@ struct GitChange {
 struct GitCommit {
     hash:    u8[..32]  = "",
     subject: u8[..256] = "",
+}
+
+struct PullRequestItem {
+    number: i64       = 0,
+    title:  u8[..256] = "",
+    state:  u8[..24]  = "",
+    branch: u8[..128] = "",
+    author: u8[..64]  = "",
 }
 
 struct BilletResolution {
@@ -406,8 +461,24 @@ fn next_access_mode(mode: i32) -> i32
     ensures changes: result != mode
 {
     if mode == ACCESS_SUPERVISED { return ACCESS_AUTO_EDIT; }
-    if mode == ACCESS_AUTO_EDIT { return ACCESS_FULL; }
+    if mode == ACCESS_AUTO_EDIT { return ACCESS_AUTO; }
+    if mode == ACCESS_AUTO { return ACCESS_FULL; }
     return ACCESS_SUPERVISED;
+}
+
+fn clamp_inspector_width(w: i64) -> i64
+    ensures bounded: result >= INSPECTOR_MIN_W && result <= INSPECTOR_MAX_W
+    ensures preserves_valid: w < INSPECTOR_MIN_W || w > INSPECTOR_MAX_W || result == w
+{
+    if w < INSPECTOR_MIN_W { return INSPECTOR_MIN_W; }
+    if w > INSPECTOR_MAX_W { return INSPECTOR_MAX_W; }
+    return w;
+}
+
+fn copy2048(dst: u8[..2048]&, src: const u8[:]) {
+    dst.clear();
+    let n = utf8_prefix(src, 2048);
+    if n > 0 { dst.append(src[..n]); }
 }
 
 fn valid_tab(tab: i32) -> bool
@@ -436,20 +507,22 @@ fn next_billet_override(current: i32) -> i32
     ensures changes: result != current
 {
     if current == HARNESS_AUTO { return HARNESS_CLAUDE; }
-    if current == HARNESS_CLAUDE { return HARNESS_CODEX; }
-    if current == HARNESS_CODEX { return HARNESS_OPENCODE; }
-    if current == HARNESS_OPENCODE { return HARNESS_CUSTOM; }
+    if current + 1 < HARNESS_COUNT { return current + 1; }
     return HARNESS_AUTO;
 }
 
 fn harness_bit(h: i32) -> i32
     requires valid: h >= 0 && h < HARNESS_COUNT
-    ensures positive: result == 1 || result == 2 || result == 4 || result == 8
+    ensures positive: result >= 1 && result <= 128
 {
     if h == HARNESS_CLAUDE { return 1; }
     if h == HARNESS_CODEX { return 2; }
     if h == HARNESS_OPENCODE { return 4; }
-    return 8;
+    if h == HARNESS_CUSTOM { return 8; }
+    if h == HARNESS_CURSOR { return 16; }
+    if h == HARNESS_DEVIN { return 32; }
+    if h == HARNESS_HERMES { return 64; }
+    return 128;
 }
 
 fn harness_is_available(avail_mask: i32, h: i32) -> bool
@@ -532,18 +605,52 @@ fn resolve_billet_status(override_h: i32, ovr_ok: bool, has_fallback: bool) -> i
     return BILLET_STATUS_AUTO;
 }
 
-fn resolve_billet(role: i32, override_h: i32, has_claude: bool, has_codex: bool, has_opencode: bool, has_custom: bool) -> BilletResolution {
+fn pick_extra_fallback(has_cursor: bool, has_devin: bool, has_hermes: bool, has_pi: bool) -> i32
+    ensures valid_choice: result == HARNESS_AUTO || (result >= HARNESS_CURSOR && result < HARNESS_COUNT)
+    ensures chosen_available: (result != HARNESS_CURSOR || has_cursor) && (result != HARNESS_DEVIN || has_devin) && (result != HARNESS_HERMES || has_hermes) && (result != HARNESS_PI || has_pi)
+    ensures none_only_when_empty: result != HARNESS_AUTO || (!has_cursor && !has_devin && !has_hermes && !has_pi)
+{
+    if has_cursor { return HARNESS_CURSOR; }
+    if has_devin { return HARNESS_DEVIN; }
+    if has_hermes { return HARNESS_HERMES; }
+    if has_pi { return HARNESS_PI; }
+    return HARNESS_AUTO;
+}
+
+fn is_extra_override_available(override_h: i32, has_cursor: bool, has_devin: bool, has_hermes: bool, has_pi: bool) -> bool
+    requires valid_ovr: override_h == HARNESS_AUTO || (override_h >= 0 && override_h < HARNESS_COUNT)
+    ensures auto_is_false: override_h != HARNESS_AUTO || !result
+    ensures requires_avail: !result || ((override_h == HARNESS_CURSOR && has_cursor) || (override_h == HARNESS_DEVIN && has_devin) || (override_h == HARNESS_HERMES && has_hermes) || (override_h == HARNESS_PI && has_pi))
+{
+    if override_h == HARNESS_CURSOR { return has_cursor; }
+    if override_h == HARNESS_DEVIN { return has_devin; }
+    if override_h == HARNESS_HERMES { return has_hermes; }
+    if override_h == HARNESS_PI { return has_pi; }
+    return false;
+}
+
+fn resolve_billet_8(
+    role: i32, override_h: i32,
+    has_claude: bool, has_codex: bool, has_opencode: bool, has_custom: bool,
+    has_cursor: bool, has_devin: bool, has_hermes: bool, has_pi: bool,
+) -> BilletResolution {
     if role < 0 || role >= BILLET_COUNT {
         return BilletResolution { role: BILLET_O, status: BILLET_STATUS_UNAVAILABLE, harness: HARNESS_AUTO };
     }
     let ovr = if valid_override(override_h) { override_h } else { HARNESS_AUTO };
-    let ovr_ok = is_override_available(ovr, has_claude, has_codex, has_opencode, has_custom);
-    let fb = pick_available_fallback(role, has_claude, has_codex, has_opencode, has_custom);
+    let ovr_ok = is_override_available(ovr, has_claude, has_codex, has_opencode, has_custom) ||
+                 is_extra_override_available(ovr, has_cursor, has_devin, has_hermes, has_pi);
+    let fb_core = pick_available_fallback(role, has_claude, has_codex, has_opencode, has_custom);
+    let fb = if fb_core != HARNESS_AUTO { fb_core } else { pick_extra_fallback(has_cursor, has_devin, has_hermes, has_pi) };
     return BilletResolution {
         role: role,
         status: resolve_billet_status(ovr, ovr_ok, fb != HARNESS_AUTO),
         harness: resolve_billet_harness(ovr, ovr_ok, fb),
     };
+}
+
+fn resolve_billet(role: i32, override_h: i32, has_claude: bool, has_codex: bool, has_opencode: bool, has_custom: bool) -> BilletResolution {
+    return resolve_billet_8(role, override_h, has_claude, has_codex, has_opencode, has_custom, false, false, false, false);
 }
 
 fn add_tokens_bounded(current: i64, delta: i64) -> i64
@@ -719,6 +826,10 @@ fn harness_label(h: i32) -> const u8[:] {
     if h == HARNESS_CODEX { return "Codex"; }
     if h == HARNESS_OPENCODE { return "OpenCode"; }
     if h == HARNESS_CUSTOM { return "Custom"; }
+    if h == HARNESS_CURSOR { return "Cursor"; }
+    if h == HARNESS_DEVIN { return "Devin"; }
+    if h == HARNESS_HERMES { return "Hermes"; }
+    if h == HARNESS_PI { return "Pi"; }
     return "Auto";
 }
 
@@ -726,13 +837,38 @@ fn harness_cli_name(h: i32) -> const u8[:] {
     if h == HARNESS_CLAUDE { return "claude"; }
     if h == HARNESS_CODEX { return "codex"; }
     if h == HARNESS_OPENCODE { return "opencode"; }
+    if h == HARNESS_CURSOR { return "cursor-agent"; }
+    if h == HARNESS_DEVIN { return "devin"; }
+    if h == HARNESS_HERMES { return "hermes"; }
+    if h == HARNESS_PI { return "pi"; }
     return "custom";
 }
 
 fn access_mode_label(mode: i32, zh: bool) -> const u8[:] {
-    if mode == ACCESS_SUPERVISED { return if zh { "审慎审批" } else { "Supervised" }; }
-    if mode == ACCESS_AUTO_EDIT { return if zh { "自动改代码" } else { "Auto Edit" }; }
-    return if zh { "完全自主" } else { "Full Access" };
+    if mode == ACCESS_SUPERVISED { return if zh { "需批准" } else { "Supervised" }; }
+    if mode == ACCESS_AUTO_EDIT { return if zh { "自动接受编辑" } else { "Auto Edit" }; }
+    if mode == ACCESS_AUTO { return if zh { "自动" } else { "Auto" }; }
+    return if zh { "完全访问" } else { "Full Access" };
+}
+
+fn access_mode_desc(mode: i32, zh: bool) -> const u8[:] {
+    if mode == ACCESS_SUPERVISED {
+        return if zh { "运行命令和更改文件前先询问。" } else { "Ask before running commands or editing files." };
+    }
+    if mode == ACCESS_AUTO_EDIT {
+        return if zh { "自动应用代码编辑，执行其他命令前询问。" } else { "Apply file edits automatically; ask before commands." };
+    }
+    if mode == ACCESS_AUTO {
+        return if zh { "由智能体评估风险：安全操作直接执行，高风险再询问。" } else { "Agent reviews risk: safe actions run, risky ones ask." };
+    }
+    return if zh { "运行命令和编辑文件时直接执行不询问。" } else { "Run commands and edit files without asking." };
+}
+
+fn effort_desc(effort: i32, zh: bool) -> const u8[:] {
+    if effort == EFFORT_LOW { return if zh { "快速响应，适合轻量提问与简单修改。" } else { "Fast replies for lightweight edits." }; }
+    if effort == EFFORT_HIGH { return if zh { "更深入规划与推理，适合复杂架构改动。" } else { "Deeper reasoning for complex changes." }; }
+    if effort == EFFORT_MAX { return if zh { "最大思考预算，适合攻克疑难问题。" } else { "Maximum thinking budget for hard problems." }; }
+    return if zh { "均衡速度与质量，日常开发默认推荐。" } else { "Balanced speed and quality for everyday work." };
 }
 
 fn billet_code(role: i32) -> const u8[:] {
@@ -768,6 +904,42 @@ fn billet_status_label(status: i32, zh: bool) -> const u8[:] {
     if status == BILLET_STATUS_AUTO { return if zh { "自动" } else { "Auto" }; }
     if status == BILLET_STATUS_FALLBACK { return if zh { "回退" } else { "Fallback" }; }
     return if zh { "不可用" } else { "Unavailable" };
+}
+
+fn parse_billet_code(code: const u8[:]) -> i32 {
+    let c = trim(code);
+    if c.len != 1 { return -1; }
+    let b = c[0];
+    if b == 'O' || b == 'o' { return BILLET_O; }
+    if b == 'B' || b == 'b' { return BILLET_B; }
+    if b == 'R' || b == 'r' { return BILLET_R; }
+    if b == 'M' || b == 'm' { return BILLET_M; }
+    if b == 'S' || b == 's' { return BILLET_S; }
+    if b == 'I' || b == 'i' { return BILLET_I; }
+    if b == 'D' || b == 'd' { return BILLET_D; }
+    return -1;
+}
+
+fn billet_system_prompt(role: i32) -> const u8[:] {
+    if role == BILLET_O {
+        return "[Billet O · Commander | Policy: orchestrate_only] Plan, decompose, and coordinate sub-tasks; do not directly edit production source files unless explicitly overridden.\n\nTask: ";
+    }
+    if role == BILLET_B {
+        return "[Billet B · Assault | Policy: code_ok] Implement the core production code changes cleanly, concisely, and with real verification tests.\n\nTask: ";
+    }
+    if role == BILLET_R {
+        return "[Billet R · Recon | Policy: code_ok] Execute parallel flank/edge-case fixes, exploratory prototypes, and targeted regression tests.\n\nTask: ";
+    }
+    if role == BILLET_M {
+        return "[Billet M · Integrator | Policy: glue_ok] Wire modules together, resolve interface glue/conflicts, and run end-to-end integration checks.\n\nTask: ";
+    }
+    if role == BILLET_S {
+        return "[Billet S · Chief of Staff | Policy: docs_ok] Review diffs, contracts, architecture invariants, and update technical documentation.\n\nTask: ";
+    }
+    if role == BILLET_I {
+        return "[Billet I · Intel Specialist | Policy: code_ok] Perform deep root-cause debugging, profiling, security/formal verification analysis, and surgical fixes.\n\nTask: ";
+    }
+    return "[Billet D · Archivist | Policy: docs_only] Summarize decisions, changelogs, release notes, and documentation without modifying code.\n\nTask: ";
 }
 
 fn skill_name(idx: i32) -> const u8[:] {
@@ -958,6 +1130,9 @@ fn parse_claude_line(line: const u8[:], out: StreamEvent&) -> bool {
                             out.kind = EVT_TOOL_START;
                             copy64(out.tool_name, tn[..]);
                             summarize_tool_input(json::member(blk, "input"), out.tool_summary);
+                            var raw_in: u8[>..] = [];
+                            extract_raw_object_field(trimmed, "input", raw_in);
+                            if raw_in.len > 0 { copy4096(out.raw_input_json, raw_in[..]); }
                             found_tool = true;
                         }
                     } else if bt[..] == "text" {
@@ -994,6 +1169,7 @@ fn parse_claude_line(line: const u8[:], out: StreamEvent&) -> bool {
                     var body: u8[>..] = [];
                     if json_codec::j_str(blk, "content", body) && body.len > 0 {
                         copy256(out.tool_summary, body[..]);
+                        copy8192(out.text, body[..]);
                     }
                     found_res = true;
                 }
@@ -1040,6 +1216,7 @@ fn parse_claude_line(line: const u8[:], out: StreamEvent&) -> bool {
             let cache_read = json_codec::j_i64(usage, "cache_read_input_tokens", 0);
             let outp = json_codec::j_i64(usage, "output_tokens", 0);
             out.input_tokens = if inp + cache_read > 0 { inp + cache_read } else { 0 };
+            out.cache_read_tokens = if cache_read > 0 { cache_read } else { 0 };
             out.output_tokens = if outp > 0 { outp } else { 0 };
         }
         let cost_n = json::member(root, "total_cost_usd");
@@ -1373,11 +1550,15 @@ fn encode_workbench_json(
         json_codec::jb_i64(out, "accessMode", s.access_mode, true);
         json_codec::jb_i64(out, "effort", s.effort, true);
         json_codec::jb_bool(out, "kFirst", s.k_first, true);
+        json_codec::jb_bool(out, "planMode", s.plan_mode, true);
+        json_codec::jb_bool(out, "pinned", s.pinned, true);
+        json_codec::jb_bool(out, "autoTitled", s.auto_titled, true);
         json_codec::jb_bool(out, "archived", s.archived, true);
         json_codec::jb_bool(out, "goalEnabled", s.goal_enabled, true);
         json_codec::jb_i64(out, "goalBudgetTokens", s.goal_budget_tokens, true);
         json_codec::jb_str(out, "externalSessionId", s.external_session_id[..], true);
         json_codec::jb_i64(out, "inputTokens", s.input_tokens, true);
+        json_codec::jb_i64(out, "cacheReadTokens", s.cache_read_tokens, true);
         json_codec::jb_i64(out, "outputTokens", s.output_tokens, true);
         json_codec::jb_i64(out, "costMicroUsd", s.cost_micro_usd, true);
         out.push('}');
@@ -1393,6 +1574,9 @@ fn encode_workbench_json(
         json_codec::jb_i64(out, "toolStatus", it.tool_status, true);
         json_codec::jb_str(out, "toolName", it.tool_name[..], true);
         json_codec::jb_str(out, "toolSummary", it.tool_summary[..], true);
+        json_codec::jb_str(out, "toolInput", it.tool_input[..], true);
+        json_codec::jb_str(out, "toolOutput", it.tool_output[..], true);
+        json_codec::jb_i64(out, "durationMs", it.duration_ms, true);
         json_codec::jb_str(out, "text", it.text[..], true);
         out.push('}');
     }
@@ -1438,7 +1622,7 @@ fn decode_workbench_json(
         settings.default_effort = if valid_effort(def) { def } else { EFFORT_MEDIUM };
         settings.default_k_first = json_codec::j_bool(st_node, "defaultKFirst", true);
         settings.send_with_cmd_enter = json_codec::j_bool(st_node, "sendWithCmdEnter", false);
-        settings.compact_mode = json_codec::j_bool(st_node, "compactMode", false);
+        settings.compact_mode = json_codec::j_bool(st_node, "compactMode", true);
         settings.escape_stops_run = json_codec::j_bool(st_node, "escapeStopsRun", true);
         settings.keep_running_after_quit = json_codec::j_bool(st_node, "keepRunningAfterQuit", false);
         settings.commit_credit = json_codec::j_bool(st_node, "commitCredit", true);
@@ -1507,14 +1691,19 @@ fn decode_workbench_json(
                 let ef = json_codec::j_i64(node, "effort", EFFORT_MEDIUM) as i32;
                 s.effort = if valid_effort(ef) { ef } else { EFFORT_MEDIUM };
                 s.k_first = json_codec::j_bool(node, "kFirst", true);
+                s.plan_mode = json_codec::j_bool(node, "planMode", false);
+                s.pinned = json_codec::j_bool(node, "pinned", false);
+                s.auto_titled = json_codec::j_bool(node, "autoTitled", false);
                 s.archived = json_codec::j_bool(node, "archived", false);
                 s.goal_enabled = json_codec::j_bool(node, "goalEnabled", false);
                 s.goal_budget_tokens = clamp_goal_budget(json_codec::j_i64(node, "goalBudgetTokens", 100000));
                 if json_codec::j_str(node, "externalSessionId", tmp) { copy128(s.external_session_id, tmp[..]); }
                 let in_tok = json_codec::j_i64(node, "inputTokens", 0);
+                let cache_tok = json_codec::j_i64(node, "cacheReadTokens", 0);
                 let out_tok = json_codec::j_i64(node, "outputTokens", 0);
                 let cost = json_codec::j_i64(node, "costMicroUsd", 0);
                 s.input_tokens = if in_tok >= 0 && in_tok <= MAX_TOKENS { in_tok } else { 0 };
+                s.cache_read_tokens = if cache_tok >= 0 && cache_tok <= MAX_TOKENS { cache_tok } else { 0 };
                 s.output_tokens = if out_tok >= 0 && out_tok <= MAX_TOKENS { out_tok } else { 0 };
                 s.cost_micro_usd = if cost >= 0 { cost } else { 0 };
                 if s.id.len > 0 { sessions.push(s); }
@@ -1534,6 +1723,10 @@ fn decode_workbench_json(
                 it.tool_status = json_codec::j_i64(itn, "toolStatus", TOOL_OK) as i32;
                 if json_codec::j_str(itn, "toolName", tmp) { copy64(it.tool_name, tmp[..]); }
                 if json_codec::j_str(itn, "toolSummary", tmp) { copy256(it.tool_summary, tmp[..]); }
+                if json_codec::j_str(itn, "toolInput", tmp) { copy2048(it.tool_input, tmp[..]); }
+                if json_codec::j_str(itn, "toolOutput", tmp) { copy4096(it.tool_output, tmp[..]); }
+                let dur = json_codec::j_i64(itn, "durationMs", 0);
+                it.duration_ms = if dur >= 0 { dur } else { 0 };
                 if json_codec::j_str(itn, "text", tmp) { copy8192(it.text, tmp[..]); }
                 if it.session_id.len > 0 { items.push(it); }
             }
@@ -1820,6 +2013,37 @@ fn settings_tab_label(tab: i32, zh: bool) -> const u8[:] {
     return if zh { "已归档对话" } else { "Archived" };
 }
 
+fn parse_gh_pr_list_json(raw: const u8[:], out: PullRequestItem[>..]&) {
+    out.clear();
+    let trimmed = trim(raw);
+    if trimmed.len < 2 || trimmed[0] != '[' { return; }
+    var nodes: json::Node[>..] = [];
+    var dec:   u8[>..]         = [];
+    let root, err = json::parse(trimmed, nodes, dec);
+    if err.len > 0 || !root { return; }
+    json::each(root) { item =>
+        if out.len < 20 {
+            var pr = PullRequestItem { .. };
+            pr.number = json_codec::j_i64(item, "number", 0);
+            var tmp: u8[>..] = [];
+            if json_codec::j_str(item, "title", tmp) { copy256(pr.title, tmp[..]); }
+            if json_codec::j_str(item, "state", tmp) { copy24_state(pr.state, tmp[..]); }
+            if json_codec::j_str(item, "headRefName", tmp) { copy128(pr.branch, tmp[..]); }
+            let auth = json::member(item, "author");
+            if auth {
+                if json_codec::j_str(auth, "login", tmp) { copy64(pr.author, tmp[..]); }
+            }
+            if pr.number > 0 { out.push(pr); }
+        }
+    };
+}
+
+fn copy24_state(dst: u8[..24]&, src: const u8[:]) {
+    dst.clear();
+    let n = utf8_prefix(src, 24);
+    if n > 0 { dst.append(src[..n]); }
+}
+
 fn slash_cmd_name(idx: i32) -> const u8[:] {
     if idx == 0 { return "/new"; }
     if idx == 1 { return "/model"; }
@@ -1830,6 +2054,7 @@ fn slash_cmd_name(idx: i32) -> const u8[:] {
     if idx == 6 { return "/fork"; }
     if idx == 7 { return "/goal"; }
     if idx == 8 { return "/settings"; }
+    if idx == 9 { return "/dispatch"; }
     return "/stop";
 }
 
@@ -1837,12 +2062,13 @@ fn slash_cmd_desc(idx: i32, zh: bool) -> const u8[:] {
     if idx == 0 { return if zh { "新建智能体对话" } else { "Start a new agent thread" }; }
     if idx == 1 { return if zh { "切换引擎、模型与推理强度" } else { "Choose agent, model & effort" }; }
     if idx == 2 { return if zh { "打开右侧文件与代码搜索" } else { "Open project files & rg search" }; }
-    if idx == 3 { return if zh { "打开右侧 Git 变更与 Worktrees" } else { "Open Git diff & worktrees" }; }
+    if idx == 3 { return if zh { "打开右侧 Git 变更、PR 与 Worktrees" } else { "Open Git diff, PRs & worktrees" }; }
     if idx == 4 { return if zh { "打开右侧交互式 PTY 终端" } else { "Open interactive POSIX PTY" }; }
     if idx == 5 { return if zh { "运行 K 工具链与形式化验证" } else { "Open K toolchain & k verify" }; }
     if idx == 6 { return if zh { "从当前对话分支出新会话" } else { "Fork current thread into a branch" }; }
     if idx == 7 { return if zh { "开关目标模式与 Token 预算" } else { "Toggle Goal Mode token budget" }; }
     if idx == 8 { return if zh { "打开完整 KCode 设置" } else { "Open full KCode Settings" }; }
+    if idx == 9 { return if zh { "按 7 岗位编排派发子任务 (/dispatch B ...)" } else { "Dispatch a billet task (/dispatch B ...)" }; }
     return if zh { "停止当前正在运行的智能体" } else { "Stop active agent run" };
 }
 
@@ -1909,4 +2135,202 @@ fn encode_claude_mcp_config_json(servers: const McpServerConfig[:], out: u8[>..]
     }
     out.append("}}");
     return written;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1-3 Pure-K Helpers: Auto-Title, Safe Path Extraction, ANSI SGR Parser
+// ---------------------------------------------------------------------------
+
+fn derive_session_title(prompt: const u8[:], out: u8[..128]&) {
+    out.clear();
+    var clean: u8[>..] = [];
+    var prev_sp = true;
+    for b in prompt {
+        let is_ws = b == ' ' || b == '\t' || b == '\r' || b == '\n';
+        if is_ws {
+            if !prev_sp { clean.push(' '); prev_sp = true; }
+        } else {
+            clean.push(b);
+            prev_sp = false;
+        }
+    }
+    let s0 = trim(clean[..]);
+    if s0.len == 0 { return; }
+    var s = s0;
+    if s.len > 1 && (s[0] == '$' || s[0] == '/') {
+        let sp = find(s, " ");
+        if sp > 0 && sp + 1 < s.len {
+            let rest = trim(s[sp + 1..]);
+            if rest.len >= 3 { s = rest; }
+        }
+    }
+    let n = utf8_prefix(s, 48);
+    if n > 0 { out.append(s[..n]); }
+    if n < s.len { out.append("…"); }
+}
+
+fn is_path_delim(b: u8) -> bool {
+    return b == ' ' || b == '\t' || b == '\r' || b == '\n' ||
+           b == '"' || b == '\'' || b == '`' || b == '(' || b == ')' ||
+           b == '[' || b == ']' || b == '{' || b == '}' || b == ',' || b == ';';
+}
+
+// Extracts the first safe relative repo file path (with optional `:line`) from text.
+fn extract_repo_path_ref(text: const u8[:], out_path: u8[..512]&, out_line: i64&) -> bool {
+    out_path.clear();
+    out_line = 0;
+    var i: i64 = 0;
+    while i < text.len {
+        while i < text.len && is_path_delim(text[i]) { i += 1; }
+        if i >= text.len { break; }
+        let start = i;
+        while i < text.len && !is_path_delim(text[i]) { i += 1; }
+        var tok = text[start..i];
+        while tok.len > 0 && (tok[tok.len - 1] == '.' || tok[tok.len - 1] == ':') {
+            tok = tok[..tok.len - 1];
+        }
+        if tok.len < 3 { continue; }
+        var colon: i64 = -1;
+        for k in tok.len {
+            if tok[k] == ':' { colon = k; break; }
+        }
+        let raw_path = if colon > 0 { tok[..colon] } else { tok };
+        if raw_path.len < 3 || raw_path.len > 512 { continue; }
+        if find(raw_path, "://") >= 0 { continue; }
+        var last_sl: i64 = -1;
+        var last_dot: i64 = -1;
+        for k in raw_path.len {
+            if raw_path[k] == '/' { last_sl = k; }
+            if raw_path[k] == '.' { last_dot = k; }
+        }
+        if last_dot <= last_sl + 1 || last_dot >= raw_path.len - 1 { continue; }
+        if !is_safe_rel_path(raw_path) { continue; }
+        var ln: i64 = 0;
+        if colon > 0 && colon + 1 < tok.len {
+            for k in (colon + 1)..tok.len {
+                let d = tok[k];
+                if d >= '0' && d <= '9' && ln < 1000000 {
+                    ln = ln * 10 + (d - '0');
+                } else {
+                    break;
+                }
+            }
+        }
+        copy512(out_path, raw_path);
+        out_line = ln;
+        return true;
+    }
+    return false;
+}
+
+// Sanitizes PTY output while preserving ANSI SGR (`ESC [ ... m`) color/weight sequences.
+fn sanitize_pty_keep_sgr_append(raw: const u8[:], out: u8[>..]&) {
+    var i: i64 = 0;
+    while i < raw.len {
+        let b = raw[i];
+        if b == 27 {
+            if i + 1 < raw.len && raw[i + 1] == '[' {
+                let seq_start = i;
+                var j = i + 2;
+                while j < raw.len && !(raw[j] >= 0x40 && raw[j] <= 0x7e) { j += 1; }
+                if j < raw.len {
+                    if raw[j] == 'm' && (j - seq_start) <= 24 {
+                        out.append(raw[seq_start..j + 1]);
+                    }
+                    i = j + 1;
+                } else {
+                    i = raw.len;
+                }
+                continue;
+            }
+            if i + 1 < raw.len && raw[i + 1] == ']' {
+                i += 2;
+                while i < raw.len {
+                    if raw[i] == 7 { i += 1; break; }
+                    if raw[i] == 27 && i + 1 < raw.len && raw[i + 1] == '\\' { i += 2; break; }
+                    i += 1;
+                }
+                continue;
+            }
+            i += if i + 1 < raw.len { 2 } else { 1 };
+            continue;
+        }
+        if b == '\r' || b == 7 { i += 1; continue; }
+        if b == 8 {
+            if out.len > 0 && out[out.len - 1] != '\n' { out.pop(); }
+            i += 1;
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+}
+
+fn clamp_sgr_fg(code: i32) -> i32
+    ensures valid: result == -1 || (result >= 0 && result <= 15)
+{
+    if code >= 30 && code <= 37 { return code - 30; }
+    if code >= 90 && code <= 97 { return 8 + (code - 90); }
+    return -1;
+}
+
+// Parses one PTY line containing ANSI SGR (`ESC [ ... m`) into plain text + color spans.
+fn parse_ansi_sgr_line(raw: const u8[:], out_plain: u8[>..]&, out_spans: AnsiSpan[>..]&) {
+    out_plain.clear();
+    out_spans.clear();
+    var fg: i32 = -1;
+    var bold = false;
+    var dim = false;
+    var span_start: i64 = 0;
+    var i: i64 = 0;
+    while i < raw.len {
+        if raw[i] == 27 && i + 1 < raw.len && raw[i + 1] == '[' {
+            if out_plain.len > span_start && (fg >= 0 || bold || dim) && out_spans.len < 64 {
+                out_spans.push(AnsiSpan { start: span_start, end: out_plain.len, fg_code: fg, bold: bold, dim: dim });
+            }
+            var j = i + 2;
+            while j < raw.len && !(raw[j] >= 0x40 && raw[j] <= 0x7e) { j += 1; }
+            if j < raw.len && raw[j] == 'm' {
+                let params = raw[i + 2..j];
+                if params.len == 0 {
+                    fg = -1; bold = false; dim = false;
+                } else {
+                    var p: i64 = 0;
+                    var cur: i32 = 0;
+                    var has_d = false;
+                    while p <= params.len {
+                        let ch: u8 = if p < params.len { params[p] } else { ';' };
+                        if ch >= '0' && ch <= '9' {
+                            if cur < 1000 { cur = cur * 10 + (ch - '0'); }
+                            has_d = true;
+                        } else if ch == ';' {
+                            let code = if has_d { cur } else { 0 };
+                            if code == 0 { fg = -1; bold = false; dim = false; }
+                            else if code == 1 { bold = true; }
+                            else if code == 2 { dim = true; }
+                            else if code == 22 { bold = false; dim = false; }
+                            else if code == 39 { fg = -1; }
+                            else {
+                                let mapped = clamp_sgr_fg(code);
+                                if mapped >= 0 { fg = mapped; }
+                            }
+                            cur = 0;
+                            has_d = false;
+                        }
+                        p += 1;
+                    }
+                }
+                i = j + 1;
+            } else {
+                i = if j < raw.len { j + 1 } else { raw.len };
+            }
+            span_start = out_plain.len;
+            continue;
+        }
+        out_plain.push(raw[i]);
+        i += 1;
+    }
+    if out_plain.len > span_start && (fg >= 0 || bold || dim) && out_spans.len < 64 {
+        out_spans.push(AnsiSpan { start: span_start, end: out_plain.len, fg_code: fg, bold: bold, dim: dim });
+    }
 }

@@ -253,9 +253,17 @@ const MFLD_MY_NICK:        i32 = 9;
 const MFLD_GRP_ANNOUNCE:   i32 = 10;
 const MFLD_GRP_NICK:       i32 = 11;
 const MFLD_GREET:          i32 = 12;
-const MFLD_WALLET:         i32 = 14;
-const MFLD_CONFIRM:        i32 = 15;
+const MFLD_WALLET:         i32 = 26;
+const MFLD_CONFIRM:        i32 = 27;
 const MFLD_CONTACT_REMARK: i32 = 13;
+
+fn is_wallet_field(field: i32) -> bool
+    ensures disjoint_from_other_fields:
+        result == (field == MFLD_WALLET || field == MFLD_CONFIRM) &&
+        (!result || (field != MFLD_NONE && field != MFLD_GROUP_TITLE && field != MFLD_GRP_NICK && field != MFLD_GRP_ANNOUNCE && field != MFLD_FEED_X && field != MFLD_FEED_GITHUB && field != MFLD_RADAR_TOPICS))
+{
+    return field == MFLD_WALLET || field == MFLD_CONFIRM;
+}
 
 // Quick 6-emoji reaction bar for long-press message menu (aligned with Desktop & Feishu/WeChat)
 fn quick_react_at(idx: i32) -> const u8[:] {

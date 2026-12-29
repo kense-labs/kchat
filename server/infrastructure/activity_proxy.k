@@ -40,26 +40,28 @@ fn configured_url(source: const u8[:], out: u8[>..]&) -> bool {
 
 fn clean_text(src: const u8[:], out: u8[>..]&, cap: i64) {
     out.clear();
+    if cap <= 0 { return; }
+    // Decode XML/HTML entities before stripping tags so escaped HTML (`&lt;p&gt;...`) never leaks.
+    var dec: u8[>..] = [];
+    var i: i64 = 0;
+    while i < src.len {
+        if starts_with(src[i..], "&amp;") { dec.push('&'); i += 5; }
+        else if starts_with(src[i..], "&quot;") { dec.push('"'); i += 6; }
+        else if starts_with(src[i..], "&#39;") || starts_with(src[i..], "&apos;") { dec.push(39); i += 5; }
+        else if starts_with(src[i..], "&#x27;") { dec.push(39); i += 6; }
+        else if starts_with(src[i..], "&lt;") { dec.push('<'); i += 4; }
+        else if starts_with(src[i..], "&gt;") { dec.push('>'); i += 4; }
+        else if starts_with(src[i..], "&nbsp;") { dec.push(' '); i += 6; }
+        else { dec.push(src[i]); i += 1; }
+    }
     var in_tag = false;
     var plain: u8[>..] = [];
-    for b in src {
+    for b in dec {
         if b == '<' { in_tag = true; continue; }
         if b == '>' { in_tag = false; plain.push(' '); continue; }
         if !in_tag { plain.push(b); }
     }
-    var dec: u8[>..] = [];
-    var i: i64 = 0;
-    while i < plain.len {
-        if starts_with(plain[i..], "&amp;") { dec.push('&'); i += 5; }
-        else if starts_with(plain[i..], "&quot;") { dec.push('"'); i += 6; }
-        else if starts_with(plain[i..], "&#39;") { dec.push(39); i += 5; }
-        else if starts_with(plain[i..], "&#x27;") { dec.push(39); i += 6; }
-        else if starts_with(plain[i..], "&lt;") { dec.push('<'); i += 4; }
-        else if starts_with(plain[i..], "&gt;") { dec.push('>'); i += 4; }
-        else if starts_with(plain[i..], "&nbsp;") { dec.push(' '); i += 6; }
-        else { dec.push(plain[i]); i += 1; }
-    }
-    let t = trim(dec[..]);
+    let t = trim(plain[..]);
     var last_sp = false;
     for b in t {
         if out.len >= cap { break; }

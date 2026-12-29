@@ -11,8 +11,10 @@ import src.domain.activity;
 import src.domain.mobile_nav;
 import src.infrastructure.ws_client;
 import src.application.chat_state;
+import src.application.kcode_workbench;
 import src.interfaces.theme;
 import src.interfaces.ui;
+import src.interfaces.kcode_work_ui;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_theme;
 import src.interfaces.mobile_ui_tabs;
@@ -95,6 +97,7 @@ fn nav_name(nav: i32) -> const u8[:] {
     if nav == chat_state::NAV_CHATS { return "chats"; }
     if nav == chat_state::NAV_CONTACTS { return "contacts"; }
     if nav == chat_state::NAV_ACTIVITY { return "activity"; }
+    if nav == chat_state::NAV_KCODE { return "work"; }
     if nav == chat_state::NAV_SETTINGS { return "settings"; }
     return "other";
 }
@@ -110,6 +113,10 @@ fn emit_state(step: i64, ok: bool, st: const chat_state::KChatState&, mui: const
     print("DESKTOP1 nav=", nav_name(st.nav), " dark=", if st.dark { 1 } else { 0 }, " accent=", st.accent, " lang=", st.lang, " filter=", st.activity_filter, "\n");
     print("DESKTOP2 scroll=", sc_i, " fab=", if d_fab { 1 } else { 0 }, " saved=", saved, " act_unread=", unread, " msgs=", st.messages.len, " prefs=", if st.activity_preferences_open { 1 } else { 0 }, "\n");
     print("MOBILE tab=", mui.tab, " screen=", mobile_nav::nav_current(mui.nav), " mscroll=", mui.list_scroll_y, " mfab=", if m_fab { 1 } else { 0 }, " hits=", m_hits, " cmds=", m_cmds, "\n");
+    let insp_w = kcode_workbench::g_wb.inspector_width as! i64;
+    let w_sidx = kcode_workbench::active_target_session(kcode_workbench::g_wb);
+    let w_plan = w_sidx >= 0 && w_sidx < kcode_workbench::g_wb.sessions.len && kcode_workbench::g_wb.sessions[w_sidx].plan_mode;
+    print("WORK pop=", kcode_workbench::g_wb.open_popover, " insp_w=", insp_w, " plan=", if w_plan { 1 } else { 0 }, "\n");
     print("OP name=", last_op, " ok=", if accepted { 1 } else { 0 }, " dsaved=", d_saved, " dmsgs=", d_msgs, "\n");
 }
 
@@ -119,6 +126,7 @@ fn main() {
     var active_field: i32 = kchat_ui::FLD_COMPOSER;
     chat_state::seed_demo_state(st);
     chat_state::seed_activity_demo_items(st);
+    kcode_workbench::ensure_initialized(kcode_workbench::g_wb, true);
     st.dark = false;
     st.theme_mode = 2;
     st.accent = message::ACCENT_NEUTRAL;
@@ -275,6 +283,40 @@ fn main() {
             op_name.append("mobile_settings_feed");
             mui.settings_sub = 4;
             mobile_nav::nav_reset(mui.nav, mobile_nav::SCREEN_SETTINGS_DETAIL);
+        } else if cmd == "nav_work" {
+            op_name.append("nav_work");
+            accepted = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE);
+        } else if cmd == "work_pop_access" {
+            op_name.append("work_pop_access");
+            if st.nav != chat_state::NAV_KCODE { let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE); }
+            accepted = kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_ACCESS);
+        } else if cmd == "work_pop_model" {
+            op_name.append("work_pop_model");
+            if st.nav != chat_state::NAV_KCODE { let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE); }
+            accepted = kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_MODEL);
+        } else if cmd == "work_pop_esc" {
+            op_name.append("work_pop_esc");
+            if st.nav != chat_state::NAV_KCODE { let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE); }
+            let _ = kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_ACCESS);
+            accepted = kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field);
+        } else if cmd == "work_inspector" {
+            op_name.append("work_inspector");
+            if st.nav != chat_state::NAV_KCODE { let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE); }
+            accepted = kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_DRAWER_TOGGLE);
+        } else if cmd == "work_resize_wide" {
+            op_name.append("work_resize_wide");
+            kcode_workbench::set_inspector_width(kcode_workbench::g_wb, 999.0);
+        } else if cmd == "work_resize_narrow" {
+            op_name.append("work_resize_narrow");
+            kcode_workbench::set_inspector_width(kcode_workbench::g_wb, 100.0);
+        } else if cmd == "work_plan_toggle" {
+            op_name.append("work_plan_toggle");
+            if st.nav != chat_state::NAV_KCODE { let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE); }
+            accepted = kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PLAN_MODE_TOGGLE);
+        } else if cmd == "work_settings" {
+            op_name.append("work_settings");
+            if st.nav != chat_state::NAV_KCODE { let _ = kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE); }
+            accepted = kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTINGS_TOGGLE);
         } else {
             op_name.append("noop");
             accepted = false;

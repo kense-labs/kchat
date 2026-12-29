@@ -132,10 +132,23 @@ fn latest_sync_ms(db: const kboot_orm::Db&, app_key: const u8[:]) -> i64 {
     return v;
 }
 
+fn find_item_summary(db: const kboot_orm::Db&, app_key: const u8[:], item_key: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if app_key.len == 0 || item_key.len == 0 { return false; }
+    let st, e = kboot_orm::db_prepare(db, "SELECT summary FROM radar_items WHERE app_key = ? AND item_key = ? LIMIT 1");
+    if !e.is_ok() { return false; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, item_key);
+    let ok = kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+    if ok { col_str(st, 0, out); }
+    kboot_orm::sqlite_finalize(st);
+    return ok;
+}
+
 fn upsert_item(db: const kboot_orm::Db&, app_key: const u8[:], item: const radar::Item&, now_ms: i64) -> bool {
     if app_key.len == 0 || item.item_key.len == 0 || item.title.len == 0 { return false; }
     let st, e = kboot_orm::db_prepare(db,
-        "INSERT INTO radar_items(app_key, item_key, source_id, source_type, source_name, profile, title, summary, url, author, lang, metric_primary, metric_delta, rank, published_time, score, state, created_time, updated_time) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, item_key) DO UPDATE SET source_name = excluded.source_name, profile = excluded.profile, title = excluded.title, summary = excluded.summary, url = excluded.url, author = excluded.author, lang = excluded.lang, metric_primary = excluded.metric_primary, metric_delta = excluded.metric_delta, rank = excluded.rank, published_time = excluded.published_time, score = excluded.score, state = excluded.state, updated_time = excluded.updated_time");
+        "INSERT INTO radar_items(app_key, item_key, source_id, source_type, source_name, profile, title, summary, url, author, lang, metric_primary, metric_delta, rank, published_time, score, state, created_time, updated_time) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, item_key) DO UPDATE SET source_name = excluded.source_name, profile = excluded.profile, title = excluded.title, summary = CASE WHEN excluded.summary <> '' THEN excluded.summary WHEN radar_items.summary LIKE '%<%' OR radar_items.summary LIKE '%&lt;%' OR lower(trim(radar_items.summary)) = 'comments' THEN '' ELSE radar_items.summary END, url = excluded.url, author = excluded.author, lang = excluded.lang, metric_primary = excluded.metric_primary, metric_delta = excluded.metric_delta, rank = excluded.rank, published_time = excluded.published_time, score = excluded.score, state = excluded.state, updated_time = excluded.updated_time");
     if !e.is_ok() { return false; }
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, item.item_key[..]);

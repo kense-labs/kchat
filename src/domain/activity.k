@@ -57,12 +57,27 @@ struct Item {
     is_bookmarked:  bool      = false,
 }
 
-fn copy16(dst: u8[..16]&, src: const u8[:]) { dst.clear(); let n = if src.len > 16 { 16 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
-fn copy32(dst: u8[..32]&, src: const u8[:]) { dst.clear(); let n = if src.len > 32 { 32 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
-fn copy64(dst: u8[..64]&, src: const u8[:]) { dst.clear(); let n = if src.len > 64 { 64 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
-fn copy128(dst: u8[..128]&, src: const u8[:]) { dst.clear(); let n = if src.len > 128 { 128 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
-fn copy256(dst: u8[..256]&, src: const u8[:]) { dst.clear(); let n = if src.len > 256 { 256 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
-fn copy512(dst: u8[..512]&, src: const u8[:]) { dst.clear(); let n = if src.len > 512 { 512 } else { src.len }; if n > 0 { dst.append(src[..n]); } }
+fn utf8_prefix_len(s: const u8[:], max_bytes: i64) -> i64
+    requires non_neg: max_bytes >= 0
+    ensures in_range: result >= 0 && result <= s.len && result <= max_bytes
+{
+    var n = if s.len > max_bytes { max_bytes } else { s.len };
+    if n == s.len { return n; }
+    // Back up off trailing UTF-8 continuation bytes so kgpui::valid_utf8 never rejects truncated text.
+    while n > 0 && (s[n] & 0xc0) == 0x80
+        invariant bounded: n >= 0 && n <= s.len && n <= max_bytes
+    {
+        n -= 1;
+    }
+    return n;
+}
+
+fn copy16(dst: u8[..16]&, src: const u8[:]) { dst.clear(); let n = utf8_prefix_len(src, 16); if n > 0 { dst.append(src[..n]); } }
+fn copy32(dst: u8[..32]&, src: const u8[:]) { dst.clear(); let n = utf8_prefix_len(src, 32); if n > 0 { dst.append(src[..n]); } }
+fn copy64(dst: u8[..64]&, src: const u8[:]) { dst.clear(); let n = utf8_prefix_len(src, 64); if n > 0 { dst.append(src[..n]); } }
+fn copy128(dst: u8[..128]&, src: const u8[:]) { dst.clear(); let n = utf8_prefix_len(src, 128); if n > 0 { dst.append(src[..n]); } }
+fn copy256(dst: u8[..256]&, src: const u8[:]) { dst.clear(); let n = utf8_prefix_len(src, 256); if n > 0 { dst.append(src[..n]); } }
+fn copy512(dst: u8[..512]&, src: const u8[:]) { dst.clear(); let n = utf8_prefix_len(src, 512); if n > 0 { dst.append(src[..n]); } }
 
 // ---- SMT-Verified Contracts ----
 
@@ -379,22 +394,69 @@ fn category_label(cat: i32, zh: bool, lang: i32) -> const u8[:] {
     return if zh { "推送" } else { "Post" };
 }
 
-// Suppresses duplicate summary lines (e.g. when summary repeats title verbatim or starts with it).
+fn sanitize_summary_html(src: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var dec: u8[>..] = [];
+    var i: i64 = 0;
+    while i < src.len {
+        if src[i] == '&' {
+            let rem = src[i..];
+            if starts_with(rem, "&amp;") { dec.push('&'); i += 5; continue; }
+            if starts_with(rem, "&quot;") { dec.push('"'); i += 6; continue; }
+            if starts_with(rem, "&#39;") || starts_with(rem, "&apos;") { dec.push(39); i += 5; continue; }
+            if starts_with(rem, "&#x27;") { dec.push(39); i += 6; continue; }
+            if starts_with(rem, "&lt;") { dec.push('<'); i += 4; continue; }
+            if starts_with(rem, "&gt;") { dec.push('>'); i += 4; continue; }
+            if starts_with(rem, "&nbsp;") { dec.push(' '); i += 6; continue; }
+        }
+        dec.push(src[i]);
+        i += 1;
+    }
+    var in_tag = false;
+    var last_sp = false;
+    for b in dec {
+        if b == '<' { in_tag = true; continue; }
+        if b == '>' { in_tag = false; if !last_sp && out.len > 0 { out.push(' '); last_sp = true; } continue; }
+        if in_tag { continue; }
+        if b == '\r' || b == '\n' || b == '\t' || b == ' ' {
+            if !last_sp && out.len > 0 { out.push(' '); }
+            last_sp = true;
+        } else {
+            out.push(b);
+            last_sp = false;
+        }
+    }
+    while out.len > 0 && out[out.len - 1] == ' ' { out.pop(); }
+}
+
+fn eq_ci_lit(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len { if ascii_lo(a[i]) != ascii_lo(b[i]) { return false; } }
+    return true;
+}
+
+// Suppresses duplicate, HTML-only, or boilerplate summaries (e.g. Lobste.rs "<p><a ...>Comments</a></p>").
 fn distinct_summary(title: const u8[:], summary: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     let t = trim(title);
-    let s = trim(summary);
+    var cleaned: u8[>..] = [];
+    sanitize_summary_html(trim(summary), cleaned);
+    let s = trim(cleaned[..]);
     if s.len == 0 || s == t { return false; }
+    if eq_ci_lit(s, "comments") || eq_ci_lit(s, "view comments") ||
+       eq_ci_lit(s, "read more") || eq_ci_lit(s, "discussion") || eq_ci_lit(s, "link") {
+        return false;
+    }
     if t.len > 0 && starts_with(s, t) {
         let rest = trim(s[t.len..]);
         if rest.len < 6 { return false; }
-        let take = if rest.len > 220 { 220 } else { rest.len };
-        out.append(rest[..take]);
-        return true;
+        let take = utf8_prefix_len(rest, 220);
+        if take > 0 { out.append(rest[..take]); }
+        return take > 0;
     }
-    let take = if s.len > 220 { 220 } else { s.len };
-    out.append(s[..take]);
-    return true;
+    let take = utf8_prefix_len(s, 220);
+    if take > 0 { out.append(s[..take]); }
+    return take > 0;
 }
 
 // Extracts clean readable source domain/path (e.g. "github.com/Thysrael/Horizon" or "arxiv.org").
@@ -423,8 +485,9 @@ fn extract_source_label(url: const u8[:], source_k: i32, out: u8[>..]&) {
         end += 1;
     }
     if end == 0 { out.append(source_short_tag(source_k)); return; }
-    let take = if end > 48 { 48 } else { end };
-    out.append(clean[..take]);
+    let take = utf8_prefix_len(clean[..end], 48);
+    if take > 0 { out.append(clean[..take]); }
+    else { out.append(source_short_tag(source_k)); }
 }
 
 // Formats platform trending highlight badge (e.g. "+1,276 今日" / "+1,276 today" / "▲ 1,379").

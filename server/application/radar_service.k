@@ -111,8 +111,23 @@ fn sync(db: const kboot_orm::Db&, app_key: const u8[:], now_ms: i64, force: bool
         attempted = true;
         var items: radar::Item[>..] = [];
         var ferr: u8[>..] = [];
-        if radar_fetcher::fetch(source, now_ms, items, ferr) {
+        if radar_fetcher::fetch(source, now_ms, items, ferr, false) {
             succeeded = true;
+            // Reuse already-enriched clean summaries from DB so steady-state syncs skip redundant kxtract HTTP fetches.
+            var cached_sum: u8[>..] = [];
+            for i in items.len {
+                if radar::is_boilerplate_summary(items[i].summary[..], items[i].title[..]) &&
+                   radar_repo::find_item_summary(db, app_key, items[i].item_key[..], cached_sum) &&
+                   cached_sum.len > 0 && find(cached_sum[..], "<") < 0 && find(cached_sum[..], "&lt;") < 0 &&
+                   !radar::is_boilerplate_summary(cached_sum[..], items[i].title[..]) {
+                    items[i].summary.clear();
+                    let cn = radar::utf8_prefix_len(cached_sum[..], 1024);
+                    if cn > 0 { items[i].summary.append(cached_sum[..cn]); }
+                }
+            }
+            if source.source_type != radar::SOURCE_GITHUB {
+                radar_fetcher::enrich_items_with_kxtract(source, now_ms, items, radar_fetcher::MAX_KXTRACT_ENRICH_PER_SOURCE);
+            }
             for item in items {
                 if radar_repo::upsert_item(db, app_key, item, now_ms) { out_count += 1; }
             }

@@ -290,6 +290,117 @@ fn main() {
     assert(kcode_workbench::remove_mcp_server(wb, wb.mcp_servers.len - 1));
     wb.settings.kcode_mcp_only = false;
 
+    // 8-harness resolution, GitHub PR JSON parser, notification queue & billet dispatch validation
+    let r_cursor = kcode_model::resolve_billet_8(kcode_model::BILLET_I, kcode_model::HARNESS_CURSOR,
+        false, false, false, false, true, false, false, false);
+    assert(r_cursor.status == kcode_model::BILLET_STATUS_CUSTOM && r_cursor.harness == kcode_model::HARNESS_CURSOR);
+    assert(kcode_model::parse_billet_code("B") == kcode_model::BILLET_B);
+    assert(kcode_model::parse_billet_code("d") == kcode_model::BILLET_D);
+    assert(kcode_model::parse_billet_code("X") == -1);
+    var parsed_prs: kcode_model::PullRequestItem[>..] = [];
+    kcode_model::parse_gh_pr_list_json(
+        "[{\"number\":42,\"title\":\"Pure-K KCode Work Page\",\"state\":\"OPEN\",\"headRefName\":\"feat/kcode\",\"author\":{\"login\":\"roylin\"}}]",
+        parsed_prs);
+    assert(parsed_prs.len == 1 && parsed_prs[0].number == 42 && parsed_prs[0].author[..] == "roylin" && parsed_prs[0].branch[..] == "feat/kcode");
+    kcode_workbench::push_notification(wb, "KCode Test", "Turn finished", 1);
+    var nt: u8[>..] = [];
+    var nb: u8[>..] = [];
+    var nk: i32 = 0;
+    assert(kcode_workbench::take_notification(wb, nt, nb, nk) && nk == 1 && nt[..] == "KCode Test" && nb[..] == "Turn finished");
+    assert(!kcode_workbench::take_notification(wb, nt, nb, nk));
+    // Verify `/dispatch B ...` opens a split billet session bound to the billet's prompt & policy
+    let prev_sess_cnt = wb.sessions.len;
+    let prev_custom_exec = wb.custom_exec;
+    kcode_model::copy512(wb.custom_exec, "/bin/echo");
+    wb.env.harnesses[3].available = true;
+    kcode_model::copy512(wb.env.harnesses[3].executable, "/bin/echo");
+    wb.billet_overrides[kcode_model::BILLET_B] = kcode_model::HARNESS_CUSTOM;
+    assert(kcode_workbench::try_execute_slash_command(wb, "/dispatch B audit kcode_pty", 390));
+    assert(wb.sessions.len == prev_sess_cnt + 1);
+    let disp_idx = wb.sessions.len - 1;
+    assert(starts_with(wb.sessions[disp_idx].title[..], "[B] Assault"));
+    for _ in 200 {
+        let _ = kcode_workbench::pump(wb, 395);
+        if !wb.sessions[disp_idx].running { break; }
+        sleep_ms(5);
+    }
+    assert(!wb.sessions[disp_idx].running);
+    assert(kcode_workbench::take_notification(wb, nt, nb, nk) && nk == 1);
+    wb.custom_exec = prev_custom_exec;
+    wb.billet_overrides[kcode_model::BILLET_B] = kcode_model::HARNESS_AUTO;
+
+    // Phase 1-3 domain & workbench regression checks:
+    // auto-title, safe repo path extraction, ANSI SGR 16-color parser, inspector width clamping,
+    // popover mutual exclusion, prompt history Up/Down, attachments, multi-file tabs & billet models
+    var auto_t: u8[..128] = "";
+    kcode_model::derive_session_title("$k-plan   refactor   kcode_work_ui.k   cleanly", auto_t);
+    assert(auto_t[..] == "refactor kcode_work_ui.k cleanly");
+
+    var ref_p: u8[..512] = "";
+    var ref_ln: i64 = 0;
+    assert(kcode_model::extract_repo_path_ref("Read src/domain/kcode_model.k:42 ok", ref_p, ref_ln));
+    assert(ref_p[..] == "src/domain/kcode_model.k" && ref_ln == 42);
+    assert(!kcode_model::extract_repo_path_ref("cat ../etc/passwd", ref_p, ref_ln));
+    assert(!kcode_model::extract_repo_path_ref("open https://example.com/a.k", ref_p, ref_ln));
+
+    var ansi_plain: u8[>..] = [];
+    var ansi_spans: kcode_model::AnsiSpan[>..] = [];
+    kcode_model::parse_ansi_sgr_line("\x1b[1;32mPASS\x1b[0m ok", ansi_plain, ansi_spans);
+    assert(ansi_plain[..] == "PASS ok" && ansi_spans.len == 1);
+    assert(ansi_spans[0].start == 0 && ansi_spans[0].end == 4 && ansi_spans[0].fg_code == 2 && ansi_spans[0].bold);
+
+    kcode_workbench::set_inspector_width(wb, 100.0);
+    assert(wb.inspector_width == 300.0);
+    kcode_workbench::set_inspector_width(wb, 999.0);
+    assert(wb.inspector_width == 720.0);
+    kcode_workbench::set_inspector_width(wb, 420.0);
+    assert(wb.inspector_width == 420.0);
+
+    kcode_workbench::toggle_popover(wb, kcode_workbench::POP_ACCESS);
+    assert(wb.open_popover == kcode_workbench::POP_ACCESS);
+    kcode_workbench::toggle_popover(wb, kcode_workbench::POP_MODEL);
+    assert(wb.open_popover == kcode_workbench::POP_MODEL);
+    kcode_workbench::toggle_popover(wb, kcode_workbench::POP_MODEL);
+    assert(wb.open_popover == kcode_workbench::POP_NONE);
+
+    kcode_workbench::record_prompt_history(wb, "first prompt");
+    kcode_workbench::record_prompt_history(wb, "second prompt");
+    kcode_model::copy4096(wb.chat_input, "draft typing");
+    assert(kcode_workbench::navigate_prompt_history(wb, true) && wb.chat_input[..] == "second prompt");
+    assert(kcode_workbench::navigate_prompt_history(wb, true) && wb.chat_input[..] == "first prompt");
+    assert(kcode_workbench::navigate_prompt_history(wb, false) && wb.chat_input[..] == "second prompt");
+    assert(kcode_workbench::navigate_prompt_history(wb, false) && wb.chat_input[..] == "draft typing");
+
+    assert(kcode_workbench::add_attachment(wb, "/tmp/demo_shot.png", 1234));
+    assert(wb.attachments.len == 1 && wb.attachments[0].is_image && wb.attachments[0].name[..] == "demo_shot.png");
+    assert(kcode_workbench::remove_attachment(wb, 0) && wb.attachments.len == 0);
+
+    assert(kcode_workbench::open_file_in_tab(wb, "k.kcl", 3));
+    assert(wb.open_files.len >= 1 && wb.open_file_anchor_line == 3);
+    assert(kcode_workbench::close_file_tab(wb, wb.active_file_tab));
+
+    assert(kcode_workbench::set_billet_binding(wb, kcode_model::BILLET_B, kcode_model::HARNESS_CLAUDE, "claude-sonnet-4-6"));
+    assert(wb.billet_overrides[kcode_model::BILLET_B] == kcode_model::HARNESS_CLAUDE && wb.billet_models[kcode_model::BILLET_B].model[..] == "claude-sonnet-4-6");
+    kcode_workbench::reset_all_billets(wb);
+    assert(wb.billet_overrides[kcode_model::BILLET_B] == kcode_model::HARNESS_AUTO && wb.billet_models[kcode_model::BILLET_B].model.len == 0);
+
+    // Work composer cursor & mid-string editing + collapsible thinking toggle + background work detection
+    kcode_workbench::clear_chat_draft(wb);
+    assert(kcode_workbench::replace_chat_draft(wb, 0, 0, "hello world"));
+    assert(wb.chat_input[..] == "hello world" && kcode_workbench::chat_cursor_at(wb) == 11);
+    assert(kcode_workbench::replace_chat_draft(wb, 6, 6, "KChat "));
+    assert(wb.chat_input[..] == "hello KChat world" && wb.chat_cursor == 12);
+    assert(kcode_workbench::replace_chat_draft(wb, 6, 12, ""));
+    assert(wb.chat_input[..] == "hello world" && wb.chat_cursor == 6);
+    kcode_workbench::clear_chat_draft(wb);
+    assert(!kcode_workbench::has_active_background_work(wb));
+    let t_sid = wb.sessions[wb.active_session].id;
+    kcode_workbench::push_transcript_item(wb, t_sid[..], kcode_model::ROLE_THINKING, "", "", kcode_model::TOOL_OK, "internal reasoning", 999);
+    let th_i = wb.items.len - 1;
+    assert(!wb.items[th_i].expanded);
+    assert(kcode_workbench::toggle_tool_item_expanded(wb, th_i) && wb.items[th_i].expanded);
+    assert(kcode_workbench::toggle_tool_item_expanded(wb, th_i) && !wb.items[th_i].expanded);
+
     // Optional real live Claude Code bidirectional + --resume AND live Codex CLI E2E (KCODE_LIVE_AGENT=1)
     var live_flag: u8[>..] = [];
     if env("KCODE_LIVE_AGENT", live_flag) && live_flag[..] == "1" {

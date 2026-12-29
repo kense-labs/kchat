@@ -466,21 +466,24 @@ fn submit_group_change() {
     } else { g_ui.group_edit.failed = true; }
 }
 
+fn flush_ime_composing() {
+    if g_ui.focused_field == mobile_theme::MFLD_NONE || g_ui.ime_composing.len == 0 { return; }
+    let pending = g_ui.ime_composing;
+    g_ui.ime_composing.clear();
+    if g_ui.focused_field == mobile_theme::MFLD_COMPOSER {
+        composer_append(pending[..]);
+        g_st.drafts_dirty = true;
+        if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st,g_ui.now_ms); }
+    } else {
+        commit_non_composer_text(g_ui.focused_field, pending[..]);
+    }
+}
+
 fn focus_field(fld: i32) {
     if fld != g_ui.focused_field {
         g_editor.active = false;
         g_ui.restart_input = true;
-        if g_ui.focused_field == mobile_theme::MFLD_COMPOSER && g_ui.ime_composing.len > 0 {
-            composer_append(g_ui.ime_composing[..]);
-            g_st.drafts_dirty = true;
-            if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st,g_ui.now_ms); }
-        }
-        if group_field(g_ui.focused_field) { mobile_group_edit::insert(g_ui.group_edit,g_ui.ime_composing[..]); }
-        if g_ui.focused_field == mobile_theme::MFLD_MEMBER_SEARCH { append_fixed2048(g_ui.member_query,g_ui.ime_composing[..]); }
-        if g_ui.focused_field == mobile_theme::MFLD_FEEDBACK {
-            mobile_feedback::insert(g_ui.feedback,g_ui.ime_composing[..]);
-        }
-        g_ui.ime_composing.clear();
+        flush_ime_composing();
     }
     g_ui.focused_field = fld;
     if fld != mobile_theme::MFLD_NONE && fld != mobile_theme::MFLD_EMOJI_SEARCH {
@@ -521,19 +524,11 @@ fn composer_deleted() {
     g_ui.mention_bar_open = false;
 }
 
-fn commit_text_to_focused(txt: const u8[:]) {
+fn commit_non_composer_text(f: i32, txt: const u8[:]) {
     if txt.len == 0 { return; }
-    let f = g_ui.focused_field;
     if f == mobile_theme::MFLD_WALLET { append_fixed128(g_st.in_password,txt); g_st.auth_error.clear(); }
     else if f == mobile_theme::MFLD_CONFIRM { append_fixed128(g_st.in_confirm,txt); g_st.auth_error.clear(); }
-    else if f == mobile_theme::MFLD_COMPOSER {
-        let before = g_st.in_composer.len;
-        composer_append(txt);
-        g_st.drafts_dirty = true;
-        if g_st.active_ch_type == 2 && txt == "@" && before < g_st.in_composer.len { open_mentions(); }
-        if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st, g_ui.now_ms); }
-        if g_st.session.active && !g_st.demo { chat_state::send_typing(g_st, g_wsc); }
-    } else if f == mobile_theme::MFLD_SERVER_URL {
+    else if f == mobile_theme::MFLD_SERVER_URL {
         append_fixed256(g_st.in_server, txt);
     } else if f == mobile_theme::MFLD_ORG_ID {
         append_fixed64(g_st.in_org, txt);
@@ -567,6 +562,21 @@ fn commit_text_to_focused(txt: const u8[:]) {
         append_fixed128(g_ui.greet_text, txt);
     } else if f == mobile_theme::MFLD_CONTACT_REMARK {
         append_fixed128(g_st.contact_note, txt);
+    }
+}
+
+fn commit_text_to_focused(txt: const u8[:]) {
+    if txt.len == 0 { return; }
+    let f = g_ui.focused_field;
+    if f == mobile_theme::MFLD_COMPOSER {
+        let before = g_st.in_composer.len;
+        composer_append(txt);
+        g_st.drafts_dirty = true;
+        if g_st.active_ch_type == 2 && txt == "@" && before < g_st.in_composer.len { open_mentions(); }
+        if g_st.draft_tr_open { let _ = chat_state::schedule_draft_retranslate(g_st, g_ui.now_ms); }
+        if g_st.session.active && !g_st.demo { chat_state::send_typing(g_st, g_wsc); }
+    } else {
+        commit_non_composer_text(f, txt);
     }
 }
 
@@ -1462,22 +1472,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
             !mobile_group_edit::allowed(g_ui.group_edit.kind,g_st.group_role,mobile_group_edit::member_index(g_st) >= 0)) { return; }
         if arg_i == mobile_theme::MFLD_FEEDBACK && (g_ui.feedback.seq != 0 || g_ui.feedback.sent ||
             mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_FEEDBACK) { return; }
-        if g_ui.focused_field != arg_i && g_ui.ime_composing.len > 0 &&
-           (g_ui.focused_field == mobile_theme::MFLD_GRP_NICK || g_ui.focused_field == mobile_theme::MFLD_GRP_ANNOUNCE ||
-            g_ui.focused_field == mobile_theme::MFLD_GROUP_TITLE || g_ui.focused_field == mobile_theme::MFLD_FEED_X ||
-            g_ui.focused_field == mobile_theme::MFLD_FEED_GITHUB || g_ui.focused_field == mobile_theme::MFLD_RADAR_TOPICS) {
-            let pending = g_ui.ime_composing;
-            g_ui.ime_composing.clear();
-            commit_text_to_focused(pending[..]);
-        }
         focus_field(arg_i);
         return;
     }
 
     // Auth & Server Settings
     if action == mobile_theme::ACT_LOGIN_WALLET {
-        let _ = chat_state::submit_device(g_st,"android");
         focus_field(mobile_theme::MFLD_NONE);
+        let _ = chat_state::submit_device(g_st,"android");
         mobile_host::haptic(1);
         return;
     }
@@ -1511,6 +1513,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_TEST_SERVER { g_st.gateway_online = 0; g_st.health_check_pending = true; return; }
     if action == mobile_theme::ACT_SAVE_SERVER {
+        flush_ime_composing();
         if chat_state::validate_server_field(g_st) && chat_state::validate_org_field(g_st) {
             save_mobile_prefs();
             g_st.gateway_online = 0;
@@ -1608,7 +1611,6 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_FEED_SAVE {
-        if g_ui.ime_composing.len > 0 { let tmp = g_ui.ime_composing; commit_text_to_focused(tmp[..]); }
         focus_field(mobile_theme::MFLD_NONE);
         let x = trim(g_st.in_activity_x_feed_url[..]);
         let gh = trim(g_st.in_activity_github_feed_url[..]);
@@ -2407,7 +2409,6 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_CREATE_GRP_SUBMIT {
         if g_st.picked.len == 0 { return; }
         if g_ui.focused_field == mobile_theme::MFLD_GROUP_NAME {
-            append_fixed128(g_st.in_group_name,g_ui.ime_composing[..]);
             focus_field(mobile_theme::MFLD_NONE);
         }
         if g_ui.invite_target.len > 0 {
@@ -2550,6 +2551,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_SAVE_MY_NICK {
+        focus_field(mobile_theme::MFLD_NONE);
         if g_st.in_nick.len > 0 {
             chat_state::set128(g_st.session.nickname, g_st.in_nick[..]);
             var err: u8[>..] = [];
@@ -2654,6 +2656,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_TOGGLE_NOTIFY_PRV { g_st.notify_preview = !g_st.notify_preview; save_mobile_prefs_and_sync(); return; }
     if action == mobile_theme::ACT_TOGGLE_VOICE_TR { g_st.voice_auto_translate = !g_st.voice_auto_translate; save_mobile_prefs(); return; }
     if action == mobile_theme::ACT_SAVE_ZHIPU_KEY {
+        focus_field(mobile_theme::MFLD_NONE);
         g_st.zhipu_api_key = g_st.in_zhipu_key;
         save_mobile_prefs();
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Translation API key saved", "智谱翻译 Key 已保存"));

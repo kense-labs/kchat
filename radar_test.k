@@ -8,6 +8,14 @@ fn main() {
     assert(radar::clamp_score(-1) == 0 && radar::clamp_score(101) == 100);
     assert(radar::clamp_weight(0) == 1 && radar::clamp_weight(70) == 70);
     assert(radar::clamp_quota_cap(0) == 1 && radar::clamp_quota_cap(80) == 50);
+    assert(radar::clamp_kxtract_budget(-1) == 0 && radar::clamp_kxtract_budget(8) == 8 && radar::clamp_kxtract_budget(99) == 12);
+    assert(radar::utf8_prefix_len("中文测试", 5) == 3 && radar::utf8_prefix_len("hello", 10) == 5);
+    assert(radar::is_boilerplate_summary("Comments", "Some Title"));
+    assert(radar::is_boilerplate_summary("<p><a href=\"https://lobste.rs/s/abc\">Comments</a></p>", "Some Title"));
+    assert(!radar::is_boilerplate_summary("Ansible Galaxy is currently offline while maintainers investigate a security incident.", "galaxy.ansible.com down"));
+    assert(radar::is_extractable_article_url("https://forum.ansible.com/t/security-breach/123"));
+    assert(!radar::is_extractable_article_url("https://example.com/paper.pdf"));
+    assert(!radar::is_extractable_article_url("http://127.0.0.1/internal"));
     assert(radar::parse_source_type("hn") == radar::SOURCE_HACKER_NEWS);
     assert(radar::parse_source_type("atom") == radar::SOURCE_ATOM);
     assert(radar::parse_source_type("reddit") == radar::SOURCE_REDDIT);

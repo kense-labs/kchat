@@ -41,7 +41,6 @@ extern fn c_poll(fds: PollFd&, nfds: u32, timeout_ms: i32) -> i32 = "poll";
 extern fn c_waitpid(pid: i32, status: i32&, options: i32) -> i32 = "waitpid";
 extern fn c_kill(pid: i32, sig: i32) -> i32 = "kill";
 extern fn c_openpty(master: i32&, slave: i32&, name: u64, termp: u64, winp: WinSize&) -> i32 = "openpty";
-extern fn c_ioctl_ws_raw(fd: i32, req: u64, ws: WinSize&) -> i32 = "__ioctl";
 
 extern fn c_fa_init(actions: u64&) -> i32 = "posix_spawn_file_actions_init";
 extern fn c_fa_destroy(actions: u64&) -> i32 = "posix_spawn_file_actions_destroy";
@@ -55,18 +54,46 @@ extern fn c_posix_spawnp(pid: i32&, file: const u8&, actions: const u64&, attr: 
                          argv: u64, envp: u64) -> i32 = "posix_spawnp";
 
 extern ptr fn get_environ_ptr(fp: u64) -> u64;
+extern ptr fn call_ioctl_ws(fp: u64, fd: i32, req: u64, ws: WinSize&) -> i32;
 
-var g_libc: u64 = 0;
+var g_libc:     u64 = 0;
+var g_ioctl_fn: u64 = 0;
+
+fn ensure_libc() -> u64 {
+    if g_libc != 0 { return g_libc; }
+    if is_macos_platform() {
+        g_libc = ffi::dlopen("/usr/lib/libSystem.B.dylib");
+    } else {
+        g_libc = ffi::dlopen("libc.so.6");
+    }
+    return g_libc;
+}
+
+fn resolve_ioctl_fn() -> u64 {
+    if g_ioctl_fn != 0 { return g_ioctl_fn; }
+    let lib = ensure_libc();
+    if lib == 0 { return 0; }
+    if is_macos_platform() {
+        g_ioctl_fn = ffi::dlsym(lib, "__ioctl");
+    }
+    if g_ioctl_fn == 0 {
+        g_ioctl_fn = ffi::dlsym(lib, "ioctl");
+    }
+    return g_ioctl_fn;
+}
 
 fn current_environ() -> u64 {
-    if g_libc == 0 {
-        g_libc = ffi::dlopen("/usr/lib/libSystem.B.dylib");
-    }
-    if g_libc != 0 {
-        let fn_ptr = ffi::dlsym(g_libc, "_NSGetEnviron");
-        if fn_ptr != 0 {
-            let env_pp = get_environ_ptr(fn_ptr);
-            if env_pp != 0 { return ffi::load_u64(env_pp); }
+    let lib = ensure_libc();
+    if lib != 0 {
+        if is_macos_platform() {
+            let fn_ptr = ffi::dlsym(lib, "_NSGetEnviron");
+            if fn_ptr != 0 {
+                let env_pp = get_environ_ptr(fn_ptr);
+                if env_pp != 0 { return ffi::load_u64(env_pp); }
+            }
+        } else {
+            let env_sym = ffi::dlsym(lib, "environ");
+            if env_sym != 0 { return ffi::load_u64(env_sym); }
         }
     }
     return 0;
@@ -410,8 +437,10 @@ fn pty_resize(pty: InteractivePty&, rows: i32, cols: i32) -> bool {
     let r = kcode_model::clamp_pty_rows(rows);
     let c = kcode_model::clamp_pty_cols(cols);
     var ws = WinSize { ws_row: r as u16, ws_col: c as u16, ws_xpixel: 0, ws_ypixel: 0 };
+    let fp = resolve_ioctl_fn();
+    if fp == 0 { return false; }
     let req = if is_macos_platform() { TIOCSWINSZ_MACOS } else { TIOCSWINSZ_LINUX };
-    if c_ioctl_ws_raw(pty.master_fd, req, ws) != 0 { return false; }
+    if call_ioctl_ws(fp, pty.master_fd, req, ws) != 0 { return false; }
     pty.rows = r;
     pty.cols = c;
     if pty.pid > 0 { let _ = c_kill(-pty.pid, 28); } // SIGWINCH
@@ -423,14 +452,14 @@ fn pty_poll(pty: InteractivePty&, out_clean: u8[>..]&) -> bool, bool, i32 {
     if !pty.alive || pty.master_fd < 0 || pty.pid <= 0 { return false, false, 0; }
     var raw: u8[>..] = [];
     let n = read_fd_nonblock(pty.master_fd, raw, 8);
-    if n > 0 { kcode_model::strip_ansi_append(raw[..], out_clean); }
+    if n > 0 { kcode_model::sanitize_pty_keep_sgr_append(raw[..], out_clean); }
 
     var status: i32 = 0;
     let w = c_waitpid(pty.pid, status, WNOHANG);
     if w == pty.pid {
         raw.clear();
         let n2 = read_fd_nonblock(pty.master_fd, raw, 8);
-        if n2 > 0 { kcode_model::strip_ansi_append(raw[..], out_clean); }
+        if n2 > 0 { kcode_model::sanitize_pty_keep_sgr_append(raw[..], out_clean); }
         let _ = c_close(pty.master_fd);
         pty.master_fd = -1;
         pty.pid = -1;

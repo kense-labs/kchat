@@ -306,9 +306,13 @@ fn render_add_friend_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
     y += 68;
 
     // Greeting message row
-    mobile_kmob::rect(fb, 0, y, ui.w, 48, 0, p.surface);
-    let glbl = if ui.greet_text.len > 0 { ui.greet_text[..] } else { message::tr(zh, "Verification note (optional)", "附言：你好，我是…（可选）") };
-    mobile_kmob::text(fb, 16, y, ui.w - 32, 48, glbl, 13, 400, if ui.greet_text.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+    let fgreet = ui.focused_field == mobile_theme::MFLD_GREET;
+    mobile_kmob::rect(fb, 0, y, ui.w, 48, 0, p.surface, if fgreet { p.primary } else { 0 }, if fgreet { 1 } else { 0 });
+    var gbuf: u8[>..] = [];
+    gbuf.append(ui.greet_text[..]);
+    if fgreet && ui.ime_composing.len > 0 { gbuf.append(ui.ime_composing[..]); }
+    let glbl = if gbuf.len > 0 { gbuf[..] } else { message::tr(zh, "Verification note (optional)", "附言：你好，我是…（可选）") };
+    mobile_kmob::text(fb, 16, y, ui.w - 32, 48, glbl, 13, 400, if gbuf.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_GREET, 0, y, ui.w, 48, mobile_kmob::ROLE_TEXT_INPUT, "af_greet", glbl);
     y += 60;
 
@@ -375,9 +379,13 @@ fn render_create_group_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
 
     y += 10;
     if ui.invite_target.len == 0 {
-        mobile_kmob::rect(fb, 0, y, ui.w, 52, 0, p.surface);
-        let gn_txt = if st.in_group_name.len > 0 { st.in_group_name[..] } else { message::tr(zh, "Group Name (optional)", "群聊名称（留空自动生成）") };
-        mobile_kmob::text(fb, 16, y, ui.w - 32, 52, gn_txt, 15, 400, if st.in_group_name.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+        let fgn = ui.focused_field == mobile_theme::MFLD_GROUP_NAME;
+        mobile_kmob::rect(fb, 0, y, ui.w, 52, 0, p.surface, if fgn { p.primary } else { 0 }, if fgn { 1 } else { 0 });
+        var gnbuf: u8[>..] = [];
+        gnbuf.append(st.in_group_name[..]);
+        if fgn && ui.ime_composing.len > 0 { gnbuf.append(ui.ime_composing[..]); }
+        let gn_txt = if gnbuf.len > 0 { gnbuf[..] } else { message::tr(zh, "Group Name (optional)", "群聊名称（留空自动生成）") };
+        mobile_kmob::text(fb, 16, y, ui.w - 32, 52, gn_txt, 15, 400, if gnbuf.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_GROUP_NAME, 0, y, ui.w, 52, mobile_kmob::ROLE_TEXT_INPUT, "cg_name", gn_txt);
         y += 62;
     }
@@ -435,9 +443,14 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         mobile_kmob::line(fb, 16, y + 83, ui.w, y + 83, 6, p.divider);
         y += 84;
 
-        mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface);
+        let fnick = ui.focused_field == mobile_theme::MFLD_MY_NICK;
+        mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface, if fnick { p.primary } else { 0 }, if fnick { 1 } else { 0 });
         mobile_kmob::text(fb, 16, y, 90, 54, message::tr(zh, "Nickname", "昵称"), 16, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-        let ndisp = if st.in_nick.len > 0 { st.in_nick[..] } else { my_name };
+        var nbuf: u8[>..] = [];
+        if st.in_nick.len > 0 { nbuf.append(st.in_nick[..]); }
+        else if !fnick || ui.ime_composing.len == 0 { nbuf.append(my_name); }
+        if fnick && ui.ime_composing.len > 0 { nbuf.append(ui.ime_composing[..]); }
+        let ndisp = nbuf[..];
         mobile_kmob::text(fb, 110, y, ui.w - 190, 54, ndisp, 15, 400, p.strong, mobile_kmob::ALIGN_RIGHT, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_MY_NICK, 90, y, ui.w - 165, 54, mobile_kmob::ROLE_TEXT_INPUT, "prof_nick", ndisp);
         let sv_l = message::tr(zh, "Save", "保存");
@@ -1029,9 +1042,13 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
             let val = if i == 0 { st.in_radar_topics[..] } else if i == 1 { st.in_activity_github_feed_url[..] } else { st.in_activity_x_feed_url[..] };
             let label = if i == 0 { message::tr(zh,"Topics","关注主题") } else if i == 1 { "GitHub" } else { "X / RSS" };
             let ph = if i == 0 { message::tr(zh,"AI, Rust, LLM","AI, Rust, 开源") } else { "https://" };
-            mobile_kmob::rect(fb,0,y,ui.w,54,0,p.surface);
+            let fcur = ui.focused_field == fields[i];
+            var vbuf: u8[>..] = [];
+            vbuf.append(val);
+            if fcur && ui.ime_composing.len > 0 { vbuf.append(ui.ime_composing[..]); }
+            mobile_kmob::rect(fb,0,y,ui.w,54,0,p.surface, if fcur { p.primary } else { 0 }, if fcur { 1 } else { 0 });
             mobile_kmob::text(fb,16,y,86,54,label,13,500,p.muted,al,true,rtl,true);
-            mobile_kmob::text(fb,104,y,ui.w-120,54,if val.len > 0 { val } else { ph },13,400,if val.len > 0 { p.strong } else { p.muted },al,true,false,true);
+            mobile_kmob::text(fb,104,y,ui.w-120,54,if vbuf.len > 0 { vbuf[..] } else { ph },13,400,if vbuf.len > 0 { p.strong } else { p.muted },al,true,false,true);
             mobile_kmob::add_hit(fb,mobile_theme::ACT_FOCUS_FIELD,fields[i],0,y,ui.w,54,mobile_kmob::ROLE_TEXT_INPUT,"feed_url",label);
             y += 54;
         }
@@ -1122,8 +1139,12 @@ fn render_settings_detail_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile
         mobile_kmob::text(fb, 16, y + 12, ui.w - 32, 20, message::tr(zh, "Zhipu GLM-4-Flash Free API Key (Optional)", "智谱免费翻译 API Key（留空使用免费内置引擎）"), 13, 500, p.muted, al, true, rtl, true);
         let fk = ui.focused_field == mobile_theme::MFLD_ZHIPU_KEY;
         mobile_kmob::rect(fb, 16, y + 40, ui.w - 102, 40, 8, p.tonal, if fk { p.primary } else { 0 }, if fk { 1 } else { 0 });
-        let kd = if st.in_zhipu_key.len > 0 { st.in_zhipu_key[..] } else if st.zhipu_api_key.len > 0 { st.zhipu_api_key[..] } else { message::tr(zh, "Paste Zhipu Key…", "粘贴智谱 API Key…") };
-        mobile_kmob::text(fb, 26, y + 40, ui.w - 122, 40, kd, 13, 400, if st.in_zhipu_key.len > 0 || st.zhipu_api_key.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, false, true);
+        var kbuf: u8[>..] = [];
+        if st.in_zhipu_key.len > 0 { kbuf.append(st.in_zhipu_key[..]); }
+        else if !fk || ui.ime_composing.len == 0 { kbuf.append(st.zhipu_api_key[..]); }
+        if fk && ui.ime_composing.len > 0 { kbuf.append(ui.ime_composing[..]); }
+        let kd = if kbuf.len > 0 { kbuf[..] } else { message::tr(zh, "Paste Zhipu Key…", "粘贴智谱 API Key…") };
+        mobile_kmob::text(fb, 26, y + 40, ui.w - 122, 40, kd, 13, 400, if kbuf.len > 0 { p.strong } else { p.faint }, mobile_kmob::ALIGN_LEFT, true, false, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_ZHIPU_KEY, 16, y + 38, ui.w - 102, 44, mobile_kmob::ROLE_TEXT_INPUT, "zk_in", kd);
         let sk = message::tr(zh, "Save", "保存");
         mobile_kmob::rect(fb, ui.w - 78, y + 40, 62, 40, 8, p.primary);

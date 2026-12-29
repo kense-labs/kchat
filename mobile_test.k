@@ -2956,6 +2956,51 @@ fn test_mention_picker() {
     assert(!mobile_mentions::is_wallet("me") && !mobile_mentions::is_wallet("0x0123456789abcdef0123456789ABCDEF0123456z"));
 }
 
+fn test_wallet_password_fields() {
+    let fields: i32[23] = [
+        mobile_theme::MFLD_NONE, mobile_theme::MFLD_COMPOSER, mobile_theme::MFLD_SERVER_URL,
+        mobile_theme::MFLD_ORG_ID, mobile_theme::MFLD_SEARCH, mobile_theme::MFLD_USER_FIND,
+        mobile_theme::MFLD_GROUP_NAME, mobile_theme::MFLD_ZHIPU_KEY, mobile_theme::MFLD_EMOJI_SEARCH,
+        mobile_theme::MFLD_MY_NICK, mobile_theme::MFLD_GRP_ANNOUNCE, mobile_theme::MFLD_GRP_NICK,
+        mobile_theme::MFLD_GREET, mobile_theme::MFLD_CONTACT_REMARK, mobile_theme::MFLD_GROUP_TITLE,
+        mobile_theme::MFLD_FEED_X, mobile_theme::MFLD_FEED_GITHUB, mobile_theme::MFLD_FEEDBACK,
+        mobile_theme::MFLD_MENTION, mobile_theme::MFLD_MEMBER_SEARCH, mobile_theme::MFLD_RADAR_TOPICS,
+        mobile_theme::MFLD_WALLET, mobile_theme::MFLD_CONFIRM,
+    ];
+    for i in 23 {
+        for j in 23 {
+            if i != j { assert(fields[i] != fields[j]); }
+        }
+    }
+    assert(mobile_theme::is_wallet_field(mobile_theme::MFLD_WALLET));
+    assert(mobile_theme::is_wallet_field(mobile_theme::MFLD_CONFIRM));
+    assert(!mobile_theme::is_wallet_field(mobile_theme::MFLD_GROUP_TITLE));
+    assert(!mobile_theme::is_wallet_field(mobile_theme::MFLD_FEED_X));
+
+    var st = chat_state::KChatState { .. };
+    st.device_form = true;
+    st.device_setup = true;
+    var ui = mobile_theme::MobileUiState { w: 411, h: 914, scale: 3, safe_top: 40, safe_bottom: 24, intro_active: false, .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var out: u8[>..] = [];
+    assert(mobile_ui::render_frame(fb, st, ui, out) > 32);
+    var found_w = false; var found_c = false;
+    var wx: i32 = 0; var wy: i32 = 0; var cx: i32 = 0; var cy: i32 = 0;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_FOCUS_FIELD && hz.arg_i == mobile_theme::MFLD_WALLET {
+            found_w = true; wx = hz.x + hz.w / 2; wy = hz.y + hz.h / 2;
+        }
+        if hz.action == mobile_theme::ACT_FOCUS_FIELD && hz.arg_i == mobile_theme::MFLD_CONFIRM {
+            found_c = true; cx = hz.x + hz.w / 2; cy = hz.y + hz.h / 2;
+        }
+    }
+    assert(found_w && found_c && wy < cy);
+    var hit1 = mobile_kmob::HitZone { .. };
+    var hit2 = mobile_kmob::HitZone { .. };
+    assert(mobile_kmob::hit_test(fb, wx, wy, hit1) && hit1.action == mobile_theme::ACT_FOCUS_FIELD && hit1.arg_i == mobile_theme::MFLD_WALLET);
+    assert(mobile_kmob::hit_test(fb, cx, cy, hit2) && hit2.action == mobile_theme::ACT_FOCUS_FIELD && hit2.arg_i == mobile_theme::MFLD_CONFIRM);
+}
+
 fn main() {
     test_inline_editor();
     test_mention_picker();
@@ -2995,5 +3040,6 @@ fn main() {
     test_contact_remark_sync_and_chat_skeleton();
     test_ios_iloader_compliance_and_updater();
     test_activity_feed_wechat_ui_and_i18n();
+    test_wallet_password_fields();
     write_stdout("mobile_test: ALL PASS (18 screens, Activity WeChat feed, GPU motion, remark sync, chat skeleton, iOS iloader, Android/iOS updater, RTL)\n");
 }

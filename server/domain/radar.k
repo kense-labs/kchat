@@ -311,6 +311,92 @@ fn score_horizon_item(source_weight: i32, now_ms: i64, published_ms: i64,
                                  has_signal, has_summary, has_paper, is_hiring);
 }
 
+fn utf8_prefix_len(s: const u8[:], max_bytes: i64) -> i64
+    requires non_neg: max_bytes >= 0
+    ensures in_range: result >= 0 && result <= s.len && result <= max_bytes
+{
+    var n = if s.len > max_bytes { max_bytes } else { s.len };
+    if n == s.len { return n; }
+    while n > 0 && (s[n] & 0xc0) == 0x80
+        invariant bounded: n >= 0 && n <= s.len && n <= max_bytes
+    {
+        n -= 1;
+    }
+    return n;
+}
+
+fn clamp_kxtract_budget(requested: i64) -> i64
+    ensures lower_bound: result >= 0
+    ensures upper_bound: result <= 12
+{
+    if requested < 0 { return 0; }
+    if requested > 12 { return 12; }
+    return requested;
+}
+
+fn eq_ascii_ci(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        let ca = if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32 } else { a[i] };
+        let cb = if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32 } else { b[i] };
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+fn ends_with_ci(s: const u8[:], suf: const u8[:]) -> bool {
+    if suf.len == 0 || s.len < suf.len { return false; }
+    return eq_ascii_ci(s[s.len - suf.len..], suf);
+}
+
+// Identifies empty, HTML-contaminated, or boilerplate RSS/HN summaries (e.g. Lobste.rs "Comments")
+// that should be enriched from the target article URL using kxtract.
+fn is_boilerplate_summary(summary: const u8[:], title: const u8[:]) -> bool {
+    let s = trim(summary);
+    if s.len < 24 { return true; }
+    let t = trim(title);
+    if t.len > 0 && eq_ascii_ci(s, t) { return true; }
+    if find(s, "<p>") >= 0 || find(s, "<a ") >= 0 || find(s, "</a") >= 0 || find(s, "</p>") >= 0 { return true; }
+    if eq_ascii_ci(s, "comments") || eq_ascii_ci(s, "view comments") ||
+       eq_ascii_ci(s, "read more") || eq_ascii_ci(s, "discussion") || eq_ascii_ci(s, "link") {
+        return true;
+    }
+    if contains_token_ci(s, "article url:") && contains_token_ci(s, "comments url:") { return true; }
+    // Bare "domain.tld · by author" fallback produced by HN Algolia has no article excerpt yet.
+    if find(s, " · by ") >= 0 && s.len < 72 && find(s, " ") == find(s, " · by ") { return true; }
+    return false;
+}
+
+fn is_extractable_article_url(url: const u8[:]) -> bool {
+    if !valid_http_url(url) { return false; }
+    let u = trim(url);
+    var path_end = u.len;
+    let q = find(u, "?");
+    if q >= 0 && q < path_end { path_end = q; }
+    let h = find(u, "#");
+    if h >= 0 && h < path_end { path_end = h; }
+    let base = u[..path_end];
+    if ends_with_ci(base, ".pdf") || ends_with_ci(base, ".png") || ends_with_ci(base, ".jpg") ||
+       ends_with_ci(base, ".jpeg") || ends_with_ci(base, ".gif") || ends_with_ci(base, ".webp") ||
+       ends_with_ci(base, ".svg") || ends_with_ci(base, ".mp4") || ends_with_ci(base, ".mp3") ||
+       ends_with_ci(base, ".zip") || ends_with_ci(base, ".gz") || ends_with_ci(base, ".tar") {
+        return false;
+    }
+    if contains_token_ci(base, "github.com/trending") { return false; }
+    // Defense-in-depth private/loopback host rejection (in addition to http::Request.allow_private = false).
+    let after_scheme = if starts_with(base, "https://") { base[8..] } else if starts_with(base, "http://") { base[7..] } else { return false; };
+    let slash = find(after_scheme, "/");
+    let host_port = if slash >= 0 { after_scheme[..slash] } else { after_scheme };
+    let colon = find(host_port, ":");
+    let host = if colon >= 0 && !starts_with(host_port, "[") { host_port[..colon] } else { host_port };
+    if host.len == 0 || eq_ascii_ci(host, "localhost") || starts_with(host, "127.") ||
+       starts_with(host, "10.") || starts_with(host, "192.168.") || starts_with(host, "169.254.") ||
+       starts_with(host, "[::1]") || starts_with(host, "0.") {
+        return false;
+    }
+    return true;
+}
+
 fn list_matches_ci(needle: const u8[:], list_str: const u8[:]) -> bool {
     let clean = trim(list_str);
     if clean.len == 0 { return false; }

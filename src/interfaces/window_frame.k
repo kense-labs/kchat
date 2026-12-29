@@ -855,6 +855,28 @@ fn reveal_in_finder(path: const u8[:]) -> bool {
     return sdl_open_url(ffi::slice_ptr(uri[..]));
 }
 
+// Native folder picker for opening project workspaces in Work page.
+fn pick_open_directory(path_out: u8[>..]&) -> bool {
+    path_out.clear();
+    if macos::load_appkit() {
+        let pool = macos::pool_push(macos::system.push);
+        defer macos::pool_pop(macos::system.pop, pool);
+        let panel = macos::get(macos::cls("NSOpenPanel"), "openPanel");
+        if panel == 0 { return false; }
+        macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseFiles:"), 0);
+        macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseDirectories:"), 1);
+        macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), 0);
+        if macos::get(panel, "runModal") != 1 { return false; }
+        let url = macos::get(panel, "URL");
+        if url == 0 { return false; }
+        let path = macos::get(url, "path");
+        if path != 0 && ffi::cstr(macos::get(path, "UTF8String"), path_out) && path_out.len > 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
 // A NUL separates full paths. Platform filenames cannot contain this byte.
 fn pick_open_files(images_only: bool, path_out: u8[>..]&) -> bool {
     path_out.clear();

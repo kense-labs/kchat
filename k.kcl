@@ -1,6 +1,6 @@
 package {
     name = "kchat"
-    version = "0.2.27"
+    version = "0.2.28"
     license = "MIT"
     description = "KChat — 100% Self-Contained Pure-K IM Platform (kact-managed backend services + kgpui native desktop client)."
     edition = "2026"
@@ -17,6 +17,7 @@ dependencies {
     kense_plugin_protocol = { git = "kense-labs/kense-plugin-protocol" ref = "main" }
     ktrade_render         = { git = "kense-labs/ktrade-render" ref = "main" }
     kcode_core            = { git = "kense-labs/kcode-core" ref = "main" }
+    kxtract               = { git = "kense-labs/kxtract" ref = "v0.1.0" }
     kboot_ddd             = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config          = { git = "kense-labs/kboot-config" ref = "main" }
     kboot_validation      = { git = "kense-labs/kboot-validation" ref = "main" }

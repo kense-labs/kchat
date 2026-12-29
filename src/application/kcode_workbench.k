@@ -18,14 +18,42 @@ struct TermHistEntry {
     cmd: u8[..256] = "",
 }
 
+struct PromptHistEntry {
+    text: u8[..1024] = "",
+}
+
+struct BilletModelBuf {
+    model: u8[..128] = "",
+}
+
+// Mutually exclusive Work Popover identifiers
+const POP_NONE:         i32 = 0;
+const POP_ACCESS:       i32 = 1;
+const POP_MODEL:        i32 = 2;
+const POP_BRANCH:       i32 = 3;
+const POP_GOAL:         i32 = 4;
+const POP_PLUS_MENU:    i32 = 5;
+const POP_SIDEBAR_OPTS: i32 = 6;
+const POP_SESSION_MENU: i32 = 7;
+const POP_BILLET_EDIT:  i32 = 8;
+
 root struct Workbench {
     initialized:           bool                              = false,
     active_tab:            i32                               = kcode_model::TAB_CHAT,
     inspector_open:        bool                              = false,
     inspector_tab:         i32                               = kcode_model::TAB_GIT,
+    inspector_width:       f32                               = 420.0,
+    resizing_inspector:    bool                              = false,
+    hover_inspector_split: bool                              = false,
     settings_open:         bool                              = false,
     settings_tab:          i32                               = kcode_model::SET_TAB_GENERAL,
+    settings_query:        u8[..128]                         = "",
     sidebar_collapsed:     bool                              = false,
+    sidebar_search_open:   bool                              = false,
+    sidebar_grouped:       bool                              = true,
+    collapsed_ws:          bool[24]                          = [false; 24],
+    open_popover:          i32                               = POP_NONE,
+    popover_target_idx:    i64                               = -1,
     thread_filter:         i32                               = kcode_model::THREAD_FILTER_ALL,
     thread_query:          u8[..128]                         = "",
     show_ws_switcher:      bool                              = false,
@@ -34,6 +62,9 @@ root struct Workbench {
     renaming_session:      bool                              = false,
     rename_input:          u8[..128]                         = "",
     git_subtab:            i32                               = kcode_model::GIT_TAB_CHANGES,
+    git_commit_msg:        u8[..256]                         = "",
+    transcript_find_open:  bool                              = false,
+    transcript_find_query: u8[..128]                         = "",
     state_path:            u8[..1024]                        = "",
     env:                   kcode_runtime::ToolEnv            = kcode_runtime::ToolEnv { .. },
     settings:              kcode_model::KCodeSettings        = kcode_model::KCodeSettings { .. },
@@ -54,6 +85,15 @@ root struct Workbench {
     items:                 kcode_model::TranscriptItem[>..]  = [],
     next_id_seq:           i64                               = 1,
     billet_overrides:      i32[7]                            = [-1; 7],
+    billet_models:         BilletModelBuf[7]                 = [BilletModelBuf { .. }; 7],
+    billet_model_input:    u8[..128]                         = "",
+    attachments:           kcode_model::WorkAttachment[>..]  = [],
+    prompt_history:        PromptHistEntry[>..]              = [],
+    prompt_hist_cursor:    i64                               = -1,
+    prompt_draft_saved:    u8[..4096]                        = "",
+    open_files:            kcode_model::OpenFileTab[>..]     = [],
+    active_file_tab:       i32                               = -1,
+    open_file_anchor_line: i64                               = 0,
 
     // Concurrent multi-session agent pool, live approvals & follow-up queues
     agent_procs:           kcode_runtime::AgentProcess[>..]  = [],
@@ -68,6 +108,8 @@ root struct Workbench {
 
     // Chat UI input & config
     chat_input:            u8[..4096]                        = "",
+    chat_cursor:           i64                               = -1,
+    chat_anchor:           i64                               = -1,
     workspace_input:       u8[..1024]                        = "",
     model_input:           u8[..128]                         = "",
     custom_exec:           u8[..512]                         = "",
@@ -87,7 +129,7 @@ root struct Workbench {
     search_hits:           kcode_model::SearchHit[>..]       = [],
     search_active:         bool                              = false,
 
-    // Git & Worktrees state
+    // Git & Worktrees & GitHub PRs state
     git_changes:           kcode_model::GitChange[>..]       = [],
     selected_change:       i64                               = -1,
     git_commits:           kcode_model::GitCommit[>..]       = [],
@@ -95,6 +137,15 @@ root struct Workbench {
     git_query:             u8[..256]                         = "",
     worktrees:             kcode_model::WorktreeItem[>..]    = [],
     worktree_branch_input: u8[..128]                         = "",
+    gh_prs:                kcode_model::PullRequestItem[>..] = [],
+    selected_pr:           i64                               = -1,
+    gh_pr_err:             u8[..256]                         = "",
+
+    // Pending desktop notification / chime event (consumed by main.k)
+    notify_pending:        bool                              = false,
+    notify_title:          u8[..128]                         = "",
+    notify_body:           u8[..256]                         = "",
+    notify_kind:           i32                               = 0,
 
     // Terminal state
     terminal_cwd:          u8[..1024]                        = "",
@@ -183,6 +234,64 @@ fn running_agent_count(wb: const Workbench&) -> i64 {
     return wb.agent_procs.len;
 }
 
+fn has_active_background_work(wb: const Workbench&) -> bool {
+    return wb.agent_procs.len > 0 || wb.pty.alive || wb.term_proc.running || wb.toolchain_proc.running;
+}
+
+fn active_agent_started_ms(wb: const Workbench&, sid: const u8[:]) -> i64 {
+    let pidx = find_agent_proc(wb, sid);
+    if pidx >= 0 { return wb.agent_procs[pidx].started_ms; }
+    return 0;
+}
+
+fn clamp_chat_cursor(cursor: i64, len: i64) -> i64
+    requires non_neg_len: len >= 0
+    ensures in_bounds: result >= 0 && result <= len
+    ensures preserves_valid: !(cursor >= 0 && cursor <= len) || result == cursor
+{
+    if cursor < 0 || cursor > len { return len; }
+    return cursor;
+}
+
+fn chat_cursor_at(wb: const Workbench&) -> i64 {
+    return clamp_chat_cursor(wb.chat_cursor, wb.chat_input.len);
+}
+
+fn chat_draft_range(wb: const Workbench&) -> i64, i64 {
+    let cur = chat_cursor_at(wb);
+    if wb.chat_anchor < 0 { return cur, cur; }
+    let anc = if wb.chat_anchor > wb.chat_input.len { wb.chat_input.len } else { wb.chat_anchor };
+    if anc < cur { return anc, cur; }
+    return cur, anc;
+}
+
+fn clear_chat_draft(wb: Workbench&) {
+    wb.chat_input.clear();
+    wb.chat_cursor = -1;
+    wb.chat_anchor = -1;
+    wb.prompt_hist_cursor = -1;
+}
+
+fn replace_chat_draft(wb: Workbench&, start: i64, end: i64, text: const u8[:]) -> bool {
+    let lo = if start < 0 { 0 } else if start > wb.chat_input.len { wb.chat_input.len } else { start };
+    let hi = if end < lo { lo } else if end > wb.chat_input.len { wb.chat_input.len } else { end };
+    let tail_len = wb.chat_input.len - hi;
+    let room = 4096 - lo - tail_len;
+    if room < 0 { return false; }
+    let take = kcode_model::utf8_prefix(text, room);
+    if take == 0 && lo == hi && text.len > 0 { return false; }
+    var next: u8[..4096] = "";
+    if lo > 0 { next.append(wb.chat_input[..lo]); }
+    if take > 0 { next.append(text[..take]); }
+    if hi < wb.chat_input.len { next.append(wb.chat_input[hi..]); }
+    wb.chat_input = next;
+    let new_pos = lo + take;
+    wb.chat_cursor = if new_pos >= wb.chat_input.len { -1 } else { new_pos };
+    wb.chat_anchor = -1;
+    wb.prompt_hist_cursor = -1;
+    return true;
+}
+
 fn find_agent_proc(wb: const Workbench&, sid: const u8[:]) -> i64 {
     for i in wb.agent_procs.len {
         if wb.agent_procs[i].active && wb.agent_procs[i].session_id[..] == sid {
@@ -208,11 +317,44 @@ fn is_session_bidi_running(wb: const Workbench&, sidx: i64) -> bool {
 }
 
 fn default_available_harness(wb: const Workbench&) -> i32 {
-    if wb.env.harnesses[0].available { return kcode_model::HARNESS_CLAUDE; }
-    if wb.env.harnesses[1].available { return kcode_model::HARNESS_CODEX; }
-    if wb.env.harnesses[2].available { return kcode_model::HARNESS_OPENCODE; }
-    if wb.env.harnesses[3].available { return kcode_model::HARNESS_CUSTOM; }
+    for h in kcode_model::HARNESS_COUNT {
+        if wb.env.harnesses[h].available { return h as i32; }
+    }
     return kcode_model::HARNESS_CLAUDE;
+}
+
+fn resolve_billet_for_wb(wb: const Workbench&, role: i32) -> kcode_model::BilletResolution {
+    if !kcode_model::valid_billet(role) {
+        return kcode_model::BilletResolution { role: kcode_model::BILLET_O, status: kcode_model::BILLET_STATUS_UNAVAILABLE, harness: kcode_model::HARNESS_AUTO };
+    }
+    return kcode_model::resolve_billet_8(
+        role, wb.billet_overrides[role],
+        wb.env.harnesses[0].available, wb.env.harnesses[1].available,
+        wb.env.harnesses[2].available, wb.env.harnesses[3].available,
+        wb.env.harnesses[4].available, wb.env.harnesses[5].available,
+        wb.env.harnesses[6].available, wb.env.harnesses[7].available);
+}
+
+fn push_notification(wb: Workbench&, title: const u8[:], body: const u8[:], kind: i32) {
+    wb.notify_pending = true;
+    kcode_model::copy128(wb.notify_title, title);
+    kcode_model::copy256(wb.notify_body, body);
+    wb.notify_kind = kind;
+}
+
+fn take_notification(wb: Workbench&, out_title: u8[>..]&, out_body: u8[>..]&, out_kind: i32&) -> bool {
+    out_title.clear();
+    out_body.clear();
+    out_kind = 0;
+    if !wb.notify_pending { return false; }
+    wb.notify_pending = false;
+    out_title.append(wb.notify_title[..]);
+    out_body.append(wb.notify_body[..]);
+    out_kind = wb.notify_kind;
+    wb.notify_title.clear();
+    wb.notify_body.clear();
+    wb.notify_kind = 0;
+    return true;
 }
 
 fn save_state(wb: const Workbench&) {
@@ -404,6 +546,15 @@ fn select_session(wb: Workbench&, idx: i64) -> bool {
     }
     wb.active_session = idx;
     wb.sessions[idx].unread = false;
+    for wi in wb.workspaces.len {
+        if wb.workspaces[wi].id[..] == wb.sessions[idx].workspace_id[..] {
+            if wb.active_workspace != wi {
+                wb.active_workspace = wi;
+                kcode_model::copy1024(wb.workspace_input, wb.workspaces[wi].root_path[..]);
+            }
+            break;
+        }
+    }
     if wb.secondary_session == idx {
         // Pick another session for secondary or close split cleanly
         var alt: i64 = -1;
@@ -592,6 +743,13 @@ fn init(wb: Workbench&, initial_root: const u8[:], state_path_override: const u8
     wb.git_commits.clear();
     wb.worktrees.clear();
     wb.worktree_branch_input.clear();
+    wb.gh_prs.clear();
+    wb.selected_pr = -1;
+    wb.gh_pr_err.clear();
+    wb.notify_pending = false;
+    wb.notify_title.clear();
+    wb.notify_body.clear();
+    wb.notify_kind = 0;
     wb.terminal_history.clear();
     wb.open_file_body.clear();
     wb.git_diff_text.clear();
@@ -643,10 +801,16 @@ fn init(wb: Workbench&, initial_root: const u8[:], state_path_override: const u8
     for w in valid_ws { wb.workspaces.push(w); }
 
     var root_buf: u8[>..] = [];
-    if initial_root.len > 0 && os::is_dir(initial_root) {
+    if initial_root.len > 0 && initial_root != "/" && os::is_dir(initial_root) {
         root_buf.append(initial_root);
     } else {
-        let _ = cwd(root_buf);
+        var cur_d: u8[>..] = [];
+        let _ = cwd(cur_d);
+        if cur_d.len > 0 && cur_d[..] != "/" && os::is_dir(cur_d[..]) {
+            root_buf.append(cur_d[..]);
+        } else {
+            let _ = env("HOME", root_buf);
+        }
     }
     if wb.workspaces.len == 0 && root_buf.len > 0 && kcode_model::is_valid_abs_dir_path(root_buf[..]) {
         var w = kcode_model::Workspace { .. };
@@ -716,6 +880,9 @@ fn select_workspace(wb: Workbench&, idx: i64) -> bool {
     wb.selected_change = -1;
     wb.git_diff_text.clear();
     wb.worktrees.clear();
+    wb.gh_prs.clear();
+    wb.selected_pr = -1;
+    wb.gh_pr_err.clear();
     detect_k_manifest(wb);
     let _ = refresh_files(wb);
     let _ = refresh_git(wb);
@@ -817,6 +984,9 @@ fn apply_stream_event(wb: Workbench&, sidx: i64, ev: const kcode_model::StreamEv
     if ev.kind == kcode_model::EVT_TOOL_START {
         push_transcript_item(wb, sid[..], kcode_model::ROLE_TOOL,
             ev.tool_name[..], ev.tool_summary[..], kcode_model::TOOL_RUNNING, "", now_ms);
+        if wb.items.len > 0 && ev.raw_input_json.len > 0 {
+            kcode_model::copy2048(wb.items[wb.items.len - 1].tool_input, ev.raw_input_json[..]);
+        }
         return;
     }
 
@@ -830,6 +1000,14 @@ fn apply_stream_event(wb: Workbench&, sidx: i64, ev: const kcode_model::StreamEv
                 if wb.items[i].tool_summary.len == 0 && ev.tool_summary.len > 0 {
                     kcode_model::copy256(wb.items[i].tool_summary, ev.tool_summary[..]);
                 }
+                if ev.text.len > 0 {
+                    kcode_model::copy4096(wb.items[i].tool_output, ev.text[..]);
+                } else if ev.tool_summary.len > 0 {
+                    kcode_model::copy4096(wb.items[i].tool_output, ev.tool_summary[..]);
+                }
+                if now_ms > wb.items[i].timestamp_ms && wb.items[i].timestamp_ms > 0 {
+                    wb.items[i].duration_ms = now_ms - wb.items[i].timestamp_ms;
+                }
                 return;
             }
             i -= 1;
@@ -838,6 +1016,9 @@ fn apply_stream_event(wb: Workbench&, sidx: i64, ev: const kcode_model::StreamEv
             push_transcript_item(wb, sid[..], kcode_model::ROLE_TOOL,
                 ev.tool_name[..], ev.tool_summary[..],
                 if ev.is_error { kcode_model::TOOL_ERR } else { kcode_model::TOOL_OK }, "", now_ms);
+            if wb.items.len > 0 && ev.text.len > 0 {
+                kcode_model::copy4096(wb.items[wb.items.len - 1].tool_output, ev.text[..]);
+            }
         }
         return;
     }
@@ -855,6 +1036,10 @@ fn apply_stream_event(wb: Workbench&, sidx: i64, ev: const kcode_model::StreamEv
         wb.approvals.push(ap);
         wb.sessions[sidx].has_approval = true;
         set_status(wb, str("Approval needed: ", ev.tool_name[..]), false);
+        var ap_body: u8[>..] = [];
+        ap_body.append(ev.tool_name[..]);
+        if ev.tool_summary.len > 0 { ap_body.append(": "); ap_body.append(ev.tool_summary[..]); }
+        push_notification(wb, str("KCode Approval · ", wb.sessions[sidx].title[..]), ap_body[..], 2);
         return;
     }
 
@@ -862,6 +1047,9 @@ fn apply_stream_event(wb: Workbench&, sidx: i64, ev: const kcode_model::StreamEv
         if ev.session_id.len > 0 { kcode_model::copy128(wb.sessions[sidx].external_session_id, ev.session_id[..]); }
         if ev.input_tokens > 0 {
             wb.sessions[sidx].input_tokens = kcode_model::add_tokens_bounded(wb.sessions[sidx].input_tokens, ev.input_tokens);
+        }
+        if ev.cache_read_tokens > 0 {
+            wb.sessions[sidx].cache_read_tokens = kcode_model::add_tokens_bounded(wb.sessions[sidx].cache_read_tokens, ev.cache_read_tokens);
         }
         if ev.output_tokens > 0 {
             wb.sessions[sidx].output_tokens = kcode_model::add_tokens_bounded(wb.sessions[sidx].output_tokens, ev.output_tokens);
@@ -893,9 +1081,25 @@ fn launch_session_turn(wb: Workbench&, sidx: i64, prompt: const u8[:], now_ms: i
     let sid = wb.sessions[sidx].id;
     let root = workspace_root_by_id(wb, wb.sessions[sidx].workspace_id[..]);
 
-    if starts_with(wb.sessions[sidx].title[..], "Chat #") {
-        let take = kcode_model::utf8_prefix(prompt, 40);
-        kcode_model::copy128(wb.sessions[sidx].title, prompt[..take]);
+    if !wb.sessions[sidx].auto_titled && (starts_with(wb.sessions[sidx].title[..], "Chat #") || wb.sessions[sidx].title.len == 0) {
+        var auto_t: u8[..128] = "";
+        kcode_model::derive_session_title(prompt, auto_t);
+        if auto_t.len > 0 {
+            wb.sessions[sidx].title = auto_t;
+            wb.sessions[sidx].auto_titled = true;
+        }
+    }
+    var wire_prompt: u8[>..] = [];
+    if wb.attachments.len > 0 {
+        for att in wb.attachments {
+            wire_prompt.append("<attached_file path=\"");
+            wire_prompt.append(att.path[..]);
+            wire_prompt.append("\" />\n");
+        }
+        wire_prompt.append(prompt);
+        wb.attachments.clear();
+    } else {
+        wire_prompt.append(prompt);
     }
     push_transcript_item(wb, sid[..], kcode_model::ROLE_USER, "", "", kcode_model::TOOL_OK, prompt, now_ms);
 
@@ -908,11 +1112,11 @@ fn launch_session_turn(wb: Workbench&, sidx: i64, prompt: const u8[:], now_ms: i
     var err: u8[>..] = [];
     let ok = kcode_runtime::start_agent(
         proc, wb.env, sid[..], wb.sessions[sidx].harness,
-        root, prompt, wb.sessions[sidx].model[..],
+        root, wire_prompt[..], wb.sessions[sidx].model[..],
         wb.sessions[sidx].access_mode, wb.sessions[sidx].effort, wb.sessions[sidx].k_first,
         wb.sessions[sidx].external_session_id[..],
         mcp_path[..], wb.settings.kcode_mcp_only,
-        wb.custom_exec[..], wb.custom_args[..], now_ms, err);
+        wb.custom_exec[..], wb.custom_args[..], now_ms, err, wb.sessions[sidx].plan_mode);
     if !ok {
         push_transcript_item(wb, sid[..], kcode_model::ROLE_ERROR, "", "", kcode_model::TOOL_ERR, err[..], now_ms);
         set_status(wb, err[..], true);
@@ -934,9 +1138,12 @@ fn send_prompt(wb: Workbench&, prompt_raw: const u8[:], now_ms: i64) -> bool {
     let sidx = active_target_session(wb);
     if prompt.len == 0 || sidx < 0 || sidx >= wb.sessions.len { return false; }
 
+    record_prompt_history(wb, prompt);
+    close_all_popovers(wb);
+
     // Intercept KCode built-in `/` slash commands (exact parity with Rust KCode kcode_commands)
     if prompt[0] == '/' && try_execute_slash_command(wb, prompt, now_ms) {
-        wb.chat_input.clear();
+        clear_chat_draft(wb);
         return true;
     }
 
@@ -963,7 +1170,7 @@ fn send_prompt(wb: Workbench&, prompt_raw: const u8[:], now_ms: i64) -> bool {
             wb.next_id_seq += 1;
             if kcode_runtime::steer_agent(wb.agent_procs[pidx], prompt, str("steer-", wb.next_id_seq)) {
                 push_transcript_item(wb, sid[..], kcode_model::ROLE_USER, "", "", kcode_model::TOOL_OK, prompt, now_ms);
-                wb.chat_input.clear();
+                clear_chat_draft(wb);
                 set_status(wb, "Sent live mid-turn steer to Claude", false);
                 save_state(wb);
                 return true;
@@ -978,13 +1185,13 @@ fn send_prompt(wb: Workbench&, prompt_raw: const u8[:], now_ms: i64) -> bool {
         kcode_model::copy4096(qp.text, prompt);
         wb.queued_prompts.push(qp);
         sync_session_badges(wb, sidx);
-        wb.chat_input.clear();
+        clear_chat_draft(wb);
         set_status(wb, str("Queued follow-up (#", wb.sessions[sidx].queued_count, ")"), false);
         return true;
     }
 
     let ok = launch_session_turn(wb, sidx, prompt, now_ms);
-    if ok { wb.chat_input.clear(); }
+    if ok { clear_chat_draft(wb); }
     return ok;
 }
 
@@ -1098,6 +1305,7 @@ fn open_file(wb: Workbench&, rel: const u8[:]) -> bool {
     if take > 0 { wb.open_file_body.append(body[..take]); }
     wb.open_file_dirty = false;
     wb.open_file_editing = false;
+    sync_open_file_tab(wb, rel, lang[..], 0);
     set_status(wb, str("Opened ", rel), false);
     return true;
 }
@@ -1191,6 +1399,33 @@ fn load_git_branches(wb: Workbench&) -> bool {
     if take > 0 { wb.git_branches_text.append(txt[..take]); }
     let ok_w = kcode_runtime::git_worktree_list(wb.env, root, wb.worktrees);
     return ok_t || ok_w;
+}
+
+fn load_gh_prs(wb: Workbench&) -> bool {
+    wb.git_subtab = kcode_model::GIT_TAB_PRS;
+    wb.selected_pr = -1;
+    wb.gh_pr_err.clear();
+    var err: u8[>..] = [];
+    let ok = kcode_runtime::gh_pr_list(wb.env, active_root(wb), wb.gh_prs, err);
+    if !ok {
+        kcode_model::copy256(wb.gh_pr_err, err[..]);
+        set_status(wb, err[..], false);
+    } else {
+        set_status(wb, str("Loaded ", wb.gh_prs.len, " GitHub PRs"), false);
+    }
+    return ok;
+}
+
+fn select_gh_pr(wb: Workbench&, idx: i64) -> bool {
+    if idx < 0 || idx >= wb.gh_prs.len { return false; }
+    wb.selected_pr = idx;
+    var txt: u8[>..] = [];
+    let ok = kcode_runtime::gh_pr_view(wb.env, active_root(wb), wb.gh_prs[idx].number, txt);
+    wb.git_diff_text.clear();
+    let take = kcode_model::utf8_prefix(txt[..], 65536);
+    if take > 0 { wb.git_diff_text.append(txt[..take]); }
+    else { wb.git_diff_text.append("(Unable to fetch PR details)"); }
+    return ok;
 }
 
 fn create_worktree(wb: Workbench&, branch_raw: const u8[:]) -> bool {
@@ -1362,7 +1597,7 @@ fn apply_skill_to_composer(wb: Workbench&, idx: i32, zh: bool) -> bool {
     wb.active_tab = kcode_model::TAB_CHAT;
     wb.settings_open = false;
     wb.show_skill_picker = false;
-    wb.chat_input.clear();
+    clear_chat_draft(wb);
     let p = kcode_model::skill_prompt(idx, zh);
     let take = kcode_model::utf8_prefix(p, 4096);
     if take > 0 { wb.chat_input.append(p[..take]); }
@@ -1411,6 +1646,7 @@ fn pump(wb: Workbench&, now_ms: i64) -> bool {
                     } else {
                         let done_msg: u8[>..] = if code == 0 { "Agent turn completed" } else { str("Agent exited: ", code) };
                         set_status(wb, done_msg[..], code != 0);
+                        push_notification(wb, str("KCode · ", wb.sessions[sidx].title[..]), done_msg[..], 1);
                     }
                 }
             }
@@ -1670,6 +1906,46 @@ fn reprobe_environment(wb: Workbench&) {
     set_status(wb, "Re-probed local agents & K toolchain", false);
 }
 
+fn dispatch_billet(wb: Workbench&, role: i32, task_raw: const u8[:], now_ms: i64) -> bool {
+    let task = trim(task_raw);
+    if !kcode_model::valid_billet(role) || task.len == 0 {
+        set_status(wb, "Usage: /dispatch <O|B|R|M|S|I|D> <task>", true);
+        return false;
+    }
+    if !wb.env.probed {
+        kcode_runtime::discover_environment(wb.env, wb.custom_exec[..]);
+    }
+    let res = resolve_billet_for_wb(wb, role);
+    let harness = if res.harness != kcode_model::HARNESS_AUTO { res.harness } else { default_available_harness(wb) };
+    let prev_active = wb.active_session;
+    if !new_session(wb, harness) { return false; }
+    let new_idx = wb.sessions.len - 1;
+    if new_idx < 0 || new_idx >= wb.sessions.len { return false; }
+
+    let code = kcode_model::billet_code(role);
+    let bname = kcode_model::billet_name(role, false);
+    let task_short = task[..kcode_model::utf8_prefix(task, 48)];
+    kcode_model::copy128(wb.sessions[new_idx].title, str("[", code, "] ", bname, " · ", task_short));
+
+    // If caller already had a different active session, show the dispatched billet in Split Pane side-by-side!
+    if prev_active >= 0 && prev_active < wb.sessions.len && prev_active != new_idx {
+        wb.active_session = prev_active;
+        wb.secondary_session = new_idx;
+        wb.split_chat_open = true;
+        wb.focused_pane = 1;
+    } else {
+        wb.active_session = new_idx;
+        wb.focused_pane = 0;
+    }
+    wb.settings_open = false;
+    wb.active_tab = kcode_model::TAB_CHAT;
+
+    var full_prompt: u8[>..] = [];
+    full_prompt.append(kcode_model::billet_system_prompt(role));
+    full_prompt.append(task);
+    return launch_session_turn(wb, new_idx, full_prompt[..], now_ms);
+}
+
 fn try_execute_slash_command(wb: Workbench&, cmd_raw: const u8[:], now_ms: i64) -> bool {
     let cmd = trim(cmd_raw);
     if cmd.len < 2 || cmd[0] != '/' { return false; }
@@ -1739,8 +2015,260 @@ fn try_execute_slash_command(wb: Workbench&, cmd_raw: const u8[:], now_ms: i64) 
         let _ = toggle_archive_session(wb, active_target_session(wb));
         return true;
     }
+    if cmd == "/prs" {
+        wb.settings_open = false;
+        wb.inspector_open = true;
+        wb.inspector_tab = kcode_model::TAB_GIT;
+        wb.active_tab = kcode_model::TAB_GIT;
+        let _ = load_gh_prs(wb);
+        return true;
+    }
+    if cmd == "/dispatch" {
+        wb.settings_open = true;
+        wb.settings_tab = kcode_model::SET_TAB_ORCHESTRATION;
+        wb.active_tab = kcode_model::TAB_ORCHESTRATION;
+        return true;
+    }
+    if starts_with(cmd, "/dispatch ") {
+        let rest = trim(cmd[10..]);
+        let sp = find(rest, " ");
+        if sp <= 0 {
+            set_status(wb, "Usage: /dispatch <O|B|R|M|S|I|D> <task>", true);
+            return true;
+        }
+        let role = kcode_model::parse_billet_code(rest[..sp]);
+        if role < 0 {
+            set_status(wb, "Unknown billet code (use O, B, R, M, S, I, D)", true);
+            return true;
+        }
+        let _ = dispatch_billet(wb, role, rest[sp + 1..], now_ms);
+        return true;
+    }
     if starts_with(cmd, "/rename ") {
         return rename_active_session(wb, cmd[8..]);
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1-3 Workbench Controllers: Popovers, Multi-File Tabs, Attachments,
+// Prompt History, Tool Cards, Pinning, 7-Billet Models & Git Commit
+// ---------------------------------------------------------------------------
+
+fn close_all_popovers(wb: Workbench&) {
+    wb.open_popover = POP_NONE;
+    wb.popover_target_idx = -1;
+    wb.show_skill_picker = false;
+    wb.show_harness_bar = false;
+}
+
+fn toggle_popover(wb: Workbench&, pop: i32, target_idx: i64 = -1) {
+    if wb.open_popover == pop && wb.popover_target_idx == target_idx {
+        close_all_popovers(wb);
+        return;
+    }
+    close_all_popovers(wb);
+    wb.open_popover = pop;
+    wb.popover_target_idx = target_idx;
+    if pop == POP_MODEL { wb.show_harness_bar = true; }
+    if pop == POP_BILLET_EDIT && kcode_model::valid_billet(target_idx as i32) {
+        kcode_model::copy128(wb.billet_model_input, wb.billet_models[target_idx].model[..]);
+    }
+}
+
+fn set_inspector_width(wb: Workbench&, w_dp: f32) {
+    wb.inspector_width = kcode_model::clamp_inspector_width(w_dp as! i64);
+}
+
+fn sync_open_file_tab(wb: Workbench&, rel: const u8[:], lang: const u8[:], line_anchor: i64) {
+    for i in wb.open_files.len {
+        if wb.open_files[i].rel_path[..] == rel {
+            wb.open_files[i].line_anchor = line_anchor;
+            wb.active_file_tab = i as i32;
+            wb.open_file_anchor_line = line_anchor;
+            return;
+        }
+    }
+    if wb.open_files.len >= kcode_model::MAX_OPEN_FILE_TABS {
+        var kept: kcode_model::OpenFileTab[>..] = [];
+        for i in 1..wb.open_files.len { kept.push(wb.open_files[i]); }
+        wb.open_files.clear();
+        for t in kept { wb.open_files.push(t); }
+    }
+    var tab = kcode_model::OpenFileTab { line_anchor: line_anchor, dirty: false, .. };
+    kcode_model::copy1024(tab.rel_path, rel);
+    kcode_model::copy32(tab.lang, lang);
+    wb.open_files.push(tab);
+    wb.active_file_tab = (wb.open_files.len - 1) as i32;
+    wb.open_file_anchor_line = line_anchor;
+}
+
+fn open_file_in_tab(wb: Workbench&, rel: const u8[:], line_anchor: i64) -> bool {
+    if !kcode_model::is_safe_rel_path(rel) { return false; }
+    if !open_file(wb, rel) { return false; }
+    wb.open_file_anchor_line = line_anchor;
+    if wb.active_file_tab >= 0 && wb.active_file_tab < wb.open_files.len {
+        wb.open_files[wb.active_file_tab].line_anchor = line_anchor;
+    }
+    wb.settings_open = false;
+    wb.inspector_open = true;
+    wb.inspector_tab = kcode_model::TAB_FILES;
+    wb.active_tab = kcode_model::TAB_FILES;
+    close_all_popovers(wb);
+    return true;
+}
+
+fn select_file_tab(wb: Workbench&, idx: i64) -> bool {
+    if idx < 0 || idx >= wb.open_files.len { return false; }
+    let rel = wb.open_files[idx].rel_path;
+    let ln = wb.open_files[idx].line_anchor;
+    if !open_file(wb, rel[..]) { return false; }
+    wb.open_file_anchor_line = ln;
+    wb.active_file_tab = idx as i32;
+    return true;
+}
+
+fn close_file_tab(wb: Workbench&, idx: i64) -> bool {
+    if idx < 0 || idx >= wb.open_files.len { return false; }
+    var kept: kcode_model::OpenFileTab[>..] = [];
+    for i in wb.open_files.len {
+        if i != idx { kept.push(wb.open_files[i]); }
+    }
+    wb.open_files.clear();
+    for t in kept { wb.open_files.push(t); }
+    if wb.open_files.len == 0 {
+        wb.active_file_tab = -1;
+        wb.open_file_path.clear();
+        wb.open_file_body.clear();
+        wb.open_file_anchor_line = 0;
+        return true;
+    }
+    let next_idx = if idx < wb.open_files.len { idx } else { wb.open_files.len - 1 };
+    return select_file_tab(wb, next_idx);
+}
+
+fn toggle_session_pin(wb: Workbench&, sidx: i64) -> bool {
+    if sidx < 0 || sidx >= wb.sessions.len { return false; }
+    wb.sessions[sidx].pinned = !wb.sessions[sidx].pinned;
+    save_state(wb);
+    return true;
+}
+
+fn toggle_tool_item_expanded(wb: Workbench&, item_idx: i64) -> bool {
+    if item_idx < 0 || item_idx >= wb.items.len { return false; }
+    let r = wb.items[item_idx].role;
+    if r != kcode_model::ROLE_TOOL && r != kcode_model::ROLE_THINKING { return false; }
+    wb.items[item_idx].expanded = !wb.items[item_idx].expanded;
+    return true;
+}
+
+fn record_prompt_history(wb: Workbench&, prompt: const u8[:]) {
+    let p = trim(prompt);
+    if p.len == 0 { return; }
+    if wb.prompt_history.len > 0 && wb.prompt_history[wb.prompt_history.len - 1].text[..] == p {
+        wb.prompt_hist_cursor = -1;
+        return;
+    }
+    if wb.prompt_history.len >= kcode_model::MAX_PROMPT_HISTORY {
+        var kept: PromptHistEntry[>..] = [];
+        for i in 1..wb.prompt_history.len { kept.push(wb.prompt_history[i]); }
+        wb.prompt_history.clear();
+        for h in kept { wb.prompt_history.push(h); }
+    }
+    var he = PromptHistEntry { .. };
+    kcode_model::copy1024(he.text, p);
+    wb.prompt_history.push(he);
+    wb.prompt_hist_cursor = -1;
+    wb.prompt_draft_saved.clear();
+}
+
+fn navigate_prompt_history(wb: Workbench&, up: bool) -> bool {
+    if wb.prompt_history.len == 0 { return false; }
+    if up {
+        if wb.prompt_hist_cursor < 0 {
+            kcode_model::copy4096(wb.prompt_draft_saved, wb.chat_input[..]);
+            wb.prompt_hist_cursor = wb.prompt_history.len - 1;
+        } else if wb.prompt_hist_cursor > 0 {
+            wb.prompt_hist_cursor -= 1;
+        } else {
+            return false;
+        }
+        kcode_model::copy4096(wb.chat_input, wb.prompt_history[wb.prompt_hist_cursor].text[..]);
+        wb.chat_cursor = -1;
+        wb.chat_anchor = -1;
+        return true;
+    } else {
+        if wb.prompt_hist_cursor < 0 { return false; }
+        if wb.prompt_hist_cursor + 1 < wb.prompt_history.len {
+            wb.prompt_hist_cursor += 1;
+            kcode_model::copy4096(wb.chat_input, wb.prompt_history[wb.prompt_hist_cursor].text[..]);
+        } else {
+            wb.prompt_hist_cursor = -1;
+            kcode_model::copy4096(wb.chat_input, wb.prompt_draft_saved[..]);
+        }
+        wb.chat_cursor = -1;
+        wb.chat_anchor = -1;
+        return true;
+    }
+}
+
+fn add_attachment(wb: Workbench&, abs_path: const u8[:], size_bytes: i64) -> bool {
+    let p = trim(abs_path);
+    if p.len == 0 || wb.attachments.len >= kcode_model::MAX_WORK_ATTACHMENTS { return false; }
+    for a in wb.attachments {
+        if a.path[..] == p { return true; }
+    }
+    var att = kcode_model::WorkAttachment { size_bytes: size_bytes, .. };
+    kcode_model::copy1024(att.path, p);
+    dir_basename(p, att.name);
+    let low = p;
+    att.is_image = ends_with(low, ".png") || ends_with(low, ".jpg") || ends_with(low, ".jpeg") || ends_with(low, ".webp") || ends_with(low, ".gif");
+    wb.attachments.push(att);
+    return true;
+}
+
+fn remove_attachment(wb: Workbench&, idx: i64) -> bool {
+    if idx < 0 || idx >= wb.attachments.len { return false; }
+    var kept: kcode_model::WorkAttachment[>..] = [];
+    for i in wb.attachments.len {
+        if i != idx { kept.push(wb.attachments[i]); }
+    }
+    wb.attachments.clear();
+    for a in kept { wb.attachments.push(a); }
+    return true;
+}
+
+fn set_billet_binding(wb: Workbench&, role: i32, harness: i32, model: const u8[:]) -> bool {
+    if !kcode_model::valid_billet(role) || !kcode_model::valid_override(harness) { return false; }
+    wb.billet_overrides[role] = harness;
+    kcode_model::copy128(wb.billet_models[role].model, trim(model));
+    save_state(wb);
+    return true;
+}
+
+fn reset_all_billets(wb: Workbench&) {
+    for r in kcode_model::BILLET_COUNT {
+        wb.billet_overrides[r] = kcode_model::HARNESS_AUTO;
+        wb.billet_models[r].model.clear();
+    }
+    save_state(wb);
+}
+
+fn commit_git_changes(wb: Workbench&) -> bool {
+    let root = active_root(wb);
+    if root.len == 0 { return false; }
+    var err: u8[>..] = [];
+    let ok = kcode_runtime::git_commit(wb.env, root, wb.git_commit_msg[..], wb.settings.commit_credit, err);
+    if ok {
+        wb.git_commit_msg.clear();
+        let _ = refresh_git(wb);
+        set_status(wb, "Git commit succeeded", false);
+    } else {
+        set_status(wb, if err.len > 0 { err[..] } else { "Git commit failed" }, true);
+    }
+    return ok;
+}
+
+fn clear_terminal_output(wb: Workbench&) {
+    wb.terminal_output.clear();
 }

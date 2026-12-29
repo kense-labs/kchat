@@ -26,6 +26,9 @@ interface ParsedState {
   mFab: number;
   mHits: number;
   mCmds: number;
+  workPop: number;
+  workInspW: number;
+  workPlan: number;
   op: string;
   opOk: number;
   dSaved: number;
@@ -51,12 +54,14 @@ const kchatState = extract((state): ParsedState => {
   const desk1 = rows.find((l) => l.startsWith("DESKTOP1 "));
   const desk2 = rows.find((l) => l.startsWith("DESKTOP2 "));
   const mob = rows.find((l) => l.startsWith("MOBILE "));
+  const wk = rows.find((l) => l.startsWith("WORK "));
   const op = rows.find((l) => l.startsWith("OP "));
-  if (!head || !desk1 || !desk2 || !mob || !op) {
+  if (!head || !desk1 || !desk2 || !mob || !wk || !op) {
     return {
       ready: false, step: 0, ok: 1, contrast: 1, leak: 0, nav: "chats",
       dark: 0, accent: 0, scroll: 0, fab: 0, saved: 0, actUnread: 0, msgs: 0,
       mTab: 0, mScreen: 1, mScroll: 0, mFab: 0, mHits: 1, mCmds: 1,
+      workPop: 0, workInspW: 420, workPlan: 0,
       op: "init", opOk: 1, dSaved: 0, dMsgs: 0,
     };
   }
@@ -64,6 +69,7 @@ const kchatState = extract((state): ParsedState => {
   const d1 = parseLine(desk1);
   const d2 = parseLine(desk2);
   const m = parseLine(mob);
+  const w = parseLine(wk);
   const o = parseLine(op);
   return {
     ready: true,
@@ -85,6 +91,9 @@ const kchatState = extract((state): ParsedState => {
     mFab: Number(m.mfab ?? 0),
     mHits: Number(m.hits ?? 0),
     mCmds: Number(m.cmds ?? 0),
+    workPop: Number(w.pop ?? 0),
+    workInspW: Number(w.insp_w ?? 420),
+    workPlan: Number(w.plan ?? 0),
     op: o.name ?? "init",
     opOk: Number(o.ok ?? 0),
     dSaved: Number(o.dsaved ?? 0),
@@ -165,6 +174,18 @@ export const settingsEscLeavesSettings = always(
   )
 );
 
+// Contract: Work page Inspector width always remains strictly clamped inside [300, 720]dp.
+export const workInspectorWidthBounded = always(
+  () => !kchatState.current.ready || (kchatState.current.workInspW >= 300 && kchatState.current.workInspW <= 720)
+);
+
+// Contract: Work page active popover ID is always valid (0..8) and Esc clears it to 0.
+export const workEscClearsPopover = always(
+  now(() => kchatState.current.ready && kchatState.current.op === "work_pop_esc").implies(
+    () => kchatState.current.workPop === 0
+  )
+);
+
 const navActions = actions(() => [
   {
     TypeText: {
@@ -223,9 +244,28 @@ const randomizedSendActions = actions(() => [
   },
 ]);
 
+const workActions = actions(() => [
+  {
+    TypeText: {
+      CharSet: CharSet.fromLiterals(
+        "nav_work\n",
+        "work_pop_access\n",
+        "work_pop_model\n",
+        "work_pop_esc\n",
+        "work_inspector\n",
+        "work_resize_wide\n",
+        "work_resize_narrow\n",
+        "work_plan_toggle\n",
+        "work_settings\n"
+      ),
+    },
+  },
+]);
+
 export const kchatFuzzActions = weighted([
-  [30, navActions],
-  [35, activityActions],
-  [20, themeAndChatActions],
-  [15, randomizedSendActions],
+  [24, navActions],
+  [28, activityActions],
+  [20, workActions],
+  [16, themeAndChatActions],
+  [12, randomizedSendActions],
 ]);
