@@ -160,6 +160,14 @@ fn main() {
     assert(find(wb.git_branches_text[..], "Branches") >= 0);
     assert(wb.worktrees.len >= 1 && wb.worktrees[0].is_main);
 
+    // Real online GitHub adapter: exercise `gh pr list` against the active repo.
+    // An empty open-PR result is valid, but the adapter must complete without a
+    // fabricated fixture or a parser-only shortcut.
+    assert(wb.env.gh_path.len > 0);
+    var live_gh_prs: kcode_model::PullRequestItem[>..] = [];
+    var live_gh_err: u8[>..] = [];
+    assert(kcode_runtime::gh_pr_list(wb.env, root[..], live_gh_prs, live_gh_err));
+
     // Real Interactive POSIX PTY Terminal: persistent `cd`, resize, and Ctrl-C recovery!
     assert(kcode_workbench::run_terminal(wb, "cd src"));
     assert(wb.pty.alive && ends_with(wb.terminal_cwd[..], "/src"));
@@ -182,6 +190,27 @@ fn main() {
         sleep_ms(10);
     }
     assert(find(wb.terminal_output[..], "PTY_RECOVERED_OK") >= 0);
+
+    // Real multi-terminal tab switching preserves each tab's PTY transcript.
+    assert(kcode_workbench::run_terminal(wb, "printf TERM_TAB_A\\n"));
+    for _ in 200 {
+        let _ = kcode_workbench::pump(wb, 520);
+        if find(wb.terminal_output[..], "TERM_TAB_A") >= 0 { break; }
+        sleep_ms(10);
+    }
+    assert(find(wb.terminal_output[..], "TERM_TAB_A") >= 0);
+    assert(kcode_workbench::term_tab_new(wb));
+    assert(kcode_workbench::run_terminal(wb, "printf TERM_TAB_B\\n"));
+    for _ in 200 {
+        let _ = kcode_workbench::pump(wb, 560);
+        if find(wb.terminal_output[..], "TERM_TAB_B") >= 0 { break; }
+        sleep_ms(10);
+    }
+    assert(find(wb.terminal_output[..], "TERM_TAB_B") >= 0);
+    assert(kcode_workbench::term_tab_select(wb, 0));
+    assert(find(wb.terminal_output[..], "TERM_TAB_A") >= 0 && find(wb.terminal_output[..], "TERM_TAB_B") < 0);
+    assert(kcode_workbench::term_tab_select(wb, 1));
+    assert(find(wb.terminal_output[..], "TERM_TAB_B") >= 0);
     kcode_workbench::close_pty(wb);
     assert(!wb.pty.alive);
 
@@ -463,6 +492,112 @@ fn main() {
                       ", in=", wb.sessions[cidx].input_tokens, ", out=", wb.sessions[cidx].output_tokens, ")\n"));
         }
     }
+
+    // Phase A + Phase B Workbench Contracts: billetModels persistence, undo/redo,
+    // non-destructive `$` skill insert, 2-step delete arming, always-approve, queue edit/remove, activity groups
+    assert(kcode_workbench::set_billet_binding(wb, kcode_model::BILLET_B, kcode_model::HARNESS_CODEX, "o3-pro"));
+    var jbuf: u8[>..] = [];
+    kcode_model::encode_workbench_json(wb.workspaces[..], wb.active_workspace, wb.sessions[..],
+        wb.active_session, wb.items[..], wb.billet_overrides, wb.settings, wb.mcp_servers[..], jbuf, wb.billet_models);
+    assert(find(jbuf[..], "\"billetModels\"") >= 0 && find(jbuf[..], "o3-pro") >= 0);
+    var dec_ws: kcode_model::Workspace[>..] = [];
+    var dec_ss: kcode_model::AgentSession[>..] = [];
+    var dec_it: kcode_model::TranscriptItem[>..] = [];
+    var dec_ov: i32[7] = [-1; 7];
+    var dec_set = kcode_model::KCodeSettings { .. };
+    var dec_mcp: kcode_model::McpServerConfig[>..] = [];
+    var dec_bm: kcode_model::BilletModelSlot[7] = [kcode_model::BilletModelSlot { .. }; 7];
+    var dec_aw: i64 = 0;
+    var dec_as: i64 = 0;
+    assert(kcode_model::decode_workbench_json(jbuf[..], dec_ws, dec_aw, dec_ss, dec_as, dec_it, dec_ov, dec_set, dec_mcp, dec_bm));
+    assert(dec_bm[kcode_model::BILLET_B].model[..] == "o3-pro");
+
+    // Chat undo / redo ring
+    kcode_model::copy4096(wb.chat_input, "first draft");
+    wb.chat_cursor = -1;
+    kcode_workbench::chat_undo_push(wb);
+    kcode_model::copy4096(wb.chat_input, "second draft");
+    assert(kcode_workbench::chat_undo_apply(wb, false));
+    assert(wb.chat_input[..] == "first draft");
+    assert(kcode_workbench::chat_undo_apply(wb, true));
+    assert(wb.chat_input[..] == "second draft");
+
+    // Non-destructive `$` skill token replacement
+    kcode_model::copy4096(wb.chat_input, "fix auth $k-p quickly");
+    wb.chat_cursor = 13;
+    assert(kcode_workbench::insert_skill_token(wb, 2, false));
+    assert(find(wb.chat_input[..], "fix auth ") >= 0 && find(wb.chat_input[..], "$k-plan ") >= 0 && find(wb.chat_input[..], "quickly") >= 0);
+
+    // Two-step destructive confirmation arming & expiry
+    assert(!kcode_workbench::arm_or_confirm_delete(wb, kcode_workbench::CONFIRM_SESSION, 0, 1000));
+    assert(kcode_workbench::is_confirm_armed(wb, kcode_workbench::CONFIRM_SESSION, 0, 2000));
+    assert(!kcode_workbench::is_confirm_armed(wb, kcode_workbench::CONFIRM_SESSION, 0, 9000));
+    assert(kcode_workbench::arm_or_confirm_delete(wb, kcode_workbench::CONFIRM_SESSION, 0, 2000));
+    assert(wb.confirm_kind == kcode_workbench::CONFIRM_NONE);
+
+    // Session-scoped Always-Approve auto-approves subsequent approval requests
+    let aa_sidx = kcode_workbench::active_target_session(wb);
+    var aa_ev = kcode_model::StreamEvent { kind: kcode_model::EVT_APPROVAL_REQUEST, .. };
+    kcode_model::copy128(aa_ev.request_id, "req-aa-1");
+    kcode_model::copy64(aa_ev.tool_name, "Bash");
+    kcode_model::copy256(aa_ev.tool_summary, "k check");
+    kcode_workbench::apply_stream_event(wb, aa_sidx, aa_ev, 2100);
+    assert(wb.approvals.len == 1);
+    assert(kcode_workbench::approve_always_session(wb, aa_sidx, 2105));
+    assert(wb.approvals.len == 0 && wb.sessions[aa_sidx].auto_approve_session);
+    kcode_model::copy128(aa_ev.request_id, "req-aa-2");
+    kcode_workbench::apply_stream_event(wb, aa_sidx, aa_ev, 2110);
+    assert(wb.approvals.len == 0);
+
+    // Queue tray edit & remove + activity group toggle
+    var qtmp = kcode_model::QueuedPrompt { .. };
+    kcode_model::copy64(qtmp.session_id, wb.sessions[aa_sidx].id[..]);
+    kcode_model::copy4096(qtmp.text, "queued alpha");
+    wb.queued_prompts.push(qtmp);
+    kcode_model::copy4096(qtmp.text, "queued beta");
+    wb.queued_prompts.push(qtmp);
+    assert(kcode_workbench::edit_queued_prompt(wb, 0));
+    assert(wb.chat_input[..] == "queued alpha" && wb.queued_prompts.len == 1);
+    assert(kcode_workbench::remove_queued_prompt(wb, 0) && wb.queued_prompts.len == 0);
+    assert(kcode_workbench::toggle_activity_group(wb, 0) && wb.activity_expanded[0]);
+
+    // KCode Redesign domain & workbench checks: palette scopes, PR filters, billet metadata, bulk archived clear
+    assert(kcode_model::clamp_palette_scope(-1) == kcode_model::PALETTE_SCOPE_ALL);
+    assert(kcode_model::clamp_palette_scope(99) == kcode_model::PALETTE_SCOPE_ALL);
+    assert(kcode_model::clamp_palette_scope(kcode_model::PALETTE_SCOPE_SETTINGS) == kcode_model::PALETTE_SCOPE_SETTINGS);
+    assert(kcode_model::next_palette_scope(kcode_model::PALETTE_SCOPE_SETTINGS) == kcode_model::PALETTE_SCOPE_ALL);
+    assert(kcode_model::clamp_pr_filter(-1) == kcode_model::PR_FILTER_ALL);
+    assert(kcode_model::clamp_pr_filter(kcode_model::PR_FILTER_MINE) == kcode_model::PR_FILTER_MINE);
+    assert(kcode_model::clamp_pr_filter(9) == kcode_model::PR_FILTER_ALL);
+    assert(kcode_model::billet_capability_label(kcode_model::BILLET_O, true).len > 0);
+    assert(kcode_model::billet_flow_label(kcode_model::BILLET_B, false).len > 0);
+    assert(kcode_workbench::new_session(wb, kcode_model::HARNESS_CLAUDE));
+    let arch_idx = wb.sessions.len - 1;
+    wb.sessions[arch_idx].archived = true;
+    assert(kcode_workbench::clear_archived_sessions(wb) >= 1);
+
+    // V2 checks: nav history overflow-safety, open session tabs, multi-terminal tabs
+    assert(!kcode_model::can_nav_forward(2147483647, 2));
+    assert(kcode_model::clamp_term_tab(-1, 2) == 0 && kcode_model::clamp_term_tab(5, 2) == 1);
+    wb.nav_history.clear();
+    wb.nav_cursor = -1;
+    kcode_workbench::nav_record(wb, 0, 0, "s-a");
+    kcode_workbench::nav_record(wb, 1, 0, "");
+    kcode_workbench::nav_record(wb, 2, kcode_model::SET_TAB_GITHUB, "");
+    assert(wb.nav_history.len == 3 && wb.nav_cursor == 2);
+    assert(kcode_workbench::nav_go_back(wb) && wb.pr_page_open && wb.nav_cursor == 1);
+    assert(kcode_workbench::nav_go_forward(wb) && wb.settings_open && wb.settings_tab == kcode_model::SET_TAB_GITHUB);
+    wb.open_session_tabs.clear();
+    kcode_workbench::touch_open_session_tab(wb, wb.sessions[0].id[..]);
+    if wb.sessions.len > 1 {
+        kcode_workbench::touch_open_session_tab(wb, wb.sessions[1].id[..]);
+        assert(wb.open_session_tabs.len == 2);
+        assert(kcode_workbench::close_open_session_tab(wb, 1) && wb.open_session_tabs.len == 1);
+    }
+    let old_tc = wb.term_tab_count;
+    assert(kcode_workbench::term_tab_new(wb) && wb.term_tab_count == old_tc + 1 && wb.active_term_tab == old_tc);
+    assert(kcode_workbench::term_tab_select(wb, 0) && wb.active_term_tab == 0);
+    assert(kcode_workbench::term_tab_close(wb, 1) && wb.term_tab_count == old_tc);
 
     let _ = os::delete_file(state_file);
     print("PASS kcode_workbench_test (bidi Claude, Codex, PTY, concurrent pool, queue, approvals, worktrees, k verify, persistence)\n");

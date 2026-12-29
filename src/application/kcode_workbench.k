@@ -22,9 +22,16 @@ struct PromptHistEntry {
     text: u8[..1024] = "",
 }
 
-struct BilletModelBuf {
-    model: u8[..128] = "",
+struct ChatUndoEntry {
+    text:   u8[..4096] = "",
+    cursor: i64        = 0,
 }
+
+const CONFIRM_NONE:      i32 = 0;
+const CONFIRM_SESSION:   i32 = 1;
+const CONFIRM_WORKSPACE: i32 = 2;
+const CONFIRM_WORKTREE:  i32 = 3;
+const CONFIRM_MCP:       i32 = 4;
 
 // Mutually exclusive Work Popover identifiers
 const POP_NONE:         i32 = 0;
@@ -36,6 +43,22 @@ const POP_PLUS_MENU:    i32 = 5;
 const POP_SIDEBAR_OPTS: i32 = 6;
 const POP_SESSION_MENU: i32 = 7;
 const POP_BILLET_EDIT:  i32 = 8;
+const POP_CONTEXT_MENU: i32 = 9;
+
+struct NavEntry {
+    kind: i32 = 0, // 0=chat, 1=prs, 2=settings
+    arg:  i32 = 0,
+    sid:  u8[..64] = "",
+}
+
+struct TermTabSlot {
+    title:  u8[..32] = "Terminal",
+    output: u8[..8192] = "",
+}
+
+struct OpenSessionTab {
+    sid: u8[..64] = "",
+}
 
 root struct Workbench {
     initialized:           bool                              = false,
@@ -85,12 +108,53 @@ root struct Workbench {
     items:                 kcode_model::TranscriptItem[>..]  = [],
     next_id_seq:           i64                               = 1,
     billet_overrides:      i32[7]                            = [-1; 7],
-    billet_models:         BilletModelBuf[7]                 = [BilletModelBuf { .. }; 7],
+    billet_models:         kcode_model::BilletModelSlot[7]   = [kcode_model::BilletModelSlot { .. }; 7],
     billet_model_input:    u8[..128]                         = "",
     attachments:           kcode_model::WorkAttachment[>..]  = [],
     prompt_history:        PromptHistEntry[>..]              = [],
     prompt_hist_cursor:    i64                               = -1,
     prompt_draft_saved:    u8[..4096]                        = "",
+    chat_undo_ring:        ChatUndoEntry[16]                 = [ChatUndoEntry { .. }; 16],
+    chat_undo_count:       i32                               = 0,
+    chat_undo_pos:         i32                               = 0,
+    transcript_detached:     bool                            = false,
+    transcript_detached_sec: bool                            = false,
+    scroll_bottom_req:     bool                              = false,
+    completion_idx:        i32                               = 0,
+    confirm_kind:          i32                               = CONFIRM_NONE,
+    confirm_idx:           i64                               = -1,
+    confirm_until_ms:      i64                               = 0,
+    find_match_idx:        i32                               = 0,
+    activity_expanded:     bool[64]                          = [false; 64],
+    context_menu_x:        f32                               = 0.0,
+    context_menu_y:        f32                               = 0.0,
+    context_menu_kind:     i32                               = 0,
+    context_menu_idx:      i64                               = -1,
+    tooltip_id:            i64                               = 0,
+    tooltip_x:             f32                               = 0.0,
+    tooltip_y:             f32                               = 0.0,
+    cmd_palette_open:      bool                              = false,
+    cmd_palette_query:     u8[..128]                         = "",
+    cmd_palette_scope:     i32                               = 0,
+    cmd_palette_idx:       i32                               = 0,
+    plus_query:            u8[..64]                          = "",
+    goal_budget_input:     u8[..32]                          = "",
+    pr_page_open:          bool                              = false,
+    pr_filter:             i32                               = 2,
+    inspector_expanded:    bool                              = false,
+    selected_billet:       i32                               = 0,
+    mcp_add_open:          bool                              = false,
+    model_picker_expanded: bool                              = false,
+    sidebar_sort_created:  bool                              = false,
+    archived_query:        u8[..128]                         = "",
+    github_open_prs_in_app: bool                             = true,
+    inspector_home:        bool                              = false,
+    open_session_tabs:     OpenSessionTab[>..]               = [],
+    nav_history:           NavEntry[>..]                     = [],
+    nav_cursor:            i32                               = -1,
+    term_tab_count:        i32                               = 1,
+    active_term_tab:       i32                               = 0,
+    term_tabs:             TermTabSlot[4]                    = [TermTabSlot { .. }; 4],
     open_files:            kcode_model::OpenFileTab[>..]     = [],
     active_file_tab:       i32                               = -1,
     open_file_anchor_line: i64                               = 0,
@@ -364,7 +428,7 @@ fn save_state(wb: const Workbench&) {
         wb.workspaces[..], wb.active_workspace,
         wb.sessions[..], wb.active_session,
         wb.items[..], wb.billet_overrides,
-        wb.settings, wb.mcp_servers[..], encoded);
+        wb.settings, wb.mcp_servers[..], encoded, wb.billet_models);
     let _ = kcode_runtime::save_state_file(wb.state_path[..], encoded[..]);
 }
 
@@ -508,6 +572,157 @@ fn ensure_session_for_workspace(wb: Workbench&) {
     let _ = new_session(wb, default_available_harness(wb));
 }
 
+fn touch_open_session_tab(wb: Workbench&, sid: const u8[:]) {
+    if sid.len == 0 { return; }
+    for i in wb.open_session_tabs.len {
+        if wb.open_session_tabs[i].sid[..] == sid { return; }
+    }
+    if wb.open_session_tabs.len >= kcode_model::MAX_OPEN_SESSION_TABS {
+        var next: OpenSessionTab[>..] = [];
+        for i in 1..wb.open_session_tabs.len { next.push(wb.open_session_tabs[i]); }
+        wb.open_session_tabs.clear();
+        for t in next { wb.open_session_tabs.push(t); }
+    }
+    var nt = OpenSessionTab { .. };
+    kcode_model::copy64(nt.sid, sid);
+    wb.open_session_tabs.push(nt);
+}
+
+fn close_open_session_tab(wb: Workbench&, slot: i64) -> bool {
+    if slot < 0 || slot >= wb.open_session_tabs.len { return false; }
+    let closed_sid = wb.open_session_tabs[slot].sid;
+    var next: OpenSessionTab[>..] = [];
+    for i in wb.open_session_tabs.len {
+        if i != slot { next.push(wb.open_session_tabs[i]); }
+    }
+    wb.open_session_tabs.clear();
+    for t in next { wb.open_session_tabs.push(t); }
+    if has_active_session(wb) && wb.sessions[wb.active_session].id[..] == closed_sid[..] && wb.open_session_tabs.len > 0 {
+        let fallback_sid = wb.open_session_tabs[wb.open_session_tabs.len - 1].sid;
+        for si in wb.sessions.len {
+            if wb.sessions[si].id[..] == fallback_sid[..] {
+                wb.active_session = si;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+fn nav_record(wb: Workbench&, kind: i32, arg: i32, sid: const u8[:]) {
+    if wb.nav_cursor >= 0 && wb.nav_cursor < wb.nav_history.len {
+        let cur = wb.nav_history[wb.nav_cursor];
+        if cur.kind == kind && cur.arg == arg && cur.sid[..] == sid { return; }
+        if (wb.nav_cursor as i64) + 1 < wb.nav_history.len {
+            var trimmed: NavEntry[>..] = [];
+            for i in (wb.nav_cursor as i64) + 1 { trimmed.push(wb.nav_history[i]); }
+            wb.nav_history.clear();
+            for e in trimmed { wb.nav_history.push(e); }
+        }
+    }
+    if wb.nav_history.len >= kcode_model::MAX_NAV_HISTORY {
+        var shifted: NavEntry[>..] = [];
+        for i in 1..wb.nav_history.len { shifted.push(wb.nav_history[i]); }
+        wb.nav_history.clear();
+        for e in shifted { wb.nav_history.push(e); }
+    }
+    var ne = NavEntry { kind: kind, arg: arg, .. };
+    kcode_model::copy64(ne.sid, sid);
+    wb.nav_history.push(ne);
+    wb.nav_cursor = (wb.nav_history.len - 1) as i32;
+}
+
+fn apply_nav_entry(wb: Workbench&, e: const NavEntry&) {
+    close_all_popovers(wb);
+    wb.cmd_palette_open = false;
+    if e.kind == 1 {
+        wb.settings_open = false;
+        wb.pr_page_open = true;
+    } else if e.kind == 2 {
+        wb.settings_open = true;
+        wb.pr_page_open = false;
+        wb.settings_tab = kcode_model::clamp_settings_tab(e.arg);
+    } else {
+        wb.settings_open = false;
+        wb.pr_page_open = false;
+        wb.active_tab = kcode_model::TAB_CHAT;
+        if e.sid.len > 0 {
+            for si in wb.sessions.len {
+                if wb.sessions[si].id[..] == e.sid[..] {
+                    wb.active_session = si;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn nav_go_back(wb: Workbench&) -> bool {
+    let n = wb.nav_history.len as i32;
+    if n <= 0 || n > kcode_model::MAX_NAV_HISTORY { return false; }
+    if !kcode_model::can_nav_back(wb.nav_cursor, n) { return false; }
+    wb.nav_cursor -= 1;
+    let e = wb.nav_history[wb.nav_cursor];
+    apply_nav_entry(wb, e);
+    return true;
+}
+
+fn nav_go_forward(wb: Workbench&) -> bool {
+    let n = wb.nav_history.len as i32;
+    if n <= 0 || n > kcode_model::MAX_NAV_HISTORY { return false; }
+    if !kcode_model::can_nav_forward(wb.nav_cursor, n) { return false; }
+    wb.nav_cursor += 1;
+    let e = wb.nav_history[wb.nav_cursor];
+    apply_nav_entry(wb, e);
+    return true;
+}
+
+fn sync_active_term_save(wb: Workbench&) {
+    let cnt = if wb.term_tab_count < 1 { 1 } else if wb.term_tab_count > kcode_model::MAX_TERM_TABS { kcode_model::MAX_TERM_TABS } else { wb.term_tab_count };
+    let idx = kcode_model::clamp_term_tab(wb.active_term_tab, cnt);
+    kcode_model::copy8192(wb.term_tabs[idx].output, wb.terminal_output[..]);
+}
+
+fn term_tab_select(wb: Workbench&, idx: i32) -> bool {
+    let cnt = if wb.term_tab_count < 1 { 1 } else if wb.term_tab_count > kcode_model::MAX_TERM_TABS { kcode_model::MAX_TERM_TABS } else { wb.term_tab_count };
+    let next = kcode_model::clamp_term_tab(idx, cnt);
+    if next == wb.active_term_tab { return false; }
+    sync_active_term_save(wb);
+    wb.active_term_tab = next;
+    wb.terminal_output.clear();
+    wb.terminal_output.append(wb.term_tabs[next].output[..]);
+    return true;
+}
+
+fn term_tab_new(wb: Workbench&) -> bool {
+    let cnt = if wb.term_tab_count < 1 { 1 } else if wb.term_tab_count > kcode_model::MAX_TERM_TABS { kcode_model::MAX_TERM_TABS } else { wb.term_tab_count };
+    if cnt >= kcode_model::MAX_TERM_TABS { return false; }
+    sync_active_term_save(wb);
+    wb.term_tab_count = cnt + 1;
+    wb.active_term_tab = cnt;
+    wb.term_tabs[cnt].output.clear();
+    kcode_model::copy32(wb.term_tabs[cnt].title, str("Terminal #", cnt + 1));
+    wb.terminal_output.clear();
+    return true;
+}
+
+fn term_tab_close(wb: Workbench&, idx: i32) -> bool {
+    let cnt = if wb.term_tab_count < 1 { 1 } else if wb.term_tab_count > kcode_model::MAX_TERM_TABS { kcode_model::MAX_TERM_TABS } else { wb.term_tab_count };
+    if cnt <= 1 || idx < 0 || idx >= cnt { return false; }
+    sync_active_term_save(wb);
+    var i = idx;
+    while i + 1 < cnt {
+        wb.term_tabs[i] = wb.term_tabs[i + 1];
+        i += 1;
+    }
+    wb.term_tabs[cnt - 1] = TermTabSlot { .. };
+    wb.term_tab_count = cnt - 1;
+    wb.active_term_tab = kcode_model::clamp_term_tab(wb.active_term_tab, wb.term_tab_count);
+    wb.terminal_output.clear();
+    wb.terminal_output.append(wb.term_tabs[wb.active_term_tab].output[..]);
+    return true;
+}
+
 fn new_session(wb: Workbench&, harness: i32) -> bool {
     let wid = active_workspace_id(wb);
     if wid.len == 0 || wb.sessions.len >= kcode_model::MAX_SESSIONS { return false; }
@@ -530,6 +745,9 @@ fn new_session(wb: Workbench&, harness: i32) -> bool {
     } else {
         wb.active_session = new_idx;
     }
+    let nsid = wb.sessions[new_idx].id;
+    touch_open_session_tab(wb, nsid[..]);
+    nav_record(wb, 0, 0, nsid[..]);
     wb.model_input.clear();
     save_state(wb);
     return true;
@@ -564,6 +782,9 @@ fn select_session(wb: Workbench&, idx: i64) -> bool {
         wb.secondary_session = alt;
         if alt < 0 { wb.split_chat_open = false; wb.focused_pane = 0; }
     }
+    let ssid = wb.sessions[idx].id;
+    touch_open_session_tab(wb, ssid[..]);
+    nav_record(wb, 0, 0, ssid[..]);
     kcode_model::copy128(wb.model_input, wb.sessions[idx].model[..]);
     save_state(wb);
     return true;
@@ -785,7 +1006,7 @@ fn init(wb: Workbench&, initial_root: const u8[:], state_path_override: const u8
             let _ = kcode_model::decode_workbench_json(
                 raw[..], wb.workspaces, wb.active_workspace,
                 wb.sessions, wb.active_session, wb.items, wb.billet_overrides,
-                wb.settings, wb.mcp_servers);
+                wb.settings, wb.mcp_servers, wb.billet_models);
             wb.next_id_seq = wb.sessions.len + wb.workspaces.len + 1;
         }
     }
@@ -1024,6 +1245,15 @@ fn apply_stream_event(wb: Workbench&, sidx: i64, ev: const kcode_model::StreamEv
     }
 
     if ev.kind == kcode_model::EVT_APPROVAL_REQUEST {
+        if wb.sessions[sidx].auto_approve_session {
+            let pidx = find_agent_proc(wb, sid[..]);
+            if pidx >= 0 {
+                let _ = kcode_runtime::respond_agent_approval(wb.agent_procs[pidx], ev.request_id[..], true, ev.raw_input_json[..]);
+            }
+            push_transcript_item(wb, sid[..], kcode_model::ROLE_SYSTEM, ev.tool_name[..], ev.tool_summary[..],
+                kcode_model::TOOL_OK, str("Auto-approved (session): ", ev.tool_name[..]), now_ms);
+            return;
+        }
         var ap = kcode_model::PendingApproval {
             state: kcode_model::APPROVAL_PENDING,
             ..
@@ -1597,10 +1827,196 @@ fn apply_skill_to_composer(wb: Workbench&, idx: i32, zh: bool) -> bool {
     wb.active_tab = kcode_model::TAB_CHAT;
     wb.settings_open = false;
     wb.show_skill_picker = false;
+    chat_undo_push(wb);
     clear_chat_draft(wb);
     let p = kcode_model::skill_prompt(idx, zh);
     let take = kcode_model::utf8_prefix(p, 4096);
     if take > 0 { wb.chat_input.append(p[..take]); }
+    wb.chat_cursor = wb.chat_input.len;
+    wb.chat_anchor = -1;
+    return true;
+}
+
+// Non-destructive `$skill` completion: replaces the active `$query` token at/before cursor
+// (or inserts at cursor if draft is non-empty), preserving the rest of the user's prompt.
+fn insert_skill_token(wb: Workbench&, idx: i32, zh: bool) -> bool {
+    if idx < 0 || idx >= kcode_model::SKILL_COUNT { return false; }
+    wb.show_skill_picker = false;
+    wb.completion_idx = 0;
+    let sname = kcode_model::skill_name(idx);
+    if wb.chat_input.len == 0 {
+        chat_undo_push(wb);
+        return apply_skill_to_composer(wb, idx, zh);
+    }
+    chat_undo_push(wb);
+    let cur = wb.chat_input[..];
+    let cpos = chat_cursor_at(wb);
+    var tok_start: i64 = -1;
+    var tok_end: i64 = cpos;
+    if cpos > 0 && cpos <= cur.len {
+        var i = cpos - 1;
+        while i >= 0 {
+            let ch = cur[i];
+            if ch == '$' {
+                if i == 0 || cur[i - 1] == ' ' || cur[i - 1] == '\n' || cur[i - 1] == '\t' {
+                    tok_start = i;
+                }
+                break;
+            }
+            if ch == ' ' || ch == '\n' || ch == '\t' { break; }
+            i -= 1;
+        }
+    }
+    if tok_start >= 0 {
+        while tok_end < cur.len && cur[tok_end] != ' ' && cur[tok_end] != '\n' && cur[tok_end] != '\t' { tok_end += 1; }
+    } else {
+        tok_start = cpos;
+        tok_end = cpos;
+    }
+    var rebuilt: u8[>..] = [];
+    if tok_start > 0 { rebuilt.append(cur[..tok_start]); }
+    if tok_start > 0 && cur[tok_start - 1] != ' ' && cur[tok_start - 1] != '\n' && cur[tok_start - 1] != '\t' {
+        rebuilt.push(' ');
+    }
+    rebuilt.append(sname);
+    let after_name = rebuilt.len;
+    if tok_end < cur.len {
+        if cur[tok_end] != ' ' { rebuilt.push(' '); }
+        rebuilt.append(cur[tok_end..]);
+    } else {
+        rebuilt.push(' ');
+    }
+    let take = kcode_model::utf8_prefix(rebuilt[..], 4096);
+    wb.chat_input.clear();
+    if take > 0 { wb.chat_input.append(rebuilt[..take]); }
+    let new_cur = after_name + 1;
+    wb.chat_cursor = if new_cur < wb.chat_input.len { new_cur } else { -1 };
+    wb.chat_anchor = -1;
+    return true;
+}
+
+fn chat_undo_push(wb: Workbench&) {
+    let cur_pos = chat_cursor_at(wb);
+    if wb.chat_undo_pos > 0 {
+        let prev = wb.chat_undo_ring[(wb.chat_undo_pos - 1) % 16];
+        if prev.text[..] == wb.chat_input[..] { return; }
+    }
+    if wb.chat_undo_pos >= 16 {
+        for i in 15 { wb.chat_undo_ring[i] = wb.chat_undo_ring[i + 1]; }
+        wb.chat_undo_pos = 15;
+    }
+    var ent = ChatUndoEntry { cursor: cur_pos, .. };
+    kcode_model::copy4096(ent.text, wb.chat_input[..]);
+    wb.chat_undo_ring[wb.chat_undo_pos] = ent;
+    wb.chat_undo_pos += 1;
+    wb.chat_undo_count = wb.chat_undo_pos;
+}
+
+fn chat_undo_apply(wb: Workbench&, redo: bool) -> bool {
+    if !redo {
+        if wb.chat_undo_pos <= 0 { return false; }
+        // Save current state at top slot for redo if we are at the frontier
+        if wb.chat_undo_pos == wb.chat_undo_count && wb.chat_undo_pos < 16 {
+            var cur = ChatUndoEntry { cursor: chat_cursor_at(wb), .. };
+            kcode_model::copy4096(cur.text, wb.chat_input[..]);
+            wb.chat_undo_ring[wb.chat_undo_pos] = cur;
+            wb.chat_undo_count = wb.chat_undo_pos + 1;
+        }
+        wb.chat_undo_pos -= 1;
+        let ent = wb.chat_undo_ring[wb.chat_undo_pos];
+        kcode_model::copy4096(wb.chat_input, ent.text[..]);
+        wb.chat_cursor = clamp_chat_cursor(ent.cursor, wb.chat_input.len);
+        wb.chat_anchor = -1;
+        return true;
+    }
+    if wb.chat_undo_pos + 1 >= wb.chat_undo_count { return false; }
+    wb.chat_undo_pos += 1;
+    let ent = wb.chat_undo_ring[wb.chat_undo_pos];
+    kcode_model::copy4096(wb.chat_input, ent.text[..]);
+    wb.chat_cursor = clamp_chat_cursor(ent.cursor, wb.chat_input.len);
+    wb.chat_anchor = -1;
+    return true;
+}
+
+fn clear_confirm(wb: Workbench&) {
+    wb.confirm_kind = CONFIRM_NONE;
+    wb.confirm_idx = -1;
+    wb.confirm_until_ms = 0;
+}
+
+fn is_confirm_armed(wb: const Workbench&, kind: i32, idx: i64, now_ms: i64) -> bool {
+    return wb.confirm_kind == kind && wb.confirm_idx == idx && (now_ms <= 0 || now_ms <= wb.confirm_until_ms);
+}
+
+fn arm_or_confirm_delete(wb: Workbench&, kind: i32, idx: i64, now_ms: i64) -> bool {
+    if is_confirm_armed(wb, kind, idx, now_ms) {
+        clear_confirm(wb);
+        return true;
+    }
+    wb.confirm_kind = kind;
+    wb.confirm_idx = idx;
+    wb.confirm_until_ms = if now_ms > 0 { now_ms + 4500 } else { 4500 };
+    return false;
+}
+
+fn approve_always_session(wb: Workbench&, sidx: i64, now_ms: i64) -> bool {
+    if sidx < 0 || sidx >= wb.sessions.len { return false; }
+    wb.sessions[sidx].auto_approve_session = true;
+    var resolved = false;
+    while resolve_session_approval(wb, sidx, true, now_ms) { resolved = true; }
+    save_state(wb);
+    return resolved;
+}
+
+fn remove_queued_prompt(wb: Workbench&, qidx: i64) -> bool {
+    if qidx < 0 || qidx >= wb.queued_prompts.len { return false; }
+    let sid = wb.queued_prompts[qidx].session_id;
+    var next: kcode_model::QueuedPrompt[>..] = [];
+    for i in wb.queued_prompts.len {
+        if i != qidx { next.push(wb.queued_prompts[i]); }
+    }
+    wb.queued_prompts.clear();
+    for q in next { wb.queued_prompts.push(q); }
+    let sidx = find_session_index_by_id(wb, sid[..]);
+    if sidx >= 0 { sync_session_badges(wb, sidx); }
+    return true;
+}
+
+fn edit_queued_prompt(wb: Workbench&, qidx: i64) -> bool {
+    if qidx < 0 || qidx >= wb.queued_prompts.len { return false; }
+    let txt = wb.queued_prompts[qidx].text;
+    let _ = remove_queued_prompt(wb, qidx);
+    chat_undo_push(wb);
+    kcode_model::copy4096(wb.chat_input, txt[..]);
+    wb.chat_cursor = wb.chat_input.len;
+    wb.chat_anchor = -1;
+    return true;
+}
+
+fn steer_queued_prompt(wb: Workbench&, qidx: i64, now_ms: i64) -> bool {
+    if qidx < 0 || qidx >= wb.queued_prompts.len { return false; }
+    let sid = wb.queued_prompts[qidx].session_id;
+    let txt = wb.queued_prompts[qidx].text;
+    let sidx = find_session_index_by_id(wb, sid[..]);
+    if sidx < 0 { return false; }
+    let _ = remove_queued_prompt(wb, qidx);
+    let pidx = find_agent_proc(wb, sid[..]);
+    if pidx >= 0 && wb.agent_procs[pidx].use_bidi && wb.agent_procs[pidx].bidi.alive {
+        wb.next_id_seq += 1;
+        if kcode_runtime::steer_agent(wb.agent_procs[pidx], txt[..], str("steer-", wb.next_id_seq)) {
+            push_transcript_item(wb, sid[..], kcode_model::ROLE_USER, "", "", kcode_model::TOOL_OK, txt[..], now_ms);
+            set_status(wb, "Steered queued prompt live", false);
+            save_state(wb);
+            return true;
+        }
+    }
+    let _ = stop_active_agent(wb);
+    return launch_session_turn(wb, sidx, txt[..], now_ms);
+}
+
+fn toggle_activity_group(wb: Workbench&, slot: i64) -> bool {
+    if slot < 0 || slot >= 64 { return false; }
+    wb.activity_expanded[slot] = !wb.activity_expanded[slot];
     return true;
 }
 
@@ -1609,6 +2025,11 @@ fn apply_skill_to_composer(wb: Workbench&, idx: i32, zh: bool) -> bool {
 fn pump(wb: Workbench&, now_ms: i64) -> bool {
     if !wb.initialized { return false; }
     var changed = false;
+
+    if wb.confirm_kind != CONFIRM_NONE && now_ms > wb.confirm_until_ms {
+        clear_confirm(wb);
+        changed = true;
+    }
 
     // 1. Poll every active agent in the concurrent pool (iterate back-to-front so removal is safe)
     var pi = wb.agent_procs.len - 1;
@@ -1926,6 +2347,9 @@ fn dispatch_billet(wb: Workbench&, role: i32, task_raw: const u8[:], now_ms: i64
     let bname = kcode_model::billet_name(role, false);
     let task_short = task[..kcode_model::utf8_prefix(task, 48)];
     kcode_model::copy128(wb.sessions[new_idx].title, str("[", code, "] ", bname, " · ", task_short));
+    if wb.billet_models[role].model.len > 0 {
+        kcode_model::copy128(wb.sessions[new_idx].model, wb.billet_models[role].model[..]);
+    }
 
     // If caller already had a different active session, show the dispatched billet in Split Pane side-by-side!
     if prev_active >= 0 && prev_active < wb.sessions.len && prev_active != new_idx {
@@ -2060,6 +2484,26 @@ fn close_all_popovers(wb: Workbench&) {
     wb.popover_target_idx = -1;
     wb.show_skill_picker = false;
     wb.show_harness_bar = false;
+    wb.plus_query.clear();
+    wb.model_picker_expanded = false;
+}
+
+fn clear_archived_sessions(wb: Workbench&) -> i64 {
+    var kept: kcode_model::AgentSession[>..] = [];
+    var removed: i64 = 0;
+    for s in wb.sessions {
+        if s.archived { removed += 1; } else { kept.push(s); }
+    }
+    if removed == 0 { return 0; }
+    wb.sessions.clear();
+    for s in kept { wb.sessions.push(s); }
+    if wb.sessions.len == 0 {
+        let _ = new_session(wb, default_available_harness(wb));
+    } else if wb.active_session >= wb.sessions.len {
+        wb.active_session = 0;
+    }
+    save_state(wb);
+    return removed;
 }
 
 fn toggle_popover(wb: Workbench&, pop: i32, target_idx: i64 = -1) {

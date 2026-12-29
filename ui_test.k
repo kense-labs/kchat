@@ -1333,7 +1333,10 @@ fn main() {
     assert(tree.ids.get(19631) && tree.ids.get(19910));
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_MCP));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(19634) && tree.ids.get(19637));
+    assert(tree.ids.get(19634));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_MCP_ADD_TOGGLE));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(19637));
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_PROJECTS));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     assert(tree.ids.get(19641));
@@ -1368,9 +1371,128 @@ fn main() {
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + 4)); // Orchestration
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_BILLET_EDIT_BASE + kcode_model::BILLET_B));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
-    assert(tree.ids.get(196050));
+    // All 8 harnesses rendered across 2 clean rows in BilletEditModal
+    assert(tree.ids.get(196050) && tree.ids.get(196056) && tree.ids.get(196074) && tree.ids.get(196077));
     assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_BILLET_RESET_ALL));
     assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
+    // Phase A+B & KCode Redesign checks: calm empty state, + Action Menu, ⌘K 5-Scope Palette, Dedicated PR Page, Inspector Expand, Permanent Topology Inspector
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + kcode_model::TAB_CHAT));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_CHAT_NEW));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(19265) && tree.ids.get(19240) && tree.ids.get(192440));
+    // Searchable + Action Menu (`POP_PLUS_MENU`)
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_PLUS));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(192900) && tree.ids.get(192991));
+    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
+    // Floating Sidebar Options (`POP_SIDEBAR_OPTS`)
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_POP_SIDEBAR_OPTS));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(190280) && tree.ids.get(190285));
+    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
+    // ⌘K 5-Scope Command Palette (`190800`) + scope cycling + Esc close
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_CMD_PALETTE_TOGGLE));
+    assert(kcode_workbench::g_wb.cmd_palette_open && active_field == kcode_work_ui::FLD_CMD_PALETTE);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(190800) && tree.ids.get(190805));
+    assert(kcode_work_ui::palette_cycle_scope(kcode_workbench::g_wb) && kcode_workbench::g_wb.cmd_palette_scope == kcode_model::PALETTE_SCOPE_SESSIONS);
+    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field) && !kcode_workbench::g_wb.cmd_palette_open);
+    // Dedicated Pull Requests Main Stage (`190700`) + Inspector Expand (`ACT_INSPECTOR_EXPAND`)
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PR_PAGE_OPEN));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(190700) && tree.ids.get(190720));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_PR_PAGE_CLOSE) && !kcode_workbench::g_wb.pr_page_open);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND) && kcode_workbench::g_wb.inspector_expanded);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND) && !kcode_workbench::g_wb.inspector_expanded);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_QUICK_PROMPT_BASE));
+    assert(kcode_workbench::g_wb.chat_input.len > 0);
+    // Queue tray + activity group + FindBar match count & prev/next + rich markdown code copy
+    let ui_sid = kcode_workbench::g_wb.sessions[kcode_workbench::g_wb.active_session].id;
+    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, ui_sid[..], kcode_model::ROLE_THINKING, "", "", kcode_model::TOOL_OK, "plan step", 10);
+    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, ui_sid[..], kcode_model::ROLE_TOOL, "Read", "main.k:12", kcode_model::TOOL_OK, "", 11);
+    kcode_workbench::push_transcript_item(kcode_workbench::g_wb, ui_sid[..], kcode_model::ROLE_ASSISTANT, "", "", kcode_model::TOOL_OK, "## Summary\n- Checked main.k:12\n```k\nfn ok() {}\n```", 12);
+    var ui_qp = kcode_model::QueuedPrompt { .. };
+    kcode_model::copy64(ui_qp.session_id, ui_sid[..]);
+    kcode_model::copy4096(ui_qp.text, "next step");
+    kcode_workbench::g_wb.queued_prompts.push(ui_qp);
+    kcode_workbench::g_wb.transcript_detached = true;
+    kcode_workbench::g_wb.tooltip_id = 19215;
+    kcode_workbench::g_wb.tooltip_x = 400.0;
+    kcode_workbench::g_wb.tooltip_y = 60.0;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(192700) && tree.ids.get(192379) && tree.ids.get(19480000) && tree.ids.get(190299));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TRANSCRIPT_FIND_TOGGLE));
+    assert(kchat_ui::handle_text_input(st, kcode_work_ui::FLD_TRANSCRIPT_FIND, "main.k"));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(19284) && tree.ids.get(19285) && tree.ids.get(19286));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_FIND_NEXT));
+    assert(kcode_work_ui::handle_escape(kcode_workbench::g_wb, active_field));
+    // Context menu render check
+    kcode_workbench::g_wb.open_popover = kcode_workbench::POP_CONTEXT_MENU;
+    kcode_workbench::g_wb.context_menu_kind = 1;
+    kcode_workbench::g_wb.context_menu_idx = kcode_workbench::g_wb.active_session;
+    kcode_workbench::g_wb.context_menu_x = 120.0;
+    kcode_workbench::g_wb.context_menu_y = 120.0;
+    // Regression: window_frame drag hit-test must NEVER swallow top-bar controls on Work or Contacts
+    kcode_workbench::g_wb.open_popover = kcode_workbench::POP_NONE;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(190050) && tree.ids.get(190052) && tree.ids.get(190053) && tree.ids.get(190985));
+    window_frame::layout(tree, 2.0, false);
+    let wk_new_b = bounds_of(tree, 19017);
+    let wk_col_b = bounds_of(tree, 19016);
+    let wk_bk_b = bounds_of(tree, 190052);
+    let wk_opts_b = bounds_of(tree, 190155);
+    let wk_exp_b = bounds_of(tree, 190985);
+    let wk_insp_b = bounds_of(tree, 19215);
+    assert(wk_new_b.w > 0 && !window_frame::draggable(((wk_new_b.x + wk_new_b.w * 0.5) / 2.0) as! i32, ((wk_new_b.y + wk_new_b.h * 0.5) / 2.0) as! i32));
+    assert(wk_col_b.w > 0 && !window_frame::draggable(((wk_col_b.x + wk_col_b.w * 0.5) / 2.0) as! i32, ((wk_col_b.y + wk_col_b.h * 0.5) / 2.0) as! i32));
+    assert(wk_bk_b.w > 0 && !window_frame::draggable(((wk_bk_b.x + wk_bk_b.w * 0.5) / 2.0) as! i32, ((wk_bk_b.y + wk_bk_b.h * 0.5) / 2.0) as! i32));
+    assert(wk_opts_b.w > 0 && !window_frame::draggable(((wk_opts_b.x + wk_opts_b.w * 0.5) / 2.0) as! i32, ((wk_opts_b.y + wk_opts_b.h * 0.5) / 2.0) as! i32));
+    assert(wk_exp_b.w > 0 && !window_frame::draggable(((wk_exp_b.x + wk_exp_b.w * 0.5) / 2.0) as! i32, ((wk_exp_b.y + wk_exp_b.h * 0.5) / 2.0) as! i32));
+    assert(wk_insp_b.w > 0 && !window_frame::draggable(((wk_insp_b.x + wk_insp_b.w * 0.5) / 2.0) as! i32, ((wk_insp_b.y + wk_insp_b.h * 0.5) / 2.0) as! i32));
+    // V2: Settings left-rail takeover (exactly one 19612), GitHub & Shortcuts pages, Full-stage Inspector, Multi-terminal tab
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTINGS_GENERAL_OPEN));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    var set_nav_cnt: i64 = 0;
+    for tn in tree.nodes { if tn.id == 19612 { set_nav_cnt += 1; } }
+    assert(set_nav_cnt == 1);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_GITHUB));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(19647));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SET_TAB_BASE + kcode_model::SET_TAB_SHORTCUTS));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(19648));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_NAV_BACK));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_SETTINGS_TOGGLE));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TAB_BASE + kcode_model::TAB_TERMINAL));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_TERM_TAB_NEW));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(!tree.ids.get(19099) && tree.ids.get(19095) && tree.ids.get(19544));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_INSPECTOR_EXPAND));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kcode_work_ui::ACT_DRAWER_TOGGLE));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CONTACTS));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_INBOX));
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    window_frame::layout(tree, 2.0, false);
+    let dir_s_b = bounds_of(tree, 311);
+    let dir_p_b = bounds_of(tree, 210);
+    let dir_bk_b = bounds_of(tree, 3209);
+    assert(dir_s_b.w > 0 && !window_frame::draggable(((dir_s_b.x + dir_s_b.w * 0.85) / 2.0) as! i32, ((dir_s_b.y + dir_s_b.h * 0.5) / 2.0) as! i32));
+    assert(dir_p_b.w > 0 && !window_frame::draggable(((dir_p_b.x + dir_p_b.w * 0.5) / 2.0) as! i32, ((dir_p_b.y + dir_p_b.h * 0.5) / 2.0) as! i32));
+    assert(dir_bk_b.w > 0 && !window_frame::draggable(((dir_bk_b.x + dir_bk_b.w * 0.5) / 2.0) as! i32, ((dir_bk_b.y + dir_bk_b.h * 0.5) / 2.0) as! i32));
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_KCODE));
+    kcode_workbench::g_wb.open_popover = kcode_workbench::POP_CONTEXT_MENU;
+    kcode_workbench::g_wb.context_menu_kind = 1;
+    kcode_workbench::g_wb.context_menu_idx = kcode_workbench::g_wb.active_session;
+    kcode_workbench::g_wb.context_menu_x = 120.0;
+    kcode_workbench::g_wb.context_menu_y = 120.0;
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
+    assert(tree.ids.get(190290) && tree.ids.get(190291) && tree.ids.get(190297));
+    kcode_workbench::close_all_popovers(kcode_workbench::g_wb);
+    kcode_workbench::g_wb.queued_prompts.clear();
+    kcode_workbench::g_wb.transcript_detached = false;
+    kcode_workbench::g_wb.tooltip_id = 0;
     assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS));
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
 
@@ -4362,14 +4484,39 @@ fn main() {
         let b_theme = bounds_of(utree, 112);
         let b_settings = bounds_of(utree, 105);
         assert(b_avatar.w == 34.0 && b_avatar.y < b_chats.y && b_chats.y == 87.0 && b_settings.y > b_theme.y);
-        // Rust KCode Work sidebar layout: New chat (19017) -> Search (190152) -> Pull requests (190151) -> Projects (19005) -> Footer View Options (190155) + Settings (19124)
+        // Rust KCode Work V2 layout: WorkTopChrome (190050) holds View Options (190155) above sidebar New chat (19017) -> Search (190152) -> Pull requests (190151) -> Projects (19005)
         let b_new = bounds_of(utree, 19017);
         let b_srch = bounds_of(utree, 190152);
         let b_prs = bounds_of(utree, 190151);
         let b_proj = bounds_of(utree, 19005);
         let b_opts = bounds_of(utree, 190155);
-        assert(b_new.y < b_srch.y && b_srch.y < b_prs.y && b_prs.y < b_proj.y && b_proj.y < b_opts.y);
+        assert(has_node(utree, 190050) && b_opts.y < b_new.y && b_new.y < b_srch.y && b_srch.y < b_prs.y && b_prs.y < b_proj.y);
         assert(!has_node(utree, 19015)); // search input hidden until toggled
+
+        // Narrow desktop regression: Work remains usable below the 800px breakpoint
+        // without pushing the sidebar or composer beyond the viewport.
+        {
+            let narrow_vp = kgpui::Rect { 0, 0, 760, 560 };
+            ux.nav = chat_state::NAV_KCODE;
+            ux.dark = false;
+            ux.theme_mode = 2;
+            ux.inspector_open = false;
+            ux.quick_open = false;
+            kcode_workbench::close_all_popovers(kcode_workbench::g_wb);
+            kcode_workbench::g_wb.settings_open = false;
+            kcode_workbench::g_wb.inspector_open = false;
+            kcode_workbench::g_wb.split_chat_open = false;
+            kcode_workbench::g_wb.pr_page_open = false;
+            assert(kchat_ui::render_kchat(uui, utree, ustate, narrow_vp, ux, kcode_work_ui::FLD_CHAT_INPUT));
+            let narrow_rail = bounds_of(utree, 19001);
+            let narrow_new = bounds_of(utree, 19017);
+            let narrow_search = bounds_of(utree, 190152);
+            let narrow_composer = bounds_of(utree, 19239);
+            assert(narrow_rail.w > 0 && narrow_rail.x + narrow_rail.w <= narrow_vp.w + 1);
+            assert(narrow_new.w > 0 && narrow_new.x + narrow_new.w <= narrow_vp.w + 1);
+            assert(narrow_search.w > 0 && narrow_search.x + narrow_search.w <= narrow_vp.w + 1);
+            assert(narrow_composer.w > 0 && narrow_composer.x + narrow_composer.w <= narrow_vp.w + 1);
+        }
         kcode_workbench::clear_chat_draft(kcode_workbench::g_wb);
     }
 

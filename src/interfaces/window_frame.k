@@ -306,23 +306,81 @@ export raw "kchat_frame_hit" fn frame_hit(window: u64, point: u64, data: u64) ->
     return if draggable(ffi::load_i32(point),ffi::load_i32(point+4)) { 1 } else { 0 };
 }
 
+fn safe_drag_start_pt(head_l: i64, left_stop: i64, default_pad: i64) -> i64
+    requires bounded_coords: head_l >= 0 && head_l <= 100000 && left_stop >= 0 && left_stop <= 100000 && default_pad >= 0 && default_pad <= 10000
+    ensures respects_left_stop: result >= left_stop
+    ensures respects_head: result >= head_l
+{
+    let base = head_l + default_pad;
+    if left_stop > base { return left_stop; }
+    return base;
+}
+
+fn safe_drag_end_pt(start_pt: i64, head_r: i64, right_stop: i64, default_pad: i64) -> i64
+    requires bounded_coords: start_pt >= 0 && start_pt <= 110000 && head_r >= 0 && head_r <= 100000 && right_stop >= 0 && right_stop <= 100000 && default_pad >= 0 && default_pad <= 10000
+    ensures non_empty_or_collapsed: result >= start_pt
+{
+    let limit = if right_stop > 0 && right_stop < head_r { right_stop } else { head_r - default_pad };
+    if limit < start_pt { return start_pt; }
+    return limit;
+}
+
 fn layout(tree: const kgpui::Tree&, dpi: f32, modal: bool) {
     drag_start = 0;
     drag_end = 0;
     if modal || dpi <= 0 { return; }
     var head = kgpui::Rect { .. };
-    var title = kgpui::Rect { .. };
-    var find_btn = kgpui::Rect { .. };
+    var root = kgpui::Rect { .. };
+    var left_stop: f32 = 0.0;
+    var right_stop: f32 = 0.0;
+    var has_head = false;
+    var has_top_chrome = false;
     for n in tree.nodes {
-        if n.id == 222 { head = n.bounds; }
-        else if n.id == 1 && head.w <= 0 { head = n.bounds; }
-        else if n.id == 223 { title = n.bounds; }
-        else if n.id == 224 { find_btn = n.bounds; }
+        let id = n.id;
+        // Stage / header containers across all views (never fall back into left sidebars 201/301/530/19001)
+        if id == 190050 {
+            head = n.bounds;
+            has_head = true;
+            has_top_chrome = true;
+        } else if !has_top_chrome && (id == 222 || id == 320 || id == 19201 || id == 19607 || id == 190701) {
+            head = n.bounds;
+            has_head = true;
+        } else if !has_head && (id == 220 || id == 319 || id == 19099) {
+            head = n.bounds;
+            has_head = true;
+        } else if id == 1 {
+            root = n.bounds;
+        }
+        // Left sidebars and top-left interactive controls that must never be swallowed by window drag
+        if id == 201 || id == 301 || id == 530 || id == 19001 ||
+           id == 223 || id == 3209 ||
+           id == 19016 || id == 190052 || id == 190053 || id == 190155 || id == 190060 ||
+           id == 19203 || id == 19218 || id == 19205 || id == 192230 ||
+           id == 196070 || id == 19608 || id == 190702 {
+            let r = (n.bounds.x + n.bounds.w) / dpi + 12.0;
+            if n.bounds.w > 0 && r > left_stop { left_stop = r; }
+        }
+        // Top-right interactive header buttons that must never be swallowed by window drag
+        if id == 224 || id == 192239 || id == 192241 || id == 19226 || id == 19227 || id == 19215 ||
+           id == 190985 || id == 190704 || id == 190705 {
+            let l = n.bounds.x / dpi - 12.0;
+            if n.bounds.w > 0 && (right_stop <= 0.0 || l < right_stop) { right_stop = l; }
+        }
     }
+    if !has_head { head = root; }
     if head.w <= 0 { return; }
-    drag_start = if title.w > 0 { (title.x + title.w) / dpi + 12.0 } else { head.x / dpi + 176.0 };
-    drag_end = if find_btn.w > 0 { find_btn.x / dpi - 12.0 } else { (head.x + head.w) / dpi - 192.0 };
-    if drag_end < drag_start { drag_end = drag_start; }
+    let head_l_raw = (head.x / dpi) as! i64;
+    let head_r_raw = ((head.x + head.w) / dpi) as! i64;
+    let head_l = if head_l_raw < 0 { 0 } else if head_l_raw > 100000 { 100000 } else { head_l_raw };
+    let head_r = if head_r_raw < 0 { 0 } else if head_r_raw > 100000 { 100000 } else { head_r_raw };
+    let lstop_raw = if left_stop > 0.0 { (left_stop + 0.5) as! i64 } else { 0 };
+    let lstop = if lstop_raw < 0 { 0 } else if lstop_raw > 100000 { 100000 } else { lstop_raw };
+    let rstop_raw = if right_stop > 0.0 { right_stop as! i64 } else { 0 };
+    let rstop = if rstop_raw < 0 { 0 } else if rstop_raw > 100000 { 100000 } else { rstop_raw };
+    let ds = safe_drag_start_pt(head_l, lstop, if has_head { 24 } else { 176 });
+    let de = safe_drag_end_pt(ds, head_r, rstop, if has_head { 24 } else { 220 });
+    drag_start = ds;
+    drag_end = de;
 }
 
 fn can_position_buttons(window: u64, windows_host: bool, appkit_ready: bool) -> bool

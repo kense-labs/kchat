@@ -50,7 +50,13 @@ const SET_TAB_SKILLS:        i32 = 3;
 const SET_TAB_MCP:           i32 = 4;
 const SET_TAB_PROJECTS:      i32 = 5;
 const SET_TAB_ARCHIVED:      i32 = 6;
-const SET_TAB_COUNT:         i32 = 7;
+const SET_TAB_GITHUB:        i32 = 7;
+const SET_TAB_SHORTCUTS:     i32 = 8;
+const SET_TAB_COUNT:         i32 = 9;
+
+const MAX_OPEN_SESSION_TABS: i32 = 6;
+const MAX_NAV_HISTORY:       i32 = 24;
+const MAX_TERM_TABS:         i32 = 4;
 
 // Sidebar thread filter tabs (matches KChat's familiar filter bar)
 const THREAD_FILTER_ALL:      i32 = 0;
@@ -68,7 +74,7 @@ const MIN_GOAL_BUDGET: i64 = 10000;
 const MAX_GOAL_BUDGET: i64 = 2000000;
 
 // Built-in KCode `/` slash command catalog size
-const SLASH_CMD_COUNT: i32 = 11;
+const SLASH_CMD_COUNT: i32 = 15;
 
 // Transcript item roles
 const ROLE_USER:      i32 = 0;
@@ -207,6 +213,7 @@ struct AgentSession {
     running:             bool      = false,
     streamed_text:       bool      = false,
     unread:              bool      = false,
+    auto_approve_session: bool      = false,
     has_approval:        bool      = false,
     queued_count:        i32       = 0,
     created_ms:          i64       = 0,
@@ -1477,6 +1484,48 @@ fn parse_k_verify_stats(raw: const u8[:], exit_ok: bool) -> VerifySummary {
 // Local Persistence JSON Codec (Workspaces, Sessions, Transcripts, Billets)
 // ---------------------------------------------------------------------------
 
+struct BilletModelSlot {
+    model: u8[..128] = "",
+}
+
+fn clamp_completion_index(idx: i32, count: i32) -> i32
+    requires bounded_count: count >= 0 && count <= 1024
+    ensures zero_when_empty: count > 0 || result == 0
+    ensures valid_when_nonempty: count == 0 || (result >= 0 && result < count)
+{
+    if count <= 0 { return 0; }
+    if idx < 0 { return 0; }
+    if idx >= count { return count - 1; }
+    return idx;
+}
+
+fn wrap_index(idx: i32, delta: i32, count: i32) -> i32
+    requires bounded_args: count >= 0 && count <= 1024 && delta >= -1 && delta <= 1
+    ensures zero_when_empty: count > 0 || result == 0
+    ensures valid_when_nonempty: count == 0 || (result >= 0 && result < count)
+{
+    if count <= 0 { return 0; }
+    if delta > 0 {
+        if idx < 0 {
+            if count <= 1 { return 0; }
+            return 1;
+        }
+        if idx >= count - 1 { return 0; }
+        return idx + 1;
+    }
+    if delta < 0 {
+        if idx <= 0 { return count - 1; }
+        if idx >= count {
+            if count <= 1 { return 0; }
+            return count - 2;
+        }
+        return idx - 1;
+    }
+    if idx < 0 { return 0; }
+    if idx >= count { return count - 1; }
+    return idx;
+}
+
 fn encode_workbench_json(
     workspaces:       const Workspace[:],
     active_workspace: i64,
@@ -1487,6 +1536,7 @@ fn encode_workbench_json(
     settings:         const KCodeSettings&,
     mcp_servers:      const McpServerConfig[:],
     out:              u8[>..]&,
+    billet_models:    const BilletModelSlot[7] = [BilletModelSlot { .. }; 7],
 ) {
     out.clear();
     out.append("{\"version\":1,\"activeWorkspace\":");
@@ -1497,6 +1547,11 @@ fn encode_workbench_json(
     for b in 7 {
         if b > 0 { out.push(','); }
         json::format_int(out, billet_overrides[b]);
+    }
+    out.append("],\"billetModels\":[");
+    for bm in 7 {
+        if bm > 0 { out.push(','); }
+        json::format_string(out, billet_models[bm].model[..]);
     }
     out.append("],\"settings\":{");
     json_codec::jb_i64(out, "defaultAccessMode", settings.default_access_mode, false);
@@ -1593,6 +1648,7 @@ fn decode_workbench_json(
     billet_overrides: i32[7]&,
     settings:         KCodeSettings&,
     mcp_servers:      McpServerConfig[>..]&,
+    billet_models:    BilletModelSlot[7]&,
 ) -> bool {
     if raw.len < 2 { return false; }
     var nodes: json::Node[>..] = [];
@@ -1610,6 +1666,18 @@ fn decode_workbench_json(
                 let vi = v as i32;
                 if ok && valid_override(vi) { billet_overrides[bidx] = vi; }
                 bidx += 1;
+            }
+        };
+    }
+
+    let bmodels = json::member(root, "billetModels");
+    if bmodels {
+        var bmidx: i64 = 0;
+        json::each(bmodels) { mn =>
+            if bmidx < 7 {
+                let s, ok = json::as_string(mn);
+                if ok { copy128(billet_models[bmidx].model, s); }
+                bmidx += 1;
             }
         };
     }
@@ -1927,6 +1995,102 @@ fn next_effort_level(effort: i32) -> i32
     return EFFORT_LOW;
 }
 
+const PALETTE_SCOPE_ALL:      i32 = 0;
+const PALETTE_SCOPE_SESSIONS: i32 = 1;
+const PALETTE_SCOPE_COMMANDS: i32 = 2;
+const PALETTE_SCOPE_FILES:    i32 = 3;
+const PALETTE_SCOPE_SETTINGS: i32 = 4;
+const PALETTE_SCOPE_COUNT:    i32 = 5;
+
+const PR_FILTER_MINE:   i32 = 0;
+const PR_FILTER_REVIEW: i32 = 1;
+const PR_FILTER_ALL:    i32 = 2;
+const PR_FILTER_COUNT:  i32 = 3;
+
+fn clamp_palette_scope(s: i32) -> i32
+    ensures bounded: result >= 0 && result < PALETTE_SCOPE_COUNT
+    ensures preserves: s < 0 || s >= PALETTE_SCOPE_COUNT || result == s
+{
+    if s < 0 || s >= PALETTE_SCOPE_COUNT { return PALETTE_SCOPE_ALL; }
+    return s;
+}
+
+fn next_palette_scope(s: i32) -> i32
+    ensures bounded: result >= 0 && result < PALETTE_SCOPE_COUNT
+{
+    if s < 0 || s >= PALETTE_SCOPE_COUNT - 1 { return PALETTE_SCOPE_ALL; }
+    return s + 1;
+}
+
+fn clamp_pr_filter(f: i32) -> i32
+    ensures bounded: result >= 0 && result < PR_FILTER_COUNT
+    ensures preserves: f < 0 || f >= PR_FILTER_COUNT || result == f
+{
+    if f < 0 || f >= PR_FILTER_COUNT { return PR_FILTER_ALL; }
+    return f;
+}
+
+fn clamp_nav_cursor(cur: i32, len: i32) -> i32
+    requires non_neg_len: len >= 0 && len <= MAX_NAV_HISTORY
+    ensures bounded: (len == 0 && result == -1) || (len > 0 && result >= 0 && result < len)
+{
+    if len == 0 { return -1; }
+    if cur < 0 { return 0; }
+    if cur >= len { return len - 1; }
+    return cur;
+}
+
+fn can_nav_back(cur: i32, len: i32) -> bool
+    requires non_neg_len: len >= 0 && len <= MAX_NAV_HISTORY
+    ensures exact: result == (len > 1 && cur > 0 && cur < len)
+{
+    return len > 1 && cur > 0 && cur < len;
+}
+
+fn can_nav_forward(cur: i32, len: i32) -> bool
+    requires non_neg_len: len >= 0 && len <= MAX_NAV_HISTORY
+    ensures exact: result == (len > 1 && cur >= 0 && cur < len - 1)
+{
+    return len > 1 && cur >= 0 && cur < len - 1;
+}
+
+fn clamp_term_tab(idx: i32, count: i32) -> i32
+    requires valid_cnt: count >= 1 && count <= MAX_TERM_TABS
+    ensures bounded: result >= 0 && result < count
+{
+    if idx < 0 { return 0; }
+    if idx >= count { return count - 1; }
+    return idx;
+}
+
+fn harness_default_model_short(h: i32) -> const u8[:] {
+    if h == HARNESS_CLAUDE { return "Claude · Sonnet"; }
+    if h == HARNESS_CODEX { return "Codex · GPT-5"; }
+    if h == HARNESS_OPENCODE { return "OpenCode"; }
+    if h == HARNESS_CURSOR { return "Cursor Agent"; }
+    if h == HARNESS_DEVIN { return "Devin"; }
+    if h == HARNESS_HERMES { return "Hermes"; }
+    if h == HARNESS_PI { return "Pi"; }
+    return "Custom";
+}
+
+fn billet_capability_label(role: i32, zh: bool) -> const u8[:] {
+    if role == BILLET_O { return if zh { "仅指挥" } else { "Command only" }; }
+    if role == BILLET_B || role == BILLET_R { return if zh { "可写代码" } else { "Code write" }; }
+    if role == BILLET_M { return if zh { "仅集成" } else { "Integrate" }; }
+    if role == BILLET_S { return if zh { "复盘与文档" } else { "Review & docs" }; }
+    if role == BILLET_I { return if zh { "专项支援" } else { "Specialist" }; }
+    return if zh { "仅文档" } else { "Docs only" };
+}
+
+fn billet_flow_label(role: i32, zh: bool) -> const u8[:] {
+    if role == BILLET_O { return if zh { "统筹 B · R" } else { "Leads B · R" }; }
+    if role == BILLET_B || role == BILLET_R { return "← O · ⇢ I"; }
+    if role == BILLET_M || role == BILLET_S { return "← B + R"; }
+    if role == BILLET_I { return if zh { "⇠ B · R 升级支援" } else { "⇠ B · R Escalation" }; }
+    return if zh { "旁路 · O / M / S" } else { "Sidecar · O/M/S" };
+}
+
 fn clamp_settings_tab(tab: i32) -> i32
     ensures bounded: result >= 0 && result < SET_TAB_COUNT
     ensures preserves: tab < 0 || tab >= SET_TAB_COUNT || result == tab
@@ -2004,13 +2168,15 @@ fn effort_cli_name(effort: i32) -> const u8[:] {
 }
 
 fn settings_tab_label(tab: i32, zh: bool) -> const u8[:] {
-    if tab == SET_TAB_GENERAL { return if zh { "通用设置" } else { "General" }; }
-    if tab == SET_TAB_PROVIDERS { return if zh { "智能体与引擎" } else { "Providers" }; }
-    if tab == SET_TAB_ORCHESTRATION { return if zh { "7 岗位编排" } else { "Orchestration" }; }
-    if tab == SET_TAB_SKILLS { return if zh { "13 战术技能" } else { "Skills" }; }
-    if tab == SET_TAB_MCP { return if zh { "MCP 服务" } else { "MCP Servers" }; }
-    if tab == SET_TAB_PROJECTS { return if zh { "项目与工作树" } else { "Projects" }; }
-    return if zh { "已归档对话" } else { "Archived" };
+    if tab == SET_TAB_GENERAL { return if zh { "通用" } else { "General" }; }
+    if tab == SET_TAB_PROVIDERS { return if zh { "提供方" } else { "Providers" }; }
+    if tab == SET_TAB_ORCHESTRATION { return if zh { "编排" } else { "Orchestration" }; }
+    if tab == SET_TAB_SKILLS { return if zh { "战术技能" } else { "Skills" }; }
+    if tab == SET_TAB_MCP { return if zh { "MCP" } else { "MCP Servers" }; }
+    if tab == SET_TAB_PROJECTS { return if zh { "项目" } else { "Projects" }; }
+    if tab == SET_TAB_ARCHIVED { return if zh { "已归档" } else { "Archived" }; }
+    if tab == SET_TAB_GITHUB { return "GitHub"; }
+    return if zh { "快捷键" } else { "Shortcuts" };
 }
 
 fn parse_gh_pr_list_json(raw: const u8[:], out: PullRequestItem[>..]&) {
@@ -2055,7 +2221,11 @@ fn slash_cmd_name(idx: i32) -> const u8[:] {
     if idx == 7 { return "/goal"; }
     if idx == 8 { return "/settings"; }
     if idx == 9 { return "/dispatch"; }
-    return "/stop";
+    if idx == 10 { return "/stop"; }
+    if idx == 11 { return "/clear"; }
+    if idx == 12 { return "/archive"; }
+    if idx == 13 { return "/prs"; }
+    return "/rename ";
 }
 
 fn slash_cmd_desc(idx: i32, zh: bool) -> const u8[:] {
@@ -2069,7 +2239,11 @@ fn slash_cmd_desc(idx: i32, zh: bool) -> const u8[:] {
     if idx == 7 { return if zh { "开关目标模式与 Token 预算" } else { "Toggle Goal Mode token budget" }; }
     if idx == 8 { return if zh { "打开完整 KCode 设置" } else { "Open full KCode Settings" }; }
     if idx == 9 { return if zh { "按 7 岗位编排派发子任务 (/dispatch B ...)" } else { "Dispatch a billet task (/dispatch B ...)" }; }
-    return if zh { "停止当前正在运行的智能体" } else { "Stop active agent run" };
+    if idx == 10 { return if zh { "停止当前正在运行的智能体" } else { "Stop active agent run" }; }
+    if idx == 11 { return if zh { "清空当前会话消息记录" } else { "Clear active thread transcript" }; }
+    if idx == 12 { return if zh { "归档当前对话" } else { "Archive active thread" }; }
+    if idx == 13 { return if zh { "打开右侧 Pull Requests 面板" } else { "Open Pull Requests panel" }; }
+    return if zh { "重命名当前对话 (/rename 新标题)" } else { "Rename active thread (/rename title)" };
 }
 
 fn push_mcp_preset(out: McpServerConfig[>..]&, id: const u8[:], name: const u8[:],

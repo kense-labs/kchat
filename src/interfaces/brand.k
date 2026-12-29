@@ -336,7 +336,7 @@ fn load_icons(images: desktop::Images&) -> bool {
                 } else {
                     var mask = kgpui::StrokeMask { .. };
                     if !mask.reset(32, 48) || !mask.fill_svg(shape) { return false; }
-                    let neutral_tail = if dark { theme::hex(0x292929) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xeeeeee) };
+                    let neutral_tail = if dark { theme::hex(0x383838) } else if side == 2 { theme::hex(0xffffff) } else { theme::hex(0xeeeeee) };
                     mask.tint(neutral_tail);
                     if !desktop::upload_asset(images, tail(side != 0, dark, side == 2, theme::ACCENT_NEUTRAL, dir_r), mask.rgba[..]) { return false; }
                 }
