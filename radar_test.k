@@ -38,6 +38,23 @@ fn main() {
     assert(radar::score_item(50, 10000000, 10000000, 1000, 0) > radar::score_item(50, 10000000, 10000000 - 8 * 86400000, 0, 0));
     assert(radar::score_horizon_item(70, 10000000, 10000000, 500, 0, "Open source compiler release", "Substantive release notes with benchmarks and architecture details") >
            radar::score_horizon_item(70, 10000000, 10000000, 500, 0, "Who is hiring? (Dec 2026)", ""));
+    // Every editorial signal combination keeps the original bounded scoring table.
+    assert(radar::clamp_editorial_delta(false, false, false, false) == 0);
+    assert(radar::clamp_editorial_delta(true, false, false, false) == 6);
+    assert(radar::clamp_editorial_delta(false, true, false, false) == 4);
+    assert(radar::clamp_editorial_delta(false, false, true, false) == 2);
+    assert(radar::clamp_editorial_delta(true, true, false, false) == 10);
+    assert(radar::clamp_editorial_delta(true, false, true, false) == 8);
+    assert(radar::clamp_editorial_delta(false, true, true, false) == 6);
+    assert(radar::clamp_editorial_delta(true, true, true, false) == 12);
+    assert(radar::clamp_editorial_delta(false, false, false, true) == -10);
+    assert(radar::clamp_editorial_delta(true, false, false, true) == -4);
+    assert(radar::clamp_editorial_delta(false, true, false, true) == -6);
+    assert(radar::clamp_editorial_delta(false, false, true, true) == -8);
+    assert(radar::clamp_editorial_delta(true, true, false, true) == 0);
+    assert(radar::clamp_editorial_delta(true, false, true, true) == -2);
+    assert(radar::clamp_editorial_delta(false, true, true, true) == -4);
+    assert(radar::clamp_editorial_delta(true, true, true, true) == 2);
 
     // Editorial profile classification
     assert(radar::classify_profile(radar::SOURCE_HACKER_NEWS, "tech-news", "OpenAI releases new LLM agent", "", "https://openai.com") == "ai-frontier");

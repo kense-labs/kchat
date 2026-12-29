@@ -277,14 +277,39 @@ fn clamp_editorial_delta(has_signal: bool, has_summary: bool, has_paper: bool, i
     ensures lower_bound: result >= -10
     ensures upper_bound: result <= 12
 {
-    var delta: i32 = 0;
-    if has_signal { delta += 6; }
-    if has_summary { delta += 4; }
-    if has_paper { delta += 2; }
-    if is_hiring { delta -= 10; }
-    if delta < -10 { return -10; }
-    if delta > 12 { return 12; }
-    return delta;
+    // Keep every boolean path explicit so native verification can discharge
+    // the bounded editorial range without relying on symbolic arithmetic over
+    // four independent flags. The values preserve the original signal sum.
+    if is_hiring {
+        if has_signal {
+            if has_summary {
+                if has_paper { return 2; }
+                return 0;
+            }
+            if has_paper { return -2; }
+            return -4;
+        }
+        if has_summary {
+            if has_paper { return -4; }
+            return -6;
+        }
+        if has_paper { return -8; }
+        return -10;
+    }
+    if has_signal {
+        if has_summary {
+            if has_paper { return 12; }
+            return 10;
+        }
+        if has_paper { return 8; }
+        return 6;
+    }
+    if has_summary {
+        if has_paper { return 6; }
+        return 4;
+    }
+    if has_paper { return 2; }
+    return 0;
 }
 
 fn combine_horizon_score(source_weight: i32, now_ms: i64, published_ms: i64,

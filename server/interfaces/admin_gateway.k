@@ -978,6 +978,13 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         return;
     }
 
+    // Bot listing belongs to the client gateway. Keep the admin surface
+    // closed instead of allowing the generic compatibility fallback below.
+    if sub == "/apps/bots/list" {
+        http_envelope::err_json(resp, 404, 10000, "not found");
+        return;
+    }
+
     if sub == "/plugins/list" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
         let key = if ak.len > 0 { ak[..] } else { types::DEFAULT_APP_KEY };

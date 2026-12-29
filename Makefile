@@ -131,6 +131,8 @@ e2e: layers build/e2e_live build/cli_live build/session_live build/admission_liv
 	  test -s "$$test_dir/kchat.db"; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_LIVE_E2E=1 ./build/e2e_live; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/cli_live; \
+	  wait_for_api() { i=0; while [ $$i -lt 90 ]; do if curl --max-time 2 -fsS http://127.0.0.1:9001/health >/dev/null 2>&1; then return 0; fi; i=$$((i + 1)); sleep 1; done; echo 'kchat e2e: API did not drain after Radar sync' >&2; return 1; }; \
+	  wait_for_api; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live; \
 	  KCHAT_ADMIN_TEST_DB=isolated python3 -B scripts/test_admin_console.py
 
