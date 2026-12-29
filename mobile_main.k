@@ -104,6 +104,9 @@ var g_img_dl_active:    bool                    = false;
 var g_last_img_bytes:   u8[>..]                 = [];
 var g_pending_perm_action: i32                  = 0; // 1=camera, 3=voice_hold
 var g_pending_perm_req_id: i32                  = 0;
+var g_voice_press_pending: bool                 = false;
+var g_voice_resume_after_permission: bool       = false;
+var g_voice_resume_attempt_ms: i64              = 0;
 var g_record_selection = mobile_media::Selection { .. };
 var g_upd_dl_start_ms:  i64                     = 0;
 var g_system_motion_disabled: bool              = false;
@@ -751,6 +754,7 @@ fn start_mobile_recording() {
         g_ui.voice_rec_path.clear();
         if mobile_host::is_mobile_host() {
             g_pending_perm_action = 3;
+            g_voice_resume_after_permission = true;
             mobile_host::request_permission(mobile_host::PERM_MICROPHONE);
         } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Microphone unavailable","当前宿主不支持录音")); }
     }
@@ -3103,6 +3107,14 @@ fn update_mobile_visibility() {
 }
 
 fn pump_runtime() {
+    if g_voice_resume_after_permission && g_voice_press_pending && !g_in_bg && !g_ui.voice_recording {
+        let now = ws_client::mono_ms();
+        if g_voice_resume_attempt_ms == 0 || now - g_voice_resume_attempt_ms >= 160 {
+            g_voice_resume_attempt_ms = now;
+            g_voice_resume_after_permission = false;
+            start_mobile_recording();
+        }
+    }
     g_ui.member_generation = g_net.auth_seq;
     if g_ui.member_change.uid.len > 0 && !mobile_members::current(g_ui.member_change,g_st,g_net.auth_seq) {
         if g_ui.confirm_action == mobile_theme::ACT_MEMBER_MENU || member_action(g_ui.confirm_action) { dismiss_mobile_confirmation(); }
@@ -3816,6 +3828,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
             }
             // Physical Hold-to-Talk engagement on "按住 说话" bar
             if hz0.action == mobile_theme::ACT_VOICE_REC_TOGGLE && g_ui.voice_mode {
+                g_voice_press_pending = true;
                 start_mobile_recording();
             }
         } else {
@@ -3941,6 +3954,9 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         return g_ui.tap_counter;
     }
     if phase == 2 && g_ui.touch_active {
+        g_voice_press_pending = false;
+        g_voice_resume_after_permission = false;
+        g_voice_resume_attempt_ms = 0;
         g_ui.touch_active = false;
         if g_ui.motion.sheet_dragging {
             g_ui.motion.sheet_dragging = false;
@@ -4464,6 +4480,9 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     g_pending_perm_action = 0;
     g_pending_perm_req_id = 0;
     if granted == 0 {
+        g_voice_press_pending = false;
+        g_voice_resume_after_permission = false;
+        g_voice_resume_attempt_ms = 0;
         if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id == g_ui.media_selection.id {
             g_ui.media_selection = mobile_media::Selection { .. };
         }
@@ -4474,7 +4493,16 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id > 0 {
         mobile_host::pick_media(req_id, mobile_host::MEDIA_CAMERA);
     } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 3 {
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone ready · hold to talk", "麦克风已授权，请按住说话"));
+        // Keep the original press alive across the native permission dialog.
+        // Android and iOS both suspend the touch stream while the dialog is
+        // visible.  If the user is still holding the button, resume capture
+        // on the next foreground frame so the first permission grant does
+        // not turn into a dead press that requires a second gesture.
+        g_voice_resume_after_permission = g_voice_press_pending;
+        g_voice_resume_attempt_ms = 0;
+        if !g_voice_press_pending {
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone ready · hold to talk", "麦克风已授权，请按住说话"));
+        }
     }
     return granted;
 }
