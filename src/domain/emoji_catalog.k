@@ -1,7 +1,7 @@
 namespace emoji_catalog;
 
 import std;
-import src.domain.emoji_data;
+import .emoji_data;
 
 const COUNT: i32 = 3963;
 

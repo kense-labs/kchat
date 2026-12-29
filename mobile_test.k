@@ -1870,6 +1870,10 @@ fn test_motion_engine_and_midframes() {
     assert(p < p_mid && p > 0);
     let p_rev = mobile_motion::step_progress(p, true, 16, 280, 200, false);
     assert(p_rev > p);
+    assert(mobile_motion::advance_progress(0, true, 1, 2000, 2000) == 1);
+    assert(mobile_motion::advance_progress(1000, false, 1, 2000, 2000) == 999);
+    assert(mobile_motion::advance_progress(999, true, 32, 16, 16) == 1000);
+    assert(mobile_motion::advance_progress(1, false, 32, 16, 16) == 0);
 
     // Critically-damped spring converges smoothly to exact target with vel == 0
     var spos: i32 = 0;

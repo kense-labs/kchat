@@ -554,7 +554,7 @@ fn can_export_photo(viewer: bool, visible: bool, same: bool, bytes: i64) -> bool
 fn restored_offset(below: i32, height: i32, top: i32, viewport: i32, limit: i32) -> i32
     requires nonnegative: below >= 0 && height >= 0 && viewport >= 0 && limit >= 0
     ensures bounded: result >= 0 && result <= limit
-    ensures position: result == 0 || result == limit || result == (below as i64) + height + top - viewport
+    ensures position: result == 0 || result == limit || result == below + height + top - viewport
 {
     let offset = (below as i64) + height + top - viewport;
     if offset <= 0 { return 0; }
