@@ -3,7 +3,13 @@ set -euo pipefail
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
+if [ -z "${KACT_BIN:-}" ]; then
+  if [ -x "$ROOT/../kact/build/kact" ]; then
+    KACT_BIN="$ROOT/../kact/build/kact"
+  else
+    KACT_BIN="$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)"
+  fi
+fi
 KACT_CONCURRENCY="${KACT_CONCURRENCY:-1}"
 export KACT_BIN
 if [ -z "${K_BIN:-}" ]; then
@@ -166,14 +172,15 @@ trap cleanup EXIT
 T_VM_0=$(date +%s)
 if [ "$NEED_VM" = "1" ]; then
   VM_READY=0
-  if "$KACT_BIN" vm probe "$VM_NAME" 2>/dev/null | grep -q '"sshTcpReachable":true'; then
+  if "$KACT_BIN" vm probe "$VM_NAME" 2>/dev/null | grep -qE '"sshTcpReachable":true|"sshReady":true'; then
     VM_READY=1
   else
     VM_STARTED_BY_US=1
   fi
   if [ "$VM_READY" = "0" ]; then
-    "$KACT_BIN" vm start "$VM_NAME" --wait >/dev/null
+    "$KACT_BIN" vm start "$VM_NAME" --ram 16384 --wait >/dev/null
   fi
+  "$KACT_BIN" vm ssh "$VM_NAME" -- 'if [ ! -f /swapfile ]; then fallocate -l 16G /swapfile && chmod 600 /swapfile && mkswap /swapfile; fi; swapon /swapfile >/dev/null 2>&1 || true; ip link set eth0 up; if ! ip -4 addr show eth0 | grep -q "inet "; then dhcpcd -4 -w --timeout 20 eth0; fi; getent hosts www.sqlite.org >/dev/null'
   bash scripts/ci/stage-c.sh
 elif printf '%s' "$TARGETS" | grep -q 'darwin-x64'; then
   STAGE_LOCAL_ONLY=1 bash scripts/ci/stage-c.sh

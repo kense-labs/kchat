@@ -4913,6 +4913,12 @@ fn main() {
                 st.modal = chat_state::MODAL_MEMBERS;
                 assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
                 host.dirty = true;
+            } else if smoke_frame == 51 {
+                // Frame 52: Dismiss the members modal so Settings and the emoji picker are unobstructed.
+                st.modal = chat_state::MODAL_NONE;
+                st.nav = chat_state::NAV_CHATS;
+                assert(kchat_ui::render_kchat(elements, tree, host.state, host.viewport, st, active_field, ui_dpi, faces[..], fonts.default_size, fonts.scale, mono_faces[..]));
+                host.dirty = true;
             } else if smoke_frame == 52 {
                 // Frame 53: Settings 2.0 General (Auto/Dark/Light + Font Size Large + Compact density)
                 st.nav = chat_state::NAV_SETTINGS;

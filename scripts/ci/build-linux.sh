@@ -3,10 +3,14 @@ set -euo pipefail
 
 HOME="${HOME:-/root}"
 export HOME
+if [ ! -d "$HOME/sysroot/usr" ] && [ -d /home/roylin/sysroot/usr ]; then
+  HOME=/home/roylin
+  export HOME
+fi
 ARCH="${1:?usage: build-linux.sh <arm64|x64>}"
 STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; else printf '%s' "$HOME/kchat-cross"; fi)}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.28}"
+VERSION="${VERSION:-0.2.29}"
 OUT="$STAGE/linux-$ARCH"
 DIST="$STAGE/dist"
 mkdir -p "$OUT/cmake" "$OUT/bin" "$DIST"
@@ -22,6 +26,14 @@ elif [ "$ARCH" = "x64" ]; then
   DEB_ARCH="amd64"
   EXPECT_FILE="x86-64"
   CC_BIN="$HOME/tools/bin/x64cc"
+  export PKG_CONFIG_SYSROOT_DIR="$HOME/sysroot"
+  export PKG_CONFIG_LIBDIR="$HOME/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:$HOME/sysroot/usr/lib/pkgconfig:$HOME/sysroot/usr/share/pkgconfig"
+  if [ -f "$OUT/cmake/CMakeCache.txt" ] && ! grep -Fq "$HOME/sysroot" "$OUT/cmake/CMakeCache.txt"; then
+    rm -rf "$OUT/cmake"
+  fi
+  if [ -f "$OUT/cmake/libk_gfx.a" ] && [ -f "$OUT/cmake/CMakeCache.txt" ] && grep -Fq "/usr/lib/aarch64-linux-gnu" "$OUT/cmake/CMakeCache.txt"; then
+    rm -rf "$OUT/cmake"
+  fi
   CMAKE_EXTRA=(
     -DCMAKE_SYSTEM_NAME=Linux
     -DCMAKE_SYSTEM_PROCESSOR=x86_64
@@ -59,21 +71,15 @@ if command -v ccache >/dev/null 2>&1; then
   CC_WRAP=(ccache)
 fi
 
-PID_SRV=""
-PID_CLI=""
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$OUT/bin/kchat-server" ] || [ "$STAGE/src/kchat_server.c" -nt "$OUT/bin/kchat-server" ]; then
-  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w -Wno-int-conversion "$STAGE/src/kchat_server.c" -o "$OUT/bin/kchat-server" -lm -pthread -ldl &
-  PID_SRV=$!
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w -Wno-int-conversion "$STAGE/src/kchat_server.c" -o "$OUT/bin/kchat-server" -lm -pthread -ldl
 fi
 
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$OUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat" ]; then
   ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$CC_BIN" -O1 -w -Wno-int-conversion "$STAGE/src/kchat_client.c" \
     "$OUT/cmake/libk_gfx.a" "$OUT/cmake/libk_audio.a" "$OUT/cmake/SDL/libSDL3.a" "$OUT/cmake/libk_ui.a" \
-    -lm -pthread -ldl -o "$OUT/bin/kchat" &
-  PID_CLI=$!
+    -lm -pthread -ldl -o "$OUT/bin/kchat"
 fi
-[ -n "$PID_SRV" ] && wait "$PID_SRV"
-[ -n "$PID_CLI" ] && wait "$PID_CLI"
 
 file "$OUT/bin/kchat" "$OUT/bin/kchat-server"
 file "$OUT/bin/kchat" | grep -q "$EXPECT_FILE"

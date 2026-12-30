@@ -5,7 +5,13 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STAGE="${KCHAT_STAGE:-$HOME/.cache/kchat-cross-stage}"
 REMOTE_HOST="${KCHAT_LINUX_RUNNER:-krun-arm64}"
-KACT_BIN="${KACT_BIN:-$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)}"
+if [ -z "${KACT_BIN:-}" ]; then
+  if [ -x "$ROOT/../kact/build/kact" ]; then
+    KACT_BIN="$ROOT/../kact/build/kact"
+  else
+    KACT_BIN="$(command -v kact || echo /Volumes/GXF-Q-8T/kense/kact/build/kact)"
+  fi
+fi
 REMOTE_MODE="ssh"
 
 mkdir -p "$STAGE/src" "$STAGE/native/deps" "$STAGE/assets" "$STAGE/scripts"
@@ -137,5 +143,6 @@ else
   copy_tree_through_kact "$STAGE/assets" "$KACT_REMOTE_ROOT/assets"
   copy_tree_through_kact "$STAGE/scripts" "$KACT_REMOTE_ROOT/scripts"
   copy_tree_through_kact "$STAGE/native" "$KACT_REMOTE_ROOT/native"
+  "$KACT_BIN" vm ssh "$REMOTE_HOST" -- "mkdir -p /root/kchat-cross/scripts && cp -a $KACT_REMOTE_ROOT/scripts/. /root/kchat-cross/scripts/ && cp -a $KACT_REMOTE_ROOT/k.kcl /root/kchat-cross/k.kcl && cp -a $KACT_REMOTE_ROOT/src $KACT_REMOTE_ROOT/assets $KACT_REMOTE_ROOT/native /root/kchat-cross/"
 fi
 echo "[stage-c] OK"

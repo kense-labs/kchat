@@ -3,12 +3,16 @@ set -euo pipefail
 
 HOME="${HOME:-/root}"
 export HOME
+if [ ! -f "$HOME/.cache/cargo-xwin/xwin/sdk/include/um/windows.h" ] && [ -f /home/roylin/.cache/cargo-xwin/xwin/sdk/include/um/windows.h ]; then
+  HOME=/home/roylin
+  export HOME
+fi
 ARCH="${1:?usage: build-windows.sh <arm64|x64>}"
 STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; else printf '%s' "$HOME/kchat-cross"; fi)}"
 LLVM="${LLVM_BIN:-/usr/lib/llvm-20/bin}"
 XWIN="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.28}"
+VERSION="${VERSION:-0.2.29}"
 OUT="$STAGE/win32-$ARCH"
 DIST="$STAGE/dist"
 
@@ -35,6 +39,8 @@ else
 fi
 
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -f "$OUT/cmake/k_gfx.lib" ]; then
+  rm -rf "$OUT/cmake"
+  mkdir -p "$OUT/cmake"
   cat > "$OUT/toolchain.cmake" <<EOF
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR ${PROC})
@@ -75,54 +81,44 @@ if command -v ccache >/dev/null 2>&1; then
   CC_WRAP=(ccache)
 fi
 
-PID_SRV=""
-PID_CLI=""
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat-server.exe" ] || [ "$STAGE/src/kchat_server.c" -nt "$OUT/bin/kchat-server.exe" ]; then
-  (
-    ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
-      -idirafter "$XWIN/crt/include" \
-      -idirafter "$XWIN/sdk/include/ucrt" \
-      -idirafter "$XWIN/sdk/include/um" \
-      -idirafter "$XWIN/sdk/include/shared" \
-      -c "$STAGE/src/kchat_server.c" -o "$OUT/kchat_server.obj"
-    "$LLVM/lld-link" /nologo "/machine:$MACHINE" /subsystem:console \
-      "/libpath:$XWIN/crt/lib/$XWIN_ARCH" \
-      "/libpath:$XWIN/sdk/lib/ucrt/$XWIN_ARCH" \
-      "/libpath:$XWIN/sdk/lib/um/$XWIN_ARCH" \
-      libcmt.lib libvcruntime.lib libucrt.lib oldnames.lib \
-      kernel32.lib ws2_32.lib bcrypt.lib advapi32.lib user32.lib \
-      "$OUT/kchat_server.obj" "/out:$OUT/bin/kchat-server.exe"
-  ) &
-  PID_SRV=$!
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
+    -idirafter "$XWIN/crt/include" \
+    -idirafter "$XWIN/sdk/include/ucrt" \
+    -idirafter "$XWIN/sdk/include/um" \
+    -idirafter "$XWIN/sdk/include/shared" \
+    -c "$STAGE/src/kchat_server.c" -o "$OUT/kchat_server.obj"
+  "$LLVM/lld-link" /nologo "/machine:$MACHINE" /subsystem:console \
+    "/libpath:$XWIN/crt/lib/$XWIN_ARCH" \
+    "/libpath:$XWIN/sdk/lib/ucrt/$XWIN_ARCH" \
+    "/libpath:$XWIN/sdk/lib/um/$XWIN_ARCH" \
+    libcmt.lib libvcruntime.lib libucrt.lib oldnames.lib \
+    kernel32.lib ws2_32.lib bcrypt.lib advapi32.lib user32.lib \
+    "$OUT/kchat_server.obj" "/out:$OUT/bin/kchat-server.exe"
 fi
 
 if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat.exe" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat.exe" ]; then
-  (
-    printf '1 ICON "%s"\n' "$STAGE/assets/kchat.ico" > "$OUT/kchat.rc"
-    "$LLVM/llvm-rc" /FO "$OUT/kchat.res" "$OUT/kchat.rc"
-    ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
-      -idirafter "$XWIN/crt/include" \
-      -idirafter "$XWIN/sdk/include/ucrt" \
-      -idirafter "$XWIN/sdk/include/um" \
-      -idirafter "$XWIN/sdk/include/shared" \
-      -idirafter "$XWIN/sdk/include/winrt" \
-      -c "$STAGE/src/kchat_client.c" -o "$OUT/kchat_client.obj"
-    "$LLVM/lld-link" /nologo "/machine:$MACHINE" /subsystem:windows /entry:mainCRTStartup \
-      "/libpath:$XWIN/crt/lib/$XWIN_ARCH" \
-      "/libpath:$XWIN/sdk/lib/ucrt/$XWIN_ARCH" \
-      "/libpath:$XWIN/sdk/lib/um/$XWIN_ARCH" \
-      "$OUT/kchat_client.obj" "$OUT/kchat.res" \
-      "$OUT/cmake/k_gfx.lib" "$OUT/cmake/k_audio.lib" "$OUT/cmake/SDL/SDL3-static.lib" "$OUT/cmake/k_ui.lib" \
-      libcmt.lib libvcruntime.lib libucrt.lib oldnames.lib \
-      kernel32.lib user32.lib gdi32.lib winmm.lib imm32.lib ole32.lib oleaut32.lib \
-      version.lib uuid.lib advapi32.lib setupapi.lib shell32.lib ws2_32.lib bcrypt.lib \
-      cfgmgr32.lib dxguid.lib comdlg32.lib shlwapi.lib \
-      "/out:$OUT/bin/kchat.exe"
-  ) &
-  PID_CLI=$!
+  printf '1 ICON "%s"\n' "$STAGE/assets/kchat.ico" > "$OUT/kchat.rc"
+  "$LLVM/llvm-rc" /FO "$OUT/kchat.res" "$OUT/kchat.rc"
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
+    -idirafter "$XWIN/crt/include" \
+    -idirafter "$XWIN/sdk/include/ucrt" \
+    -idirafter "$XWIN/sdk/include/um" \
+    -idirafter "$XWIN/sdk/include/shared" \
+    -idirafter "$XWIN/sdk/include/winrt" \
+    -c "$STAGE/src/kchat_client.c" -o "$OUT/kchat_client.obj"
+  "$LLVM/lld-link" /nologo "/machine:$MACHINE" /subsystem:windows /entry:mainCRTStartup \
+    "/libpath:$XWIN/crt/lib/$XWIN_ARCH" \
+    "/libpath:$XWIN/sdk/lib/ucrt/$XWIN_ARCH" \
+    "/libpath:$XWIN/sdk/lib/um/$XWIN_ARCH" \
+    "$OUT/kchat_client.obj" "$OUT/kchat.res" \
+    "$OUT/cmake/k_gfx.lib" "$OUT/cmake/k_audio.lib" "$OUT/cmake/SDL/SDL3-static.lib" "$OUT/cmake/k_ui.lib" \
+    libcmt.lib libvcruntime.lib libucrt.lib oldnames.lib \
+    kernel32.lib user32.lib gdi32.lib winmm.lib imm32.lib ole32.lib oleaut32.lib \
+    version.lib uuid.lib advapi32.lib setupapi.lib shell32.lib ws2_32.lib bcrypt.lib \
+    cfgmgr32.lib dxguid.lib comdlg32.lib shlwapi.lib \
+    "/out:$OUT/bin/kchat.exe"
 fi
-[ -n "$PID_SRV" ] && wait "$PID_SRV"
-[ -n "$PID_CLI" ] && wait "$PID_CLI"
 
 # The K runtime loads SQLite when the server starts, even for PostgreSQL.
 # Verify the official archive against https://www.sqlite.org/download.html
@@ -130,6 +126,9 @@ fi
 SQLITE_ZIP="sqlite-dll-win-${ARCH}-3550000.zip"
 mkdir -p "$STAGE/runtime-cache"
 SQLITE_ARCHIVE="$STAGE/runtime-cache/$SQLITE_ZIP"
+if [ ! -s "$SQLITE_ARCHIVE" ] && [ -s "/home/roylin/kchat-cross/runtime-cache/$SQLITE_ZIP" ]; then
+  cp -f "/home/roylin/kchat-cross/runtime-cache/$SQLITE_ZIP" "$SQLITE_ARCHIVE"
+fi
 if [ ! -s "$SQLITE_ARCHIVE" ]; then
   download="$(mktemp "$STAGE/runtime-cache/.sqlite.XXXXXXXX")"
   trap 'rm -f "$download"' EXIT

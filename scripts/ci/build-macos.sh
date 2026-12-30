@@ -18,7 +18,7 @@ if [ -f "$HOME/.config/kense-signing/env.sh" ]; then
 fi
 
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.28}"
+VERSION="${VERSION:-0.2.29}"
 DIST="$ROOT/dist"
 SIGN_ID="${MACOS_SIGN_IDENTITY:-${APPLE_SIGNING_IDENTITY:-Developer ID Application: Lijin Zhu (5L9P7TS6DM)}}"
 REQUIRE_SIGNED="${REQUIRE_MACOS_SIGNED:-1}"
@@ -68,7 +68,8 @@ elif [ "$ARCH" = "x64" ]; then
     PID_SRV=$!
   fi
   if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
-    RT_C="$ROOT/../klang/build/gen/runtime/k_runtime.c"
+    RT_C="$XOUT/k_runtime.c"
+    "$K_BIN" --emit-runtime "$RT_C"
     if [ -f "$RT_C" ]; then
       "$K_BIN" --locked --offline -O2 -o "$XOUT/kchat_client_prog.c" "$ROOT/main.k"
       ${CC_WRAP[@]+"${CC_WRAP[@]}"} /usr/bin/cc -arch x86_64 -mmacosx-version-min=13.3 -O2 -w -c "$RT_C" -o "$XOUT/k_runtime.o"
