@@ -11,6 +11,10 @@ lock:
 
 build: build-server build-client build-cli
 
+.PHONY: test-windows-sqlite-binding
+test-windows-sqlite-binding:
+	python3 -B scripts/ci/test-windows-sqlite-binding.py
+
 .PHONY: build-cli install-cli
 build-cli: build/cli/kchat
 
