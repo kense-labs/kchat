@@ -28,6 +28,7 @@ import server.infrastructure.push_tokens;
 import server.infrastructure.fcm;
 import server.infrastructure.file_repo;
 import server.application.auth_service;
+import server.application.qr_login_service;
 import server.domain.admin_policy;
 import server.application.admission_service;
 import server.interfaces.admission_http;
@@ -93,6 +94,50 @@ fn rate_limit_allow(scope: const u8[:], identity: const u8[:], now_ms: i64) -> b
     RATE_BUCKETS[idx].window_start = now_ms;
     RATE_BUCKETS[idx].count = 1;
     return true;
+}
+
+var QR_RATE_BUCKETS: RateBucket[1024] = [RateBucket { .. }; 1024];
+
+fn qr_rate_allow(scope: const u8[:], identity: const u8[:], now_ms: i64, window_ms: i64, lim: i32) -> bool {
+    if lim <= 0 { return true; }
+    var key: u8[>..] = [];
+    format(key, scope, ":", identity);
+    let h = fnv1a_u64(key[..]);
+    let start_slot = (h % 1024) as! i64;
+    var empty_slot: i64 = -1;
+    var oldest_slot: i64 = start_slot;
+    var oldest_ts: i64 = QR_RATE_BUCKETS[start_slot].window_start;
+    for off in 1024 {
+        let i = (start_slot + off) % 1024;
+        if QR_RATE_BUCKETS[i].key_hash == h {
+            if now_ms - QR_RATE_BUCKETS[i].window_start >= window_ms {
+                QR_RATE_BUCKETS[i].window_start = now_ms;
+                QR_RATE_BUCKETS[i].count = 1;
+                return true;
+            }
+            if QR_RATE_BUCKETS[i].count >= lim { return false; }
+            QR_RATE_BUCKETS[i].count += 1;
+            return true;
+        }
+        if QR_RATE_BUCKETS[i].key_hash == 0 && empty_slot < 0 { empty_slot = i; }
+        if QR_RATE_BUCKETS[i].window_start < oldest_ts {
+            oldest_ts = QR_RATE_BUCKETS[i].window_start;
+            oldest_slot = i;
+        }
+    }
+    let idx = if empty_slot >= 0 { empty_slot } else { oldest_slot };
+    QR_RATE_BUCKETS[idx].key_hash = h;
+    QR_RATE_BUCKETS[idx].window_start = now_ms;
+    QR_RATE_BUCKETS[idx].count = 1;
+    return true;
+}
+
+fn emit_qr_reply(resp: kboot_http::Response&, reply: const qr_login_service::Reply&) {
+    if reply.code == 0 {
+        http_envelope::ok_json(resp, reply.data[..]);
+        return;
+    }
+    http_envelope::err_json(resp, reply.http_status, reply.code, reply.msg[..]);
 }
 
 fn count_nl_items(nl: const u8[:]) -> i64 {
@@ -663,6 +708,46 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
+    if sub == "/auth/qr-login/ticket" {
+        if req.method[..] != "POST" {
+            http_envelope::err_json(resp, 405, 10007, "method not allowed");
+            return;
+        }
+        if !qr_rate_allow("qrt", req.remote_ip[..], now, 60000, 20) {
+            http_envelope::err_json(resp, 429, 18029, "too many requests");
+            return;
+        }
+        var device_name: u8[>..] = [];
+        json_codec::body_str_def(body, "device_name", "", device_name);
+        var origin: u8[>..] = [];
+        http_envelope::resolve_public_url(req, app.app_url[..], 9000, origin);
+        var reply = qr_login_service::Reply { .. };
+        qr_login_service::create_ticket(db, app, device_name[..], origin[..], now, reply);
+        emit_qr_reply(resp, reply);
+        return;
+    }
+    if sub == "/auth/qr-login/poll" {
+        if req.method[..] != "POST" {
+            http_envelope::err_json(resp, 405, 10007, "method not allowed");
+            return;
+        }
+        var ticket_id: u8[>..] = [];
+        var poll_secret: u8[>..] = [];
+        json_codec::body_str_def(body, "ticket_id", "", ticket_id);
+        json_codec::body_str_def(body, "poll_secret", "", poll_secret);
+        let cancel = json_codec::body_bool(body, "cancel", false);
+        var poll_key: u8[>..] = [];
+        format(poll_key, req.remote_ip[..], ":", ticket_id[..]);
+        if !qr_rate_allow("qrp", poll_key[..], now, 1000, 3) {
+            http_envelope::err_json(resp, 429, 18029, "too many requests");
+            return;
+        }
+        var reply = qr_login_service::Reply { .. };
+        qr_login_service::poll_ticket(db, app, ticket_id[..], poll_secret[..], cancel, now, reply);
+        emit_qr_reply(resp, reply);
+        return;
+    }
+
     // Password/SMS/email/QR auth disabled: KChat Wallet sign-in is required.
     if sub == "/register" || sub == "/login" || sub == "/sms_login" || sub == "/sms/login" || sub == "/email/login" ||
        sub == "/sms/send" || sub == "/email/send" || sub == "/login/qrcode" || sub == "/login/qrcode/check" {
@@ -685,6 +770,29 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     let me = me_buf[..];
     if chat_repo::is_user_banned(db, appkey, me) {
         http_envelope::err_json(resp, 403, 11010, "user banned");
+        return;
+    }
+
+    if sub == "/auth/qr-login/scan" || sub == "/auth/qr-login/authorize" || sub == "/auth/qr-login/cancel" {
+        if req.method[..] != "POST" {
+            http_envelope::err_json(resp, 405, 10007, "method not allowed");
+            return;
+        }
+        if !qr_rate_allow("qrm", me, now, 60000, 30) {
+            http_envelope::err_json(resp, 429, 18029, "too many requests");
+            return;
+        }
+        var ticket_id: u8[>..] = [];
+        json_codec::body_str_def(body, "ticket_id", "", ticket_id);
+        var reply = qr_login_service::Reply { .. };
+        if sub == "/auth/qr-login/scan" {
+            qr_login_service::scan_ticket(db, appkey, me, ticket_id[..], now, reply);
+        } else if sub == "/auth/qr-login/authorize" {
+            qr_login_service::authorize_ticket(db, appkey, me, cur_sid[..], ticket_id[..], now, reply);
+        } else {
+            qr_login_service::cancel_ticket(db, appkey, me, ticket_id[..], now, reply);
+        }
+        emit_qr_reply(resp, reply);
         return;
     }
 

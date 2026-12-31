@@ -94,6 +94,7 @@ check: layers
 	$(K) check --locked --offline pb_test.k
 	$(K) check --locked --offline draft_writer_test.k
 	$(K) check --locked --offline session_test.k
+	$(K) check --locked --offline qr_login_test.k
 	$(K) check --locked --offline storage_test.k
 	$(K) check --locked --offline outbox_test.k
 	$(K) check --locked --offline plugin_test.k
@@ -148,6 +149,9 @@ test: layers build/ui_test
 	$(K) --locked --offline --debug pb_test.k
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" $(K) --locked --offline --debug session_test.k
+	$(K) build --locked --offline --debug qr_login_test.k -o build/qr_login_test
+	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
+	  KCHAT_TEST_DIR="$$test_dir" ./build/qr_login_test
 	./build/ui_test
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
