@@ -95,6 +95,7 @@ check: layers
 	$(K) check --locked --offline draft_writer_test.k
 	$(K) check --locked --offline session_test.k
 	$(K) check --locked --offline qr_login_test.k
+	$(K) check --locked --offline qr_codec_test.k
 	$(K) check --locked --offline storage_test.k
 	$(K) check --locked --offline outbox_test.k
 	$(K) check --locked --offline plugin_test.k
@@ -114,6 +115,7 @@ check: layers
 	$(K) check --locked --offline mobile_test.k
 	$(K) check --locked --offline mobile_alert_test.k
 	$(K) verify --locked --offline src/domain/unread.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/qr_login_payload.k --solver builtin --stats
 	$(K) verify --locked --offline server/domain/admin_policy.k --solver builtin --stats
 
 build/ui_test: scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server tests/application -name '*.k')
@@ -152,6 +154,8 @@ test: layers build/ui_test
 	$(K) build --locked --offline --debug qr_login_test.k -o build/qr_login_test
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" ./build/qr_login_test
+	$(K) build --locked --offline --debug qr_codec_test.k -o build/qr_codec_test
+	./build/qr_codec_test
 	./build/ui_test
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e

@@ -192,10 +192,8 @@ fn place(grid: u8[:], n: i64, words: const u8[:]) -> i64 {
     return bit;
 }
 
-fn encode_card(uid: const u8[:], grid: u8[>..]&) -> i64 {
+fn encode_payload(payload: const u8[:], grid: u8[>..]&) -> i64 {
     grid.clear();
-    if !valid_id(uid) { return 0; }
-    let payload = str(LINK_PREFIX,uid);
     let side = side_for(payload.len);
     if side == 0 { return 0; }
     var words: u8[>..] = [];
@@ -205,4 +203,11 @@ fn encode_card(uid: const u8[:], grid: u8[>..]&) -> i64 {
     let bits = place(grid[..],side,words[..]);
     if !complete(side,words.len,bits) { grid.clear(); return 0; }
     return side;
+}
+
+fn encode_card(uid: const u8[:], grid: u8[>..]&) -> i64 {
+    grid.clear();
+    if !valid_id(uid) { return 0; }
+    let payload = str(LINK_PREFIX,uid);
+    return encode_payload(payload[..], grid);
 }
