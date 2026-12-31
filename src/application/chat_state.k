@@ -1140,7 +1140,12 @@ fn migrate_gateway(dir: const u8[:], prefs: preferences::Desktop&, saved: prefer
         if ws_seed.len == 0 || is_legacy_http_gateway(ws_seed[..]) ||
            (seed_host[..] == "212.74.39.37" && !seed_tls && seed_port == 9000) {
             ws_seed.clear();
-            ws_seed.append(DEFAULT_SERVER_URL);
+            ws_seed.append("ws://");
+            var def_host: u8[>..] = [];
+            var def_port: i32 = 0;
+            var def_tls = false;
+            ws_client::parse_endpoint(DEFAULT_SERVER_URL, def_host, def_port, def_tls);
+            ws_seed.append(def_host[..]);
         }
         var upgraded_ws: u8[>..] = [];
         resolve_ws_target(DEFAULT_SERVER_URL, ws_seed[..], !http_bridge::has_mobile_http(), upgraded_ws);

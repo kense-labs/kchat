@@ -1249,10 +1249,7 @@ fn test_gateway_migration_ports() {
     var dir: u8[>..] = [];
     assert(os::create_temp_dir("kchat-gw-port-", dir));
     defer { let _ = os::remove_dir_all(dir[..]); }
-    var expected_ws: u8[>..] = [];
-    chat_state::resolve_ws_target(chat_state::DEFAULT_SERVER_URL, chat_state::DEFAULT_SERVER_URL,
-        !http_bridge::has_mobile_http(), expected_ws);
-    assert(expected_ws.len > 0);
+    let expected_ws = if http_bridge::has_mobile_http() { "ws://212.74.39.37" } else { "wss://212.74.39.37" };
 
     for round in 3 {
         var prefs = preferences::Desktop { device_id: "port-test", .. };
@@ -1279,7 +1276,7 @@ fn test_gateway_migration_ports() {
         if round < 2 {
             assert(prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
             assert(saved.server_url[..] == chat_state::DEFAULT_SERVER_URL);
-            assert(saved.ws_host[..] == expected_ws[..] && disk_saved.ws_host[..] == expected_ws[..]);
+            assert(saved.ws_host[..] == expected_ws && disk_saved.ws_host[..] == expected_ws);
             assert(saved.authorization[..] == "auth-keep" && saved.kchat_token[..] == "token-keep");
             assert(disk_prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
         } else {
