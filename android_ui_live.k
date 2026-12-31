@@ -1,7 +1,6 @@
 // Companion for the APK instrumentation test. The gateway, test wallet and
 // peer exist only in a freshly created local KAct workspace.
 import std;
-import kense_plugin_protocol;
 import os;
 import time;
 import tests.live_wallet;
@@ -304,37 +303,6 @@ fn main() {
         }
     }
     write_stdout("android_ui_live: draft files downloaded in order with original names and caption\n");
-    var card = kplugin::PluginCardEnvelope { version: kplugin::CARD_SCHEMA_V1, .. };
-    kplugin::copy_trunc_str64(card.plugin_id,"kense.ktrade");
-    kplugin::copy_trunc_str32(card.card_type,"trade.chart");
-    kplugin::copy_trunc_str96(card.title,"BTCUSDT 1h");
-    kplugin::copy_trunc_str32(card.source_badge,"DEMO FIXTURE");
-    assert(kplugin::recipe_add_indicator(card.recipe,"ema"));
-    assert(kplugin::recipe_add_indicator(card.recipe,"rsi"));
-    payload.clear();
-    assert(kplugin::encode_card_envelope(card,payload));
-    assert(ws_client::publish(ws,"p_msg",user.user_id[..],message::MSG_CARD,payload[..],3,"apk-trade"));
-    assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"apk-trade",ev) && ev.code == 0);
-    write_stdout("android_ui_live: chart published\n");
-    let trade_start = ws_client::mono_ms();
-    while ws_client::mono_ms()-trade_start < 110000 {
-        sleep_ms(500);
-        q.clear();
-        protocol::enc_qry_hismsgs(user.user_id[..],1,0,20,q);
-        assert(ws_client::query(ws,"trade-history","qry_hismsgs","",q[..]));
-        assert(wait_for(ws,ws_client::EV_QUERY_ACK,"trade-history",ev) && ev.code == 0);
-        hist.clear();
-        protocol::decode_down_msgs_list(ws_client::reply_data(ws,ev),hist);
-        if hist.len >= 12 { break; }
-    }
-    assert(hist.len == 12 && hist[0].sender_id[..] == user.user_id[..] && hist[0].msg_type[..] == message::MSG_CARD);
-    var reply = kplugin::PluginCardEnvelope { .. };
-    assert(kplugin::decode_card_envelope(hist[0].msg_content[..],reply));
-    assert(reply.plugin_id[..] == "kense.ktrade" && reply.card_type[..] == "trade.chart" &&
-        reply.recipe.symbol[..] == "ETHUSDT" && reply.recipe.timeframe[..] == "4h" &&
-        reply.source_badge[..] == "DEMO FIXTURE" && reply.recipe.indicator_count == 4 &&
-        reply.metric_count == 4 && reply.action_count == 2 && starts_with(reply.summary[..],"EMA 9/21:"));
-    write_stdout("android_ui_live: chart recipe, indicators, backtest and source verified\n");
     var extra = api_client::AuthResult { .. };
     sign_in_observer(api,dir[..],PRIMARY,"apk-tablet",extra);
     assert(extra.user_id[..] == user.user_id[..]);
@@ -569,9 +537,14 @@ fn main() {
     protocol::enc_qry_hismsgs(peer.user_id[..],1,0,20,q);
     assert(ws_client::query(tablet,"kept-history","qry_hismsgs","",q[..]));
     assert(wait_for(tablet,ws_client::EV_QUERY_ACK,"kept-history",ev) && ev.code == 0);
-    protocol::decode_down_msgs_list(ws_client::reply_data(tablet,ev),hist);
-    assert(hist.len == 12 && hist[0].msg_type[..] == message::MSG_CARD);
-    write_stdout("android_ui_live: second device confirmed removal, group and 12 history entries retained\n");
+    var retained: protocol::DownMsgPb[>..] = [];
+    protocol::decode_down_msgs_list(ws_client::reply_data(tablet,ev),retained);
+    assert(hist.len == 10 && retained.len == hist.len);
+    for i in hist.len {
+        assert(retained[i].msg_id[..] == hist[i].msg_id[..]);
+        assert(retained[i].msg_type[..] == hist[i].msg_type[..]);
+    }
+    write_stdout("android_ui_live: second device confirmed removal, group and 10 history entries retained\n");
     sleep_ms(2500);
     payload.clear();
     message::build_text_payload("Back after removal",false,"","",false,payload);
@@ -668,7 +641,7 @@ fn main() {
     assert(ws_client::connect(other_ws,origin,"kchat",peer.kchat_token[..],"logout-peer",err));
     assert(wait_for(other_ws,ws_client::EV_CONNECTED,"",ev));
     payload.clear();
-    message::build_text_payload("Alternate account $btc $ETH $BTC https://example.test/$SOL",false,"","",false,payload);
+    message::build_text_payload("Alternate account https://example.test/chat",false,"","",false,payload);
     assert(ws_client::publish(other_ws,"p_msg",alternate.user_id[..],message::MSG_TEXT,payload[..],3,"alternate-message"));
     assert(wait_for(other_ws,ws_client::EV_PUBLISH_ACK,"alternate-message",ev) && ev.code == 0);
     write_stdout("android_ui_live: first session retired and alternate account received its own message\n");

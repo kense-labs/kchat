@@ -1087,3 +1087,82 @@ fn upload_file(c: const ApiClient&, bytes: const u8[:], out: UploadedFile&, err:
     }
     return true;
 }
+
+// ---- Crypto Red Packet & Transfer API (/kchat/v1/pay/*) ----
+
+fn pay_wallet_raw(c: const ApiClient&, body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    return get_envelope(c, "/kchat/v1/pay/wallet", body_out, err);
+}
+
+fn pay_faucet_raw(c: const ApiClient&, asset_code: const u8[:], amount_minor: i64, body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "asset", asset_code, false);
+    json_codec::jb_i64(payload, "amount_minor", amount_minor, true);
+    payload.push('}');
+    return post_envelope(c, "/kchat/v1/pay/faucet", payload[..], body_out, err);
+}
+
+fn pay_create_transfer_raw(c: const ApiClient&, recipient_id: const u8[:], asset_code: const u8[:],
+                           amount_minor: i64, memo: const u8[:], client_tx_id: const u8[:],
+                           nonce: const u8[:], signature: const u8[:], ttl_ms: i64,
+                           body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "recipient_id", recipient_id, false);
+    json_codec::jb_str(payload, "asset", asset_code, true);
+    json_codec::jb_i64(payload, "amount_minor", amount_minor, true);
+    json_codec::jb_str(payload, "memo", memo, true);
+    json_codec::jb_str(payload, "client_tx_id", client_tx_id, true);
+    json_codec::jb_str(payload, "nonce", nonce, true);
+    json_codec::jb_str(payload, "signature", signature, true);
+    if ttl_ms > 0 { json_codec::jb_i64(payload, "ttl_ms", ttl_ms, true); }
+    payload.push('}');
+    return post_envelope(c, "/kchat/v1/pay/transfers", payload[..], body_out, err);
+}
+
+fn pay_get_transfer_raw(c: const ApiClient&, transfer_id: const u8[:], body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    let path = str("/kchat/v1/pay/transfers/", transfer_id);
+    return get_envelope(c, path[..], body_out, err);
+}
+
+fn pay_settle_transfer_raw(c: const ApiClient&, transfer_id: const u8[:], accept: bool, body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    let path = str("/kchat/v1/pay/transfers/", transfer_id, if accept { "/accept" } else { "/decline" });
+    return post_envelope(c, path[..], "{}", body_out, err);
+}
+
+fn pay_create_red_packet_raw(c: const ApiClient&, target_id: const u8[:], channel_type: i32,
+                             kind: i32, asset_code: const u8[:], total_minor: i64, total_count: i64,
+                             greeting: const u8[:], client_tx_id: const u8[:],
+                             nonce: const u8[:], signature: const u8[:], ttl_ms: i64,
+                             body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "target_id", target_id, false);
+    json_codec::jb_i64(payload, "channel_type", channel_type, true);
+    json_codec::jb_i64(payload, "kind", kind, true);
+    json_codec::jb_str(payload, "asset", asset_code, true);
+    json_codec::jb_i64(payload, "total_minor", total_minor, true);
+    json_codec::jb_i64(payload, "total_count", total_count, true);
+    json_codec::jb_str(payload, "greeting", greeting, true);
+    json_codec::jb_str(payload, "client_tx_id", client_tx_id, true);
+    json_codec::jb_str(payload, "nonce", nonce, true);
+    json_codec::jb_str(payload, "signature", signature, true);
+    if ttl_ms > 0 { json_codec::jb_i64(payload, "ttl_ms", ttl_ms, true); }
+    payload.push('}');
+    return post_envelope(c, "/kchat/v1/pay/red-packets", payload[..], body_out, err);
+}
+
+fn pay_get_red_packet_raw(c: const ApiClient&, packet_id: const u8[:], body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    let path = str("/kchat/v1/pay/red-packets/", packet_id);
+    return get_envelope(c, path[..], body_out, err);
+}
+
+fn pay_claim_red_packet_raw(c: const ApiClient&, packet_id: const u8[:], body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    let path = str("/kchat/v1/pay/red-packets/", packet_id, "/claim");
+    return post_envelope(c, path[..], "{}", body_out, err);
+}
+
+fn pay_sweep_raw(c: const ApiClient&, body_out: u8[>..]&, err: u8[>..]&) -> bool {
+    return post_envelope(c, "/kchat/v1/pay/sweep", "{}", body_out, err);
+}

@@ -14,8 +14,8 @@ import src.interfaces.mobile_theme;
 import src.interfaces.mobile_ui_auth;
 import src.interfaces.mobile_ui_tabs;
 import src.interfaces.mobile_ui_chat;
-import src.interfaces.mobile_ui_trade;
 import src.interfaces.mobile_ui_sub;
+import src.interfaces.mobile_pay_ui;
 
 fn draw_edge_shadow(fb: mobile_kmob::FrameBuilder&, x_edge: i32, h: i32, rtl: bool) {
     // Crisp 3-step vertical gradient shadow along the leading edge of a sliding page
@@ -75,8 +75,6 @@ fn render_single_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
         mobile_ui_auth::render_server_cfg(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_AUTH {
         mobile_ui_auth::render_auth_screen(fb, p, st, ui);
-    } else if screen == mobile_nav::SCREEN_TRADE {
-        mobile_ui_trade::render(fb,p,st,ui);
     } else if screen == mobile_nav::SCREEN_GROUP_EDIT {
         mobile_ui_sub::render_group_edit(fb,p,st,ui);
     } else if screen == mobile_nav::SCREEN_FEEDBACK {
@@ -344,6 +342,7 @@ fn render_frame(fb: mobile_kmob::FrameBuilder&, st: const chat_state::KChatState
         mobile_ui_tabs::render_update_sheet(fb, p, st, ui);
     }
     if ui.confirm_action != 0 { mobile_ui_sub::render_confirmation(fb, p, st, ui); }
+    mobile_pay_ui::render_modals(fb, p, st, ui);
     render_toast(fb, p, st, ui);
     return mobile_kmob::encode(fb, out);
 }

@@ -8,7 +8,7 @@ import json;
 import kboot_ddd;
 import http.client;
 import kboot_orm;
-import kense_plugin_protocol;
+import server.domain.plugin_card;
 import server.domain.types;
 import server.domain.plugin_delivery;
 import server.domain.protocol;
@@ -329,23 +329,20 @@ fn enqueue_matching_plugin_events(
 ) {
     enqueue_webhook(db, app_key, msg_id, sender_id, target_id, ch_type, msg_type);
     // Prevent plugin self-echo loops (ignore card replies and bot senders)
-    if msg_type != types::MSG_TEXT || sender_id == "ktrade-bot" { return; }
+    if msg_type != types::MSG_TEXT { return; }
     var text: u8[>..] = [];
-    if !json_codec::body_str(msg_content, "content", text) || text.len == 0 { return; }
-
-    var cmd = kplugin::SlashTradeCmd { .. };
-    var tags = kplugin::CashtagList { .. };
-    let is_slash = kplugin::parse_slash_trade_cmd(text[..], cmd);
-    let tag_cnt = if is_slash { 0 } else { kplugin::extract_cashtags(text[..], tags) };
-    if !is_slash && tag_cnt == 0 { return; }
+    if !json_codec::body_str(msg_content, "content", text) || !starts_with(text[..], "/plugin ") || text.len <= 8 { return; }
+    let command = text[8..];
+    if !plugin_card::valid_id(command) { return; }
 
     let st, e = kboot_orm::db_prepare(db,
-        "SELECT p.plugin_id,p.bot_user_id FROM plugins p LEFT JOIN plugin_bindings b ON b.app_key=p.app_key AND b.plugin_id=p.plugin_id AND b.channel_id=? AND b.channel_type=? WHERE p.app_key=? AND p.enabled=1 AND COALESCE(b.enabled,1)=1 ORDER BY p.plugin_id LIMIT 16");
+        "SELECT p.plugin_id,p.bot_user_id FROM plugins p LEFT JOIN plugin_bindings b ON b.app_key=p.app_key AND b.plugin_id=p.plugin_id AND b.channel_id=? AND b.channel_type=? WHERE p.app_key=? AND p.plugin_id=? AND p.enabled=1 AND COALESCE(b.enabled,1)=1");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     if kboot_orm::sqlite_bind_text(st,1,target_id) != kboot_orm::SQLITE_OK ||
        kboot_orm::sqlite_bind_int(st,2,ch_type) != kboot_orm::SQLITE_OK ||
-       kboot_orm::sqlite_bind_text(st,3,app_key) != kboot_orm::SQLITE_OK { return; }
+       kboot_orm::sqlite_bind_text(st,3,app_key) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,4,command) != kboot_orm::SQLITE_OK { return; }
     var pid: u8[>..] = [];
     var buid: u8[>..] = [];
     var ev_pay: u8[>..] = [];
@@ -362,7 +359,7 @@ fn enqueue_matching_plugin_events(
         json_codec::jb_str(ev_pay, "text", text[..], true);
         json_codec::jb_bool(ev_pay, "autoPush", false, true);
         ev_pay.push('}');
-        let ev_kind = if is_slash { "slash_cmd" } else { "cashtag" };
+        let ev_kind = "slash_cmd";
         let _ = enqueue_plugin_event(db, app_key, pid[..], ev_kind, msg_id, sender_id, target_id, ch_type, ev_pay[..]);
     }
 }
@@ -377,7 +374,7 @@ fn upsert_plugin(
     enabled: bool,
     bot_user_id: const u8[:],
 ) -> bool {
-    if !kplugin::validate_plugin_id(plugin_id) || endpoint_url.len == 0 { return false; }
+    if !plugin_card::valid_id(plugin_id) || endpoint_url.len == 0 { return false; }
     let now = kboot_ddd::now_ms();
     let st, e = kboot_orm::db_prepare(db,
         "INSERT INTO plugins(app_key, plugin_id, name, endpoint_url, manifest_json, enabled, bot_user_id, updated_time) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, plugin_id) DO UPDATE SET name=excluded.name, endpoint_url=excluded.endpoint_url, manifest_json=excluded.manifest_json, enabled=excluded.enabled, bot_user_id=excluded.bot_user_id, updated_time=excluded.updated_time");

@@ -14,21 +14,39 @@ fi
 ROOT_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 OUTPUT="$ROOT_DIR/build/kchat"
 LOG="$ROOT_DIR/build/.kchat-offline-build.log"
+entry=main.k
 build_flags=(--debug -O0)
-if [[ "${1:-}" == --release ]]; then
+compiler=()
+if [[ "${1:-}" == --target ]]; then
+    entry="$2"
+    OUTPUT="$ROOT_DIR/$3"
+    LOG="$ROOT_DIR/build/.$(basename "$3")-offline-build.log"
+    shift 3
+    compiler=("$1")
+    shift
+    build_flags=("$@")
+elif [[ "${1:-}" == --ui-test ]]; then
+    shift
+    entry=ui_test.k
+    OUTPUT="$ROOT_DIR/build/ui_test"
+    LOG="$ROOT_DIR/build/.ui-test-offline-build.log"
+    build_flags=(--debug -O2 --cc "$ROOT_DIR/scripts/ci/ui-test-cc.sh")
+elif [[ "${1:-}" == --release ]]; then
     shift
     OUTPUT="$ROOT_DIR/build/macos-arm64/bin/kchat"
     LOG="$ROOT_DIR/build/.kchat-arm64-build.log"
     build_flags=(-O2)
 fi
-if [[ $# == 0 ]]; then set -- k; fi
-compiler=("$@")
+if [[ ${#compiler[@]} -eq 0 ]]; then
+    if [[ $# == 0 ]]; then set -- k; fi
+    compiler=("$@")
+fi
 NATIVE_ROOT=${KLANG_NATIVE_ROOT:-"$HOME/.klang/build/native"}
 
 mkdir -p "$(dirname "$OUTPUT")"
 
 run_build() {
-    env "${compiler[@]}" build --locked --offline "${build_flags[@]}" main.k -o "$OUTPUT" 2>&1 | tee "$LOG"
+    env "${compiler[@]}" build --locked --offline "${build_flags[@]}" "$entry" -o "$OUTPUT" 2>&1 | tee "$LOG"
 }
 
 if run_build; then

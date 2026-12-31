@@ -21,21 +21,23 @@ fn sample_index(length: i64, position: i64) -> i64
     return if index < 0 { -1 } else { index };
 }
 
-fn color(dark: bool) -> kgpui::Color {
+fn color(dark: bool, discard: bool = false) -> kgpui::Color {
+    if discard { return theme::hex(0xfa5151); }
     return if dark { theme::hex(0x10b981) } else { theme::hex(0x07c160) };
 }
 
 fn paint(scene: kgpui::Scene&, id: i64, box: kgpui::Rect, mask: kgpui::Rect,
-         levels: const f32[:], phase: i32, dark: bool, reduced_motion: bool, now_ms: i64, dpi: f32) {
+         levels: const f32[:], phase: i32, dark: bool, reduced_motion: bool, now_ms: i64, dpi: f32, discard: bool = false, note: bool = false) {
     let frozen = phase == voice::PHASE_FINALIZING;
     if id == INDICATOR {
         let alpha: f32 = if frozen { 0.55 } else if reduced_motion || (now_ms / 380) % 2 == 0 { 1.0 } else { 0.45 };
-        scene.draw(mask, box, color(dark), kgpui::Paint.Fill { box.w * 0.5 }, alpha);
+        scene.draw(mask, box, color(dark,discard), kgpui::Paint.Fill { box.w * 0.5 }, alpha);
     } else if id >= FIRST_BAR && id < FIRST_BAR + BAR_COUNT {
         let index = sample_index(levels.len, id - FIRST_BAR);
         let height = voice::bar_height(if index < 0 { 0.0 } else { levels[index] }) * dpi;
         let alpha: f32 = if frozen { 0.50 } else if index < 0 { 0.28 } else { 0.92 };
         let rect = kgpui::Rect { box.x, box.y + (box.h - height) * 0.5, box.w, height };
-        scene.draw(mask, rect, color(dark), kgpui::Paint.Fill { rect.w * 0.5 }, alpha);
+        let ink = if discard { theme::hex(0xffffff) } else if note { theme::hex(0x00a465) } else { color(dark) };
+        scene.draw(mask, rect, ink, kgpui::Paint.Fill { rect.w * 0.5 }, alpha);
     }
 }

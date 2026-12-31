@@ -7,7 +7,7 @@ import std;
 import json;
 import src.domain.json_codec;
 
-const APP_VERSION     = "0.2.30";
+const APP_VERSION     = "0.2.31";
 const DEFAULT_REPO    = "kense-labs/kchat";
 const DEFAULT_API_URL = "https://api.github.com/repos/kense-labs/kchat/releases/latest";
 const MAX_NOTE_BYTES: i64 = 8192;

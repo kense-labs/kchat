@@ -7,7 +7,7 @@ import json;
 import kboot_ddd;
 import kboot_http;
 import kboot_orm;
-import kense_plugin_protocol;
+import server.domain.plugin_card;
 import server.domain.types;
 import server.domain.admin_policy;
 import server.application.admission_service;
@@ -312,8 +312,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             return;
         }
         if msg_type[..] == types::MSG_CARD {
-            var chk = kplugin::PluginCardEnvelope { .. };
-            if !kplugin::decode_card_envelope(msg_content[..], chk) {
+            if !plugin_card::valid(msg_content[..]) {
                 http_envelope::err_json(resp, 400, 10007, "invalid kchat:card envelope");
                 return;
             }

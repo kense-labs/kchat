@@ -200,7 +200,7 @@ fn caret(ui: const kgpui::Elements&, p: kgpui::ParagraphMeasure, box: kgpui::Rec
     return kgpui::Rect { fallback_x,y,dpi,h };
 }
 
-fn hit(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpui::Tree&, x: f32, y: f32, extend: bool) {
+fn hit_position(text: const u8[:], ui: const kgpui::Elements&, tree: const kgpui::Tree&, x: f32, y: f32) -> i64 {
     for i in ui.records.len {
         if ui.records[i].element.id != 241 { continue; }
         let p = ui.records[i].paragraph;
@@ -233,16 +233,21 @@ fn hit(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpu
                 }
                 var at: i64 = 0;
                 for k in j {
-                    if at == st.in_composer.len { break; }
-                    at = kgpui::next_grapheme(st.in_composer[..],at);
+                    if at == text.len { break; }
+                    at = kgpui::next_grapheme(text,at);
                 }
-                place(st,at,extend);
-                return;
+                return at;
             }
             top += h;
             start = next;
         }
     }
+    return -1;
+}
+
+fn hit(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpui::Tree&, x: f32, y: f32, extend: bool) {
+    let at = hit_position(st.in_composer[..],ui,tree,x,y);
+    if at >= 0 { place(st,at,extend); }
 }
 
 fn move_vertical(st: chat_state::KChatState&, ui: const kgpui::Elements&, tree: const kgpui::Tree&, down: bool, extend: bool, dpi: f32) -> bool {

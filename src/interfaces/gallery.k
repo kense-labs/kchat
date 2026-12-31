@@ -392,11 +392,8 @@ fn paint_people(g: Gallery&, st: chat_state::KChatState&, ws: ws_client::WsClien
             } else if id < 1000000000 && i < st.friends.len {
                 portrait(g,st,ws,scene,r,options,st.friends[i].user_id[..]);
             }
-        } else if id == 101 || id == 5011 {
-            portrait(g,st,ws,scene,r,if id == 101 { viewport } else { pane },st.session.user_id[..]);
-        } else if st.nav == chat_state::NAV_SETTINGS && id >= 52421 && id < 52821 && (id - 52421) % 4 == 0 {
-            let bi = (id - 52421) / 4;
-            if bi < st.blocked_users.len { portrait(g, st, ws, scene, r, pane, st.blocked_users[bi].user_id[..]); }
+        } else if id == 101 {
+            portrait(g,st,ws,scene,r,viewport,st.session.user_id[..]);
         } else if id == 1141 {
             if st.notify_sender_id.len > 0 {
                 portrait(g, st, ws, scene, r, viewport, st.notify_sender_id[..]);

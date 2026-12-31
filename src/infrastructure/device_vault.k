@@ -7,6 +7,7 @@ import os;
 import crypto;
 import server.domain.eth_wallet;
 import src.domain.device_wallet;
+import src.domain.crypto_pay;
 import src.domain.json_codec;
 import src.infrastructure.api_client;
 
@@ -223,4 +224,18 @@ fn authenticate(client: const api_client::ApiClient&, ch: const api_client::Wall
     var status: u8[>..] = [];
     if !json_codec::data_str(body[..],"status",status) { return false; }
     return status[..] == "authorized";
+}
+
+// Explicit user-confirmed EIP-191 payment signature.
+// Only signs locally constructed `KChat Pay v1` messages; never signs arbitrary network input.
+fn sign_pay_confirmation(dir: const u8[:], server: const u8[:], org: const u8[:], platform: const u8[:],
+                         password: const u8[:], pay_message: const u8[:], sig_hex_out: u8[>..]&) -> bool {
+    sig_hex_out.clear();
+    if !crypto_pay::valid_pay_sign_message(pay_message) || password.len == 0 { return false; }
+    var scope: u8[>..] = [];
+    if !local_scope(dir, server, org, platform, scope) { return false; }
+    var key: u8[>..] = [];
+    defer secure_zero(key[..]);
+    if !load_key(dir, scope[..], password, false, key) { return false; }
+    return eth_wallet::sign_personal(key[..], pay_message, sig_hex_out);
 }

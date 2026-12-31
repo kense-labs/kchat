@@ -32,6 +32,8 @@ import server.application.wallet_login_service;
 import server.domain.wallet_login;
 import server.domain.admin_policy;
 import server.application.admission_service;
+import server.application.pay_service;
+import server.domain.crypto_pay;
 import server.interfaces.admission_http;
 import server.application.messaging_service;
 import server.interfaces.http_envelope;
@@ -531,6 +533,119 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             qr_login_service::cancel_ticket(db, appkey, me, ticket_id[..], now, reply);
         }
         emit_qr_reply(resp, reply);
+        return;
+    }
+
+    if starts_with(sub, "/pay/") {
+        var preply = pay_service::Reply { .. };
+        if sub == "/pay/wallet" {
+            if req.method[..] != "GET" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            pay_service::get_wallet(db, appkey, me, preply);
+        } else if sub == "/pay/faucet" {
+            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            var acode: u8[>..] = [];
+            json_codec::body_str_def(body, "asset", "USDT", acode);
+            let aid = server_pay::parse_asset(acode[..]);
+            let amt = json_codec::body_i64(body, "amount_minor", 0);
+            pay_service::faucet(db, appkey, me, aid, amt, now, preply);
+        } else if sub == "/pay/transfers" {
+            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            var rec_id: u8[>..] = [];
+            var acode: u8[>..] = [];
+            var memo: u8[>..] = [];
+            var ctx_id: u8[>..] = [];
+            var nonce: u8[>..] = [];
+            var sig: u8[>..] = [];
+            json_codec::body_str_def(body, "recipient_id", "", rec_id);
+            json_codec::body_str_def(body, "asset", "USDT", acode);
+            json_codec::body_str_def(body, "memo", "", memo);
+            json_codec::body_str_def(body, "client_tx_id", "", ctx_id);
+            json_codec::body_str_def(body, "nonce", "", nonce);
+            json_codec::body_str_def(body, "signature", "", sig);
+            let aid = server_pay::parse_asset(acode[..]);
+            let amt = json_codec::body_i64(body, "amount_minor", 0);
+            let ttl = json_codec::body_i64(body, "ttl_ms", 0);
+            pay_service::create_transfer(hub, db, appkey, me, rec_id[..], aid, amt, memo[..], ctx_id[..], nonce[..], sig[..], ttl, now, preply);
+        } else if starts_with(sub, "/pay/transfers/") {
+            let tail = sub[15..];
+            let sl = find(tail, "/");
+            if sl < 0 {
+                if req.method[..] != "GET" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+                pay_service::get_transfer(db, appkey, me, tail, preply);
+            } else {
+                let tid = tail[..sl];
+                let op = tail[sl + 1..];
+                if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+                if op == "accept" { pay_service::settle_transfer(hub, db, appkey, tid, me, true, now, preply); }
+                else if op == "decline" { pay_service::settle_transfer(hub, db, appkey, tid, me, false, now, preply); }
+                else { http_envelope::err_json(resp, 404, 10007, "unknown transfer action"); return; }
+            }
+        } else if sub == "/pay/red-packets" {
+            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            var tid: u8[>..] = [];
+            var acode: u8[>..] = [];
+            var greet: u8[>..] = [];
+            var ctx_id: u8[>..] = [];
+            var nonce: u8[>..] = [];
+            var sig: u8[>..] = [];
+            json_codec::body_str_def(body, "target_id", "", tid);
+            json_codec::body_str_def(body, "asset", "USDT", acode);
+            json_codec::body_str_def(body, "greeting", "", greet);
+            json_codec::body_str_def(body, "client_tx_id", "", ctx_id);
+            json_codec::body_str_def(body, "nonce", "", nonce);
+            json_codec::body_str_def(body, "signature", "", sig);
+            let ch = json_codec::body_i64(body, "channel_type", 1) as! i32;
+            let kind = json_codec::body_i64(body, "kind", 0) as! i32;
+            let aid = server_pay::parse_asset(acode[..]);
+            let amt = json_codec::body_i64(body, "total_minor", 0);
+            let cnt = json_codec::body_i64(body, "total_count", 1);
+            let ttl = json_codec::body_i64(body, "ttl_ms", 0);
+            pay_service::create_red_packet(hub, db, appkey, me, tid[..], ch, kind, aid, amt, cnt, greet[..], ctx_id[..], nonce[..], sig[..], ttl, now, preply);
+        } else if starts_with(sub, "/pay/red-packets/") {
+            let tail = sub[17..];
+            let sl = find(tail, "/");
+            if sl < 0 {
+                if req.method[..] != "GET" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+                pay_service::get_red_packet(db, appkey, me, tail, preply);
+            } else {
+                let pid = tail[..sl];
+                let op = tail[sl + 1..];
+                if req.method[..] != "POST" || op != "claim" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+                pay_service::claim_red_packet(hub, db, appkey, pid, me, now, preply);
+            }
+        } else if sub == "/pay/sweep" {
+            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            let n = pay_service::sweep_expired(hub, db, now);
+            let d = str("{\"refunded\":", n, "}");
+            http_envelope::ok_json(resp, d[..]);
+            return;
+        } else if sub == "/pay/deposits/intent" {
+            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            var acode: u8[>..] = [];
+            json_codec::body_str_def(body, "asset", "USDT", acode);
+            let aid = server_pay::parse_asset(acode[..]);
+            let amt = json_codec::body_i64(body, "amount_minor", 0);
+            let cid = json_codec::body_i64(body, "chain_id", 1);
+            pay_service::create_deposit_intent(db, appkey, me, cid, aid, amt, now, preply);
+        } else if sub == "/pay/withdrawals" {
+            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
+            var acode: u8[>..] = [];
+            var to_addr: u8[>..] = [];
+            json_codec::body_str_def(body, "asset", "USDT", acode);
+            json_codec::body_str_def(body, "to_address", "", to_addr);
+            let aid = server_pay::parse_asset(acode[..]);
+            let amt = json_codec::body_i64(body, "amount_minor", 0);
+            let cid = json_codec::body_i64(body, "chain_id", 1);
+            pay_service::create_withdrawal(db, appkey, me, cid, aid, amt, to_addr[..], now, preply);
+        } else {
+            http_envelope::err_json(resp, 404, 10007, "unknown pay route");
+            return;
+        }
+        if preply.http_status == 200 {
+            http_envelope::ok_json(resp, preply.data_json[..]);
+        } else {
+            http_envelope::err_json(resp, preply.http_status, preply.code, preply.msg[..]);
+        }
         return;
     }
 
@@ -1463,7 +1578,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.30\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.31\"}");
         return;
     }
     if p == "/metrics" {

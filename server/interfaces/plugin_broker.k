@@ -1,17 +1,18 @@
 // KChat Server Interfaces Layer: Async Plugin Outbox Broker (:9005).
 // Drains `plugin_event_outbox` off the WebSocket reactor thread with bounded exponential backoff,
-// delivers slash/cashtag events to registered plugins (e.g. `kense.ktrade` on :9010),
+// delivers explicit plugin commands to registered plugins,
 // and publishes returned `kchat:card` envelopes back into the originating conversation.
 
 namespace plugin_broker;
 
 import std;
+import server.domain.json_codec;
 import json;
 import http.client;
 import kboot_ddd;
 import kboot_http;
 import kboot_orm;
-import kense_plugin_protocol;
+import server.domain.plugin_card;
 import server.domain.types;
 import server.domain.plugin_delivery;
 import server.infrastructure.plugin_outbox;
@@ -33,6 +34,7 @@ fn deliver_cards_from_response(
     db: const kboot_orm::Db&,
     ws_port: i32,
     app_key: const u8[:],
+    plugin_id: const u8[:],
     bot_user_id: const u8[:],
     sender_id: const u8[:],
     target_id: const u8[:],
@@ -48,58 +50,24 @@ fn deliver_cards_from_response(
     guard cards else { return 0; }
 
     var sent: i64 = 0;
-    let bot = if bot_user_id.len > 0 { bot_user_id } else { "ktrade-bot" };
+    let bot = if bot_user_id.len > 0 { bot_user_id } else { "plugin-bot" };
     // For private chats, reply back to the sender as the target; for group chats, reply to group target_id.
     let reply_target = if ch_type == 1 { sender_id } else { target_id };
     var it = cards.first;
     var recips: u8[>..] = [];
     var wire: u8[>..] = [];
     while it && sent < 3 {
-        var env = kplugin::PluginCardEnvelope { .. };
         let pid, pid_ok = json::as_string(json::member(it, "pluginId"));
         let ct, ct_ok = json::as_string(json::member(it, "cardType"));
-        if pid_ok && ct_ok && kplugin::validate_plugin_id(pid) {
-            kplugin::copy_trunc_str64(env.plugin_id, pid);
-            kplugin::copy_trunc_str32(env.card_type, ct);
-            let t, tok = json::as_string(json::member(it, "title")); if tok { kplugin::copy_trunc_str96(env.title, t); }
-            let sub, sok = json::as_string(json::member(it, "subtitle")); if sok { kplugin::copy_trunc_str128(env.subtitle, sub); }
-            let sum, sumok = json::as_string(json::member(it, "summary")); if sumok { kplugin::copy_trunc_str256(env.summary, sum); }
-            let sb, sbok = json::as_string(json::member(it, "sourceBadge")); if sbok { kplugin::copy_trunc_str32(env.source_badge, sb); }
-            let su, suok = json::as_string(json::member(it, "snapshotUrl")); if suok { kplugin::copy_trunc_str160(env.snapshot_url, su); }
-            let gm, gmok = json::as_i64(json::member(it, "generatedAtMs")); if gmok && gm >= 0 { env.generated_at_ms = gm; }
-
-            let metrics = json::member(it, "metrics");
-            if metrics {
-                var mit = metrics.first;
-                while mit && env.metric_count < kplugin::MAX_CARD_METRICS {
-                    let ml, mlok = json::as_string(json::member(mit, "l"));
-                    let mv, mvok = json::as_string(json::member(mit, "v"));
-                    let mt, mtok = json::as_i64(json::member(mit, "t"));
-                    if mlok && mvok {
-                        let _ = kplugin::card_add_metric(env, ml, mv, if mtok { mt as! i32 } else { 0 });
-                    }
-                    mit .= mit.next;
-                }
-            }
-            let actions = json::member(it, "actions");
-            if actions {
-                var ait = actions.first;
-                while ait && env.action_count < kplugin::MAX_CARD_ACTIONS {
-                    let aid, aidok = json::as_string(json::member(ait, "id"));
-                    let al, alok = json::as_string(json::member(ait, "label"));
-                    let ak, akok = json::as_string(json::member(ait, "kind"));
-                    let ap, apok = json::as_string(json::member(ait, "payload"));
-                    if aidok && alok && akok {
-                        let _ = kplugin::card_add_action(env, aid, al, ak, if apok { ap } else { "" });
-                    }
-                    ait .= ait.next;
-                }
-            }
-            let rec_n = json::member(it, "recipe");
-            if rec_n {
-                let _ = kplugin::decode_recipe_node(rec_n, env.recipe);
-            }
-            if kplugin::encode_card_envelope(env, wire) {
+        let title, title_ok = json::as_string(json::member(it, "title"));
+        if pid_ok && pid == plugin_id && ct_ok && title_ok {
+            wire.clear();
+            wire.append("{\"v\":1");
+            json_codec::jb_str(wire,"pluginId",pid,true);
+            json_codec::jb_str(wire,"cardType",ct,true);
+            json_codec::jb_str(wire,"title",title,true);
+            wire.push('}');
+            if plugin_card::valid(wire[..]) {
                 recips.clear();
                 var sres = types::SentMsgResult { .. };
                 if chat_repo::send_message(db, app_key, bot, reply_target, ch_type, types::MSG_CARD, wire[..], 3, "", "", "", recips, sres) {
@@ -176,7 +144,7 @@ fn poll_outbox(db: const kboot_orm::Db&, ws_port: i32, now: i64, stats: BrokerSt
             stats.delivered += 1;
             // A superseded lease cannot publish a second set of cards.
             if response.body.len > 0 {
-                let _ = deliver_cards_from_response(db,ws_port,event.app_key[..],bot[..],event.sender_id[..],
+                let _ = deliver_cards_from_response(db,ws_port,event.app_key[..],event.plugin_id[..],bot[..],event.sender_id[..],
                                                     event.target_id[..],event.channel_type,response.body[..],stats);
             }
         }

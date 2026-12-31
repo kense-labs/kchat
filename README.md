@@ -8,6 +8,16 @@ Attachments, avatars, and generic files use KFS's S3-compatible object storage b
 
 Zero Rust/Go/Node dependencies, zero `vendor/` copies, and zero cross-repo relative paths. Every K package dependency is declared in [`k.kcl`](k.kcl) and pinned in [`k.lock`](k.lock) from GitHub (`kense-labs/*`).
 
+## Desktop workspace
+
+On macOS, choose the stacked layers icon or press ⌘4 to open the workspace chat directly. You can draft a message first, then choose a trusted folder with **Add project** in the sidebar and confirm sending. The conversation list and tabs share the same drafts. Set the default agent and send shortcut under **Settings → Workspace**. KChat starts with its own project state and does not import KWork profiles. KChat stores its own session IDs, drafts and transcript text locally in plaintext. The selected CLI uses its own configuration and credentials.
+
+The KUI and KGPUI desktop workspace includes four UTF-8 editor tabs (1 MiB per file), folder search, file renaming, duplication, system trash, Markdown and Notebook source previews, two terminals, Git and Codex / Claude CLI panels. The PTY uses zsh on macOS and bash on Linux. Linux testing covers the process adapter. Android retains messaging only.
+
+Saving checks the original file on disk. Stop active processes and save your changes before changing projects. The Agent panel runs only on request. The CLI may transmit prompts and project context to its configured service. See the [workspace guide and coverage](docs/workspace.zh-CN.md).
+
+To call a registered chat plugin, send `/plugin <plugin_id>`. Only the named plugin receives the command, subject to its application and channel settings. Message cards display an inert title.
+
 ## 01 · Technical architecture
 
 ![KChat technical architecture](docs/kchat-architecture.png)
@@ -180,7 +190,9 @@ Cmd/Ctrl + K, the left rail magnifier and sidebar search use the same list. The 
 
 Open Settings from the bottom-left menu. Edit your photo and nickname in Profile. Use Security & Devices to review sessions, revoke access or sign out. Change dark mode, motion and accent colour in Appearance and choose a language in Language & Translation. In Shortcuts, switch to Cmd/Ctrl + Enter to send and Enter to insert a new line. The desktop app stores these keyboard and appearance preferences in `~/.config/kchat/desktop.json` on this device. While signed in, the desktop app retries failed settings syncs until the server acknowledges the latest changes or the session ends.
 
-### On-device speech input
+### Voice messages and dictation
+
+Click the sound-wave icon next to Send to record a voice message. Click the green arrow to send just the recording or the cross to cancel. You can also hold the icon and release to send, or slide up and release to cancel. Offline recordings and recordings stopped at 60 seconds stay in the draft. Recordings shorter than 0.6 seconds are discarded. For dictation, hold the empty text area and release to transcribe, or toggle the microphone next to the scissors. Press Esc to cancel.
 
 KASR is the default for desktop and mobile Mandarin dictation and the CLI. The application includes the weights. No additional recognizer, download, network or API key is needed at runtime. Desktop users can explicitly select Apple Speech on macOS or configured Zhipu ASR. Translation is a separate preference.
 

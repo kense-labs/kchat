@@ -15,7 +15,6 @@ import src.domain.mobile_motion;
 import src.domain.settings_sync;
 import src.domain.mobile_qr;
 import src.application.mobile_media;
-import src.application.mobile_trade;
 import src.application.mobile_delivery;
 import src.application.chat_state;
 import src.application.mobile_unread;
@@ -80,19 +79,9 @@ const ACT_TRANSLATION_REPLACE: i32 = 201;
 const ACT_TRANSLATION_BILINGUAL: i32 = 202;
 const ACT_MENTION_ONLY: i32 = 203;
 const ACT_DOCUMENT_RETRY: i32 = 210;
-const ACT_OPEN_TRADE: i32 = 216;
-const ACT_TRADE_SYMBOL: i32 = 217;
-const ACT_TRADE_TIME: i32 = 218;
-const ACT_TRADE_INDICATOR: i32 = 219;
-const ACT_TRADE_VIEW: i32 = 220;
-const ACT_TRADE_RUN: i32 = 221;
-const ACT_TRADE_STUDIO: i32 = 222;
-const ACT_TRADE_SHARE: i32 = 223;
-const ACT_TRADE_COPY: i32 = 224;
 const ACT_PICK_GROUP_AVATAR: i32 = 225;
 const ACT_CANCEL_REQ: i32 = 227;
 const ACT_CONFIRM_CONTACT: i32 = 228;
-const ACT_CASHTAG: i32 = 229;
 const ACT_RESTORE_FAILED: i32 = 230;
 const ACT_VIEWER_ROTATE: i32 = 231;
 const ACT_VIEWER_COPY: i32 = 232;
@@ -236,6 +225,19 @@ const ACT_UPDATE_OPEN_WEB:      i32 = 168; // Open GitHub Releases page in brows
 const ACT_SAVE_CONTACT_REMARK:  i32 = 169; // Save friend remark from Profile Card
 const ACT_CLEAR_CONTACT_REMARK: i32 = 170; // Clear friend remark from Profile Card
 const ACT_OPEN_MEMBER_PROFILE:  i32 = 171; // arg_i = st.group_members index
+const ACT_OPEN_SEND_RP:         i32 = 172;
+const ACT_OPEN_SEND_TX:         i32 = 173;
+const ACT_OPEN_PAY_CARD:        i32 = 174; // arg_i = msg index
+const ACT_PAY_ASSET:            i32 = 175; // arg_i = 0..2
+const ACT_PAY_KIND:             i32 = 176; // arg_i = 1 (lucky) | 2 (equal)
+const ACT_PAY_SUBMIT_RP:        i32 = 177;
+const ACT_PAY_SUBMIT_TX:        i32 = 178;
+const ACT_PAY_CLAIM_RP:         i32 = 179;
+const ACT_PAY_ACCEPT_TX:        i32 = 180;
+const ACT_PAY_DECLINE_TX:       i32 = 181;
+const ACT_OPEN_WALLET:          i32 = 182;
+const ACT_PAY_WALLET_BACK:      i32 = 183;
+const ACT_CLOSE_PAY_MODAL:      i32 = 184;
 
 // Active text input fields on mobile
 const MFLD_NONE:           i32 = 0;
@@ -253,6 +255,10 @@ const MFLD_GREET:          i32 = 12;
 const MFLD_WALLET:         i32 = 26;
 const MFLD_CONFIRM:        i32 = 27;
 const MFLD_CONTACT_REMARK: i32 = 13;
+const MFLD_PAY_AMOUNT:     i32 = 32;
+const MFLD_PAY_COUNT:      i32 = 33;
+const MFLD_PAY_MEMO:       i32 = 34;
+const MFLD_PAY_PASS:       i32 = 35;
 
 fn is_wallet_field(field: i32) -> bool
     ensures disjoint_from_other_fields:
@@ -438,7 +444,6 @@ root struct MobileUiState {
     sandbox_dir:        u8[..256]            = "",
     deep_link:          u8[..256]            = "",
     next_media_req_id:  i32                  = 1,
-    chart: mobile_trade::Chart = mobile_trade::Chart { .. },
     portrait: mobile_media::Selection = mobile_media::Selection { .. },
     portrait_bytes: u8[>..] = [],
     media_selection: mobile_media::Selection = mobile_media::Selection { .. },
@@ -906,12 +911,16 @@ fn draw_plus_tile_icon(fb: mobile_kmob::FrameBuilder&, idx: i32, cx: i32, cy: i3
     } else if idx == 5 {
         draw_star_icon(fb, cx, cy, col);
     } else if idx == 7 {
-        mobile_kmob::line(fb,cx-8,cy-4,cx-8,cy+10,13,col);
-        mobile_kmob::rect(fb,cx-10,cy,5,7,1,col);
-        mobile_kmob::line(fb,cx,cy-10,cx,cy+6,13,col);
-        mobile_kmob::rect(fb,cx-2,cy-6,5,9,1,col);
-        mobile_kmob::line(fb,cx+8,cy-8,cx+8,cy+9,13,col);
-        mobile_kmob::rect(fb,cx+6,cy-4,5,10,1,col);
+        // Red packet envelope icon
+        mobile_kmob::rect(fb, cx - 8, cy - 10, 16, 20, 3, 0xD94B38FF);
+        mobile_kmob::rect(fb, cx - 3, cy - 3, 6, 6, 3, 0xFCE09CFF);
+    } else if idx == 8 {
+        // Transfer bidirectional arrow icon
+        mobile_kmob::rect(fb, cx - 10, cy - 10, 20, 20, 10, 0xFA9D3BFF);
+        mobile_kmob::line(fb, cx - 5, cy - 2, cx + 5, cy - 2, 16, 0xFFFFFFFF);
+        mobile_kmob::line(fb, cx + 2, cy - 5, cx + 5, cy - 2, 16, 0xFFFFFFFF);
+        mobile_kmob::line(fb, cx - 5, cy + 3, cx + 5, cy + 3, 16, 0xFFFFFFFF);
+        mobile_kmob::line(fb, cx - 2, cy + 6, cx - 5, cy + 3, 16, 0xFFFFFFFF);
     } else {
         draw_search_icon(fb, cx, cy, col);
     }

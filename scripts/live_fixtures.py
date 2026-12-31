@@ -31,6 +31,7 @@ base = {key: value for key, value in os.environ.items()
         if not key.startswith(("PG", "REDIS", "KCHAT", "KFS_", "KBOOT_", "KACT", "KFIK", "MAKE"))
         and key not in ("K", "MFLAGS", "DATABASE_URL", "ENV", "BASH_ENV")}
 base.update(K=shlex.quote(k), NO_PROXY="localhost,127.0.0.1,::1", no_proxy="localhost,127.0.0.1,::1")
+base.setdefault("LC_ALL", "en_US.UTF-8")
 
 
 def interrupted(signum, frame):
@@ -118,10 +119,10 @@ def private_gateway(folder, *, clients=()):
     """Run a stable copy of the stack on disposable loopback ports."""
     from check_e2e_ports import check_ports
     ports = set()
-    while len(ports) < 8:
+    while len(ports) < 7:
         ports.add(free_port())
     control = ports.pop()
-    mapping = dict(zip([*range(9000, 9006), 9010], sorted(ports)))
+    mapping = dict(zip(range(9000, 9006), sorted(ports)))
     host = f"{loopback}:{mapping[9000]}"
     password = secrets.token_urlsafe(24)
     env = dict(base, KCHAT_ADMIN_INITIAL_PASSWORD=password, KCHAT_DATABASE_URL=str(folder / "chat.db"),
@@ -132,7 +133,7 @@ def private_gateway(folder, *, clients=()):
     (folder / "gateway").mkdir()
     for name in ("kact.kcl", "gateway/kchat.acl"):
         text = (root / name).read_text().replace("0.0.0.0:9000", "127.0.0.1:9000")
-        text = re.sub(r"\b(?:900[0-5]|9010)\b", lambda hit: str(mapping[int(hit[0])]), text)
+        text = re.sub(r"\b900[0-5]\b", lambda hit: str(mapping[int(hit[0])]), text)
         (folder / name).write_text(text)
     check_ports([control, *ports])
     options = ["--port", str(control)]

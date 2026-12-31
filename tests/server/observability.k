@@ -31,8 +31,9 @@ fn changes(db: const kboot_orm::Db&) {
     assert(!admin_mutations::batch(db,"dissolve_group","kchat","room\nmissing",1));
     assert(admin_mutations::batch(db,"dissolve_group","kchat","room",1));
     assert(!admin_mutations::batch(db,"dissolve_group","kchat","room",1));
-    assert(admin_mutations::batch(db,"ban","kchat","ktrade-bot",1));
-    assert(admin_mutations::batch(db,"unban","kchat","ktrade-bot",1));
+    assert(kboot_orm::db_exec(db,"INSERT INTO users(app_key,user_id,nickname,user_type,status,created_time,updated_time) VALUES('kchat','plugin-bot','Fixture',1,0,1,1)").is_ok());
+    assert(admin_mutations::batch(db,"ban","kchat","plugin-bot",1));
+    assert(admin_mutations::batch(db,"unban","kchat","plugin-bot",1));
 }
 
 fn samples() {

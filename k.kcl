@@ -1,6 +1,6 @@
 package {
     name = "kchat"
-    version = "0.2.30"
+    version = "0.2.31"
     license = "MIT"
     description = "KChat — 100% Self-Contained Pure-K IM Platform (kact-managed backend services + kgpui native desktop client)."
     edition = "2026"
@@ -8,16 +8,14 @@ package {
 toolchain { version = ">=0.9.3" }
 
 dependencies {
+    kui = { git = "kense-labs/KUI" ref = "37ba55d2ff312d3a2c1a6e1eeb33f3d259c0f350" }
     kasr = { git = "kense-labs/kasr" ref = "43336c5089f9bd2b4851e5a2b39625be5f5520cb" }
 
     kcli = { git = "kense-labs/kcli" ref = "f7355ccf3bf32b8cc5c7d9aeb06212e4e58de4fe" }
 
-    kgpui                 = { git = "kense-labs/kgpui" ref = "1ae1cbded4bf948d2abc89c7b8b7757fe62f85d6" }
+    kgpui                 = { git = "kense-labs/KGPUI" ref = "1ae1cbded4bf948d2abc89c7b8b7757fe62f85d6" }
     gfx                   = { git = "kense-labs/k-gfx" ref = "main" }
     ui                    = { git = "kense-labs/k-ui" ref = "main" }
-    ktrade_core           = { git = "kense-labs/ktrade-core" ref = "main" }
-    kense_plugin_protocol = { git = "kense-labs/kense-plugin-protocol" ref = "main" }
-    ktrade_render         = { git = "kense-labs/ktrade-render" ref = "main" }
     kxtract               = { git = "kense-labs/kxtract" ref = "v0.1.0" }
     kboot_ddd             = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config          = { git = "kense-labs/kboot-config" ref = "main" }

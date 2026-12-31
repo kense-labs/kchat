@@ -9,7 +9,7 @@ import net.ws;
 import kboot_ddd;
 import kboot_orm;
 import kboot_realtime;
-import kense_plugin_protocol;
+import server.domain.plugin_card;
 import server.domain.types;
 import server.domain.protocol;
 import server.domain.json_codec;
@@ -381,8 +381,7 @@ fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
     }
     var valid_card = true;
     if up_ok && up.msg_type[..] == types::MSG_CARD {
-        var card_chk = kplugin::PluginCardEnvelope { .. };
-        valid_card = kplugin::decode_card_envelope(up.msg_content[..], card_chk);
+        valid_card = plugin_card::valid(up.msg_content[..]);
     }
     if !up_ok || !valid_json || !valid_card ||
        (up.msg_type[..] != types::MSG_TEXT && up.msg_type[..] != types::MSG_IMG &&

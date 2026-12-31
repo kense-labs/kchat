@@ -93,13 +93,13 @@ def await_stats(delivered, retried, dead):
 
 def exercise(env, endpoint, calls):
     post = admin(env["KCHAT_ADMIN_INITIAL_PASSWORD"])
-    post("plugins/register", app_key="kchat", plugin_id="kense.ktrade", endpoint_url=endpoint, enabled=True)
+    post("plugins/register", app_key="kchat", plugin_id="kense.fixture", endpoint_url=endpoint, enabled=True)
     post("apps/eventsubconfig/set", app_key="kchat", event_sub_url=endpoint + "/hook")
     run(["./build/plugin_live"], env=env, timeout=60)
     await_stats(delivered=3, retried=2, dead=0)
 
     plugins = [row for row in calls if row[0] == "/v1/events"]
-    require(len(plugins) == 1 and plugins[0][2] == "cashtag" and plugins[0][4]["text"] == "$BTC",
+    require(len(plugins) == 1 and plugins[0][2] == "slash_cmd" and plugins[0][4]["text"] == "/plugin kense.fixture",
             "Disabled or replayed messages reached the plugin, or the enabled event was lost")
     hooks = [row for row in calls if row[0] == "/hook"]
     ids = {row[1] for row in hooks}
@@ -109,7 +109,7 @@ def exercise(env, endpoint, calls):
                 [("msg_send", 503), ("msg_send", 204)], "Webhook retry missed its real HTTP status")
 
     post("apps/eventsubconfig/set", app_key="kchat", event_sub_url=endpoint + "/dead")
-    body = dict(sender_id="ktrade-bot", target_id=plugins[0][4]["senderId"], msg_type="kchat:text",
+    body = dict(sender_id="plugin-bot", target_id=plugins[0][4]["senderId"], msg_type="kchat:text",
                 msg_content=json.dumps(dict(content="fixture")))
     sent = post("imapiagent", app_key="kchat", method="POST", path="/messages/private/send", body=json.dumps(body))
     require(len(sent) == 1, "Signed API failed to send message")

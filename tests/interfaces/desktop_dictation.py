@@ -44,6 +44,10 @@ export raw fn open_capture_worker(slot: u64) {
     module.write_text(io)
     source = splice((ROOT / "main.k").read_text(), "let perm = voice_io::macos_mic_permission_status();",
                     "let perm = voice_io::dummy_device();")
+    # SDL_PushEvent drives the gfx focus state, but cannot make a background
+    # test window the OS keyboard owner. Only the isolated test uses that state.
+    source = splice(source, "let focused = ime_window != 0 && keyboard_window() == ime_window;",
+                    "let focused = gfx::focused();")
     source = splice(source, "    voice_io::finish_capture(vcap);", """
     voice_io::finish_capture(vcap);
     assert(vcap.pcm.len >= 6400);
@@ -52,9 +56,14 @@ export raw fn open_capture_worker(slot: u64) {
     source = splice(source, "    var voice_devices_loaded = false;", """
     var voice_devices_loaded = false;
     var test_step: i32 = 0;
+    var voice_x: f32 = 0;
+    var voice_y: f32 = 0;
     var reported_step: i32 = -1;
+    var saved_step: i32 = -1;
     let test_start = ws_client::mono_ms();
     st.inspector_open = false;
+    st.dark = true;
+    st.zh = true;
     st.in_composer.clear();""")
     anchor = "        if navigation_smoke {\n            let stage = navigation_step % 4;"
     source = splice(source, anchor, Path(__file__).with_suffix(".k").read_text() + anchor)
@@ -84,7 +93,15 @@ export raw fn open_capture_worker(slot: u64) {
         subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
     env = dict(PATH=os.environ["PATH"], HOME=str(project), SDL_AUDIO_DRIVER="dummy",
                SDL_MAC_BACKGROUND_APP="1", KCHAT_SERVER_URL="http://127.0.0.1:1")
-    subprocess.run([executable, "--demo"], cwd=project, check=True, env=env, timeout=90)
+    output = Path(tempfile.mkdtemp(prefix="voice-window.", dir=ROOT / "build"))
+    print(f"Voice window frames in {output}", flush=True)
+    try:
+        subprocess.run([executable, "--demo"], cwd=project, check=True, env=env, timeout=90)
+    finally:
+        for frame in project.glob("voice-*.png"):
+            shutil.copyfile(frame, output / frame.name)
+    for step in (0, 14, 19):
+        assert (output / f"voice-{step}.png").stat().st_size > 0
 
 
 if __name__ == "__main__":

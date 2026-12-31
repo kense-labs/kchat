@@ -29,12 +29,10 @@
 | 编辑与逐条转发 | scripts/android-ui-live.sh 和 android_ui_live.k | 发送后编辑、取消、按时间线转发、对端历史顺序 |
 | 断线恢复 | scripts/android-network-live.sh | 模拟器原生网络探针、离线队列、恢复后的投递次数、草稿和已读状态 |
 | 附件与头像 | scripts/android-ui-live.sh | 系统选择器测试替身、文件下载、个人和群头像裁剪与像素校验 |
-| 行情图分享 | EditorProbe 的 trade 及 android_ui_live.k | 模拟行情、内置回测、分享卡片和 KStudio 链接，不含外部程序执行 |
 | 左滑删除会话 | EditorProbe 的 chat_removal、android_ui_live.k 和 mobile_test.k | 取消与确认、列表重排、离线失败、另一个登录设备的通知与列表、历史保留和新消息恢复。写入时的版本检查需配套服务端 |
 | 好友申请 | EditorProbe 的 contacts、android_ui_live.k 和 mobile_test.k | 搜索并发出申请、撤回前取消、验证消息、拒绝后再申请、接受后核对双方好友列表，角标只统计收到的申请 |
 | 删除好友与黑名单 | 同上 | 二次确认、服务端拒绝后保留资料、解除屏蔽、重新删除和对端列表 |
 | 退出登录 | EditorProbe 的 logout、android_ui_live.k、临时数据库和 mobile_test.k | 取消、系统返回、确认、两个账号的会话注销、同一联系人下的草稿隔离与重新登录恢复 |
-| 消息行情符号 | EditorProbe 的 symbols、android_ui_live.k 和 mobile_test.k | 去重、网页链接与代码片段、长按、多个图表目标、撤回、多选、切换账号后重置缩放及指标，行情为模拟数据 |
 | 聊天页顶部返回 | EditorProbe 的 chatUp、mentions、logout 与 mobile_test.k | 输入或组词时一次返回，保留当前会话草稿，拒绝旧连接，重新进入时没有残留面板。系统返回单独处理 |
 | 登录设备 | EditorProbe 的 devices 结果和 android_ui_live.k | 识别 Android、取消、服务端拒绝、刷新、单台与批量下线，核对保留的会话 |
 

@@ -102,6 +102,7 @@ check: layers
 	$(K) check --locked --offline qr_login_test.k
 	$(K) check --locked --offline qr_codec_test.k
 	$(K) check --locked --offline wallet_login_test.k
+	$(K) check --locked --offline pay_test.k
 	$(K) check --locked --offline storage_test.k
 	$(K) check --locked --offline outbox_test.k
 	$(K) check --locked --offline plugin_test.k
@@ -126,10 +127,12 @@ check: layers
 	$(K) verify --locked --offline server/domain/qr_login.k --solver builtin --stats
 	$(K) verify --locked --offline server/domain/wallet_login.k --solver builtin --stats
 	$(K) verify --locked --offline server/domain/admin_policy.k --solver builtin --stats
+	$(K) verify --locked --offline src/domain/crypto_pay.k --solver builtin --stats
+	$(K) verify --locked --offline server/domain/crypto_pay.k --solver builtin --stats
 
-build/ui_test: scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server tests/application -name '*.k')
+build/ui_test: scripts/ci/build-client-offline.sh scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server tests/application tests/interfaces -name '*.k')
 	@mkdir -p build
-	$(K) build --locked --offline --debug -O2 --cc "$(CURDIR)/scripts/ci/ui-test-cc.sh" ui_test.k -o build/ui_test
+	bash scripts/ci/build-client-offline.sh --ui-test "$(K)"
 
 test: layers build/ui_test
 	$(K) build --locked --offline --debug storage_test.k -o build/storage_test
@@ -168,6 +171,9 @@ test: layers build/ui_test
 	$(K) build --locked --offline --debug wallet_login_test.k -o build/wallet_login_test
 	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
 	  KCHAT_TEST_DIR="$$test_dir" ./build/wallet_login_test
+	$(K) build --locked --offline --debug pay_test.k -o build/pay_test
+	@set -e; test_dir=$$(mktemp -d); trap 'rm -r "$$test_dir"' EXIT; \
+	  KCHAT_TEST_DIR="$$test_dir" ./build/pay_test
 	./build/ui_test
 	@mkdir -p build
 	$(K) build --locked --offline update_e2e.k -o build/update_e2e
@@ -180,13 +186,13 @@ build/lan_live: tests/application/lan.k tests/live_wallet.k
 build/soak_live: tests/application/soak.k tests/live_wallet.k
 build/e2e_live build/cli_live build/session_live build/admission_live build/plugin_live build/push_live build/soak_live build/lan_live build/live_qr_login: build/%: %.k $(LIVE_INPUTS)
 	@mkdir -p build
-	$(K) build --locked --offline $< -O0 -o $@
+	bash scripts/ci/build-client-offline.sh --target $< $@ "$(K)" -O0
 
 e2e: layers build/e2e_live build/cli_live build/session_live build/admission_live build/live_qr_login
 	$(MAKE) build
 	python3 -B scripts/check_e2e_ports.py "$(KACT_PORT)"
 	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); export KCHAT_ADMIN_INITIAL_PASSWORD=$$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))'); \
-	  KCHAT_STORAGE_DIR="$(CURDIR)/$$test_dir/objects" KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
+	  KCHAT_PAY_FAUCET=1 KCHAT_STORAGE_DIR="$(CURDIR)/$$test_dir/objects" KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
 	  trap 'if kill -0 $$up_pid 2>/dev/null; then $(KACT) down --port $(KACT_PORT) >/dev/null 2>&1 || kill $$up_pid; fi; wait $$up_pid || true; rm -r "$$test_dir"' EXIT; \
 	  sleep 2; kill -0 $$up_pid; $(KACT) wait --port $(KACT_PORT) --timeout 600; \
 	  test -s "$$test_dir/kchat.db"; \
@@ -335,3 +341,11 @@ ios-test: android-test ios-iloader
 
 mobile-dev: stage-kasr
 	KMOBILE_BUNDLE_FILE="$(CURDIR)/build/kasr/zh.tzf" $(KMOBILE) dev --dir .
+
+.PHONY: test-browser-behavior
+test-browser-behavior: build
+	bash scripts/ci/browser-behavior.sh
+
+.PHONY: test-voice-behavior
+test-voice-behavior: build/ui_test
+	bash scripts/ci/voice-behavior.sh

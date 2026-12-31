@@ -21,6 +21,7 @@ import server.interfaces.nav_gateway;
 import server.interfaces.api_gateway;
 import server.interfaces.admin_gateway;
 import server.interfaces.connect_gateway;
+import server.application.pay_service;
 import server.interfaces.plugin_broker;
 
 fn parse_port_from_url(url: const u8[:], def: i32) -> i32 {
@@ -130,9 +131,14 @@ fn main() {
         }
         write_stdout(str("[kchat-connect] listening on http://", host[..], ":", port,
                          " (ws=/kchat/ws, api=/kchat/v1/*, files=/kchat/files/*)\n"));
+        var last_pay_sweep_ms: i64 = 0;
         let rc = reactor::serve(host[..], port, 5) { is_tick, req, resp, now =>
             if is_tick {
                 ws_hub::poll_all(hub, db, now);
+                if now - last_pay_sweep_ms >= 60000 {
+                    last_pay_sweep_ms = now;
+                    let _ = pay_service::sweep_expired(hub, db, now);
+                }
             } else {
                 connect_gateway::dispatch(hub, db, gateway_port, req, resp);
             }

@@ -30,7 +30,7 @@ fn publish(api: const api_client::ApiClient&, ws: ws_client::WsClient&, group: c
            enabled: bool, uid: const u8[:], text: const u8[:]) {
     var err: u8[>..] = [];
     var body: u8[>..] = [];
-    let binding = str("{\"plugin_id\":\"kense.ktrade\",\"channel_type\":2,\"channel_id\":\"",group,
+    let binding = str("{\"plugin_id\":\"kense.fixture\",\"channel_type\":2,\"channel_id\":\"",group,
                       "\",\"enabled\":",if enabled { "true" } else { "false" },"}");
     assert(api_client::post_envelope(api,"/kchat/v1/plugins/bind",binding[..],body,err));
     var ack = ws_client::WsEvent { .. };
@@ -71,8 +71,8 @@ fn run() {
     assert(ws_client::connect(ws,nav[0].val[..],"kchat",auth.kchat_token[..],"dispatch",err));
     var ack = ws_client::WsEvent { .. };
     assert(await_event(ws,ws_client::EV_CONNECTED,auth.user_id[..],ack));
-    publish(api,ws,grp.group_id[..],false,"disabled","/trade");
-    publish(api,ws,grp.group_id[..],true,"enabled","$BTC");
+    publish(api,ws,grp.group_id[..],false,"disabled","/plugin kense.fixture");
+    publish(api,ws,grp.group_id[..],true,"enabled","/plugin kense.fixture");
     var observe: u8[>..] = [];
     if env("KCHAT_OBSERVABILITY_LIVE",observe) && observe[..] == "isolated" {
         // The admin statistics test expects a second connection for the same account.

@@ -29,7 +29,6 @@ const SCREEN_MESSAGE_DETAILS: i32 = 18;
 const SCREEN_MEMBERS: i32 = 19;
 const SCREEN_DOCUMENT:        i32 = 20;
 const SCREEN_FEEDBACK:        i32 = 21;
-const SCREEN_TRADE:           i32 = 22;
 const SCREEN_MENTIONS:        i32 = 23;
 const SCREEN_GROUP_EDIT:      i32 = 24;
 const SCREEN_QR_SCAN:         i32 = 25;
@@ -103,9 +102,9 @@ struct ImgLru {
 // --- Formally Verified Domain Contracts (Native K Builtin SMT) ---
 
 fn is_valid_screen(s: i32) -> bool
-    ensures exact: result == (s >= 0 && s <= SCREEN_MAX_ID)
+    ensures exact: result == (s >= 0 && s <= SCREEN_MAX_ID && s != 22)
 {
-    return s >= 0 && s <= SCREEN_MAX_ID;
+    return s >= 0 && s <= SCREEN_MAX_ID && s != 22;
 }
 
 // Classify physical finger offset while holding "按住说话":

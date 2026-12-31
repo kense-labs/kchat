@@ -89,8 +89,8 @@ def exercise(env):
     api("apps/users/ban", dict(app_key="kchat", items=[dict(user_id="missing")]), 409)
     api("apps/sensitivewords/delete", dict(app_key="kchat", words=["missing"]), 409)
 
-    # Avoid contacting the seeded external plugin. This fixture only needs its two sends.
-    api("plugins/toggle", dict(app_key="kchat", plugin_id="kense.ktrade", enabled=False))
+    api("plugins/register", dict(app_key="kchat", plugin_id="kense.fixture", endpoint_url="http://127.0.0.1:1", enabled=False))
+    api("plugins/toggle", dict(app_key="kchat", plugin_id="kense.fixture", enabled=False))
     run(["./build/plugin_live"], env=env, timeout=45)
     require(sum(row["count"] for row in stats("connect")) == 2, "Missing authenticated connections")
     active = stats("useractivity")
@@ -99,7 +99,7 @@ def exercise(env):
     signed("/users/register", user_id="report_receiver")
     signed("/users/register", user_id="report_receiver")
     require(sum(row["count"] for row in stats("userreg")) == 2, "Registration count included repeat login or bot")
-    signed("/messages/private/send", sender_id="ktrade-bot", target_id="report_receiver",
+    signed("/messages/private/send", sender_id="plugin-bot", target_id="report_receiver",
            msg_type="kchat:text", msg_content=json.dumps(dict(content="private fixture message")))
     for kind, mark in (("msg", "d"), ("msgrealtime", "m")):
         rows = stats(kind)

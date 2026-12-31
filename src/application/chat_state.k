@@ -14,8 +14,6 @@ import time;
 import src.domain.json_codec;
 import src.domain.protocol;
 import src.domain.message;
-import kense_plugin_protocol;
-import ktrade_core;
 import src.domain.link_preview;
 import src.domain.translator;
 import src.domain.voice;
@@ -23,6 +21,7 @@ import src.domain.release_info;
 import src.infrastructure.api_client;
 import src.infrastructure.device_vault;
 import src.domain.device_wallet;
+import src.domain.crypto_pay;
 import src.domain.qr_login_payload;
 import src.domain.mobile_qr;
 import src.infrastructure.attachments;
@@ -41,8 +40,6 @@ const DEV_SERVER_URL:         const u8[:] = "http://127.0.0.1:9000";
 // Navigation sections
 const NAV_CHATS:    i32 = 0;
 const NAV_CONTACTS: i32 = 1;
-const NAV_TRADE:    i32 = 2;
-const NAV_SETTINGS: i32 = 4;
 
 // Conversation filters
 const FILTER_ALL:    i32 = 0;
@@ -84,7 +81,65 @@ const MODAL_REACT_DETAIL: i32 = 11;
 const MODAL_SCREEN_PERM:  i32 = 12;
 const MODAL_MIC_PERM:     i32 = 13;
 const MODAL_SPEECH_PERM:  i32 = 14;
-const MODAL_VOICE_SETUP:  i32 = 15;
+const MODAL_VOICE_SETUP:     i32 = 15;
+const MODAL_SEND_RED_PACKET: i32 = 16;
+const MODAL_OPEN_RED_PACKET: i32 = 17;
+const MODAL_SEND_TRANSFER:   i32 = 18;
+const MODAL_TRANSFER_DETAIL: i32 = 19;
+const MODAL_WALLET_SUMMARY:  i32 = 20;
+
+struct PayLedgerItem {
+    entry_id:      u8[..64] = "",
+    asset:         i32      = 0,
+    kind:          u8[..64] = "",
+    ref_id:        u8[..64] = "",
+    delta_minor:   i64      = 0,
+    balance_after: i64      = 0,
+    created_time:  i64      = 0,
+}
+
+struct PayClaimItem {
+    packet_id:    u8[..64]  = "",
+    claimer_id:   u8[..128] = "",
+    claimer_name: u8[..128] = "",
+    amount_minor: i64       = 0,
+    is_best_luck: bool      = false,
+    claimed_time: i64       = 0,
+}
+
+struct PayTransferDetail {
+    transfer_id:      u8[..64]  = "",
+    sender_id:        u8[..128] = "",
+    sender_name:      u8[..128] = "",
+    sender_wallet:    u8[..64]  = "",
+    recipient_id:     u8[..128] = "",
+    recipient_name:   u8[..128] = "",
+    recipient_wallet: u8[..64]  = "",
+    asset:            i32       = 0,
+    amount_minor:     i64       = 0,
+    memo:             u8[..256] = "",
+    status:           i32       = 0,
+    created_time:     i64       = 0,
+    settled_time:     i64       = 0,
+}
+
+struct PayPacketDetail {
+    packet_id:        u8[..64]  = "",
+    sender_id:        u8[..128] = "",
+    sender_name:      u8[..128] = "",
+    target_id:        u8[..128] = "",
+    channel_type:     i32       = 1,
+    kind:             i32       = 0,
+    asset:            i32       = 0,
+    total_minor:      i64       = 0,
+    remaining_minor:  i64       = 0,
+    total_count:      i64       = 1,
+    claimed_count:    i64       = 0,
+    greeting:         u8[..256] = "",
+    status:           i32       = 0,
+    my_claimed_minor: i64       = 0,
+    created_time:     i64       = 0,
+}
 
 // Keep truncated previews valid for the native text renderer.
 fn text_prefix(src: const u8[:], capacity: i64) -> i64 {
@@ -299,8 +354,6 @@ root struct KChatState {
     // Session & navigation
     session:          Session                   = Session { .. },
     modified_return:  bool                      = false,
-    settings_origin:  i32                       = NAV_CHATS,
-    settings_page:    i64                       = 0,
     nav:              i32                       = NAV_CHATS,
     conv_filter:      i32                       = FILTER_ALL,
     requests:         api_client::UserItem[>..] = [],
@@ -327,30 +380,6 @@ root struct KChatState {
     saved_faces:      i64[>..]                  = [],
     inspector_open:   bool                      = false,
 
-    // Embedded KTrade GPU Analytics Drawer & Workspace (`NAV_TRADE = 2`)
-    trade_drawer_open:  bool      = false,
-    trade_symbol:       u8[..32]  = "BTCUSDT",
-    trade_tf:           u8[..16]  = "1h",
-    trade_source:       u8[..32]  = "DEMO FIXTURE",
-    trade_ind_ema:      bool      = true,
-    trade_ind_rsi:      bool      = true,
-    trade_ind_macd:     bool      = false,
-    trade_ind_vpvr:     bool      = false,
-    trade_dirty:        bool      = true,
-    trade_rect_x:       f32       = 0.0,
-    trade_rect_y:       f32       = 0.0,
-    trade_rect_w:       f32       = 0.0,
-    trade_rect_h:       f32       = 0.0,
-    trade_asset_ver:    u64       = 0,
-    trade_asset_w:      i32       = 0,
-    trade_asset_h:      i32       = 0,
-    trade_last_price:   u8[..32]  = "",
-    trade_last_rsi:     u8[..24]  = "",
-    trade_last_trend:   u8[..24]  = "NEUTRAL",
-    trade_backtest_sum: u8[..128] = "",
-    trade_deeplink:     u8[..160] = "",
-    trade_pine_run_req: bool      = false,
-    trade_share_req:    bool      = false,
 
     // Appearance & preferences
     dark:                        bool      = false,
@@ -679,7 +708,9 @@ root struct KChatState {
     voice_serial:            i64                       = 0,
     voice_start_ms:          i64                       = 0,
     voice_finalizing_ms:     i64                       = 0,
+    voice_note_quick_send:   bool                      = false,
     voice_hold_mode:         bool                      = false,
+    voice_discard:           bool                      = false,
     voice_send_on_done:      bool                      = false,
     voice_levels:            f32[>..]                  = [],
     voice_engine:            i32                       = voice::ENGINE_AUTO,
@@ -748,6 +779,25 @@ root struct KChatState {
     selected_mids:  api_client::StrItem[>..]      = [],
     merged_msgs:    ChatMessage[>..]              = [],
     active_tag:     u8[..64]                      = "",
+
+    // Crypto red packet & transfer state (3-asset minor integer ledger)
+    pay_avail:       i64[3]                    = [0, 0, 0],
+    pay_locked:      i64[3]                    = [0, 0, 0],
+    pay_ledger:      PayLedgerItem[>..]        = [],
+    pay_asset:       i32                       = 0, // 0:USDT, 1:USDC, 2:ETH
+    pay_kind:        i32                       = 1, // 1:lucky, 2:equal (groups)
+    pay_amount_in:   u8[..32]                  = "",
+    pay_count_in:    u8[..8]                   = "3",
+    pay_memo_in:     u8[..128]                 = "",
+    pay_pass_in:     u8[..128]                 = "",
+    pay_err:         u8[..256]                 = "",
+    pay_return_modal: i32                      = 0,
+    pay_active_tx:     PayTransferDetail         = PayTransferDetail { .. },
+    pay_active_pkt:    PayPacketDetail           = PayPacketDetail { .. },
+    pay_active_claims: PayClaimItem[>..]         = [],
+    pay_demo_txs:      PayTransferDetail[>..]    = [],
+    pay_demo_pkts:     PayPacketDetail[>..]      = [],
+    pay_demo_claims:   PayClaimItem[>..]         = [],
 
     client_seq: i64 = 1,
 }
@@ -2300,6 +2350,21 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
 
 // Mobile queues server revocation before clearing the local session.
 fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
+    st.pay_avail = [0, 0, 0];
+    st.pay_locked = [0, 0, 0];
+    st.pay_ledger.clear();
+    st.pay_amount_in.clear();
+    st.pay_count_in.clear();
+    st.pay_memo_in.clear();
+    st.pay_pass_in.clear();
+    st.pay_err.clear();
+    st.pay_return_modal = MODAL_NONE;
+    st.pay_active_tx = PayTransferDetail { .. };
+    st.pay_active_pkt = PayPacketDetail { .. };
+    st.pay_active_claims.clear();
+    st.pay_demo_txs.clear();
+    st.pay_demo_pkts.clear();
+    st.pay_demo_claims.clear();
     st.removal = Removal { .. };
     st.translations.clear();
     st.pending_tr_idx = -1;
@@ -2492,8 +2557,6 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.reading_older = false;
     reset_lookup(st);
     st.in_group_name.clear();
-    st.settings_page = 0;
-    st.settings_origin = NAV_CHATS;
     st.in_nick.clear();
     st.in_avatar.clear();
     st.in_old_pass.clear();
@@ -5459,6 +5522,13 @@ fn seed_demo_state(st: KChatState&) {
     set128(st.session.user_id, "alice");
     set128(st.session.nickname, "Alice");
     set64(st.session.wallet_address, "0x71c7656ec7ab88b098defb751b7401b5f6d8976f");
+    st.pay_avail = [1288500000, 500000000, 1250000000];
+    st.pay_locked = [0, 0, 0];
+    st.pay_ledger.clear();
+    st.pay_demo_txs.clear();
+    st.pay_demo_pkts.clear();
+    st.pay_demo_claims.clear();
+    st.pay_active_claims.clear();
     set128(st.in_nick, "Alice");
     set512(st.group_announce, "欢迎来到 Kense Core。");
     set512(st.in_announcement, "欢迎来到 Kense Core。");
@@ -5630,7 +5700,7 @@ fn compact_draft_bytes(st: KChatState&) {
 
 fn queue_attachment(st: KChatState&, send_now: bool = false) -> bool {
     if !st.session.active || !st.has_active_conv || st.active_target.len == 0 ||
-       st.choosing_avatar || st.choosing_group_avatar || st.attachment_mid.len != 0 ||
+       st.choosing_avatar || st.choosing_group_avatar || viewing_attachment(st) ||
        !attachments::valid_name(st.attachment_name[..]) || st.attachment_loading {
         set128(st.err_modal, message::tr(st.zh, "Select a chat and a valid file", "请选择会话和有效文件"));
     } else if st.has_editing {
@@ -5858,6 +5928,10 @@ fn accept_draft_ack(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_cli
     reset_draft_upload(st);
     finish_draft_caption(st, wsc, item);
     if !st.async_net_enabled { let _ = upload_next_draft_sync(st, wsc); }
+}
+
+fn viewing_attachment(st: const KChatState&) -> bool {
+    return st.attachment_mid.len > 0;
 }
 
 fn clear_attachment(st: KChatState&) {
@@ -6360,65 +6434,15 @@ fn cancel_voice_state(st: KChatState&) {
     st.voice_phase = voice::PHASE_IDLE;
     st.voice_start_ms = 0;
     st.voice_finalizing_ms = 0;
+    st.voice_note_quick_send = false;
     st.voice_hold_mode = false;
+    st.voice_discard = false;
     st.voice_send_on_done = false;
     st.voice_levels.clear();
     st.voice_note_owner.clear();
     st.voice_target.clear();
     st.voice_ch_type = 0;
     st.voice_elapsed_sec = 0;
-}
-
-fn open_trade_symbol(st: KChatState&, raw_sym: const u8[:], raw_tf: const u8[:], open_drawer: bool) {
-    var norm_s: u8[..32] = "";
-    if !kplugin::normalize_symbol(raw_sym, norm_s) {
-        kplugin::copy_trunc_str32(norm_s, "BTCUSDT");
-    }
-    var norm_tf: u8[..16] = "";
-    kplugin::normalize_timeframe(if raw_tf.len > 0 { raw_tf } else { st.trade_tf[..] }, norm_tf);
-    st.trade_symbol = norm_s;
-    st.trade_tf = norm_tf;
-    st.trade_dirty = true;
-    if open_drawer {
-        st.inspector_open = false;
-        st.trade_drawer_open = true;
-    }
-}
-
-fn open_trade_from_card_json(st: KChatState&, raw_card: const u8[:], open_drawer: bool) -> bool {
-    var card = kplugin::PluginCardEnvelope { .. };
-    if !kplugin::decode_card_envelope(raw_card, card) { return false; }
-    st.trade_symbol = card.recipe.symbol;
-    st.trade_tf = card.recipe.timeframe;
-    st.trade_ind_ema = false;
-    st.trade_ind_rsi = false;
-    st.trade_ind_macd = false;
-    st.trade_ind_vpvr = false;
-    let ic = clamp(card.recipe.indicator_count, 0, kplugin::MAX_RECIPE_INDICATORS);
-    for i in 0..ic {
-        let ind = card.recipe.indicators[i][..];
-        if ind == "ema" { st.trade_ind_ema = true; }
-        else if ind == "rsi" { st.trade_ind_rsi = true; }
-        else if ind == "macd" { st.trade_ind_macd = true; }
-        else if ind == "vpvr" { st.trade_ind_vpvr = true; }
-    }
-    st.trade_dirty = true;
-    if open_drawer {
-        st.inspector_open = false;
-        st.trade_drawer_open = true;
-    }
-    return true;
-}
-
-fn build_active_trade_recipe(st: const KChatState&, out: kplugin::TradeRecipe&) {
-    out = kplugin::TradeRecipe { .. };
-    out.symbol = st.trade_symbol;
-    out.timeframe = st.trade_tf;
-    kplugin::copy_trunc_str16(out.theme, if st.dark { "dark" } else { "light" });
-    if st.trade_ind_ema { let _ = kplugin::recipe_add_indicator(out, "ema"); }
-    if st.trade_ind_rsi { let _ = kplugin::recipe_add_indicator(out, "rsi"); }
-    if st.trade_ind_macd { let _ = kplugin::recipe_add_indicator(out, "macd"); }
-    if st.trade_ind_vpvr { let _ = kplugin::recipe_add_indicator(out, "vpvr"); }
 }
 
 fn voice_destination_valid(signed_in: bool, nav: i32, modal: i32, finding: bool, active: bool, same_chat: bool) -> bool

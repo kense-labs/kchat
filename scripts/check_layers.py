@@ -13,8 +13,8 @@ ALLOWED_LAYERS = {
 }
 
 DOMAIN_EXTERNAL_ALLOW = {
-    "server": {"std", "json", "hex", "base64", "crypto", "jwt", "kboot_ddd", "kboot_realtime", "kense_plugin_protocol", "ktrade_core"},
-    "src": {"std", "json", "kense_plugin_protocol", "ktrade_core"},
+    "server": {"std", "json", "hex", "base64", "crypto", "jwt", "kboot_ddd", "kboot_realtime"},
+    "src": {"std", "json"},
 }
 
 FORBIDDEN_BRAND_PATTERNS = [

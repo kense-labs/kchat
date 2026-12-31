@@ -48,13 +48,6 @@ routers "kchat-plugin-broker" {
   priority = 60
 }
 
-routers "kchat-plugin-ktrade" {
-  rule = "PathPrefix(`/kchat/plugins/ktrade/`)"
-  service = "kchat-plugin-ktrade"
-  entrypoints = ["kchat"]
-  priority = 65
-}
-
 services "kchat-connect" {
   load_balancer {
     servers = [{ url = "http://127.0.0.1:9003" }]
@@ -82,11 +75,5 @@ services "kchat-admin" {
 services "kchat-plugin-broker" {
   load_balancer {
     servers = [{ url = "http://127.0.0.1:9005" }]
-  }
-}
-
-services "kchat-plugin-ktrade" {
-  load_balancer {
-    servers = [{ url = "http://127.0.0.1:9010" }]
   }
 }

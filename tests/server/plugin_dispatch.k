@@ -2,6 +2,7 @@
 namespace plugin_test;
 
 import std;
+import server.domain.plugin_card;
 import os;
 import http.client;
 import kboot_orm;
@@ -23,14 +24,20 @@ fn scalar(db: const kboot_orm::Db&, sql: const u8[:]) -> i64 {
 }
 
 fn enqueue(db: const kboot_orm::Db&, id: const u8[:], channel: const u8[:], kind: i32) {
-    ext_repo::enqueue_matching_plugin_events(db,"kchat",id,"alice",channel,kind,types::MSG_TEXT,"{\"content\":\"/trade\"}");
+    ext_repo::enqueue_matching_plugin_events(db,"kchat",id,"alice",channel,kind,types::MSG_TEXT,"{\"content\":\"/plugin kense.fixture\"}");
 }
 
 fn bindings(db: const kboot_orm::Db&) {
-    let plugin = "kense.ktrade";
-    assert(ext_repo::upsert_plugin(db,"kchat",plugin,"KTrade","http://127.0.0.1:1","{}",true,"test-bot"));
+    assert(!plugin_card::valid_id("k..notes") && !plugin_card::valid_id("notes.") && !plugin_card::valid_id("0name"));
+    assert(plugin_card::valid("{\"v\":1,\"pluginId\":\"kense.fixture\",\"cardType\":\"note\",\"title\":\"Review notes\"}"));
+    assert(!plugin_card::valid("{\"v\":1,\"title\":\"Incomplete\"}"));
+    let plugin = "kense.fixture";
+    assert(ext_repo::upsert_plugin(db,"kchat",plugin,"Fixture","http://127.0.0.1:1","{}",true,"test-bot"));
     assert(ext_repo::set_plugin_binding(db,"other",plugin,"room",2,false));
     assert(ext_repo::set_plugin_binding(db,"kchat",plugin,"room",1,false));
+    ext_repo::enqueue_matching_plugin_events(db,"kchat","plain","alice","room",2,types::MSG_TEXT,"{\"content\":\"ordinary message\"}");
+    ext_repo::enqueue_matching_plugin_events(db,"kchat","other","alice","room",2,types::MSG_TEXT,"{\"content\":\"/plugin other.fixture\"}");
+    assert(scalar(db,"SELECT COUNT(*) FROM plugin_event_outbox") == 0);
     enqueue(db,"inherited","room",2);
     enqueue(db,"private","room",1);
     assert(scalar(db,"SELECT COUNT(*) FROM plugin_event_outbox WHERE msg_id='inherited'") == 1);
@@ -50,11 +57,11 @@ fn bindings(db: const kboot_orm::Db&) {
     assert(ext_repo::toggle_plugin(db,"kchat",plugin,false));
     enqueue(db,"global_off","room",2);
     assert(ext_repo::toggle_plugin(db,"kchat",plugin,true));
-    ext_repo::enqueue_matching_plugin_events(db,"kchat","echo","test-bot","room",2,types::MSG_TEXT,"{\"content\":\"$BTC\"}");
-    ext_repo::enqueue_matching_plugin_events(db,"kchat","tag","alice","room",2,types::MSG_TEXT,"{\"content\":\"$BTC\"}");
+    ext_repo::enqueue_matching_plugin_events(db,"kchat","echo","test-bot","room",2,types::MSG_TEXT,"{\"content\":\"/plugin kense.fixture\"}");
+    ext_repo::enqueue_matching_plugin_events(db,"kchat","tag","alice","room",2,types::MSG_TEXT,"{\"content\":\"/plugin kense.fixture\"}");
     enqueue(db,"slash","room",2);
     assert(scalar(db,"SELECT COUNT(*) FROM plugin_event_outbox") == 3);
-    assert(scalar(db,"SELECT COUNT(*) FROM plugin_event_outbox WHERE event_type='cashtag' AND msg_id='tag'") == 1);
+    assert(scalar(db,"SELECT COUNT(*) FROM plugin_event_outbox WHERE event_type='slash_cmd' AND msg_id='tag'") == 1);
 
     // Simulate losing a claim. No HTTP or stats update may follow a zero-row UPDATE.
     assert(kboot_orm::db_exec(db,"CREATE TRIGGER skipped BEFORE UPDATE ON plugin_event_outbox BEGIN SELECT RAISE(IGNORE); END").is_ok());
@@ -120,7 +127,7 @@ fn interrupt(path: const u8[:], now: i64) {
     assert(e.is_ok());
     defer kboot_orm::db_close(db);
     assert(schema::migrate_all(db).is_ok());
-    assert(ext_repo::upsert_plugin(db,"kchat","kense.ktrade","Test","http://127.0.0.1:1","{}",true,"test-bot"));
+    assert(ext_repo::upsert_plugin(db,"kchat","kense.fixture","Test","http://127.0.0.1:1","{}",true,"test-bot"));
     enqueue(db,"restart","room",2);
     var first = plugin_outbox::Event { .. };
     let id = scalar(db,"SELECT id FROM plugin_event_outbox WHERE msg_id='restart'");

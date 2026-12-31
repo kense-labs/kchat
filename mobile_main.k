@@ -29,14 +29,14 @@ import src.application.wallet_backup;
 import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
+import src.application.pay_controller;
+import src.domain.crypto_pay;
 import src.application.mobile_unread;
 import src.application.mobile_mentions;
 import src.application.mobile_editor;
 import src.application.mobile_dictation;
 import src.domain.voice;
-import src.application.mobile_trade;
 import src.application.mobile_delivery;
-import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
 import src.application.mobile_profile;
@@ -66,7 +66,6 @@ var g_booted:       bool                        = false;
 var g_pressed_link: u8[>..] = [];
 var g_pressed_member: mobile_members::Selection = mobile_members::Selection { .. };
 var g_pressed_delivery: mobile_delivery::Selection = mobile_delivery::Selection { .. };
-var g_pressed_symbol_mid: u8[..128] = "";
 var g_net_started:  bool                        = false;
 var g_in_bg:        bool                        = false;
 var g_brands_uploaded: bool                     = false;
@@ -326,6 +325,87 @@ fn boot_mobile(demo: bool) {
         return;
     }
 
+    var mshot: u8[>..] = [];
+    if env("KCHAT_MOBILE_PAY_SHOT", mshot) && mshot.len > 0 {
+        chat_state::seed_demo_state(g_st);
+        g_st.zh = true;
+        g_st.dark = false;
+        g_st.theme_mode = 2;
+        g_st.intro_seen = true;
+        g_ui.intro_active = false;
+        g_ui.intro_leaving = false;
+        mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
+        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT);
+        g_ui.motion.page_mode = mobile_motion::TRANS_NONE;
+        g_ui.motion.page_p = 1000;
+        if mshot[..] == "1" {
+            // 1v1 chat with both Transfer & Red Packet cards + '+' drawer open showing 红包 & 转账
+            pay_controller::open_send_transfer(g_st);
+            g_st.pay_amount_in.append("12.50");
+            g_st.pay_memo_in.append("晚餐AA");
+            let _ = pay_controller::submit_transfer(g_st, g_wsc);
+            pay_controller::open_send_red_packet(g_st);
+            g_st.pay_amount_in.append("8.88");
+            g_st.pay_memo_in.append("恭喜发财，大吉大利");
+            let _ = pay_controller::submit_red_packet(g_st, g_wsc);
+            g_st.toast_text.clear(); g_st.toast_until = 0;
+            g_ui.plus_sheet_open = true;
+            g_ui.motion.plus_p = 1000;
+        } else if mshot[..] == "2" {
+            pay_controller::open_send_transfer(g_st);
+            g_st.pay_amount_in.append("12.50");
+            g_st.pay_memo_in.append("晚餐AA");
+        } else if mshot[..] == "3" {
+            pay_controller::open_send_transfer(g_st);
+            pay_controller::open_wallet_summary(g_st);
+        } else if mshot[..] == "4" {
+            pay_controller::open_send_transfer(g_st);
+            g_st.pay_amount_in.append("12.50");
+            g_st.pay_memo_in.append("晚餐AA");
+            let _ = pay_controller::submit_transfer(g_st, g_wsc);
+            g_st.toast_text.clear(); g_st.toast_until = 0;
+            let idx = g_st.messages.len - 1;
+            var tid: u8[>..] = [];
+            if json_codec::body_str(g_st.messages[idx].raw_content[..], "transfer_id", tid) {
+                let _ = pay_controller::open_transfer_detail(g_st, tid[..]);
+            }
+        } else if mshot[..] == "5" {
+            chat_state::select_conversation(g_st, g_wsc, "grp_core", 2);
+            pay_controller::open_send_red_packet(g_st);
+            g_st.pay_amount_in.append("30.00");
+            g_st.pay_count_in.clear(); g_st.pay_count_in.append("3");
+            g_st.pay_memo_in.append("发版大吉，大家辛苦了");
+        } else if mshot[..] == "6" {
+            chat_state::select_conversation(g_st, g_wsc, "grp_core", 2);
+            pay_controller::open_send_red_packet(g_st);
+            g_st.pay_amount_in.append("30.00");
+            g_st.pay_count_in.clear(); g_st.pay_count_in.append("3");
+            g_st.pay_memo_in.append("发版大吉，大家辛苦了");
+            let _ = pay_controller::submit_red_packet(g_st, g_wsc);
+            g_st.toast_text.clear(); g_st.toast_until = 0;
+            let idx = g_st.messages.len - 1;
+            var pid: u8[>..] = [];
+            if json_codec::body_str(g_st.messages[idx].raw_content[..], "packet_id", pid) {
+                let _ = pay_controller::open_red_packet(g_st, pid[..]);
+            }
+        } else if mshot[..] == "7" {
+            chat_state::select_conversation(g_st, g_wsc, "grp_core", 2);
+            pay_controller::open_send_red_packet(g_st);
+            g_st.pay_amount_in.append("30.00");
+            g_st.pay_count_in.clear(); g_st.pay_count_in.append("3");
+            g_st.pay_memo_in.append("发版大吉，大家辛苦了");
+            let _ = pay_controller::submit_red_packet(g_st, g_wsc);
+            let idx = g_st.messages.len - 1;
+            var pid: u8[>..] = [];
+            if json_codec::body_str(g_st.messages[idx].raw_content[..], "packet_id", pid) {
+                let _ = pay_controller::open_red_packet(g_st, pid[..]);
+                let _ = pay_controller::claim_red_packet(g_st, g_wsc);
+            }
+            g_st.toast_text.clear(); g_st.toast_until = 0;
+        }
+        return;
+    }
+
     g_st.intro_seen = false;
     g_ui.intro_active = false;
     g_ui.intro_leaving = false;
@@ -535,6 +615,14 @@ fn commit_non_composer_text(f: i32, txt: const u8[:]) {
         append_fixed128(g_ui.greet_text, txt);
     } else if f == mobile_theme::MFLD_CONTACT_REMARK {
         append_fixed128(g_st.contact_note, txt);
+    } else if f == mobile_theme::MFLD_PAY_AMOUNT {
+        for b in txt { if g_st.pay_amount_in.len < 32 { g_st.pay_amount_in.push(b); } }
+    } else if f == mobile_theme::MFLD_PAY_COUNT {
+        for b in txt { if g_st.pay_count_in.len < 16 { g_st.pay_count_in.push(b); } }
+    } else if f == mobile_theme::MFLD_PAY_MEMO {
+        append_fixed128(g_st.pay_memo_in, txt);
+    } else if f == mobile_theme::MFLD_PAY_PASS {
+        append_fixed128(g_st.pay_pass_in, txt);
     }
 }
 
@@ -586,6 +674,10 @@ fn backspace_focused() {
     }
     else if f == mobile_theme::MFLD_GREET { pop_utf8_fixed128(g_ui.greet_text); }
     else if f == mobile_theme::MFLD_CONTACT_REMARK { pop_utf8_fixed128(g_st.contact_note); }
+    else if f == mobile_theme::MFLD_PAY_AMOUNT { if g_st.pay_amount_in.len > 0 { g_st.pay_amount_in.resize(g_st.pay_amount_in.len - 1, 0); } }
+    else if f == mobile_theme::MFLD_PAY_COUNT { if g_st.pay_count_in.len > 0 { g_st.pay_count_in.resize(g_st.pay_count_in.len - 1, 0); } }
+    else if f == mobile_theme::MFLD_PAY_MEMO { pop_utf8_fixed128(g_st.pay_memo_in); }
+    else if f == mobile_theme::MFLD_PAY_PASS { pop_utf8_fixed128(g_st.pay_pass_in); }
 }
 
 fn open_profile_card(uid: const u8[:], fallback_name: const u8[:]) {
@@ -971,7 +1063,6 @@ fn logout_mobile() {
     g_ui.confirm_id.clear();
     g_ui.confirm_name.clear();
     g_ui.confirm_target.clear();
-    mobile_trade::reset_account(g_ui.chart,g_st);
     g_ui.forward_source = chat_state::ChatMessage { .. };
     g_ui.restoring_row = false;
     g_ui.unread = mobile_unread::Boundary { .. };
@@ -984,7 +1075,6 @@ fn logout_mobile() {
     g_ui.msg_menu_id.clear();
     g_ui.msg_menu_idx = -1;
     g_pressed_link.clear();
-    g_pressed_symbol_mid.clear();
     g_ui.list_scroll_y = 0;
     mobile_ui_tabs::select_chat_filter(g_ui,chat_state::FILTER_ALL);
     g_contacts_inflight = false;
@@ -1118,19 +1208,6 @@ fn confirm_mobile_action() {
         clear_portrait_preview();
         chat_state::notify_toast(g_st,if ok { message::tr(g_st.zh,"Uploading avatar…","正在上传头像…") }
             else { message::tr(g_st.zh,"Cannot update avatar","无法更新头像") });
-        return;
-    }
-    if a == mobile_theme::ACT_TRADE_SHARE {
-        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_TRADE ||
-           !mobile_trade::can_share(g_ui.chart,g_st,g_wsc.connected) { return; }
-        var wire: u8[>..] = [];
-        if trade_analysis::build_share_card(g_st,ws_client::now_ms(),wire) && wire.len <= 4096 &&
-           chat_state::publish_message(g_st,g_wsc,g_ui.chart.target[..],g_ui.chart.channel,message::MSG_CARD,wire[..]) {
-            let _ = mobile_nav::nav_pop(g_ui.nav);
-            g_ui.list_scroll_y = 0;
-            g_ui.chat_scroll_y = 0;
-            if g_st.located.len > 0 { latest_mobile_messages(); }
-        } else { chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not send card","卡片发送失败")); }
         return;
     }
     if a == mobile_theme::ACT_FWD_PICK_TARGET {
@@ -1964,54 +2041,77 @@ fn dispatch_action(action: i32, arg_i: i32) {
         }
         return;
     }
-    if action == mobile_theme::ACT_OPEN_TRADE {
-        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_CHAT { return; }
-        if !mobile_trade::open_chart(g_ui.chart,g_st,arg_i) {
-            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Chart unavailable","无法打开图表"));
-            return;
-        }
-        focus_field(mobile_theme::MFLD_NONE);
+    if action == mobile_theme::ACT_OPEN_SEND_RP {
         g_ui.plus_sheet_open = false;
-        g_ui.list_scroll_y = 0;
-        let _ = mobile_nav::nav_push(g_ui.nav,mobile_nav::SCREEN_TRADE);
+        pay_controller::open_send_red_packet(g_st);
+        focus_field(mobile_theme::MFLD_PAY_AMOUNT);
         return;
     }
-    if action >= mobile_theme::ACT_TRADE_SYMBOL && action <= mobile_theme::ACT_TRADE_COPY {
-        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_TRADE || g_ui.chart.bars.len != 240 { return; }
-        if action == mobile_theme::ACT_TRADE_SYMBOL || action == mobile_theme::ACT_TRADE_TIME {
-            if arg_i < 0 || arg_i >= 4 { return; }
-            if action == mobile_theme::ACT_TRADE_SYMBOL {
-                chat_state::open_trade_symbol(g_st,mobile_trade::SYMBOLS[arg_i],g_st.trade_tf[..],false);
-            } else { chat_state::open_trade_symbol(g_st,g_st.trade_symbol[..],mobile_trade::FRAMES[arg_i],false); }
-            mobile_trade::refresh(g_ui.chart,g_st);
-        } else if action == mobile_theme::ACT_TRADE_INDICATOR {
-            if arg_i == 0 { g_st.trade_ind_ema = !g_st.trade_ind_ema; }
-            if arg_i == 1 { g_st.trade_ind_rsi = !g_st.trade_ind_rsi; }
-            if arg_i == 2 { g_st.trade_ind_macd = !g_st.trade_ind_macd; }
-            if arg_i == 3 { g_st.trade_ind_vpvr = !g_st.trade_ind_vpvr; }
-        } else if action == mobile_theme::ACT_TRADE_VIEW {
-            let count = g_ui.chart.count;
-            let next = if count == 96 { 24 } else { count*2 };
-            if arg_i == 1 { mobile_trade::viewport(g_ui.chart,g_ui.chart.first+count-next,next); }
-            else if arg_i == 0 { mobile_trade::viewport(g_ui.chart,g_ui.chart.first-count/2,count); }
-            else if arg_i == 2 { mobile_trade::viewport(g_ui.chart,g_ui.chart.first+count/2,count); }
-        } else if action == mobile_theme::ACT_TRADE_RUN {
-            mobile_trade::backtest(g_ui.chart,g_st);
-        } else if action == mobile_theme::ACT_TRADE_STUDIO || action == mobile_theme::ACT_TRADE_COPY {
-            var link: u8[>..] = [];
-            mobile_trade::link(g_st,link);
-            if action == mobile_theme::ACT_TRADE_COPY || !mobile_host::open_url(link[..]) {
-                mobile_host::set_clipboard(link[..]);
-                chat_state::notify_toast(g_st,message::tr(g_st.zh,"KStudio link copied","已复制 KStudio 链接"));
+    if action == mobile_theme::ACT_OPEN_SEND_TX {
+        g_ui.plus_sheet_open = false;
+        pay_controller::open_send_transfer(g_st);
+        focus_field(mobile_theme::MFLD_PAY_AMOUNT);
+        return;
+    }
+    if action == mobile_theme::ACT_OPEN_PAY_CARD {
+        if arg_i >= 0 && arg_i < (g_st.messages.len as! i32) {
+            let m = g_st.messages[arg_i];
+            if m.msg_type[..] == message::MSG_TRANSFER {
+                var tid: u8[>..] = [];
+                if json_codec::body_str(m.raw_content[..], "transfer_id", tid) {
+                    let _ = pay_controller::open_transfer_detail(g_st, tid[..]);
+                }
+            } else if m.msg_type[..] == message::MSG_RED_PACKET {
+                var pid: u8[>..] = [];
+                if json_codec::body_str(m.raw_content[..], "packet_id", pid) {
+                    let _ = pay_controller::open_red_packet(g_st, pid[..]);
+                }
             }
-        } else if action == mobile_theme::ACT_TRADE_SHARE {
-            if !mobile_trade::can_share(g_ui.chart,g_st,g_wsc.connected) {
-                chat_state::notify_toast(g_st,message::tr(g_st.zh,"Cannot send to this chat now","暂时无法发送到当前会话"));
-                return;
-            }
-            g_ui.confirm_name = if g_st.active_title.len > 0 { g_st.active_title } else { g_ui.chart.target };
-            g_ui.confirm_action = action;
         }
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_ASSET {
+        if arg_i >= 0 && arg_i < 3 { g_st.pay_asset = arg_i; g_st.pay_err.clear(); }
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_KIND {
+        g_st.pay_kind = arg_i;
+        g_st.pay_err.clear();
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_SUBMIT_RP {
+        if pay_controller::submit_red_packet(g_st, g_wsc) { focus_field(mobile_theme::MFLD_NONE); }
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_SUBMIT_TX {
+        if pay_controller::submit_transfer(g_st, g_wsc) { focus_field(mobile_theme::MFLD_NONE); }
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_CLAIM_RP {
+        let _ = pay_controller::claim_red_packet(g_st, g_wsc);
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_ACCEPT_TX {
+        let _ = pay_controller::settle_transfer(g_st, g_wsc, true);
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_DECLINE_TX {
+        let _ = pay_controller::settle_transfer(g_st, g_wsc, false);
+        return;
+    }
+    if action == mobile_theme::ACT_OPEN_WALLET {
+        focus_field(mobile_theme::MFLD_NONE);
+        pay_controller::open_wallet_summary(g_st);
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_WALLET_BACK {
+        g_st.modal = if g_st.pay_return_modal != 0 { g_st.pay_return_modal } else { chat_state::MODAL_NONE };
+        return;
+    }
+    if action == mobile_theme::ACT_CLOSE_PAY_MODAL {
+        focus_field(mobile_theme::MFLD_NONE);
+        g_st.modal = chat_state::MODAL_NONE;
+        g_st.pay_err.clear();
         return;
     }
     if action == mobile_theme::ACT_OPEN_FEEDBACK {
@@ -3674,7 +3774,6 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
         g_ui.touch_down_ms = now;
         g_ui.scroll_vel = 0;
         g_pressed_link.clear();
-        g_pressed_symbol_mid.clear();
         g_pressed_member = mobile_members::Selection { .. };
         g_pressed_delivery = mobile_delivery::Selection { .. };
         var hz0 = mobile_kmob::HitZone { .. };
@@ -3683,10 +3782,6 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
                hz0.arg_i >= 0 && hz0.arg_i < g_ui.member_rows.len { g_pressed_member = g_ui.member_rows[hz0.arg_i]; }
             if hz0.action == mobile_theme::ACT_RETRY_MSG { g_pressed_delivery = mobile_delivery::select(g_st,hz0.arg_i,g_net.auth_seq); }
             if hz0.action == mobile_theme::ACT_OPEN_LINK { let _ = resolve_chat_link(hz0,g_pressed_link); }
-            if hz0.action == mobile_theme::ACT_CASHTAG &&
-               mobile_trade::resolve_tag(g_st,hz0.arg_i,hz0.link_start,g_ui.multi_select_mode,g_pressed_link) {
-                g_pressed_symbol_mid = g_st.messages[hz0.arg_i].msg_id;
-            }
             if hz0.action == mobile_theme::ACT_OPEN_CONV {
                 g_ui.swipe_row = chat_state::removal_snapshot(g_st,hz0.arg_i);
             }
@@ -3931,20 +4026,7 @@ export fn kact_mobile_touch(phase: i32, x: i32, y: i32, pid: i32) -> i32 {
                     g_ui.swipe_offset = 0;
                     return g_ui.tap_counter;
                 }
-                if hz.action == mobile_theme::ACT_CASHTAG || down_action == mobile_theme::ACT_CASHTAG {
-                    var symbol: u8[>..] = [];
-                    if !g_in_bg && hz.action == down_action && hz.arg_i == down_index && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT &&
-                       mobile_trade::resolve_tag(g_st,hz.arg_i,hz.link_start,g_ui.multi_select_mode,symbol) &&
-                       g_st.messages[hz.arg_i].msg_id[..] == g_pressed_symbol_mid[..] && symbol[..] == g_pressed_link[..] {
-                        if gest == mobile_nav::GESTURE_LONG_PRESS { dispatch_action(mobile_theme::ACT_MSG_ACTION_MENU,hz.arg_i); }
-                        else {
-                            chat_state::open_trade_symbol(g_st,symbol[..],"1h",false);
-                            dispatch_action(mobile_theme::ACT_OPEN_TRADE,-1);
-                        }
-                    }
-                    g_pressed_link.clear();
-                    g_pressed_symbol_mid.clear();
-                } else if gest == mobile_nav::GESTURE_LONG_PRESS && hz.long_action != 0 {
+                if gest == mobile_nav::GESTURE_LONG_PRESS && hz.long_action != 0 {
                     dispatch_action(hz.long_action, hz.arg_i);
                 } else if hz.action == mobile_theme::ACT_OPEN_LINK {
                     var url: u8[>..] = [];
@@ -4231,7 +4313,6 @@ export fn kmobile_back_pressed() -> i32 {
 fn pop_mobile_screen() -> i32 {
     let cur = mobile_nav::nav_current(g_ui.nav);
     if cur == mobile_nav::SCREEN_MEMBERS { focus_field(mobile_theme::MFLD_NONE); g_ui.member_query.clear(); g_ui.list_scroll_y = 0; }
-    if cur == mobile_nav::SCREEN_TRADE { g_ui.list_scroll_y = 0; }
     if cur == mobile_nav::SCREEN_GROUP_EDIT {
         focus_field(mobile_theme::MFLD_NONE);
         g_ui.list_scroll_y = g_ui.group_edit.scroll;

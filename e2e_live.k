@@ -10,8 +10,11 @@ import kgpui;
 import server.domain.eth_wallet;
 import src.domain.protocol;
 import src.domain.message;
+import src.domain.crypto_pay;
+import src.domain.json_codec;
 import src.domain.thumbnail;
 import src.domain.voice;
+import src.application.voice_note;
 import src.domain.translator;
 import src.domain.link_preview;
 import src.infrastructure.api_client;
@@ -1308,7 +1311,7 @@ fn main() {
     assert(ui_st.active_target[..] == bid[..] && ui_st.in_search.len == 0);
     let rail_epoch = ui_st.view_epoch;
     let next_query = ui_ws.next_idx;
-    for tab in [kchat_ui::ACT_NAV_CONTACTS, kchat_ui::ACT_NAV_SETTINGS] {
+    for tab in [kchat_ui::ACT_NAV_CONTACTS] {
         assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,tab));
         assert(kchat_ui::handle_action(ui_st,ui_ws,active_field,kchat_ui::ACT_NAV_CHATS));
         assert(ui_ws.connected && ui_ws.next_idx == next_query && ui_st.view_epoch == rail_epoch);
@@ -1521,6 +1524,38 @@ fn main() {
     assert(wait_event_kind(ws_b,ws_client::EV_INCOMING_MSG,"",ev));
     assert(ev.down_msg.msg_type[..] == message::MSG_TEXT && ev.down_msg.channel_type == 1);
     assert(find(ev.down_msg.msg_content[..], "图片草稿及文件") >= 0);
+
+    // Only the held recording should reach the second account, even with a file and text in progress.
+    ui_st.in_composer = "keep this draft";
+    ui_st.attachment_name = "draft.bin";
+    ui_st.attachment_bytes.append(binary);
+    assert(chat_state::queue_attachment(ui_st));
+    ui_st.async_net_enabled = true;
+    assert(voice_note::press(ui_st));
+    ui_st.voice_action_req = 0;
+    ui_st.voice_phase = voice::PHASE_LISTENING;
+    voice_note::release(ui_st,800,0);
+    var note_pcm: u8[>..] = [];
+    note_pcm.resize(25600,0);
+    assert(ui_st.voice_action_req == 3 && voice_note::finish(ui_st,note_pcm[..],800));
+    ui_st.voice_action_req = 0;
+    assert(ui_st.draft_attachments.len == 2 && !ui_st.draft_attachments[0].sending && ui_st.draft_attachments[1].sending);
+    // Use the live suite's synchronous transport for the same queued attachment.
+    ui_st.async_net_enabled = false;
+    assert(chat_state::upload_next_draft_sync(ui_st,ui_ws));
+    assert(wait_event_kind(ws_b,ws_client::EV_INCOMING_MSG,"",ev));
+    assert(find(ev.down_msg.msg_content[..],"kchat_voice_800.wav") >= 0);
+    var note_wav: u8[>..] = [];
+    voice::encode_wav(note_pcm[..],voice::SAMPLE_RATE,note_wav);
+    assert(attachments::download(b_api,ev.down_msg.msg_id[..],note_wav.len,received) && received[..] == note_wav[..]);
+    for _ in 100 {
+        let _ = chat_state::pump_ws(ui_st,ui_ws,25);
+        if chat_state::draft_attachment_count(ui_st) == 1 { break; }
+    }
+    assert(ui_st.draft_attachments.len == 1 && chat_state::draft_attachment_bytes(ui_st,0) == binary);
+    assert(ui_st.in_composer[..] == "keep this draft" && chat_state::remove_draft_attachment(ui_st,0));
+    ui_st.in_composer.clear();
+    print("PASS held voice WAV delivered alone, file and text preserved after ACK\n");
 
     // 31. Security & member metadata checks: wrong password rejected, member accounts returned,
     // and cross-user WS operations on unseen private messages denied.
@@ -2390,11 +2425,91 @@ fn main() {
         assert(fr_st.nav == chat_state::NAV_CONTACTS && fr_st.contacts_tab == chat_state::TAB_REQUESTS && fr_st.notify_banner_until == 0);
     }
 
+    // 76. Live Crypto Transfer + Group Lucky Red Packet + EIP-191 Tamper Rejection + Expiry Sweep
+    {
+        var b_pay_auth = api_client::AuthResult { .. };
+        assert(live_wallet::wallet_login_e2e(base_api, b_priv[..], b_addr[..], b_pay_auth, err));
+        let b_pay_api = api_client::make_client(server[..], setting.app_key[..], b_pay_auth.authorization[..]);
+        var pay_body: u8[>..] = [];
+        var pay_err: u8[>..] = [];
+        // 76a. Faucet 100 USDT to Alice
+        assert(api_client::pay_faucet_raw(a_api, "USDT", 100000000, pay_body, pay_err));
+        // 76b. Tampered EIP-191 signature must be rejected
+        var bad_msg: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("transfer", crypto_pay::ASSET_USDT, 25000000, b_auth.user_id[..], 1, str("e2e-nc-bad-", ts), bad_msg);
+        var bad_sig: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], bad_msg[..], bad_sig));
+        bad_sig[12] = if bad_sig[12] == 'a' { 'b' } else { 'a' };
+        assert(!api_client::pay_create_transfer_raw(a_api, b_auth.user_id[..], "USDT", 25000000, "tampered", str("e2e-tx-bad-", ts), str("e2e-nc-bad-", ts), bad_sig[..], 0, pay_body, pay_err));
+        // 76c. Valid EIP-191 25 USDT transfer Alice -> Bob, Bob accepts
+        let nc1 = str("e2e-nc-1-", ts);
+        var msg1: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("transfer", crypto_pay::ASSET_USDT, 25000000, b_auth.user_id[..], 1, nc1[..], msg1);
+        var sig1: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], msg1[..], sig1));
+        assert(api_client::pay_create_transfer_raw(a_api, b_auth.user_id[..], "USDT", 25000000, "live transfer", str("e2e-tx-1-", ts), nc1[..], sig1[..], 0, pay_body, pay_err));
+        var tid1: u8[>..] = [];
+        assert(json_codec::data_str(pay_body[..], "transfer_id", tid1) && tid1.len > 0);
+        // Non-recipient Alice cannot accept her own transfer
+        assert(!api_client::pay_settle_transfer_raw(a_api, tid1[..], true, pay_body, pay_err));
+        // Recipient Bob accepts
+        assert(api_client::pay_settle_transfer_raw(b_pay_api, tid1[..], true, pay_body, pay_err));
+        assert(json_codec::data_i64(pay_body[..], "status", -1) == crypto_pay::TX_ACCEPTED);
+        // 76d. 10 USDT transfer Alice -> Bob, Bob declines -> Alice refunded
+        let nc2 = str("e2e-nc-2-", ts);
+        var msg2: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("transfer", crypto_pay::ASSET_USDT, 10000000, b_auth.user_id[..], 1, nc2[..], msg2);
+        var sig2: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], msg2[..], sig2));
+        assert(api_client::pay_create_transfer_raw(a_api, b_auth.user_id[..], "USDT", 10000000, "decline me", str("e2e-tx-2-", ts), nc2[..], sig2[..], 0, pay_body, pay_err));
+        var tid2: u8[>..] = [];
+        assert(json_codec::data_str(pay_body[..], "transfer_id", tid2) && tid2.len > 0);
+        assert(api_client::pay_settle_transfer_raw(b_pay_api, tid2[..], false, pay_body, pay_err));
+        assert(json_codec::data_i64(pay_body[..], "status", -1) == crypto_pay::TX_DECLINED);
+        // 76e. Group lucky red packet (15 USDT, 2 shares): Alice & Bob both claim -> exact sum conservation + duplicate rejected
+        var pay_mids: api_client::StrItem[>..] = [];
+        pay_mids.push(api_client::make_str_item(b_auth.user_id[..]));
+        var pay_grp = api_client::GroupItem { .. };
+        assert(api_client::create_group(a_api, "Pay Squad", pay_mids[..], pay_grp, err));
+        let pay_gid = pay_grp.group_id;
+        let nc3 = str("e2e-nc-3-", ts);
+        var msg3: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("red_packet", crypto_pay::ASSET_USDT, 15000000, pay_gid[..], 2, nc3[..], msg3);
+        var sig3: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], msg3[..], sig3));
+        assert(api_client::pay_create_red_packet_raw(a_api, pay_gid[..], 2, crypto_pay::RP_LUCKY, "USDT", 15000000, 2, "E2E Lucky", str("e2e-rp-1-", ts), nc3[..], sig3[..], 0, pay_body, pay_err));
+        var pid1: u8[>..] = [];
+        assert(json_codec::data_str(pay_body[..], "packet_id", pid1) && pid1.len > 0);
+        assert(api_client::pay_claim_red_packet_raw(a_api, pid1[..], pay_body, pay_err));
+        let claim_a = json_codec::data_i64(pay_body[..], "my_claimed_minor", 0);
+        assert(claim_a >= 1);
+        // Duplicate claim by Alice rejected
+        assert(!api_client::pay_claim_red_packet_raw(a_api, pid1[..], pay_body, pay_err));
+        assert(api_client::pay_claim_red_packet_raw(b_pay_api, pid1[..], pay_body, pay_err));
+        let claim_b = json_codec::data_i64(pay_body[..], "my_claimed_minor", 0);
+        assert(claim_b >= 1 && claim_a + claim_b == 15000000);
+        assert(api_client::pay_get_red_packet_raw(a_api, pid1[..], pay_body, pay_err));
+        assert(json_codec::data_i64(pay_body[..], "remaining_minor", -1) == 0 && json_codec::data_i64(pay_body[..], "claimed_count", 0) == 2);
+        // 76f. Short-TTL transfer -> expiry sweep refunds sender
+        let nc4 = str("e2e-nc-4-", ts);
+        var msg4: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("transfer", crypto_pay::ASSET_USDT, 5000000, b_auth.user_id[..], 1, nc4[..], msg4);
+        var sig4: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], msg4[..], sig4));
+        assert(api_client::pay_create_transfer_raw(a_api, b_auth.user_id[..], "USDT", 5000000, "expire", str("e2e-tx-4-", ts), nc4[..], sig4[..], 1, pay_body, pay_err));
+        var tid4: u8[>..] = [];
+        assert(json_codec::data_str(pay_body[..], "transfer_id", tid4) && tid4.len > 0);
+        sleep_ms(15);
+        assert(api_client::pay_sweep_raw(a_api, pay_body, pay_err));
+        assert(api_client::pay_get_transfer_raw(a_api, tid4[..], pay_body, pay_err));
+        assert(json_codec::data_i64(pay_body[..], "status", -1) == crypto_pay::TX_EXPIRED);
+    }
+
     // Logout must revoke the live restored token at its issuer, even when the next login URL differs.
     assert(api_client::get_user_settings(owner_api, got_settings, err));
     chat_state::logout(restored_st, restored_ws);
     assert(!restored_st.session.active && restored_st.in_server[..] == "https://next-login.invalid");
     assert(!api_client::get_user_settings(owner_api, got_settings, err));
 
-    print("e2e_live_test: ALL 75 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Notifications + Persistence + live UI E2E)\n");
+    print("e2e_live_test: ALL 76 stages passed (HTTP + WS + Protobuf3/XOR + Security/Sessions + Group/Mute/Nick/Merge/Mentions + Multi-Device + Notifications + CryptoPay + Persistence + live UI E2E)\n");
 }

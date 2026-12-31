@@ -1401,7 +1401,7 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         else if a == mobile_theme::ACT_REVOKE_SESSION { message::tr(zh,"Sign out this device","下线该设备") }
         else if a == mobile_theme::ACT_PICK_GROUP_AVATAR { message::tr(zh,"Set group avatar","设为群头像") }
         else if a == mobile_theme::ACT_PICK_MY_AVATAR { message::tr(zh,"Set avatar","设为头像") }
-        else if a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { message::tr(zh,"Send","发送") }
+        else if a == mobile_theme::ACT_FWD_PICK_TARGET { message::tr(zh,"Send","发送") }
         else if a == mobile_theme::ACT_MSG_RECALL { message::tr(zh,"Recall message","撤回消息") }
         else if a == mobile_theme::ACT_MULTI_DELETE { message::tr(zh,"Delete selected messages","删除所选消息") }
         else if a == mobile_theme::ACT_GRP_CLEAR_HIST { message::tr(zh,"Clear chat history","清空聊天记录") }
@@ -1437,7 +1437,7 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::add_hit(fb,mobile_theme::ACT_NONE,0,16,y-extra+4,ui.w-32,38,mobile_kmob::ROLE_LABEL,if a == mobile_theme::ACT_LOGOUT { "logout_name" } else { "remove_name" },ui.confirm_name[..]);
     } else if extra > 0 { mobile_kmob::text(fb,16,y-extra,ui.w-32,extra,ui.confirm_name[..],14,500,p.muted,mobile_kmob::ALIGN_CENTER,true,st.rtl,true); }
     if a == mobile_theme::ACT_CONFIRM_CONTACT { mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,16,y-extra,ui.w-32,extra,"contact_name",ui.confirm_name[..]); }
-    mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if portrait || a == mobile_theme::ACT_TRADE_SHARE || a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
+    mobile_kmob::text(fb, 0, y, ui.w, 58, label, 16, 600, if portrait || a == mobile_theme::ACT_FWD_PICK_TARGET { p.link } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_CONFIRM, 0, 0, y, ui.w, 58, mobile_kmob::ROLE_BUTTON, "confirm", label);
     mobile_kmob::rect(fb, 0, y + 58, ui.w, 8, 0, p.bg);
     mobile_kmob::text(fb, 0, y + 66, ui.w, 56, cancel, 16, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, st.rtl, true);

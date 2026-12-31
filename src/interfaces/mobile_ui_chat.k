@@ -9,21 +9,20 @@ namespace mobile_ui_chat;
 
 import std;
 import src.domain.message;
+import src.domain.crypto_pay;
+import src.domain.json_codec;
 import src.domain.emoji_catalog;
 import src.domain.translator;
 import src.domain.chat_links;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
 import src.application.mobile_media;
-import src.application.mobile_trade;
 import src.application.mobile_delivery;
-import kense_plugin_protocol;
 import src.application.chat_state;
 import src.application.mobile_unread;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
-import src.interfaces.mobile_ui_trade;
 
 fn find_translation(st: const chat_state::KChatState&, mid: const u8[:]) -> i64 {
     for i in st.translations.len {
@@ -525,9 +524,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         } else if m.msg_type[..] == message::MSG_MERGE {
             bub_ws[idx] = if max_bub_w > 236 { 236 } else { max_bub_w };
             bub_hs[idx] = 88;
-        } else if m.msg_type[..] == message::MSG_CARD {
-            bub_ws[idx] = if max_bub_w > 240 { 240 } else { max_bub_w };
-            bub_hs[idx] = 112;
+        } else if m.msg_type[..] == message::MSG_TRANSFER || m.msg_type[..] == message::MSG_RED_PACKET {
+            bub_ws[idx] = if max_bub_w > 236 { 236 } else { max_bub_w };
+            bub_hs[idx] = 84;
         } else {
             let disp = if m.text.len > 0 { m.text[..] }
                 else if m.file_name.len > 0 { m.file_name[..] }
@@ -583,10 +582,8 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             bub_hs[idx] = bh;
         }
         let name_extra: i32 = if !m.is_send && st.active_ch_type == 2 { 18 } else { 0 };
-        var tags = kplugin::CashtagList { .. };
-        let tag_extra = if ui.multi_select_mode { 0 } else { mobile_trade::tag_height(mobile_trade::cashtags(m,tags)) };
         let status_h: i32 = if !ui.multi_select_mode && mobile_delivery::visible(m) { 48 } else { 0 };
-        row_hs[idx] = status_h + bub_hs[idx] + name_extra + react_extra + tag_extra + (if m.is_edited { 18 } else { 0 }) + mobile_nav::message_spacing(st.compact_density) + time_extra;
+        row_hs[idx] = status_h + bub_hs[idx] + name_extra + react_extra + (if m.is_edited { 18 } else { 0 }) + mobile_nav::message_spacing(st.compact_density) + time_extra;
         total_h += row_hs[idx];
     }
 
@@ -819,8 +816,6 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 if !ui.multi_select_mode {
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_FILE_MSG, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_file", fnm, mobile_theme::ACT_MSG_ACTION_MENU);
                 }
-            } else if m.msg_type[..] == message::MSG_CARD {
-                mobile_ui_trade::bubble(fb,p,ui,m,mi,bx,by,bw,zh,rtl);
             } else if m.msg_type[..] == message::MSG_MERGE {
                 mobile_kmob::rect(fb, bx, by, bw, bub_h, 10, p.surface, p.divider, 1);
                 let mtitle = if m.text.len > 0 { m.text[..] } else { message::tr(zh, "Chat History", "聊天记录") };
@@ -830,6 +825,52 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 mobile_kmob::text(fb, bx + 12, by + 66, bw - 24, 18, message::tr(zh, "Chat History", "聊天记录"), 11, 400, p.faint, mobile_kmob::ALIGN_LEFT, true, rtl, true);
                 if !ui.multi_select_mode {
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_MERGED, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_merge", mtitle, mobile_theme::ACT_MSG_ACTION_MENU);
+                }
+            } else if m.msg_type[..] == message::MSG_TRANSFER {
+                var amt_txt: u8[>..] = [];
+                var sym: u8[>..] = [];
+                var memo: u8[>..] = [];
+                let _ = json_codec::body_str(m.raw_content[..], "amount_text", amt_txt);
+                let _ = json_codec::body_str(m.raw_content[..], "asset", sym);
+                let _ = json_codec::body_str(m.raw_content[..], "memo", memo);
+                let status = json_codec::body_i64(m.raw_content[..], "status", 0) as! i32;
+                let settled = status != crypto_pay::TX_PENDING;
+                let bg: u32 = if settled { 0xFCE1C3FF } else { 0xFA9D3BFF };
+                mobile_kmob::rect(fb, bx, by, bw, bub_h, 10, bg);
+                mobile_kmob::rect(fb, bx, by + 60, bw, 10, 0, p.surface);
+                mobile_kmob::rect(fb, bx, by + 60, bw, 24, 10, p.surface);
+                var title: u8[>..] = [];
+                title.append(if amt_txt.len > 0 { amt_txt[..] } else { "0.00" });
+                if sym.len > 0 { title.push(' '); title.append(sym[..]); }
+                mobile_kmob::text(fb, bx + 14, by + 10, bw - 28, 22, title[..], 15, 600, 0xFFFFFFFF, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                let sub = if status == crypto_pay::TX_ACCEPTED { message::tr(zh, "Received", "已收款") }
+                    else if status == crypto_pay::TX_DECLINED { message::tr(zh, "Returned", "已退回") }
+                    else if status == crypto_pay::TX_EXPIRED { message::tr(zh, "Expired", "已过期退回") }
+                    else if memo.len > 0 { memo[..] }
+                    else { message::tr(zh, "Tap to confirm", "请收款") };
+                mobile_kmob::text(fb, bx + 14, by + 34, bw - 28, 20, sub, 12, 400, 0xFFF4E6FF, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                mobile_kmob::text(fb, bx + 14, by + 62, bw - 28, 20, message::tr(zh, "KChat Transfer", "KChat 转账"), 11, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                if !ui.multi_select_mode {
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_PAY_CARD, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_tx", title[..], mobile_theme::ACT_MSG_ACTION_MENU);
+                }
+            } else if m.msg_type[..] == message::MSG_RED_PACKET {
+                var greet: u8[>..] = [];
+                let _ = json_codec::body_str(m.raw_content[..], "greeting", greet);
+                let status = json_codec::body_i64(m.raw_content[..], "status", 0) as! i32;
+                let done = status != crypto_pay::RP_OPEN;
+                let bg: u32 = if done { 0xFCD6C8FF } else { 0xFA6B43FF };
+                mobile_kmob::rect(fb, bx, by, bw, bub_h, 10, bg);
+                mobile_kmob::rect(fb, bx, by + 60, bw, 10, 0, p.surface);
+                mobile_kmob::rect(fb, bx, by + 60, bw, 24, 10, p.surface);
+                let title = if greet.len > 0 { greet[..] } else { message::tr(zh, "Best Wishes!", "恭喜发财，大吉大利") };
+                mobile_kmob::text(fb, bx + 14, by + 10, bw - 28, 22, title, 14, 600, 0xFFFFFFFF, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                let sub = if status == crypto_pay::RP_CLAIMED_OUT { message::tr(zh, "All claimed", "已被领完") }
+                    else if status == crypto_pay::RP_EXPIRED { message::tr(zh, "Expired", "已过期") }
+                    else { message::tr(zh, "Open Red Packet", "领取红包") };
+                mobile_kmob::text(fb, bx + 14, by + 34, bw - 28, 20, sub, 12, 400, 0xFFECE6FF, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                mobile_kmob::text(fb, bx + 14, by + 62, bw - 28, 20, message::tr(zh, "KChat Red Packet", "KChat 红包"), 11, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                if !ui.multi_select_mode {
+                    mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_PAY_CARD, mi, bx, by, bw, bub_h, mobile_kmob::ROLE_BUTTON, "msg_rp", title, mobile_theme::ACT_MSG_ACTION_MENU);
                 }
             } else {
                 let bfill = if m.is_send { p.bubble_out } else { p.bubble_in };
@@ -938,23 +979,10 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 let label_x = if align_right { bx + bw - 68 } else { bx };
                 mobile_kmob::text(fb, label_x, by + bub_h + 2, 68, 16, message::tr(zh, "Edited", "已编辑"), 11, 400, p.muted, if align_right { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
             }
-            var tags = kplugin::CashtagList { .. };
-            let count = if ui.multi_select_mode { 0 } else { mobile_trade::cashtags(m,tags) };
             let tag_y = by + bub_h + (if m.is_edited { 18 } else { 0 });
-            for slot in count {
-                let n = slot as! i32;
-                let single = n == 2 || count == 1;
-                let cell = if single { min(172,max_bub_w) } else { min(142,max_bub_w/2) };
-                let x = if align_right { bx+bw-(1+n%2)*cell } else { bx+(n%2)*cell };
-                let y = tag_y + (n/2)*48;
-                let label = str("$",tags.symbols[slot][..]," ↗");
-                mobile_kmob::rect(fb,x+2,y+6,cell-4,36,10,p.primary_bg);
-                mobile_kmob::text(fb,x+6,y+6,cell-12,36,label[..],12,600,p.primary_fg,mobile_kmob::ALIGN_CENTER,true,false,true);
-                mobile_kmob::add_hit(fb,mobile_theme::ACT_CASHTAG,mi,x,y,cell,48,mobile_kmob::ROLE_BUTTON,"msg_symbol",label[..],mobile_theme::ACT_MSG_ACTION_MENU,slot);
-            }
             if !ui.multi_select_mode && mobile_delivery::visible(m) {
                 let sx = if align_right { bx+bw-112 } else { bx };
-                let sy = tag_y + mobile_trade::tag_height(count);
+                let sy = tag_y;
                 let status = if m.rejected { message::tr(zh,"Send failed","发送失败") } else { message::tr(zh,"Pending","待发送") };
                 let color = if m.rejected { p.danger } else { p.muted };
                 mobile_kmob::rect(fb,sx,sy+6,112,36,18,p.surface);
@@ -965,7 +993,7 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
             let rcnt = chat_state::count_reactions(st, m.msg_id[..]);
             if rcnt > 0 {
                 let status_off: i32 = if !ui.multi_select_mode && mobile_delivery::visible(m) { 48 } else { 0 };
-                let ry_p = tag_y + mobile_trade::tag_height(count) + status_off + 4;
+                let ry_p = tag_y + status_off + 4;
                 var grp_idx: i64[3] = [-1, -1, -1];
                 var grp_cnt: i32[3] = [0, 0, 0];
                 var grp_mine: bool[3] = [false, false, false];
@@ -1263,23 +1291,27 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         mobile_kmob::line(fb, 0, py, ui.w, py, 6, p.divider);
         if pa > 0 {
             mobile_kmob::layer_begin(fb, 0, py, ui.w, 236 + ui.safe_bottom, pa);
+            let is_dm = st.active_ch_type != 2;
             let pitems: const u8[:][8] = [
                 message::tr(zh, "Album", "相册"),
                 message::tr(zh, "Camera", "拍摄"),
                 message::tr(zh, "File", "文件"),
                 message::tr(zh, "Voice", "语音消息"),
+                message::tr(zh, "Red Packet", "红包"),
+                if is_dm { message::tr(zh, "Transfer", "转账") } else { message::tr(zh, "Search", "查聊天记录") },
                 message::tr(zh, "Translate", "实时翻译"),
-                message::tr(zh, "Favorites", "我的收藏"),
-                message::tr(zh, "Search", "查聊天记录"), "KTrade"
+                message::tr(zh, "Favorites", "我的收藏")
             ];
+            let picons: i32[8] = [0, 1, 2, 3, 7, if is_dm { 8 } else { 6 }, 4, 5];
             let pacts: i32[8] = [
                 mobile_theme::ACT_PICK_PHOTO,
                 mobile_theme::ACT_PICK_CAMERA,
                 mobile_theme::ACT_PICK_FILE,
                 mobile_theme::ACT_TOGGLE_VOICE,
+                mobile_theme::ACT_OPEN_SEND_RP,
+                if is_dm { mobile_theme::ACT_OPEN_SEND_TX } else { mobile_theme::ACT_OPEN_SEARCH },
                 mobile_theme::ACT_TOGGLE_DRAFT_TR,
-                mobile_theme::ACT_OPEN_FAVORITES,
-                mobile_theme::ACT_OPEN_SEARCH, mobile_theme::ACT_OPEN_TRADE
+                mobile_theme::ACT_OPEN_FAVORITES
             ];
             let col_w = (ui.w - 32) / 4;
             for pi in 8 {
@@ -1288,9 +1320,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 let cx = 16 + col_i * col_w + col_w / 2;
                 let ty_tile = py + 18 + row_i * 102;
                 mobile_kmob::rect(fb, cx - 28, ty_tile, 56, 56, 14, p.surface);
-                mobile_theme::draw_plus_tile_icon(fb, pi as! i32, cx, ty_tile + 28, p.strong);
+                mobile_theme::draw_plus_tile_icon(fb, picons[pi], cx, ty_tile + 28, p.strong);
                 mobile_kmob::text(fb, cx - col_w / 2, ty_tile + 62, col_w, 18, pitems[pi], 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-                mobile_kmob::add_hit(fb, pacts[pi], if pi == 7 { -1 } else { 0 }, cx - 32, ty_tile - 4, 64, 88, mobile_kmob::ROLE_BUTTON, "plus_act", pitems[pi]);
+                mobile_kmob::add_hit(fb, pacts[pi], 0, cx - 32, ty_tile - 4, 64, 88, mobile_kmob::ROLE_BUTTON, "plus_act", pitems[pi]);
             }
             mobile_kmob::layer_end(fb);
         }

@@ -741,7 +741,7 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         let _ = json_codec::body_str(body, "plugin_id", pid);
         json_codec::body_str_def(body, "name", pid[..], nm);
         let _ = json_codec::body_str(body, "endpoint_url", ep);
-        json_codec::body_str_def(body, "bot_user_id", "ktrade-bot", bu);
+        json_codec::body_str_def(body, "bot_user_id", "plugin-bot", bu);
         let en = json_codec::body_bool(body, "enabled", true);
         if !ext_repo::upsert_plugin(db, ak[..], pid[..], nm[..], ep[..], body, en, bu[..]) {
             http_envelope::err_json(resp, 400, 17001, "invalid plugin_id or endpoint_url");

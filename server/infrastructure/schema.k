@@ -84,6 +84,13 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS plugins (app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', endpoint_url TEXT NOT NULL DEFAULT '', manifest_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL DEFAULT 1, bot_user_id TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, plugin_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS plugin_bindings (app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, channel_id TEXT NOT NULL, channel_type INTEGER NOT NULL DEFAULT 2, enabled INTEGER NOT NULL DEFAULT 1, updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, plugin_id, channel_id, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS plugin_event_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, plugin_id TEXT NOT NULL, event_type TEXT NOT NULL, msg_id TEXT NOT NULL DEFAULT '', sender_id TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', channel_type INTEGER NOT NULL DEFAULT 2, payload_json TEXT NOT NULL DEFAULT '{}', status INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL DEFAULT 0, updated_time INTEGER NOT NULL DEFAULT 0);");
+    ddl.append("CREATE TABLE IF NOT EXISTS wallet_accounts (app_key TEXT NOT NULL, user_id TEXT NOT NULL, asset INTEGER NOT NULL CHECK(asset BETWEEN 0 AND 2), available_minor INTEGER NOT NULL DEFAULT 0 CHECK(available_minor >= 0), locked_minor INTEGER NOT NULL DEFAULT 0 CHECK(locked_minor >= 0), updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, asset));");
+    ddl.append("CREATE TABLE IF NOT EXISTS wallet_ledger_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, entry_id TEXT NOT NULL, user_id TEXT NOT NULL, asset INTEGER NOT NULL CHECK(asset BETWEEN 0 AND 2), kind TEXT NOT NULL, ref_id TEXT NOT NULL DEFAULT '', delta_available INTEGER NOT NULL DEFAULT 0, delta_locked INTEGER NOT NULL DEFAULT 0, balance_after INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL, UNIQUE(app_key, entry_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS crypto_transfers (app_key TEXT NOT NULL, transfer_id TEXT NOT NULL, client_tx_id TEXT NOT NULL DEFAULT '', sender_id TEXT NOT NULL, recipient_id TEXT NOT NULL, asset INTEGER NOT NULL CHECK(asset BETWEEN 0 AND 2), amount_minor INTEGER NOT NULL CHECK(amount_minor >= 1), memo TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0 CHECK(status BETWEEN 0 AND 3), msg_id TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, expires_time INTEGER NOT NULL, settled_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, transfer_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS red_packets (app_key TEXT NOT NULL, packet_id TEXT NOT NULL, client_tx_id TEXT NOT NULL DEFAULT '', sender_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL DEFAULT 1, kind INTEGER NOT NULL DEFAULT 0 CHECK(kind BETWEEN 0 AND 2), asset INTEGER NOT NULL CHECK(asset BETWEEN 0 AND 2), total_minor INTEGER NOT NULL CHECK(total_minor >= 1), remaining_minor INTEGER NOT NULL CHECK(remaining_minor >= 0), total_count INTEGER NOT NULL CHECK(total_count BETWEEN 1 AND 100), claimed_count INTEGER NOT NULL DEFAULT 0 CHECK(claimed_count >= 0), greeting TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0 CHECK(status BETWEEN 0 AND 2), msg_id TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, expires_time INTEGER NOT NULL, PRIMARY KEY (app_key, packet_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS red_packet_claims (app_key TEXT NOT NULL, packet_id TEXT NOT NULL, claimer_id TEXT NOT NULL, amount_minor INTEGER NOT NULL CHECK(amount_minor >= 1), is_best_luck INTEGER NOT NULL DEFAULT 0 CHECK(is_best_luck IN (0,1)), claimed_time INTEGER NOT NULL, PRIMARY KEY (app_key, packet_id, claimer_id));");
+    ddl.append("CREATE TABLE IF NOT EXISTS pay_nonces (app_key TEXT NOT NULL, user_id TEXT NOT NULL, nonce TEXT NOT NULL, created_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, nonce));");
+    ddl.append("CREATE TABLE IF NOT EXISTS chain_settlements (app_key TEXT NOT NULL, settlement_id TEXT NOT NULL, user_id TEXT NOT NULL, direction TEXT NOT NULL, chain_id INTEGER NOT NULL DEFAULT 1, asset INTEGER NOT NULL CHECK(asset BETWEEN 0 AND 2), amount_minor INTEGER NOT NULL CHECK(amount_minor >= 1), address TEXT NOT NULL DEFAULT '', tx_hash TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, settlement_id));");
 
     db_dialect::apply_session_pragmas(db);
     let err = exec_ddl(db, ddl[..]);
@@ -121,6 +128,12 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(app_key, token_hash)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_merged_parent ON merged_msgs(app_key, parent_msg_id)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_plugin_outbox_due ON plugin_event_outbox(status, next_attempt_ms)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_ledger_user_time ON wallet_ledger_entries(app_key, user_id, created_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_transfers_idem ON crypto_transfers(app_key, sender_id, client_tx_id) WHERE client_tx_id <> ''");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_transfers_exp ON crypto_transfers(status, expires_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_packets_idem ON red_packets(app_key, sender_id, client_tx_id) WHERE client_tx_id <> ''");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_packets_exp ON red_packets(status, expires_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_claims_packet ON red_packet_claims(app_key, packet_id, claimed_time)");
 
     let now = kboot_ddd::now_ms();
 
@@ -183,23 +196,6 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
             let _ = kboot_orm::sqlite_step(sa);
             kboot_orm::sqlite_finalize(sa);
         }
-    }
-
-    // Seed default KTrade Analytics plugin + bot user for 'kchat' workspace (idempotent)
-    let st_pl, epl = kboot_orm::db_prepare(db,
-        "INSERT INTO plugins(app_key, plugin_id, name, endpoint_url, manifest_json, enabled, bot_user_id, updated_time) VALUES('kchat', 'kense.ktrade', 'KTrade Analytics', 'http://127.0.0.1:9010', '{\"pluginId\":\"kense.ktrade\",\"hosts\":[\"kchat\",\"kstudio\"]}', 1, 'ktrade-bot', ?) ON CONFLICT DO NOTHING");
-    if epl.is_ok() {
-        let _ = kboot_orm::sqlite_bind_int(st_pl, 1, now);
-        let _ = kboot_orm::sqlite_step(st_pl);
-        kboot_orm::sqlite_finalize(st_pl);
-    }
-    let st_bot, ebot = kboot_orm::db_prepare(db,
-        "INSERT INTO users(app_key, user_id, nickname, user_portrait, user_type, status, ext_fields, settings, created_time, updated_time) VALUES('kchat', 'ktrade-bot', 'KTrade Analytics', '', 1, 0, '{\"pluginId\":\"kense.ktrade\"}', '{}', ?, ?) ON CONFLICT DO NOTHING");
-    if ebot.is_ok() {
-        let _ = kboot_orm::sqlite_bind_int(st_bot, 1, now);
-        let _ = kboot_orm::sqlite_bind_int(st_bot, 2, now);
-        let _ = kboot_orm::sqlite_step(st_bot);
-        kboot_orm::sqlite_finalize(st_bot);
     }
 
     return kboot_ddd::DomainError { .. };

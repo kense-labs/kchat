@@ -15,7 +15,7 @@ Init == /\ outboxState = [e \in Events |-> 0]
         /\ botSelfEcho = FALSE
         /\ cardsDelivered = 0
 
-\* User publishes slash/cashtag message; WS reactor persists & enqueues outbox row non-blockingly.
+\* User publishes plugin command message; WS reactor persists & enqueues outbox row non-blockingly.
 UserPublish(e) ==
     /\ outboxState[e] = 0
     /\ outboxState' = [outboxState EXCEPT ![e] = 1]
@@ -28,7 +28,7 @@ BrokerClaim(e) ==
     /\ outboxState' = [outboxState EXCEPT ![e] = 2]
     /\ UNCHANGED <<attempts, wsBlocked, botReplySent, botSelfEcho, cardsDelivered>>
 
-\* Broker delivers event to plugin (:9010) and posts kchat:card reply as ktrade-bot.
+\* Broker delivers event to registered plugin and posts kchat:card reply as plugin-bot.
 \* Bot card messages are filtered out by enqueue_matching_plugin_events (no self-echo).
 BrokerDeliverOk(e) ==
     /\ outboxState[e] = 2

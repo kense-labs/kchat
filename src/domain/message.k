@@ -3,7 +3,6 @@
 namespace message;
 
 import std;
-import kense_plugin_protocol;
 import src.domain.json_codec;
 import src.domain.i18n_fa;
 
@@ -15,8 +14,10 @@ const MSG_RECALL = "kchat:recall";
 const MSG_ONLINE = "kchat:online";
 const MSG_SYS    = "kchat:sys";
 const MSG_MERGE  = "kchat:merge";
-const MSG_CARD   = "kchat:card";
-const MSG_STREAM = "kchat:stream";
+const MSG_CARD       = "kchat:card";
+const MSG_STREAM     = "kchat:stream";
+const MSG_TRANSFER   = "kchat:transfer";
+const MSG_RED_PACKET = "kchat:red_packet";
 
 const ACCENT_NEUTRAL: i32 = 0;
 const ACCENT_BLUE:    i32 = 1;
@@ -314,13 +315,25 @@ fn parse_message_preview(msg_type: const u8[:], raw: const u8[:], out: u8[>..]&,
         return;
     }
     if msg_type == MSG_CARD {
-        var card = kplugin::PluginCardEnvelope { .. };
-        if kplugin::decode_card_envelope(raw, card) && card.title.len > 0 {
-            out.append(tr(zh, "[Trade] ", "[行情卡片] "));
-            out.append(card.title[..]);
-        } else {
-            out.append(tr(zh, "[Trade Card]", "[交易卡片]"));
+        var title: u8[>..] = [];
+        out.append(tr(zh, "[Card]", "[卡片]"));
+        if json_codec::body_str(raw, "title", title) && title.len > 0 { out.append(" "); out.append(title[..]); }
+        return;
+    }
+    if msg_type == MSG_TRANSFER {
+        var amt: u8[>..] = [];
+        var sym: u8[>..] = [];
+        out.append(tr(zh, "[Transfer]", "[转账]"));
+        if json_codec::body_str(raw, "amount_text", amt) && amt.len > 0 {
+            out.append(" "); out.append(amt[..]);
+            if json_codec::body_str(raw, "asset", sym) && sym.len > 0 { out.append(" "); out.append(sym[..]); }
         }
+        return;
+    }
+    if msg_type == MSG_RED_PACKET {
+        var greet: u8[>..] = [];
+        out.append(tr(zh, "[Red Packet]", "[红包]"));
+        if json_codec::body_str(raw, "greeting", greet) && greet.len > 0 { out.append(" "); out.append(greet[..]); }
         return;
     }
     var tmp: u8[>..] = [];

@@ -75,7 +75,7 @@ fn test_catalog() {
             assert(find(out[..],"\"hasSession\":false") >= 0);
         }
     }
-    assert(c.ops.len >= 156 && count > 60);
+    assert(c.ops.len >= 154 && count > 60);
     assert(cli_runner::execute(c,-1,"{}",dir[..],"",true,false,false,out) == 2);
     print("KChat command schemas checked: ",c.ops.len,", protected writes: ",count,"\n");
 }

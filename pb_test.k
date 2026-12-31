@@ -44,6 +44,10 @@ fn test_payload_and_preview_helpers() {
     var prev: u8[>..] = [];
     message::parse_message_preview(message::MSG_TEXT, pay[..], prev);
     assert(prev[..] == "Hello KChat");
+    message::parse_message_preview(message::MSG_CARD, "{\"title\":\"Review notes\"}",prev,false);
+    assert(prev[..] == "[Card] Review notes");
+    message::parse_message_preview(message::MSG_CARD, "{}",prev,true);
+    assert(prev[..] == "[卡片]");
 
     var mtype: u8[>..] = [];
     var fpay: u8[>..] = [];

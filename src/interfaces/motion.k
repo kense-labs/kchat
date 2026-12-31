@@ -125,8 +125,6 @@ struct MotionState {
     nav_slide:         kgpui::Slide = kgpui::Slide { from: 1.0, velocity: 0.0, at: -2000 },
     last_contact_key:  u64          = 0,
     contact_slide:     kgpui::Slide = kgpui::Slide { from: 1.0, velocity: 0.0, at: -2000 },
-    last_set_page:     i64          = -1,
-    set_page_slide:    kgpui::Slide = kgpui::Slide { from: 1.0, velocity: 0.0, at: -2000 },
     last_conv_hash:    u64          = 0,
     conv_slide:        kgpui::Slide = kgpui::Slide { from: 1.0, velocity: 0.0, at: -2000 },
     drawer_was_open:   bool         = false,
@@ -538,22 +536,6 @@ fn sample_popover_open(popover_key: i64) -> f32 {
     return clamp01(s.value);
 }
 
-fn sample_settings_page_fade(page: i64) -> f32 {
-    if !engine.enabled || engine.reduced {
-        engine.last_set_page = page;
-        return 1.0;
-    }
-    if page != engine.last_set_page {
-        if engine.last_set_page >= 0 {
-            engine.set_page_slide = kgpui::Slide { from: 0.0, velocity: 0.0, at: engine.now_ms };
-        }
-        engine.last_set_page = page;
-    }
-    let s = kgpui::sample(engine.set_page_slide, 1.0, OMEGA_FAST, engine.now_ms, false);
-    if s.active { engine.animating = true; }
-    return clamp01(s.value);
-}
-
 fn conv_hash(target: const u8[:], ch_type: i32) -> u64 {
     var h: u64 = 14695981039346656037 ^ (ch_type as u64);
     for b in target { h = (h ^ b) * 1099511628211; }
@@ -634,7 +616,7 @@ fn typing_dot_alpha(dot_idx: i64) -> f32 {
     return 0.28 + 0.72 * wave;
 }
 
-// KUI Top-Level Workspace Module Crossfade (NAV_CHATS <-> NAV_CONTACTS <-> NAV_SETTINGS)
+// KUI Top-Level Navigation Crossfade (NAV_CHATS <-> NAV_CONTACTS)
 fn sample_nav_fade(nav: i32) -> f32 {
     if !engine.enabled || engine.reduced {
         engine.last_nav = nav;

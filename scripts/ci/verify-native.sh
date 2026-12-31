@@ -7,8 +7,9 @@ report=$(mktemp -d build/proofs.XXXXXXXX)
 echo "Native proof reports in $report"
 "$compiler" --version | tee "$report/version"
 for entry in src/domain/push_registration.k server/domain/admin_page.k src/domain/outbox.k src/domain/retry.k src/domain/settings_sync.k src/domain/device_wallet.k \
+    src/domain/crypto_pay.k server/domain/crypto_pay.k \
     src/domain/mobile_motion.k src/domain/mobile_qr.k src/domain/qr_login_payload.k server/domain/wallet_login.k server/domain/qr_login.k server_main.k main.k cli_main.k mobile_main.k \
-             storage_test.k outbox_test.k plugin_test.k push_test.k observability_test.k device_wallet_test.k \
+             storage_test.k outbox_test.k plugin_test.k push_test.k observability_test.k device_wallet_test.k pay_test.k \
              e2e_live.k soak_live.k soak_test.k lan_live.k plugin_live.k push_live.k mobile_test.k mobile_alert_test.k ui_test.k update_e2e.k \
              android_ui_live.k android_live.k perf_state_test.k cli_admin_test.k cli_local_test.k dictation_test.k; do
     log="$report/$(basename "$entry").log"
@@ -37,6 +38,11 @@ check_contract() {
     fi
     echo "Verified $entry.k $symbol / $property"
 }
+check_contract main kchat_ui::conversation_height regular_height
+check_contract main kchat_ui::conversation_height compact_height
+check_contract mobile_main mobile_nav::is_valid_screen exact
+check_contract server_main plugin_card::id_byte initial
+check_contract server_main plugin_card::id_byte separator
 check_contract server_main file_upload::can_resume immutable
 check_contract server_main file_upload::can_read isolated
 check_contract server_main file_upload::can_adopt verified_retry
@@ -83,8 +89,17 @@ check_contract qr_login qr_login::may_authorize exact
 check_contract qr_login qr_login::may_claim exact
 check_contract qr_login qr_login::payload_size_ok bounded
 check_contract qr_login qr_login::expired exact
+check_contract main voice_note::quick_send exact
+check_contract main voice_note::quick_send deliberate
 check_contract main voice_note::may_capture mac_authorized
 check_contract main voice_note::valid_pcm exact
+check_contract main voice_note::dictation_due delay
+check_contract main voice_note::discard_zone threshold
+check_contract main voice_note::release_action cancel
+check_contract main voice_note::release_action click
+check_contract main voice_note::release_action finish
+check_contract main voice_note::release_action hold
+check_contract main voice_note::release_action opening
 check_contract mobile_motion mobile_motion::lerp_i32 at_zero
 check_contract mobile_motion mobile_motion::lerp_i32 at_one
 check_contract main settings_sync::matches current_login
@@ -104,6 +119,15 @@ check_contract lan_live lan::acceptable complete
 check_contract lan_live lan::acceptable limits
 check_contract lan_live lan::acceptable inclusive
 check_contract soak_live soak::complete full_run
+check_contract main crypto_pay::valid_transfer positive
+check_contract main crypto_pay::valid_red_packet enough_for_all
+check_contract main crypto_pay::lucky_share at_least_one
+check_contract main crypto_pay::lucky_share preserves_rest
+check_contract main crypto_pay::can_transition_transfer only_from_pending
+check_contract main crypto_pay::can_claim_packet no_double_claim
+check_contract main crypto_pay::can_lock_funds non_negative_after
+check_contract server_main server_pay::valid_transfer positive
+check_contract server_main server_pay::lucky_share preserves_rest
 check_contract soak_live soak::complete short_run
 check_contract soak_live soak::complete slow_limit
 check_contract soak_live soak::complete full_boundary
@@ -134,6 +158,7 @@ check_contract main kchat_ui::caption_height windows_row
 check_contract main kchat_ui::background_caret_visible covered
 check_contract main kchat_ui::background_caret_visible restored
 check_contract main kchat_ui::compact_voice_tools narrow_recording
+check_contract main kchat_ui::voice_wave_width fits
 check_contract main kchat_ui::voice_wave_width lower_bound
 check_contract main kchat_ui::voice_wave_width upper_bound
 check_contract main chat_state::use_saved_route same_origin

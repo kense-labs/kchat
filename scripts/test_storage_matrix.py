@@ -71,7 +71,7 @@ def suite(database, store):
         folder = Path(tmp)
         env = dict(base, KCHAT_ADMIN_INITIAL_PASSWORD=secrets.token_urlsafe(24),
                    KCHAT_SERVER_URL=f"http://{loopback}:9000", KCHAT_STORAGE_DIR=str(folder / "objects"),
-                   KCHAT_DATABASE_URL=str(folder / "chat.db"), KCHAT_LIVE_E2E="1", KCHAT_ADMIN_TEST_DB="isolated")
+                   KCHAT_DATABASE_URL=str(folder / "chat.db"), KCHAT_LIVE_E2E="1", KCHAT_PAY_FAUCET="1", KCHAT_ADMIN_TEST_DB="isolated")
         if database == "postgres":
             user, port, password = services.enter_context(postgres_cluster(folder))
             env["KCHAT_DATABASE_URL"] = f"postgresql://{user}:{password}@{loopback}:{port}/{user}"
