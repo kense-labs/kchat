@@ -12,11 +12,10 @@ import kboot_realtime;
 import server.domain.types;
 import server.domain.json_codec;
 import server.domain.token;
-import server.domain.eth_wallet;
-import server.infrastructure.wallet_repo;
 import server.interfaces.wallet_console;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
+import server.infrastructure.api_repo;
 import server.infrastructure.directory_cache;
 import server.infrastructure.ext_repo;
 import server.infrastructure.ws_hub;
@@ -29,6 +28,8 @@ import server.infrastructure.fcm;
 import server.infrastructure.file_repo;
 import server.application.auth_service;
 import server.application.qr_login_service;
+import server.application.wallet_login_service;
+import server.domain.wallet_login;
 import server.domain.admin_policy;
 import server.application.admission_service;
 import server.interfaces.admission_http;
@@ -130,6 +131,18 @@ fn qr_rate_allow(scope: const u8[:], identity: const u8[:], now_ms: i64, window_
     QR_RATE_BUCKETS[idx].window_start = now_ms;
     QR_RATE_BUCKETS[idx].count = 1;
     return true;
+}
+
+fn emit_wallet_reply(resp: kboot_http::Response&, reply: const wallet_login_service::Reply&) {
+    if reply.admission {
+        admission_http::deny(resp, reply.code);
+        return;
+    }
+    if reply.code == 0 {
+        http_envelope::ok_json(resp, reply.data[..]);
+        return;
+    }
+    http_envelope::err_json(resp, reply.http_status, reply.code, reply.msg[..]);
 }
 
 fn emit_qr_reply(resp: kboot_http::Response&, reply: const qr_login_service::Reply&) {
@@ -289,20 +302,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         let _ = kboot_http::req_query(req, "id", cid);
         var ak: u8[>..] = [];
         var msg: u8[>..] = [];
-        var valid = false;
-        if cid.len > 0 {
-            let st, e = kboot_orm::db_prepare(db, "SELECT app_key, message FROM wallet_challenges WHERE challenge_id = ? AND status = 0 AND expires_time >= ? LIMIT 1");
-            if e.is_ok() {
-                defer kboot_orm::sqlite_finalize(st);
-                let _ = kboot_orm::sqlite_bind_text(st, 1, cid[..]);
-                let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-                if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                    chat_repo::col_str(st, 0, ak);
-                    chat_repo::col_str(st, 1, msg);
-                    valid = true;
-                }
-            }
-        }
+        let valid = wallet_login_service::load_connect(db, cid[..], now, ak, msg);
         var lang: u8[>..] = [];
         let _ = kboot_http::req_query(req, "lang", lang);
         let is_zh = lang[..] != "en";
@@ -377,55 +377,11 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 429, 18029, "too many requests");
             return;
         }
-        // Lazy prune expired/consumed challenges
-        let dst, de = kboot_orm::db_prepare(db, "DELETE FROM wallet_challenges WHERE expires_time < ? OR status = 2");
-        if de.is_ok() {
-            let _ = kboot_orm::sqlite_bind_int(dst, 1, now);
-            let _ = kboot_orm::sqlite_step(dst);
-            kboot_orm::sqlite_finalize(dst);
-        }
-        var cid: u8[>..] = [];
-        var nonce: u8[>..] = [];
-        var psec: u8[>..] = [];
-        id_gen::rand_alnum(24, cid);
-        id_gen::rand_alnum(24, nonce);
-        id_gen::rand_alnum(24, psec);
-        let ws_label = if app.alias.len > 0 { app.alias[..] } else { appkey };
-        var msg: u8[>..] = [];
-        msg.append("KChat Wallet Sign-In\nWorkspace: ");
-        msg.append(ws_label);
-        msg.append("\nNonce: ");
-        msg.append(nonce[..]);
-        msg.append("\nIssued At: ");
-        format(msg, now);
-        let exp = now + 300000;
-        let st, e = kboot_orm::db_prepare(db,
-            "INSERT INTO wallet_challenges(challenge_id, app_key, nonce, message, poll_secret, status, expires_time, created_time) VALUES(?, ?, ?, ?, ?, 0, ?, ?)");
-        if !e.is_ok() { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
-        let _ = kboot_orm::sqlite_bind_text(st, 1, cid[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 2, appkey);
-        let _ = kboot_orm::sqlite_bind_text(st, 3, nonce[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 4, msg[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 5, psec[..]);
-        let _ = kboot_orm::sqlite_bind_int(st, 6, exp);
-        let _ = kboot_orm::sqlite_bind_int(st, 7, now);
-        let _ = kboot_orm::sqlite_step(st);
-        kboot_orm::sqlite_finalize(st);
-
         var url: u8[>..] = [];
         http_envelope::resolve_public_url(req, app.app_url[..], 9000, url);
-        url.append("/kchat/v1/auth/wallet/connect?id=");
-        url.append(cid[..]);
-        var data: u8[>..] = [];
-        data.push('{');
-        json_codec::jb_str(data, "challenge_id", cid[..], false);
-        json_codec::jb_str(data, "poll_secret", psec[..], true);
-        json_codec::jb_str(data, "nonce", nonce[..], true);
-        json_codec::jb_str(data, "message", msg[..], true);
-        json_codec::jb_str(data, "connect_url", url[..], true);
-        json_codec::jb_i64(data, "expires_in", 300, true);
-        data.push('}');
-        http_envelope::ok_json(resp, data[..]);
+        var reply = wallet_login_service::Reply { .. };
+        wallet_login_service::create_challenge(db, app, url[..], now, reply);
+        emit_wallet_reply(resp, reply);
         return;
     }
 
@@ -438,273 +394,55 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var dev_id: u8[>..] = [];
         var plat: u8[>..] = [];
         var lbl: u8[>..] = [];
+        var submitted: u8[>..] = [];
         json_codec::body_str_def(body, "challenge_id", "", cid);
         json_codec::body_str_def(body, "address", "", raw_addr);
         json_codec::body_str_def(body, "signature", "", sig);
         json_codec::body_str_def(body, "device_id", "", dev_id);
         json_codec::body_str_def(body, "platform", "macos", plat);
         json_codec::body_str_def(body, "label", "KChat Desktop", lbl);
-        if native_login && plat[..] != "desktop" && plat[..] != "android" && plat[..] != "ios" {
+        if native_login { let _ = json_codec::body_str(body, "pollSecret", submitted); }
+        if native_login && !wallet_login::native_platform(plat[..]) {
             http_envelope::err_json(resp, 400, 18022, "unsupported platform"); return;
         }
         if !rate_limit_allow("wvf", if raw_addr.len > 0 { raw_addr[..] } else { appkey }, now) {
             http_envelope::err_json(resp, 429, 18029, "too many requests");
             return;
         }
-        var addr: u8[>..] = [];
-        if cid.len == 0 || !eth_wallet::normalize_address(raw_addr[..], addr) || sig.len < 130 {
-            http_envelope::err_json(resp, 400, 18022, "invalid wallet signature payload");
-            return;
-        }
-        var msg: u8[>..] = [];
-        var found = false;
-        var secret: u8[>..] = []; var submitted: u8[>..] = [];
-        if native_login { let _ = json_codec::body_str(body, "pollSecret", submitted); }
-        let qst, qe = kboot_orm::db_prepare(db, "SELECT message,poll_secret FROM wallet_challenges WHERE challenge_id = ? AND app_key = ? AND status = 0 AND expires_time >= ? LIMIT 1");
-        if qe.is_ok() {
-            defer kboot_orm::sqlite_finalize(qst);
-            let _ = kboot_orm::sqlite_bind_text(qst, 1, cid[..]);
-            let _ = kboot_orm::sqlite_bind_text(qst, 2, appkey);
-            let _ = kboot_orm::sqlite_bind_int(qst, 3, now);
-            if kboot_orm::sqlite_step(qst) == kboot_orm::SQLITE_ROW {
-                chat_repo::col_str(qst, 0, msg);
-                if native_login { chat_repo::col_str(qst, 1, secret); }
-                found = true;
-            }
-        }
-        if !found {
-            http_envelope::err_json(resp, 400, 18021, "challenge expired or already used");
-            return;
-        }
-        let owns_challenge = secret.len > 0 && ct_eq(secret[..], submitted[..]);
-        if native_login && !owns_challenge {
-            http_envelope::err_json(resp, 403, 18021, "invalid device challenge"); return;
-        }
-        var proof: u8[>..] = [];
-        if native_login {
-            format(proof, "KChat device sign-in\nApplication: ", appkey, "\nPlatform: ", plat[..],
-                   "\nDevice wallet: ", addr[..], "\n\n", msg[..]);
-        } else {
-            proof.append(msg[..]);
-        }
-        if !eth_wallet::verify_personal_sign(proof[..], addr[..], sig[..]) {
-            http_envelope::err_json(resp, 401, 18023, "wallet signature verification failed");
-            return;
-        }
-
-        // Verify signatures outside the write lock. Enrollment, issuance and
-        // claiming the still-live challenge must then commit together.
-        if !kboot_orm::db_begin(db).is_ok() {
-            http_envelope::err_json(resp, 500, 18000, "wallet login unavailable");
-            return;
-        }
-        var committed = false;
-        defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
-        var u = types::UserRecord { .. };
-        let owner = wallet_repo::resolve(db, appkey, addr[..], u);
-        if owner < 0 { http_envelope::err_json(resp, 503, 18000, "wallet identity unavailable"); return; }
-        let enroll = owner == 0;
-        let entry = admission_service::check_entry(db, appkey, "wallet", addr[..], owner == 1, now);
-        if entry != admin_policy::ALLOW {
-            // Consume the signed challenge and let the polling client see the same decision.
-            if entry == admin_policy::UNAVAILABLE { admission_http::deny(resp, entry); return; }
-            let dst, de = kboot_orm::db_prepare(db,
-                "UPDATE wallet_challenges SET status=? WHERE challenge_id=? AND app_key=? AND status=0 AND expires_time>? RETURNING challenge_id");
-            if !de.is_ok() { admission_http::deny(resp, admin_policy::UNAVAILABLE); return; }
-            let _ = kboot_orm::sqlite_bind_int(dst, 1, entry);
-            let _ = kboot_orm::sqlite_bind_text(dst, 2, cid[..]);
-            let _ = kboot_orm::sqlite_bind_text(dst, 3, appkey);
-            let _ = kboot_orm::sqlite_bind_int(dst, 4, kboot_ddd::now_ms());
-            let consumed = kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(dst) == kboot_orm::SQLITE_DONE;
-            kboot_orm::sqlite_finalize(dst);
-            if !consumed { http_envelope::err_json(resp, 409, 18021, "challenge expired or already used"); return; }
-            committed = kboot_orm::db_commit(db).is_ok();
-            admission_http::deny(resp, if committed { entry } else { admin_policy::UNAVAILABLE });
-            return;
-        }
-        if enroll {
-            var uid: u8[>..] = [];
-            id_gen::rand_alnum(11, uid);
-            var nick: u8[>..] = [];
-            eth_wallet::short_address(addr[..], nick);
-            let ist, ie = kboot_orm::db_prepare(db,
-                "INSERT INTO users(app_key, user_id, nickname, user_portrait, user_type, phone, email, login_account, login_pass, created_time, updated_time) VALUES(?, ?, ?, '', 0, '', '', ?, '', ?, ?)");
-            if !ie.is_ok() { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
-            let _ = kboot_orm::sqlite_bind_text(ist, 1, appkey);
-            let _ = kboot_orm::sqlite_bind_text(ist, 2, uid[..]);
-            let _ = kboot_orm::sqlite_bind_text(ist, 3, nick[..]);
-            let _ = kboot_orm::sqlite_bind_text(ist, 4, addr[..]);
-            let _ = kboot_orm::sqlite_bind_int(ist, 5, now);
-            let _ = kboot_orm::sqlite_bind_int(ist, 6, now);
-            let inserted = kboot_orm::sqlite_step(ist) == kboot_orm::SQLITE_DONE;
-            kboot_orm::sqlite_finalize(ist);
-            if !inserted || !wallet_repo::reserve(db, appkey, addr[..], uid[..], now) ||
-               !chat_repo::find_user(db, appkey, uid[..], u) {
-                http_envelope::err_json(resp, 500, 18000, "wallet registration failed");
-                return;
-            }
-        }
-        if chat_repo::is_user_banned(db, appkey, u.user_id[..]) {
-            http_envelope::err_json(resp, 403, 11010, "user banned");
-            return;
-        }
-
-        var tok: u8[>..] = [];
-        var sid: u8[>..] = [];
-        if !auth_service::issue_user_session(db, app, u.user_id[..], u.user_type, dev_id[..], plat[..], lbl[..], now, tok, sid) {
-            http_envelope::err_json(resp, 500, 18000, "session issue failed");
-            return;
-        }
-
-        let ust, ue = kboot_orm::db_prepare(db,
-            "UPDATE wallet_challenges SET status = 1, wallet_address = ?, user_id = ?, auth_token = ? WHERE challenge_id = ? AND app_key = ? AND status = 0 AND expires_time > ? RETURNING challenge_id");
-        if !ue.is_ok() { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
-        let _ = kboot_orm::sqlite_bind_text(ust, 1, addr[..]);
-        let _ = kboot_orm::sqlite_bind_text(ust, 2, u.user_id[..]);
-        let _ = kboot_orm::sqlite_bind_text(ust, 3, tok[..]);
-        let _ = kboot_orm::sqlite_bind_text(ust, 4, cid[..]);
-        let _ = kboot_orm::sqlite_bind_text(ust, 5, appkey);
-        let _ = kboot_orm::sqlite_bind_int(ust, 6, kboot_ddd::now_ms());
-        let claimed = kboot_orm::sqlite_step(ust) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(ust) == kboot_orm::SQLITE_DONE;
-        kboot_orm::sqlite_finalize(ust);
-        if !claimed {
-            http_envelope::err_json(resp, 409, 18021, "challenge expired or already used");
-            return;
-        }
-        committed = kboot_orm::db_commit(db).is_ok();
-        if !committed {
-            http_envelope::err_json(resp, 500, 18000, "wallet login commit failed");
-            return;
-        }
-
-        if enroll { ext_repo::record_stat(db,appkey,"userreg",0,1); }
-        if native_login {
-            http_envelope::ok_json(resp, "{\"status\":\"authorized\"}");
-            return;
-        }
-        var data: u8[>..] = [];
-        data.push('{');
-        json_codec::jb_str(data, "user_id", u.user_id[..], false);
-        json_codec::jb_str(data, "nickname", u.nickname[..], true);
-        json_codec::jb_str(data, "avatar", u.user_portrait[..], true);
-        json_codec::jb_str(data, "address", addr[..], true);
-        json_codec::jb_str(data, "authorization", tok[..], true);
-        json_codec::jb_str(data, "kchat_token", tok[..], true);
-        json_codec::jb_str(data, "session_id", sid[..], true);
-        data.push('}');
-        http_envelope::ok_json(resp, data[..]);
+        var reply = wallet_login_service::Reply { .. };
+        wallet_login_service::verify(db, app, native_login, cid[..], raw_addr[..], sig[..],
+                                     submitted[..], dev_id[..], plat[..], lbl[..], now, reply);
+        emit_wallet_reply(resp, reply);
         return;
     }
 
     if sub == "/auth/wallet/poll" {
+        kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
+        if req.method[..] != "POST" && req.method[..] != "GET" {
+            http_envelope::err_json(resp, 405, 10007, "method not allowed");
+            return;
+        }
         var cid: u8[>..] = [];
         var psec: u8[>..] = [];
-        let _ = kboot_http::req_query(req, "id", cid);
-        let _ = kboot_http::req_query(req, "secret", psec);
-        if cid.len == 0 || psec.len == 0 {
-            http_envelope::err_json(resp, 400, 18021, "challenge id and poll secret required");
-            return;
-        }
-        var status: i64 = -1;
-        var exp: i64 = 0;
-        let qst, qe = kboot_orm::db_prepare(db, "SELECT status, expires_time FROM wallet_challenges WHERE challenge_id = ? AND app_key = ? AND poll_secret = ? LIMIT 1");
-        if qe.is_ok() {
-            defer kboot_orm::sqlite_finalize(qst);
-            let _ = kboot_orm::sqlite_bind_text(qst, 1, cid[..]);
-            let _ = kboot_orm::sqlite_bind_text(qst, 2, appkey);
-            let _ = kboot_orm::sqlite_bind_text(qst, 3, psec[..]);
-            if kboot_orm::sqlite_step(qst) == kboot_orm::SQLITE_ROW {
-                status = kboot_orm::sqlite_col_int(qst, 0);
-                exp = kboot_orm::sqlite_col_int(qst, 1);
-            }
-        }
-        if status < 0 {
-            http_envelope::err_json(resp, 404, 18021, "challenge not found");
-            return;
-        }
-        if status == 0 {
-            if now > exp { http_envelope::ok_json(resp, "{\"status\":\"expired\"}"); }
-            else { http_envelope::ok_json(resp, "{\"status\":\"pending\"}"); }
-            return;
-        }
-        if status >= 18101 && status <= 18104 {
-            admission_http::deny(resp, status as! i32);
-            return;
-        }
-        if status == 2 {
-            http_envelope::ok_json(resp, "{\"status\":\"consumed\"}");
-            return;
-        }
-        var addr: u8[>..] = [];
-        var uid: u8[>..] = [];
-        var tok: u8[>..] = [];
-        let cst, ce = kboot_orm::db_prepare(db,
-            "UPDATE wallet_challenges SET status = 2 WHERE challenge_id = ? AND app_key = ? AND poll_secret = ? AND status = 1 RETURNING wallet_address, user_id, auth_token");
-        var ok = false;
-        if ce.is_ok() {
-            defer kboot_orm::sqlite_finalize(cst);
-            let _ = kboot_orm::sqlite_bind_text(cst, 1, cid[..]);
-            let _ = kboot_orm::sqlite_bind_text(cst, 2, appkey);
-            let _ = kboot_orm::sqlite_bind_text(cst, 3, psec[..]);
-            if kboot_orm::sqlite_step(cst) == kboot_orm::SQLITE_ROW {
-                chat_repo::col_str(cst, 0, addr);
-                chat_repo::col_str(cst, 1, uid);
-                chat_repo::col_str(cst, 2, tok);
-                ok = kboot_orm::sqlite_step(cst) == kboot_orm::SQLITE_DONE;
-            }
-        }
-        if !ok {
-            http_envelope::ok_json(resp, "{\"status\":\"consumed\"}");
-            return;
-        }
-        // Scrub plaintext auth_token from SQLite immediately after single-use claim
-        let wst, we = kboot_orm::db_prepare(db, "UPDATE wallet_challenges SET auth_token = '' WHERE challenge_id = ? AND app_key = ?");
-        if we.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(wst, 1, cid[..]);
-            let _ = kboot_orm::sqlite_bind_text(wst, 2, appkey);
-            let _ = kboot_orm::sqlite_step(wst);
-            kboot_orm::sqlite_finalize(wst);
-        }
-        var pdev: u8[>..] = []; var plbl: u8[>..] = [];
-        let _ = kboot_http::req_query(req, "device_id", pdev);
-        let _ = kboot_http::req_query(req, "label", plbl);
+        var pdev: u8[>..] = [];
+        var plbl: u8[>..] = [];
         var platform: u8[>..] = [];
-        let _ = kboot_http::req_query(req,"platform",platform);
-        // Display metadata only. The verifying browser can be on a different device.
-        if platform[..] == "android" { plbl.clear(); plbl.append("KChat Android"); }
-        else if platform[..] == "ios" { plbl.clear(); plbl.append("KChat iOS"); }
-        else { platform.clear(); }
-        if pdev.len > 0 || plbl.len > 0 {
-            var thash: u8[>..] = [];
-            token::sha1_hex(tok[..], thash);
-            let sdu, edu = kboot_orm::db_prepare(db,
-                "UPDATE user_sessions SET device_id = CASE WHEN ? != '' THEN ? ELSE device_id END, label = CASE WHEN ? != '' THEN ? ELSE label END, platform = CASE WHEN ? != '' THEN ? ELSE platform END WHERE app_key = ? AND token_hash = ?");
-            if edu.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(sdu, 1, pdev[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 2, pdev[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 3, plbl[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 4, plbl[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 5, platform[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 6, platform[..]);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 7, appkey);
-                let _ = kboot_orm::sqlite_bind_text(sdu, 8, thash[..]);
-                let _ = kboot_orm::sqlite_step(sdu);
-                kboot_orm::sqlite_finalize(sdu);
-            }
+        if req.method[..] == "POST" {
+            json_codec::body_str_def(body, "challenge_id", "", cid);
+            json_codec::body_str_def(body, "poll_secret", "", psec);
+            json_codec::body_str_def(body, "device_id", "", pdev);
+            json_codec::body_str_def(body, "label", "", plbl);
+            json_codec::body_str_def(body, "platform", "", platform);
+        } else {
+            let _ = kboot_http::req_query(req, "id", cid);
+            let _ = kboot_http::req_query(req, "secret", psec);
+            let _ = kboot_http::req_query(req, "device_id", pdev);
+            let _ = kboot_http::req_query(req, "label", plbl);
+            let _ = kboot_http::req_query(req, "platform", platform);
         }
-        var u = types::UserRecord { .. };
-        let _ = chat_repo::find_user(db, appkey, uid[..], u);
-        var data: u8[>..] = [];
-        data.push('{');
-        json_codec::jb_str(data, "status", "authorized", false);
-        json_codec::jb_str(data, "user_id", u.user_id[..], true);
-        json_codec::jb_str(data, "nickname", u.nickname[..], true);
-        json_codec::jb_str(data, "avatar", u.user_portrait[..], true);
-        json_codec::jb_str(data, "address", addr[..], true);
-        json_codec::jb_str(data, "authorization", tok[..], true);
-        json_codec::jb_str(data, "kchat_token", tok[..], true);
-        data.push('}');
-        http_envelope::ok_json(resp, data[..]);
+        var reply = wallet_login_service::Reply { .. };
+        wallet_login_service::poll(db, app, cid[..], psec[..], pdev[..], plbl[..], platform[..], now, reply);
+        emit_wallet_reply(resp, reply);
         return;
     }
 
@@ -861,20 +599,16 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
         let _ = ws_hub::push_down_msg(hub, appkey, me, "", "", "contacts_changed");
-        let peers, peer_err = kboot_orm::db_prepare(db,
-            "SELECT friend_id FROM friends WHERE app_key=? AND user_id=? UNION SELECT gm2.member_id FROM group_members gm1 JOIN group_members gm2 ON gm2.app_key=gm1.app_key AND gm2.group_id=gm1.group_id WHERE gm1.app_key=? AND gm1.member_id=? AND gm2.member_id<>?");
-        if peer_err.is_ok() {
-            defer kboot_orm::sqlite_finalize(peers);
-            let _ = kboot_orm::sqlite_bind_text(peers,1,appkey);
-            let _ = kboot_orm::sqlite_bind_text(peers,2,me);
-            let _ = kboot_orm::sqlite_bind_text(peers,3,appkey);
-            let _ = kboot_orm::sqlite_bind_text(peers,4,me);
-            let _ = kboot_orm::sqlite_bind_text(peers,5,me);
-            var peer: u8[>..] = [];
-            while kboot_orm::sqlite_step(peers) == kboot_orm::SQLITE_ROW {
-                chat_repo::col_str(peers,0,peer);
-                let _ = ws_hub::push_down_msg(hub,appkey,peer[..],"","","contacts_changed");
-            }
+        var peers_nl: u8[>..] = [];
+        api_repo::contact_circle_nl(db, appkey, me, peers_nl);
+        var peer_pos: i64 = 0;
+        while peer_pos < peers_nl.len {
+            let nl = find(peers_nl[peer_pos..], "\n");
+            let end = if nl < 0 { peers_nl.len } else { peer_pos + nl };
+            let peer = peers_nl[peer_pos..end];
+            if peer.len > 0 { let _ = ws_hub::push_down_msg(hub, appkey, peer, "", "", "contacts_changed"); }
+            if nl < 0 { break; }
+            peer_pos = end + 1;
         }
         http_envelope::ok_null(resp);
         return;
@@ -1412,29 +1146,19 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 }
                 valid_count += 1;
                 if pcount < 4 {
-                    let stq, eq = kboot_orm::db_prepare(db,
-                        "SELECT m.sender_id, COALESCE(u.nickname, m.sender_id), m.msg_type, m.msg_content FROM messages m LEFT JOIN users u ON u.app_key=m.app_key AND u.user_id=m.sender_id WHERE m.app_key=? AND m.msg_id=? LIMIT 1");
-                    if eq.is_ok() {
-                        let _ = kboot_orm::sqlite_bind_text(stq, 1, appkey);
-                        let _ = kboot_orm::sqlite_bind_text(stq, 2, smid);
-                        if kboot_orm::sqlite_step(stq) == kboot_orm::SQLITE_ROW {
-                            var sname: u8[>..] = []; var mt: u8[>..] = []; var mc: u8[>..] = [];
-                            chat_repo::col_str(stq, 1, sname);
-                            chat_repo::col_str(stq, 2, mt);
-                            chat_repo::col_str(stq, 3, mc);
-                            var txt: u8[>..] = [];
-                            if mt[..] == "kchat:text" { json_codec::body_str_def(mc[..], "content", "", txt); }
-                            else if mt[..] == "kchat:img" { txt.append("[Image]"); }
-                            else if mt[..] == "kchat:file" { txt.append("[File]"); }
-                            else if mt[..] == "kchat:merge" { txt.append("[Chat History]"); }
-                            else { txt.append("[Message]"); }
-                            var line: u8[>..] = [];
-                            format(line, sname[..], ": ", if txt.len > 48 { txt[..48] } else { txt[..] });
-                            if pcount > 0 { previews.push(','); }
-                            json::format_string(previews, line[..]);
-                            pcount += 1;
-                        }
-                        kboot_orm::sqlite_finalize(stq);
+                    var sname: u8[>..] = []; var mt: u8[>..] = []; var mc: u8[>..] = [];
+                    if api_repo::load_merge_preview(db, appkey, smid, sname, mt, mc) {
+                        var txt: u8[>..] = [];
+                        if mt[..] == "kchat:text" { json_codec::body_str_def(mc[..], "content", "", txt); }
+                        else if mt[..] == "kchat:img" { txt.append("[Image]"); }
+                        else if mt[..] == "kchat:file" { txt.append("[File]"); }
+                        else if mt[..] == "kchat:merge" { txt.append("[Chat History]"); }
+                        else { txt.append("[Message]"); }
+                        var line: u8[>..] = [];
+                        format(line, sname[..], ": ", if txt.len > 48 { txt[..48] } else { txt[..] });
+                        if pcount > 0 { previews.push(','); }
+                        json::format_string(previews, line[..]);
+                        pcount += 1;
                     }
                 }
             }
@@ -1460,15 +1184,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let end = if nl < 0 { mids_nl.len } else { pos + nl };
             let smid = mids_nl[pos..end];
             if smid.len > 0 {
-                let sti, ei = kboot_orm::db_prepare(db,
-                    "INSERT INTO merged_msgs(app_key, parent_msg_id, msg_id, msg_time, sender_id, target_id, channel_type, msg_type, msg_content) SELECT app_key, ?, msg_id, msg_time, sender_id, target_id, channel_type, msg_type, msg_content FROM messages WHERE app_key=? AND msg_id=? LIMIT 1");
-                if ei.is_ok() {
-                    let _ = kboot_orm::sqlite_bind_text(sti, 1, sres.msg_id[..]);
-                    let _ = kboot_orm::sqlite_bind_text(sti, 2, appkey);
-                    let _ = kboot_orm::sqlite_bind_text(sti, 3, smid);
-                    let _ = kboot_orm::sqlite_step(sti);
-                    kboot_orm::sqlite_finalize(sti);
-                }
+                api_repo::insert_merged_msg(db, appkey, sres.msg_id[..], smid);
             }
             if nl < 0 { break; }
             pos = end + 1;
@@ -1543,21 +1259,9 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 400, 13001, "announcement too long (max 512 bytes)");
             return;
         }
-        let st, e = kboot_orm::db_prepare(db, "UPDATE groups SET announcement = ?, updated_time = ? WHERE app_key = ? AND group_id = ? AND EXISTS (SELECT 1 FROM group_members m WHERE m.app_key=groups.app_key AND m.group_id=groups.group_id AND m.member_id=? AND m.role>=1) RETURNING group_id");
-        if !e.is_ok() {
-            http_envelope::err_json(resp, 200, 13001, "notice unavailable");
-            return;
-        }
-        defer kboot_orm::sqlite_finalize(st);
-        let _ = kboot_orm::sqlite_bind_text(st, 1, content[..]);
-        let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-        let _ = kboot_orm::sqlite_bind_text(st, 3, appkey);
-        let _ = kboot_orm::sqlite_bind_text(st, 4, gid[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 5, me);
-        if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE {
-            http_envelope::err_json(resp, 200, 13001, "notice not saved");
-            return;
-        }
+        let saved = api_repo::set_group_announcement(db, appkey, gid[..], me, content[..], now);
+        if saved < 0 { http_envelope::err_json(resp, 200, 13001, "notice unavailable"); return; }
+        if saved == 0 { http_envelope::err_json(resp, 200, 13001, "notice not saved"); return; }
         ws_hub::push_group_changed(hub, db, appkey, gid[..], "announcement");
         ws_hub::emit_group_sys(hub, db, appkey, gid[..], me, if content.len > 0 { "announcement_updated" } else { "announcement_cleared" }, "", if content.len > 80 { content[..80] } else { content[..] });
         http_envelope::ok_null(resp);
@@ -1571,18 +1275,9 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
         let is_mute = json_codec::body_i64(body, "is_mute", 0);
-        let st, e = kboot_orm::db_prepare(db, "UPDATE groups SET is_mute=?,updated_time=? WHERE app_key=? AND group_id=? AND EXISTS (SELECT 1 FROM group_members m WHERE m.app_key=groups.app_key AND m.group_id=groups.group_id AND m.member_id=? AND m.role>=1) RETURNING group_id");
-        if !e.is_ok() { http_envelope::err_json(resp, 200, 13001, "group unavailable"); return; }
-        defer kboot_orm::sqlite_finalize(st);
-        let _ = kboot_orm::sqlite_bind_int(st, 1, is_mute);
-        let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-        let _ = kboot_orm::sqlite_bind_text(st, 3, appkey);
-        let _ = kboot_orm::sqlite_bind_text(st, 4, gid[..]);
-        let _ = kboot_orm::sqlite_bind_text(st, 5, me);
-        if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW || kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE {
-            http_envelope::err_json(resp, 200, 13001, "mute not saved");
-            return;
-        }
+        let saved = api_repo::set_group_mute_by_admin(db, appkey, gid[..], me, is_mute, now);
+        if saved < 0 { http_envelope::err_json(resp, 200, 13001, "group unavailable"); return; }
+        if saved == 0 { http_envelope::err_json(resp, 200, 13001, "mute not saved"); return; }
         ws_hub::push_group_changed(hub, db, appkey, gid[..], "mute");
         ws_hub::emit_group_sys(hub, db, appkey, gid[..], me, if is_mute != 0 { "group_muted" } else { "group_unmuted" }, "", "");
         http_envelope::ok_null(resp);
@@ -1603,19 +1298,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let end = if nl < 0 { mids_nl.len } else { pos + nl };
             let mid = mids_nl[pos..end];
             if mid.len > 0 {
-                let st, e = kboot_orm::db_prepare(db, "UPDATE group_members SET role = ?, updated_time = ? WHERE app_key = ? AND group_id = ? AND member_id = ? AND role < 2 RETURNING member_id");
-                if e.is_ok() {
-                    let _ = kboot_orm::sqlite_bind_int(st, 1, role); let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-                    let _ = kboot_orm::sqlite_bind_text(st, 3, appkey); let _ = kboot_orm::sqlite_bind_text(st, 4, gid[..]);
-                    let _ = kboot_orm::sqlite_bind_text(st, 5, mid);
-                    let updated = kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
-                    kboot_orm::sqlite_finalize(st);
-                    if !updated { http_envelope::err_json(resp, 200, 13001, "role not saved"); return; }
-                    ws_hub::emit_group_sys(hub, db, appkey, gid[..], me, if role == 1 { "admin_added" } else { "admin_removed" }, mid, "");
-                } else {
-                    http_envelope::err_json(resp, 200, 13001, "role unavailable");
-                    return;
-                }
+                let updated = api_repo::set_member_role(db, appkey, gid[..], mid, role, now);
+                if updated < 0 { http_envelope::err_json(resp, 200, 13001, "role unavailable"); return; }
+                if updated == 0 { http_envelope::err_json(resp, 200, 13001, "role not saved"); return; }
+                ws_hub::emit_group_sys(hub, db, appkey, gid[..], me, if role == 1 { "admin_added" } else { "admin_removed" }, mid, "");
             }
             if nl < 0 { break; }
             pos = end + 1;
@@ -1639,36 +1325,17 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             var tid: u8[>..] = []; let _ = json_codec::body_str(body, "target_id", tid);
             let ctype = json_codec::body_i64(body, "channel_type", 1);
             if tid.len > 0 {
-                let st, e = kboot_orm::db_prepare(db, "INSERT INTO conver_confs(app_key, user_id, target_id, channel_type, conf_json, updated_time) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, user_id, target_id, channel_type) DO UPDATE SET conf_json = excluded.conf_json, updated_time = excluded.updated_time");
-                if e.is_ok() {
-                    let _ = kboot_orm::sqlite_bind_text(st, 1, appkey); let _ = kboot_orm::sqlite_bind_text(st, 2, me);
-                    let _ = kboot_orm::sqlite_bind_text(st, 3, tid[..]); let _ = kboot_orm::sqlite_bind_int(st, 4, ctype);
-                    let _ = kboot_orm::sqlite_bind_text(st, 5, body); let _ = kboot_orm::sqlite_bind_int(st, 6, now);
-                    let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
-                }
+                api_repo::save_conver_conf(db, appkey, me, tid[..], ctype, body, now);
             }
             http_envelope::ok_null(resp);
             return;
         }
         var tid: u8[>..] = []; let _ = kboot_http::req_query(req, "target_id", tid);
         var ctype_s: u8[>..] = []; let has_ct = kboot_http::req_query(req, "channel_type", ctype_s) && ctype_s.len > 0;
-        let sql_cc = if has_ct {
-            "SELECT conf_json FROM conver_confs WHERE app_key = ? AND user_id = ? AND target_id = ? AND channel_type = ? LIMIT 1"
-        } else {
-            "SELECT conf_json FROM conver_confs WHERE app_key = ? AND user_id = ? AND target_id = ? LIMIT 1"
-        };
-        let st, e = kboot_orm::db_prepare(db, sql_cc);
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, appkey); let _ = kboot_orm::sqlite_bind_text(st, 2, me);
-            let _ = kboot_orm::sqlite_bind_text(st, 3, tid[..]);
-            if has_ct { let _ = kboot_orm::sqlite_bind_int(st, 4, if ctype_s[..] == "2" { 2 } else { 1 }); }
-            if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                var cj: u8[>..] = []; chat_repo::col_str(st, 0, cj);
-                kboot_orm::sqlite_finalize(st);
-                http_envelope::ok_json(resp, cj[..]);
-                return;
-            }
-            kboot_orm::sqlite_finalize(st);
+        var cj: u8[>..] = [];
+        if api_repo::load_conver_conf(db, appkey, me, tid[..], if ctype_s[..] == "2" { 2 } else { 1 }, has_ct, cj) {
+            http_envelope::ok_json(resp, cj[..]);
+            return;
         }
         http_envelope::ok_json(resp, "{}");
         return;
@@ -1681,13 +1348,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 400, 18001, "feedback content required (max 2000 bytes)");
             return;
         }
-        let st, e = kboot_orm::db_prepare(db, "INSERT INTO feedbacks(app_key, user_id, content, created_time) VALUES(?, ?, ?, ?)");
-        if !e.is_ok() { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
-        let _ = kboot_orm::sqlite_bind_text(st, 1, appkey); let _ = kboot_orm::sqlite_bind_text(st, 2, me);
-        let _ = kboot_orm::sqlite_bind_text(st, 3, clean); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
-        let rc = kboot_orm::sqlite_step(st);
-        kboot_orm::sqlite_finalize(st);
-        if rc != kboot_orm::SQLITE_DONE { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
+        if !api_repo::add_feedback(db, appkey, me, clean, now) { http_envelope::err_json(resp, 500, 18000, "db error"); return; }
         http_envelope::ok_null(resp);
         return;
     }

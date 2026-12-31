@@ -1554,7 +1554,8 @@ fn main() {
     assert(!api_client::wallet_poll(base_api, sec_ch.challenge_id[..], "", poll_st, poll_auth, err));
     // Correct poll_secret succeeds once and scrubs token on second poll
     assert(api_client::wallet_poll(base_api, sec_ch.challenge_id[..], sec_ch.poll_secret[..], poll_st, poll_auth, err));
-    assert(poll_st[..] == "authorized" && poll_auth.authorization.len > 0);
+    assert(poll_st[..] == "authorized" && poll_auth.authorization.len > 0 &&
+           poll_auth.authorization[..] != sec_auth.authorization[..]);
     var poll_auth2 = api_client::AuthResult { .. };
     assert(api_client::wallet_poll(base_api, sec_ch.challenge_id[..], sec_ch.poll_secret[..], poll_st, poll_auth2, err));
     assert(poll_st[..] == "consumed" && poll_auth2.authorization.len == 0);

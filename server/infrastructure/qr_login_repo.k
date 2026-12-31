@@ -4,14 +4,15 @@ namespace qr_login_repo;
 
 import std;
 import kboot_orm;
+import server.domain.qr_login;
 import server.infrastructure.chat_repo;
 
-const STATUS_PENDING: i64 = 0;
-const STATUS_SCANNED: i64 = 1;
-const STATUS_AUTHORIZED: i64 = 2;
-const STATUS_CONSUMED: i64 = 3;
-const STATUS_CANCELLED: i64 = 4;
-const TTL_MS: i64 = 120000;
+const STATUS_PENDING: i64 = qr_login::STATUS_PENDING;
+const STATUS_SCANNED: i64 = qr_login::STATUS_SCANNED;
+const STATUS_AUTHORIZED: i64 = qr_login::STATUS_AUTHORIZED;
+const STATUS_CONSUMED: i64 = qr_login::STATUS_CONSUMED;
+const STATUS_CANCELLED: i64 = qr_login::STATUS_CANCELLED;
+const TTL_MS: i64 = qr_login::TTL_MS;
 
 root struct TicketRow {
     ticket_id: u8[>..] = [],

@@ -6,6 +6,7 @@ import kboot_orm;
 import json;
 import server.domain.types;
 import server.domain.json_codec;
+import server.domain.qr_login;
 import server.infrastructure.schema;
 import server.infrastructure.chat_repo;
 import server.infrastructure.qr_login_repo;
@@ -111,6 +112,9 @@ fn test_protocol(dir: const u8[:], path: const u8[:]) {
     assert(qr_login_repo::find_ticket(db, "kchat", ticket_id[..], stored));
     assert(stored.poll_secret_hash[..] != poll_secret[..]);
     assert(stored.device_name[..] == "DeskA");
+    assert(qr_login_repo::STATUS_PENDING == qr_login::STATUS_PENDING);
+    assert(qr_login_repo::TTL_MS == qr_login::TTL_MS);
+    assert(qr_login::valid_ticket_id(ticket_id[..]) && qr_login::valid_secret(poll_secret[..]));
     assert(stored.status == qr_login_repo::STATUS_PENDING);
 
     var bad = qr_login_service::Reply { .. };

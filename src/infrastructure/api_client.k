@@ -193,7 +193,8 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         return false;
     }
     if (resp.status == 403 || resp.status == 404 || resp.status == 409) &&
-       (path == "/kchat/v1/auth/wallet/challenge" || starts_with(path, "/kchat/v1/auth/wallet/poll?") ||
+       (path == "/kchat/v1/auth/wallet/challenge" || path == "/kchat/v1/auth/wallet/poll" ||
+        starts_with(path, "/kchat/v1/auth/wallet/poll?") ||
         starts_with(path, "/kchat/v1/auth/qr-login/")) {
         // Preserve only known admission errors. Never expose a poll secret in a UI error.
         let code = json_codec::body_i64(resp.body[..], "code", -1);
@@ -362,15 +363,14 @@ fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: cons
     status_out.clear();
     out = AuthResult { .. };
     var body: u8[>..] = [];
-    var path: u8[>..] = [];
-    format(path, "/kchat/v1/auth/wallet/poll?id=", challenge_id, "&secret=", poll_secret);
-    if platform == "ios" { path.append("&platform=ios"); }
-    else if platform == "android" { path.append("&platform=android"); }
-    if device_id.len > 0 {
-        path.append("&device_id=");
-        path.append(device_id);
-    }
-    if !get_envelope(c, path[..], body, err) {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "challenge_id", challenge_id, false);
+    json_codec::jb_str(payload, "poll_secret", poll_secret, true);
+    if device_id.len > 0 { json_codec::jb_str(payload, "device_id", device_id, true); }
+    if platform == "ios" || platform == "android" { json_codec::jb_str(payload, "platform", platform, true); }
+    payload.push('}');
+    if !post_envelope(c, "/kchat/v1/auth/wallet/poll", payload[..], body, err) {
         let code = json_codec::body_i64(body[..], "code", -1);
         if code == 18101 { status_out.append("login_closed"); }
         else if code == 18102 { status_out.append("registration_closed"); }

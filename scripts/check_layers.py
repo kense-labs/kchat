@@ -56,6 +56,8 @@ def check_root(root_name: str) -> list[str]:
                     errors.append(f"{path}: `{layer}` layer must not depend on interface framework `{module}`")
                 if layer == "application" and module in ("net", "net.ws", "http.client"):
                     errors.append(f"{path}: `application` layer must not depend on transport `{module}`")
+            if layer == "interfaces" and "kboot_orm::db_prepare" in text:
+                errors.append(f"{path}: interface layer must not prepare SQL; persist through a repository")
     return errors
 
 

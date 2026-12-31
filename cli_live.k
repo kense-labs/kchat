@@ -96,7 +96,8 @@ fn login(c: const cli_runner::Catalog&, dir: const u8[:], session: preferences::
     var archived: u8[>..] = [];
     assert(!file_exists(queued[..]) && read_file(retired[..],archived) && archived[..] == orphan);
     assert(session.user_id[..] == auth.user_id[..] && social_commands::valid_id(session.user_id[..]));
-    assert(session.wallet_address[..] == address[..] && session.authorization[..] == auth.authorization[..]);
+    assert(session.wallet_address[..] == address[..] && session.authorization.len > 0 &&
+           session.authorization[..] != auth.authorization[..]);
     // Never open any externally advertised WebSocket server from the login.
     assert(session.ws_host[..] == "127.0.0.1:9000" || session.ws_host[..] == "localhost:9000" || session.ws_host[..] == ORIGIN);
 }

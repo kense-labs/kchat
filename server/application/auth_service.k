@@ -7,8 +7,11 @@ import kboot_ddd;
 import kboot_orm;
 import server.domain.types;
 import server.domain.token;
+import server.domain.admin_policy;
+import server.application.admission_service;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
+import server.infrastructure.ext_repo;
 
 fn ascii_lower_byte(c: u8) -> u8 {
     return if c >= 'A' && c <= 'Z' { c + 32 } else { c };
@@ -55,6 +58,35 @@ fn issue_user_session(db: const kboot_orm::Db&, app: const types::AppInfo&, user
     token::sha1_hex(tok_out[..], thash);
     let exp = now_ms + id_gen::token_ttl_ms();
     return chat_repo::create_session(db, app.app_key[..], sid_out[..], user_id, device_id, platform, label, thash[..], now_ms, exp);
+}
+
+// 1 issued, 0 write failed, -1 unavailable, otherwise an admission code.
+fn register_api_user(db: const kboot_orm::Db&, app: const types::AppInfo&, user_id: const u8[:],
+                     nickname: const u8[:], portrait: const u8[:], user_type: i32, now: i64,
+                     tok_out: u8[>..]&, sid_out: u8[>..]&) -> i32 {
+    tok_out.clear();
+    sid_out.clear();
+    if !kboot_orm::db_begin(db).is_ok() { return -1; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
+    var existing = types::UserRecord { .. };
+    let member = chat_repo::find_user(db, app.app_key[..], user_id, existing);
+    let entry = admission_service::check_entry(db, app.app_key[..], "api", user_id, member, now);
+    if entry != admin_policy::ALLOW {
+        if entry == admin_policy::PENDING {
+            committed = kboot_orm::db_commit(db).is_ok();
+            if !committed { return admin_policy::UNAVAILABLE; }
+        }
+        return entry;
+    }
+    if !chat_repo::upsert_user(db, app.app_key[..], user_id, nickname, portrait, user_type, "{}") ||
+       !issue_user_session(db, app, user_id, user_type, "", "api", "KChat API", now, tok_out, sid_out) ||
+       !kboot_orm::db_commit(db).is_ok() {
+        return 0;
+    }
+    committed = true;
+    if !member && user_type == 0 { ext_repo::record_stat(db, app.app_key[..], "userreg", 0, 1); }
+    return 1;
 }
 
 fn verify_api_signature(db: const kboot_orm::Db&, app_key: const u8[:],

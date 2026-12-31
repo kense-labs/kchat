@@ -102,6 +102,7 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let push_index = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_push_token ON push_tokens(app_key,token_digest) WHERE token_digest <> '' AND registration_id <> ''");
     if !push_index.is_ok() { return push_index; }
     db_dialect::add_column_if_missing(db, "wallet_challenges", "poll_secret", "TEXT", "''");
+    db_dialect::add_column_if_missing(db, "wallet_challenges", "session_id", "TEXT", "''");
     db_dialect::add_column_if_missing(db, "friend_applications", "greeting", "TEXT", "''");
     db_dialect::add_column_if_missing(db, "messages", "updated_time", "INTEGER", "0");
     db_dialect::add_column_if_missing(db, "group_members", "mute_until", "INTEGER", "0");

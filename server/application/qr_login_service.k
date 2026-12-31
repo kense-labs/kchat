@@ -9,6 +9,7 @@ import server.domain.types;
 import server.domain.token;
 import server.domain.json_codec;
 import server.domain.admin_policy;
+import server.domain.qr_login;
 import server.application.auth_service;
 import server.application.admission_service;
 import server.infrastructure.id_gen;
@@ -21,10 +22,6 @@ const ERR_STATE: i32 = 18112;
 const ERR_OTHER: i32 = 18113;
 const ERR_ORIGIN: i32 = 18114;
 const ERR_ACCOUNT: i32 = 18115;
-const TICKET_LEN: i64 = 24;
-const SECRET_LEN: i64 = 24;
-const PAYLOAD_MAX: i64 = 154;
-const LINK_PREFIX: const u8[:] = "kchat://qr-login/";
 
 root struct Reply {
     http_status: i32 = 500,
@@ -54,57 +51,6 @@ fn ok(out: Reply&, data: const u8[:]) {
     out.msg.clear();
     out.data.clear();
     out.data.append(data);
-}
-
-fn alnum_byte(c: u8) -> bool {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
-fn valid_ticket_id(ticket_id: const u8[:]) -> bool {
-    if ticket_id.len != TICKET_LEN { return false; }
-    for c in ticket_id {
-        if !alnum_byte(c) { return false; }
-    }
-    return true;
-}
-
-fn valid_secret(secret: const u8[:]) -> bool {
-    if secret.len != SECRET_LEN { return false; }
-    for c in secret {
-        if !alnum_byte(c) { return false; }
-    }
-    return true;
-}
-
-fn origin_byte(c: u8) -> bool {
-    return alnum_byte(c) || c == ':' || c == '.' || c == '/' || c == '-';
-}
-
-fn sanitize_origin(raw: const u8[:], out: u8[>..]&) -> bool {
-    out.clear();
-    var end = raw.len;
-    while end > 0 && raw[end - 1] == '/' { end -= 1; }
-    if end == 0 { return false; }
-    for i in end {
-        if !origin_byte(raw[i]) { return false; }
-        out.push(raw[i]);
-    }
-    return out.len > 0;
-}
-
-fn sanitize_device_name(raw: const u8[:], out: u8[>..]&) {
-    out.clear();
-    for c in raw {
-        if c < 0x20 || c == 0x7f { continue; }
-        if out.len >= 48 { break; }
-        out.push(c);
-    }
-    if out.len == 0 { out.append("Desktop"); }
-}
-
-fn payload_fits(ticket_id: const u8[:], origin: const u8[:]) -> bool {
-    let n = LINK_PREFIX.len + ticket_id.len + 3 + origin.len;
-    return n > 0 && n <= PAYLOAD_MAX;
 }
 
 fn fnv1a_u64(s: const u8[:]) -> u64 {
@@ -174,9 +120,9 @@ fn create_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, device_na
         return;
     }
     var device_name: u8[>..] = [];
-    sanitize_device_name(device_name_raw, device_name);
+    qr_login::sanitize_device_name(device_name_raw, device_name);
     var origin: u8[>..] = [];
-    if !sanitize_origin(origin_raw, origin) {
+    if !qr_login::sanitize_origin(origin_raw, origin) {
         fail(out, 400, ERR_ORIGIN, "invalid server origin");
         return;
     }
@@ -186,16 +132,16 @@ fn create_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, device_na
     for attempt in 8 {
         ticket_id.clear();
         poll_secret.clear();
-        id_gen::rand_alnum(TICKET_LEN, ticket_id);
-        id_gen::rand_alnum(SECRET_LEN, poll_secret);
-        if !payload_fits(ticket_id[..], origin[..]) {
+        id_gen::rand_alnum(qr_login::TICKET_LEN, ticket_id);
+        id_gen::rand_alnum(qr_login::SECRET_LEN, poll_secret);
+        if !qr_login::payload_fits(ticket_id[..], origin[..]) {
             fail(out, 400, ERR_ORIGIN, "server origin too long");
             return;
         }
         var hash: u8[>..] = [];
         token::sha1_hex(poll_secret[..], hash);
         if qr_login_repo::insert_ticket(db, ticket_id[..], app.app_key[..], hash[..], device_name[..],
-                                        "desktop", origin[..], now, now + qr_login_repo::TTL_MS) {
+                                        "desktop", origin[..], now, now + qr_login::TTL_MS) {
             inserted = true;
             break;
         }
@@ -206,10 +152,10 @@ fn create_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, device_na
         return;
     }
     var payload: u8[>..] = [];
-    payload.append(LINK_PREFIX);
-    payload.append(ticket_id[..]);
-    payload.append("?s=");
-    payload.append(origin[..]);
+    if !qr_login::build_payload(ticket_id[..], origin[..], payload) {
+        fail(out, 500, 18000, "qr payload");
+        return;
+    }
     var data: u8[>..] = [];
     data.push('{');
     json_codec::jb_str(data, "ticket_id", ticket_id[..], false);
@@ -218,7 +164,7 @@ fn create_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, device_na
     json_codec::jb_str(data, "server_origin", origin[..], true);
     json_codec::jb_str(data, "device_name", device_name[..], true);
     json_codec::jb_i64(data, "expires_in", 120, true);
-    json_codec::jb_i64(data, "expires_time", now + qr_login_repo::TTL_MS, true);
+    json_codec::jb_i64(data, "expires_time", now + qr_login::TTL_MS, true);
     json_codec::jb_i64(data, "server_now", now, true);
     data.push('}');
     ok(out, data[..]);
@@ -235,7 +181,7 @@ fn claim_authorized(db: const kboot_orm::Db&, app: const types::AppInfo&, row: q
     if !qr_login_repo::cas_consume(db, app.app_key[..], row.ticket_id[..], now) {
         var latest = qr_login_repo::TicketRow { .. };
         if qr_login_repo::find_ticket(db, app.app_key[..], row.ticket_id[..], latest) {
-            if latest.status == qr_login_repo::STATUS_CONSUMED {
+            if latest.status == qr_login::STATUS_CONSUMED {
                 var data: u8[>..] = [];
                 data.push('{');
                 json_codec::jb_str(data, "status", "expired", false);
@@ -244,10 +190,10 @@ fn claim_authorized(db: const kboot_orm::Db&, app: const types::AppInfo&, row: q
                 ok(out, data[..]);
                 return;
             }
-            if latest.expires_time <= now || latest.status == qr_login_repo::STATUS_CANCELLED {
+            if qr_login::expired(latest.expires_time, now) || latest.status == qr_login::STATUS_CANCELLED {
                 var data: u8[>..] = [];
                 data.push('{');
-                json_codec::jb_str(data, "status", if latest.status == qr_login_repo::STATUS_CANCELLED { "cancelled" } else { "expired" }, false);
+                json_codec::jb_str(data, "status", if latest.status == qr_login::STATUS_CANCELLED { "cancelled" } else { "expired" }, false);
                 data.push('}');
                 ok(out, data[..]);
                 return;
@@ -302,7 +248,7 @@ fn claim_authorized(db: const kboot_orm::Db&, app: const types::AppInfo&, row: q
 
 fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: const u8[:],
                poll_secret: const u8[:], cancel: bool, now: i64, out: Reply&) {
-    if !valid_ticket_id(ticket_id) || !valid_secret(poll_secret) {
+    if !qr_login::valid_ticket_id(ticket_id) || !qr_login::valid_secret(poll_secret) {
         fail(out, 400, ERR_GONE, "ticket_id and poll_secret required");
         return;
     }
@@ -321,8 +267,8 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
     }
     clear_secret_fail(ticket_id);
     if cancel {
-        if row.status == qr_login_repo::STATUS_PENDING || row.status == qr_login_repo::STATUS_SCANNED {
-            if row.expires_time <= now {
+        if qr_login::open_status(row.status) {
+            if qr_login::expired(row.expires_time, now) {
                 var data: u8[>..] = [];
                 data.push('{');
                 json_codec::jb_str(data, "status", "expired", false);
@@ -341,7 +287,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
             ok(out, data[..]);
             return;
         }
-        if row.status == qr_login_repo::STATUS_CANCELLED {
+        if row.status == qr_login::STATUS_CANCELLED {
             var data: u8[>..] = [];
             data.push('{');
             json_codec::jb_str(data, "status", "cancelled", false);
@@ -352,7 +298,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
         fail(out, 409, ERR_STATE, "ticket cannot be cancelled");
         return;
     }
-    if row.expires_time <= now {
+    if qr_login::expired(row.expires_time, now) {
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "status", "expired", false);
@@ -360,7 +306,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
         ok(out, data[..]);
         return;
     }
-    if row.status == qr_login_repo::STATUS_CANCELLED {
+    if row.status == qr_login::STATUS_CANCELLED {
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "status", "cancelled", false);
@@ -368,7 +314,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
         ok(out, data[..]);
         return;
     }
-    if row.status == qr_login_repo::STATUS_PENDING {
+    if row.status == qr_login::STATUS_PENDING {
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "status", "pending", false);
@@ -376,7 +322,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
         ok(out, data[..]);
         return;
     }
-    if row.status == qr_login_repo::STATUS_SCANNED {
+    if row.status == qr_login::STATUS_SCANNED {
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "status", "scanned", false);
@@ -384,7 +330,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
         ok(out, data[..]);
         return;
     }
-    if row.status == qr_login_repo::STATUS_CONSUMED {
+    if row.status == qr_login::STATUS_CONSUMED {
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "status", "expired", false);
@@ -393,7 +339,7 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
         ok(out, data[..]);
         return;
     }
-    if row.status == qr_login_repo::STATUS_AUTHORIZED {
+    if qr_login::may_claim(row.status) {
         claim_authorized(db, app, row, now, out);
         return;
     }
@@ -402,46 +348,47 @@ fn poll_ticket(db: const kboot_orm::Db&, app: const types::AppInfo&, ticket_id: 
 
 fn scan_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8[:],
                ticket_id: const u8[:], now: i64, out: Reply&) {
-    if !valid_ticket_id(ticket_id) {
+    if !qr_login::valid_ticket_id(ticket_id) {
         fail(out, 404, ERR_GONE, "ticket not found");
         return;
     }
     var row = qr_login_repo::TicketRow { .. };
-    if !qr_login_repo::find_ticket(db, app_key, ticket_id, row) || row.expires_time <= now {
+    if !qr_login_repo::find_ticket(db, app_key, ticket_id, row) || qr_login::expired(row.expires_time, now) {
         fail(out, 404, ERR_GONE, "ticket not found or expired");
         return;
     }
-    if row.status == qr_login_repo::STATUS_SCANNED && row.scanned_by_user_id[..] == me {
+    let same = row.scanned_by_user_id[..] == me;
+    if row.status == qr_login::STATUS_SCANNED && same {
         var data: u8[>..] = [];
         fill_scan_json(row, now, data);
         ok(out, data[..]);
         return;
     }
-    if row.status == qr_login_repo::STATUS_SCANNED {
+    if row.status == qr_login::STATUS_SCANNED {
         fail(out, 409, ERR_OTHER, "ticket already scanned by another account");
         return;
     }
-    if row.status >= qr_login_repo::STATUS_AUTHORIZED {
+    if row.status >= qr_login::STATUS_AUTHORIZED {
         fail(out, 409, ERR_STATE, "ticket is no longer scannable");
         return;
     }
-    if row.status != qr_login_repo::STATUS_PENDING {
+    if !qr_login::may_scan(row.status, same) {
         fail(out, 409, ERR_STATE, "ticket is no longer scannable");
         return;
     }
     if !qr_login_repo::cas_scan(db, app_key, ticket_id, me, now) {
         var latest = qr_login_repo::TicketRow { .. };
-        if !qr_login_repo::find_ticket(db, app_key, ticket_id, latest) || latest.expires_time <= now {
+        if !qr_login_repo::find_ticket(db, app_key, ticket_id, latest) || qr_login::expired(latest.expires_time, now) {
             fail(out, 404, ERR_GONE, "ticket not found or expired");
             return;
         }
-        if latest.status == qr_login_repo::STATUS_SCANNED && latest.scanned_by_user_id[..] == me {
+        if latest.status == qr_login::STATUS_SCANNED && latest.scanned_by_user_id[..] == me {
             var data: u8[>..] = [];
             fill_scan_json(latest, now, data);
             ok(out, data[..]);
             return;
         }
-        if latest.status == qr_login_repo::STATUS_SCANNED {
+        if latest.status == qr_login::STATUS_SCANNED {
             fail(out, 409, ERR_OTHER, "ticket already scanned by another account");
             return;
         }
@@ -459,12 +406,12 @@ fn scan_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8[:],
 
 fn authorize_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8[:], sid: const u8[:],
                     ticket_id: const u8[:], now: i64, out: Reply&) {
-    if !valid_ticket_id(ticket_id) {
+    if !qr_login::valid_ticket_id(ticket_id) {
         fail(out, 404, ERR_GONE, "ticket not found");
         return;
     }
     var row = qr_login_repo::TicketRow { .. };
-    if !qr_login_repo::find_ticket(db, app_key, ticket_id, row) || row.expires_time <= now {
+    if !qr_login_repo::find_ticket(db, app_key, ticket_id, row) || qr_login::expired(row.expires_time, now) {
         fail(out, 404, ERR_GONE, "ticket not found or expired");
         return;
     }
@@ -472,7 +419,7 @@ fn authorize_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8
         fail(out, 409, ERR_OTHER, "ticket scanned by another account");
         return;
     }
-    if row.status != qr_login_repo::STATUS_SCANNED {
+    if !qr_login::may_authorize(row.status, true) {
         fail(out, 409, ERR_STATE, "ticket cannot be authorized");
         return;
     }
@@ -496,12 +443,12 @@ fn authorize_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8
 
 fn cancel_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8[:],
                  ticket_id: const u8[:], now: i64, out: Reply&) {
-    if !valid_ticket_id(ticket_id) {
+    if !qr_login::valid_ticket_id(ticket_id) {
         fail(out, 404, ERR_GONE, "ticket not found");
         return;
     }
     var row = qr_login_repo::TicketRow { .. };
-    if !qr_login_repo::find_ticket(db, app_key, ticket_id, row) || row.expires_time <= now {
+    if !qr_login_repo::find_ticket(db, app_key, ticket_id, row) || qr_login::expired(row.expires_time, now) {
         fail(out, 404, ERR_GONE, "ticket not found or expired");
         return;
     }
@@ -509,11 +456,11 @@ fn cancel_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8[:]
         fail(out, 409, ERR_OTHER, "ticket scanned by another account");
         return;
     }
-    if row.status >= qr_login_repo::STATUS_AUTHORIZED {
+    if row.status >= qr_login::STATUS_AUTHORIZED {
         fail(out, 409, ERR_STATE, "ticket cannot be cancelled");
         return;
     }
-    if row.status != qr_login_repo::STATUS_PENDING && row.status != qr_login_repo::STATUS_SCANNED {
+    if !qr_login::may_phone_cancel(row.status, true) {
         fail(out, 409, ERR_STATE, "ticket cannot be cancelled");
         return;
     }
