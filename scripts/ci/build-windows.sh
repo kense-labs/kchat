@@ -87,8 +87,19 @@ if command -v ccache >/dev/null 2>&1; then
   CC_WRAP=(ccache)
 fi
 
-if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat-server.exe" ] || [ "$STAGE/src/kchat_server.c" -nt "$OUT/bin/kchat-server.exe" ]; then
-  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
+# The ARM64 MSVC CRT lacks __udivti3. Select the K runtime's portable
+# division path for generated units, leaving native libraries unchanged.
+runtime_flags=()
+if [ "$ARCH" = "arm64" ]; then
+  runtime_flags+=(-U__SIZEOF_INT128__)
+fi
+
+needs_compile() {
+  [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$2" ] || [ "$1" -nt "$2" ] || [ "${BASH_SOURCE[0]}" -nt "$2" ]
+}
+
+if needs_compile "$STAGE/src/kchat_server.c" "$OUT/bin/kchat-server.exe"; then
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" ${runtime_flags[@]+"${runtime_flags[@]}"} -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
     -idirafter "$XWIN/crt/include" \
     -idirafter "$XWIN/sdk/include/ucrt" \
     -idirafter "$XWIN/sdk/include/um" \
@@ -103,10 +114,10 @@ if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat-server.exe" ] || [ 
     "$OUT/kchat_server.obj" "/out:$OUT/bin/kchat-server.exe"
 fi
 
-if ! gfx_stamp_matches "$OUT/bin" || [ ! -s "$OUT/bin/kchat.exe" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat.exe" ]; then
+if ! gfx_stamp_matches "$OUT/bin" || needs_compile "$STAGE/src/kchat_client.c" "$OUT/bin/kchat.exe"; then
   printf '1 ICON "%s"\n' "$STAGE/assets/kchat.ico" > "$OUT/kchat.rc"
   "$LLVM/llvm-rc" /FO "$OUT/kchat.res" "$OUT/kchat.rc"
-  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
+  ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" ${runtime_flags[@]+"${runtime_flags[@]}"} -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
     -idirafter "$XWIN/crt/include" \
     -idirafter "$XWIN/sdk/include/ucrt" \
     -idirafter "$XWIN/sdk/include/um" \

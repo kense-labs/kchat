@@ -9,6 +9,7 @@
     <key>CFBundleIconFile</key><string>KChat.icns</string>
     <key>CFBundleShortVersionString</key><string>0.2.29</string>
     <key>CFBundleVersion</key><string>0.2.29</string>
+    <key>LSMinimumSystemVersion</key><string>13.3</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSUserNotificationAlertStyle</key><string>banner</string>
     <key>NSUserActivityTypes</key>

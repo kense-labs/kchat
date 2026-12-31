@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$(uname -s)" == Darwin ]]; then
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
+fi
+
 # K's native wrapper creates a fresh hash directory for each graph. k-gfx uses
 # CMake FetchContent with FETCHCONTENT_FULLY_DISCONNECTED, so the source trees
 # must be present in that hash directory before CMake configures SDL and UI.

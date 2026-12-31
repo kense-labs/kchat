@@ -3,6 +3,11 @@ K_BIN ?= $(if $(wildcard ../klang/build/k),$(abspath ../klang/build/k),k)
 K ?= $(K_BIN)
 export K_BIN
 export K_OFFLINE := 1
+ifeq ($(shell uname -s),Darwin)
+# Match the x86_64 packaging target so Apple Silicon builds do not inherit the
+# builder's macOS version and then fail to launch on earlier 13.3+ systems.
+export MACOSX_DEPLOYMENT_TARGET ?= 13.3
+endif
 KACT ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kact
 KFIK ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kfik
 KMOBILE ?= ../kmobile/build/kmobile

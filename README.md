@@ -138,7 +138,7 @@ Run `k task e2e` with local ports 9000–9005 and 10358 free. It starts a dedica
 
 The login screen and **Reset default** use `https://212.74.39.37` (TLS on port 443, with desktop WebSocket upgraded to `wss://212.74.39.37`). Existing sessions on `http://212.74.39.37` upgrade seamlessly to HTTPS without signing out. On upgrade, clients using the former default `http://169.40.32.237:9000` clear the old local session and prompt for sign-in on the new gateway. Pending messages from the old gateway are archived in `outbox-retired.json` (timestamped if needed) and are never forwarded automatically. Other custom gateways and their sessions are preserved. Development mode defaults to `http://127.0.0.1:9000`. Set `KCHAT_SERVER_URL` to override the login address.
 
-On macOS, run `make macos-app` to build the local client with its app icon at `build/KChat.app`. Start local services separately with `k task up`, or preview the client offline with `open build/KChat.app --args --demo`.
+On macOS 13.3 or later, run `make macos-app` to build the local client with its app icon at `build/KChat.app`. Start local services separately with `k task up`, or preview the client offline with `open build/KChat.app --args --demo`.
 
 Use the arrow beside the scissors or right-click the scissors to start a screenshot with KChat visible or hidden. The scissors and keyboard shortcut reuse your last choice. Press Enter to add the selection to the active composer or Esc to cancel.
 

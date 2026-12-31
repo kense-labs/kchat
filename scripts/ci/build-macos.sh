@@ -2,6 +2,9 @@
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+# Apple Silicon builds previously inherited the host SDK and stamped minos 27.2,
+# which Launch Services rejects on earlier macOS with error -10825.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
 ARCH="${1:?usage: build-macos.sh <arm64|x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ -z "${K_BIN:-}" ]; then
@@ -27,6 +30,17 @@ DO_NOTARIZE="${MACOS_NOTARIZE:-1}"
 mkdir -p "$DIST" "$ROOT/build/macos-$ARCH"
 cd "$ROOT"
 
+check_macos_minos() {
+  local binary="$1"
+  local minos
+  minos="$(otool -l "$binary" | awk '/LC_BUILD_VERSION/{want=1} want && $1=="minos"{print $2; exit}')"
+  if [ "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+    echo "[macos-$ARCH] ERROR: $binary minos is ${minos:-missing}, expected $MACOSX_DEPLOYMENT_TARGET" >&2
+    exit 1
+  fi
+  echo "[macos-$ARCH] $binary minos $minos"
+}
+
 OUT_BIN_DIR="$ROOT/build/macos-$ARCH/bin"
 mkdir -p "$OUT_BIN_DIR"
 if [ "$ARCH" = x64 ]; then
@@ -44,6 +58,8 @@ if [ "$ARCH" = "arm64" ]; then
   done
   echo "[macos-arm64] running Metal GPU smoke test ..."
   "$OUT_BIN_DIR/kchat" --smoke
+  check_macos_minos "$OUT_BIN_DIR/kchat"
+  check_macos_minos "$OUT_BIN_DIR/kchat-server"
 elif [ "$ARCH" = "x64" ]; then
   # shellcheck source=native-gfx.sh
   source "$ROOT/scripts/ci/native-gfx.sh"
@@ -116,6 +132,8 @@ elif [ "$ARCH" = "x64" ]; then
   file "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server" | grep -q "x86_64"
   echo "[macos-x64] running Metal GPU smoke test under Rosetta 2 ..."
   arch -x86_64 "$OUT_BIN_DIR/kchat" --smoke
+  check_macos_minos "$OUT_BIN_DIR/kchat"
+  check_macos_minos "$OUT_BIN_DIR/kchat-server"
 else
   echo "unsupported macOS arch: $ARCH" >&2
   exit 1
@@ -131,6 +149,13 @@ cp -f "$ROOT/assets/Info.plist" "$APP_STAGE/KChat.app/Contents/Info.plist"
 cp -R "$ROOT/assets/zh-Hans.lproj" "$APP_STAGE/KChat.app/Contents/Resources/"
 KCHAT_KASR_MODEL="$OUT_BIN_DIR/kasr/zh.tzf" bash scripts/ci/stage-kasr.sh "$APP_STAGE/KChat.app/Contents/Resources/kasr"
 chmod +x "$APP_STAGE/KChat.app/Contents/MacOS/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
+check_macos_minos "$APP_STAGE/KChat.app/Contents/MacOS/kchat"
+check_macos_minos "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
+plist_min="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP_STAGE/KChat.app/Contents/Info.plist")"
+if [ "$plist_min" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+  echo "[macos-$ARCH] ERROR: Info.plist LSMinimumSystemVersion is ${plist_min:-missing}, expected $MACOSX_DEPLOYMENT_TARGET" >&2
+  exit 1
+fi
 
 notary_submit() {
   local artifact="$1"
