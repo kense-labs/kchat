@@ -57,6 +57,9 @@ const ACT_TOGGLE_SRV_CFG:     i64 = 105;
 const ACT_ENTER_DEMO:         i64 = 106;
 const ACT_TOGGLE_SHOW_PWD:    i64 = 107;
 const ACT_WALLET_CANCEL:      i64 = 108;
+const ACT_QR_TAB:             i64 = 5601;
+const ACT_WALLET_TAB:         i64 = 5602;
+const ACT_QR_REFRESH:         i64 = 5604;
 const ACT_WALLET_COPY_URL:    i64 = 109;
 const ACT_BRAND_TAB_BASE:     i64 = 110; // +0..2
 const ACT_SRV_PRESET_LOCAL:   i64 = 115;
@@ -1273,6 +1276,20 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         st.health_check_pending = true;
         chat_state::set128(st.server_status, theme::tr(st.zh, "Checking gateway…", "正在检测连通性…"));
         return true;
+    }
+    if action == ACT_QR_TAB && !st.session.active {
+        st.qr_login_tab = true;
+        if !st.qr_pending && !st.qr_create_pending { let _ = chat_state::start_qr_login(st); }
+        return true;
+    }
+    if action == ACT_WALLET_TAB && !st.session.active {
+        chat_state::cancel_qr_login(st, true);
+        st.qr_login_tab = false;
+        st.qr_ui_state.clear();
+        return true;
+    }
+    if action == ACT_QR_REFRESH && !st.session.active {
+        return chat_state::start_qr_login(st);
     }
     if action == ACT_WEB_WALLET && !st.wallet_pending && !st.session.active {
         chat_state::cancel_wallet_login(st);
@@ -7199,6 +7216,70 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                             else if st.device_form { theme::tr(zh, "Unlock your device wallet", "解锁本机钱包") }
                             else { theme::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") });
 
+                        if !st.device_form && !st.restoring_wallet && !st.wallet_pending {
+                            let _ = col.container(card, kgpui::div(81300).row(dp(8, dpi)).items_center().justify_center().w_full().h(dp(32, dpi)), "LoginTabs") { tabs, tp =>
+                                let _ = tabs.child(tp, kgpui::div(81301).w(dp(120, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi))
+                                    .bg(kgpui::rgba(if st.qr_login_tab { theme::hex(0x2a3144) } else { theme::hex(0x1b1b20) }))
+                                    .foreground(theme::hex(0xffffff), dp(12, dpi)).on_click(ACT_QR_TAB),
+                                    theme::tr(zh, "QR sign-in", "扫码登录"));
+                                let _ = tabs.child(tp, kgpui::div(81302).w(dp(120, dpi)).h(dp(28, dpi)).rounded(dp(8, dpi))
+                                    .bg(kgpui::rgba(if !st.qr_login_tab { theme::hex(0x2a3144) } else { theme::hex(0x1b1b20) }))
+                                    .foreground(theme::hex(0xffffff), dp(12, dpi)).on_click(ACT_WALLET_TAB),
+                                    theme::tr(zh, "This device", "本机钱包"));
+                            };
+                        }
+                        if st.qr_login_tab && !st.device_form && !st.restoring_wallet && !st.wallet_pending {
+                            let cell: f32 = 4.0;
+                            let quiet: i64 = 4;
+                            let side = st.qr_side;
+                            let box = if side > 0 { (side + quiet * 2) as f32 * cell } else { 180.0 };
+                            let _ = col.container(card, kgpui::div(81310).w(box).h(box).bg(kgpui::rgba(theme::hex(0xffffff))).column(0).relative(), "QrBox") { qb, qp =>
+                                if side > 0 && st.qr_modules.len == side * side {
+                                    let _ = qb.child(qp, kgpui::div(81311).h(cell * 4.0).w_full().flex_none().bg(kgpui::rgba(theme::hex(0xffffff))), "");
+                                    for my in side {
+                                        let _ = qb.container(qp, kgpui::div(81400 + my).row(0).h(cell).w_full(), "") { rw, rp =>
+                                            let _ = rw.child(rp, kgpui::div(82000 + my).w(cell * 4.0).h(cell).flex_none().bg(kgpui::rgba(theme::hex(0xffffff))), "");
+                                            var mx: i64 = 0;
+                                            var run_i: i64 = 0;
+                                            while mx < side {
+                                                let dark = st.qr_modules[my * side + mx] != 0;
+                                                var run: i64 = 1;
+                                                while mx + run < side && (st.qr_modules[my * side + mx + run] != 0) == dark { run += 1; }
+                                                let tone = if dark { theme::hex(0x111318) } else { theme::hex(0xffffff) };
+                                                let _ = rw.child(rp, kgpui::div(83000 + my * 64 + run_i).w(cell * run as f32).h(cell).flex_none().bg(kgpui::rgba(tone)), "");
+                                                mx += run;
+                                                run_i += 1;
+                                            }
+                                        };
+                                    }
+                                }
+                                if st.qr_ui_state[..] == "scanned" {
+                                    let _ = qb.child(qp, kgpui::div(81312).absolute().left(0).top(0).w_full().h_full()
+                                        .bg(kgpui::rgba(theme::hex(0xffffff), 0.88))
+                                        .foreground(theme::hex(0x111318), dp(13, dpi)),
+                                        theme::tr(zh, "Scanned. Confirm on your phone.", "已扫描，请在手机上确认"));
+                                }
+                            };
+                            let _ = col.child(card, kgpui::div(81320).h(dp(22, dpi)).w_full().foreground(theme::hex(0xffffff), dp(16, dpi)).font_weight(600),
+                                if st.qr_verify_code.len > 0 { st.qr_verify_code[..] } else { "--- ---" });
+                            var remain: i64 = 0;
+                            let now_ms = ws_client::mono_ms();
+                            if st.qr_expires_ms > now_ms { remain = (st.qr_expires_ms - now_ms) / 1000; }
+                            var status_line: u8[>..] = [];
+                            if st.qr_ui_state[..] == "scanned" { status_line.append(theme::tr(zh, "Waiting for confirmation", "等待手机确认")); }
+                            else if st.qr_ui_state[..] == "cancelled" { status_line.append(theme::tr(zh, "QR sign-in cancelled", "扫码登录已取消")); }
+                            else if st.qr_ui_state[..] == "expired" { status_line.append(theme::tr(zh, "QR code expired", "二维码已过期")); }
+                            else { status_line.append(theme::tr(zh, "Scan with KChat on your phone", "请使用手机 KChat 扫码")); }
+                            let _ = col.child(card, kgpui::div(81321).h(dp(18, dpi)).w_full().foreground(theme::hex(0xb8bdd0), dp(12, dpi)), status_line[..]);
+                            var secs: u8[>..] = [];
+                            format(secs, remain, theme::tr(zh, "s remaining", " 秒后过期"));
+                            let _ = col.child(card, kgpui::div(81322).h(dp(18, dpi)).w_full().foreground(theme::hex(0x9a9aa6), dp(12, dpi)), secs[..]);
+                            if st.qr_ui_state[..] == "cancelled" || st.qr_ui_state[..] == "expired" || st.qr_side == 0 {
+                                let _ = col.child(card, kgpui::div(81323).w(dp(160, dpi)).h(dp(32, dpi)).rounded(dp(8, dpi))
+                                    .bg(kgpui::rgba(theme::hex(0x2a3144))).foreground(theme::hex(0xffffff), dp(12, dpi)).on_click(ACT_QR_REFRESH),
+                                    theme::tr(zh, "Refresh QR code", "刷新二维码"));
+                            }
+                        }
                         if st.restoring_wallet && st.wallet_import_seq == 0 {
                             let _ = col.child(card,kgpui::div(81260).w_full().h(dp(22,dpi)).foreground(theme::hex(0xb8bdd0),dp(12,dpi)),
                                 theme::tr(zh,"Use the original server address.","请使用备份时的服务器地址。"));
@@ -7233,6 +7314,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                     .on_click(ACT_FIELD_BASE + field), if masked.len > 0 { masked[..] } else { placeholder });
                             }
                         }
+                        if !st.qr_login_tab || st.device_form || st.restoring_wallet || st.wallet_pending {
                         let _ = col.child(card, kgpui::div(9).h(dp(28, dpi)).w_full().flex_none(), "");
 
                         let _ = col.child(card,
@@ -7260,6 +7342,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                         }
                         if st.device_address.len == 42 && st.wallet_connect_url.len > 0 {
                             let _ = col.child(card, kgpui::div(81251).h(dp(24, dpi)).w_full().foreground(theme::hex(0xc9dfff), dp(12, dpi)), st.device_address[..]);
+                        }
                         }
 
                         if st.wallet_pending {

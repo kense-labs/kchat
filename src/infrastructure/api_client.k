@@ -192,7 +192,9 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         err.append(herr[..]);
         return false;
     }
-    if resp.status == 403 && (path == "/kchat/v1/auth/wallet/challenge" || starts_with(path, "/kchat/v1/auth/wallet/poll?")) {
+    if (resp.status == 403 || resp.status == 404 || resp.status == 409) &&
+       (path == "/kchat/v1/auth/wallet/challenge" || starts_with(path, "/kchat/v1/auth/wallet/poll?") ||
+        starts_with(path, "/kchat/v1/auth/qr-login/")) {
         // Preserve only known admission errors. Never expose a poll secret in a UI error.
         let code = json_codec::body_i64(resp.body[..], "code", -1);
         if code >= 18101 && code <= 18104 {
@@ -384,6 +386,79 @@ fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: cons
         return parse_auth_body(body[..], out);
     }
     return true;
+}
+
+fn qr_create(c: const ApiClient&, device_name: const u8[:], ticket_id: u8[>..]&, poll_secret: u8[>..]&,
+             payload: u8[>..]&, origin: u8[>..]&, err: u8[>..]&) -> bool {
+    ticket_id.clear(); poll_secret.clear(); payload.clear(); origin.clear();
+    var body_json: u8[>..] = [];
+    body_json.push('{');
+    json_codec::jb_str(body_json, "device_name", device_name, false);
+    body_json.push('}');
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/auth/qr-login/ticket", body_json[..], body, err) { return false; }
+    let _ = json_codec::data_str(body[..], "ticket_id", ticket_id);
+    let _ = json_codec::data_str(body[..], "poll_secret", poll_secret);
+    let _ = json_codec::data_str(body[..], "qr_payload", payload);
+    let _ = json_codec::data_str(body[..], "server_origin", origin);
+    if ticket_id.len == 0 || poll_secret.len == 0 || payload.len == 0 {
+        err.clear(); err.append("invalid qr login ticket response");
+        return false;
+    }
+    return true;
+}
+
+fn qr_poll(c: const ApiClient&, ticket_id: const u8[:], poll_secret: const u8[:], cancel: bool,
+           status_out: u8[>..]&, out: AuthResult&, err: u8[>..]&) -> bool {
+    status_out.clear();
+    out = AuthResult { .. };
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "ticket_id", ticket_id, false);
+    json_codec::jb_str(payload, "poll_secret", poll_secret, true);
+    if cancel { payload.append(",\"cancel\":true"); }
+    payload.push('}');
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/auth/qr-login/poll", payload[..], body, err) { return false; }
+    if !json_codec::data_str(body[..], "status", status_out) {
+        err.clear(); err.append("missing status in qr login poll response");
+        return false;
+    }
+    if status_out[..] == "authorized" { return parse_auth_body(body[..], out); }
+    return true;
+}
+
+fn qr_scan(c: const ApiClient&, ticket_id: const u8[:], device_name: u8[>..]&, origin: u8[>..]&,
+           expires_time: i64&, err: u8[>..]&) -> bool {
+    device_name.clear(); origin.clear(); expires_time = 0;
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "ticket_id", ticket_id, false);
+    payload.push('}');
+    var body: u8[>..] = [];
+    if !post_envelope(c, "/kchat/v1/auth/qr-login/scan", payload[..], body, err) { return false; }
+    let _ = json_codec::data_str(body[..], "device_name", device_name);
+    let _ = json_codec::data_str(body[..], "server_origin", origin);
+    expires_time = json_codec::data_i64(body[..], "expires_time", 0);
+    return true;
+}
+
+fn qr_authorize(c: const ApiClient&, ticket_id: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "ticket_id", ticket_id, false);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/auth/qr-login/authorize", payload[..], body, err);
+}
+
+fn qr_cancel(c: const ApiClient&, ticket_id: const u8[:], err: u8[>..]&) -> bool {
+    var payload: u8[>..] = [];
+    payload.push('{');
+    json_codec::jb_str(payload, "ticket_id", ticket_id, false);
+    payload.push('}');
+    var body: u8[>..] = [];
+    return post_envelope(c, "/kchat/v1/auth/qr-login/cancel", payload[..], body, err);
 }
 
 fn login(c: const ApiClient&, account: const u8[:], password: const u8[:], out: AuthResult&, err: u8[>..]&) -> bool {

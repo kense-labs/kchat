@@ -1602,6 +1602,11 @@ fn main() {
     for n in tree.nodes {
         assert(n.id != 13 && n.id != 14 && n.id != 31 && n.id != 34 && n.id != 38 && n.id != 81 && n.id != 85 && n.id != 201 && n.id != 311);
     }
+    assert(st.qr_login_tab && bounds_of(tree, 81301).h > 0 && bounds_of(tree, 81320).h > 0);
+    assert(click_node(drv, app, tree, keymap, contexts, router, elements, 81302) == kchat_ui::ACT_WALLET_TAB);
+    assert(kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_WALLET_TAB));
+    assert(!st.qr_login_tab);
+    assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     let logo_b = bounds_of(tree, 7);
     let tag_b = bounds_of(tree, 10);
     let cta_b = bounds_of(tree, 39);

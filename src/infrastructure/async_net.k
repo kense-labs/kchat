@@ -73,6 +73,11 @@ const REQ_NICKNAME: i32 = 43;
 const REQ_WALLET_IMPORT: i32 = 44;
 const REQ_PUSH_TOKEN: i32 = 45;
 const REQ_RESTORE_SESSION: i32 = 46;
+const REQ_QR_CREATE: i32 = 47;
+const REQ_QR_POLL: i32 = 48;
+const REQ_QR_SCAN: i32 = 49;
+const REQ_QR_AUTHORIZE: i32 = 50;
+const REQ_QR_CANCEL: i32 = 51;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -110,6 +115,11 @@ const RESP_NICKNAME: i32 = 37;
 const RESP_WALLET_IMPORT: i32 = 38;
 const RESP_PUSH_TOKEN: i32 = 39;
 const RESP_RESTORE_SESSION: i32 = 40;
+const RESP_QR_CREATE: i32 = 41;
+const RESP_QR_POLL: i32 = 42;
+const RESP_QR_SCAN: i32 = 43;
+const RESP_QR_AUTHORIZE: i32 = 44;
+const RESP_QR_CANCEL: i32 = 45;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -338,6 +348,9 @@ struct Worker {
     att_dl_seq:      i64                          = 0,
     health_inflight: bool                         = false,
     poll_inflight:   bool                         = false,
+    qr_seq:          i64                          = 0,
+    qr_poll_inflight: bool                        = false,
+    qr_create_inflight: bool                      = false,
     auth_inflight:   bool                         = false,
     update_inflight: bool                         = false,
 }
@@ -509,6 +522,68 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                     cpy256(resp.arg2, nav_servers[0].val[..]);
                 }
             }
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_QR_CREATE {
+            var resp = NetResp { kind: RESP_QR_CREATE, seq: req.seq, done: true, server_url: req.server_url, .. };
+            var setting = api_client::ServerSetting { .. };
+            if !api_client::resolve_org(req.server_url[..], req.arg1[..], setting, err) {
+                cpy256(resp.err, err[..]);
+                if !deliver<NetResp>(resp_ch, resp) { return; }
+                continue;
+            }
+            let c = api_client::make_client(req.server_url[..], setting.app_key[..], "");
+            var ticket: u8[>..] = [];
+            var secret: u8[>..] = [];
+            var payload: u8[>..] = [];
+            var origin: u8[>..] = [];
+            resp.ok = api_client::qr_create(c, "KChat Desktop", ticket, secret, payload, origin, err);
+            cpy128(resp.arg1, setting.app_key[..]);
+            cpy256(resp.arg2, origin[..]);
+            cpy64(resp.status, ticket[..]);
+            cpy64(resp.source_name, secret[..]);
+            cpy512(resp.text, payload[..]);
+            cpy256(resp.err, err[..]);
+            secure_zero(secret[..]);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_QR_POLL {
+            defer secure_zero(req.arg2[..]);
+            var resp = NetResp { kind: RESP_QR_POLL, seq: req.seq, done: true, server_url: req.server_url, .. };
+            cpy128(resp.arg1, req.arg1[..]);
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], "");
+            var status: u8[>..] = [];
+            resp.ok = api_client::qr_poll(c, req.arg1[..], req.arg2[..], req.arg3[..] == "cancel", status, resp.auth, err);
+            cpy64(resp.status, status[..]);
+            cpy256(resp.err, err[..]);
+            if resp.ok && status[..] == "authorized" && resp.auth.kchat_token.len > 0 {
+                let authed = api_client::make_client(req.server_url[..], req.app_key[..], resp.auth.authorization[..]);
+                var nav_servers: api_client::StrItem[>..] = [];
+                var nerr: u8[>..] = [];
+                if api_client::navigator_servers(authed, resp.auth.kchat_token[..], nav_servers, nerr) && nav_servers.len > 0 {
+                    cpy256(resp.arg2, nav_servers[0].val[..]);
+                }
+            }
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_QR_SCAN || req.kind == REQ_QR_AUTHORIZE || req.kind == REQ_QR_CANCEL {
+            var resp = NetResp { kind: if req.kind == REQ_QR_SCAN { RESP_QR_SCAN } else if req.kind == REQ_QR_AUTHORIZE { RESP_QR_AUTHORIZE } else { RESP_QR_CANCEL }, seq: req.seq, done: true, .. };
+            cpy128(resp.arg1, req.arg1[..]);
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            if req.kind == REQ_QR_SCAN {
+                var device: u8[>..] = [];
+                var origin: u8[>..] = [];
+                var expires: i64 = 0;
+                resp.ok = api_client::qr_scan(c, req.arg1[..], device, origin, expires, err);
+                cpy64(resp.source_name, device[..]);
+                cpy256(resp.arg2, origin[..]);
+                resp.num_a = expires;
+            } else if req.kind == REQ_QR_AUTHORIZE {
+                resp.ok = api_client::qr_authorize(c, req.arg1[..], err);
+            } else {
+                resp.ok = api_client::qr_cancel(c, req.arg1[..], err);
+            }
+            cpy256(resp.err, err[..]);
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind >= REQ_FRIEND_APPLY && req.kind <= REQ_USER_UNBLOCK {
@@ -1217,6 +1292,49 @@ fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:],
     return false;
 }
 
+fn request_qr_create(w: Worker&, server_url: const u8[:], org: const u8[:]) -> bool {
+    if !w.started || w.qr_create_inflight || server_url.len == 0 { return false; }
+    w.qr_seq += 1;
+    var req = NetReq { kind: REQ_QR_CREATE, seq: w.qr_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.arg1, org);
+    if channel::try_send<NetReq>(w.req_ch, req) > 0 {
+        w.qr_create_inflight = true;
+        return true;
+    }
+    return false;
+}
+
+fn request_qr_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
+                   ticket_id: const u8[:], poll_secret: const u8[:], cancel: bool, seq: i64) -> bool {
+    if !w.started || ticket_id.len == 0 || poll_secret.len == 0 { return false; }
+    if !cancel && w.qr_poll_inflight { return false; }
+    var req = NetReq { kind: REQ_QR_POLL, seq: seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy128(req.arg1, ticket_id);
+    cpy128(req.arg2, poll_secret);
+    if cancel { req.arg3.append("cancel"); }
+    if channel::try_send<NetReq>(w.req_ch, req) > 0 {
+        if !cancel { w.qr_poll_inflight = true; }
+        return true;
+    }
+    return false;
+}
+
+fn request_qr_phone(w: Worker&, kind: i32, server_url: const u8[:], app_key: const u8[:],
+                    token: const u8[:], ticket_id: const u8[:]) -> bool {
+    if !w.started || ticket_id.len == 0 || token.len == 0 { return false; }
+    if kind != REQ_QR_SCAN && kind != REQ_QR_AUTHORIZE && kind != REQ_QR_CANCEL { return false; }
+    w.qr_seq += 1;
+    var req = NetReq { kind: kind, seq: w.qr_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, token);
+    cpy128(req.arg1, ticket_id);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+}
+
 fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
                        challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "", platform: const u8[:] = "") -> bool {
     if !w.started || w.poll_inflight || challenge_id.len == 0 { return false; }
@@ -1692,6 +1810,8 @@ fn poll(w: Worker&, out: NetResp&) -> bool {
     if st <= 0 { return false; }
     if r.kind == RESP_HEALTH && r.seq == w.health_seq { w.health_inflight = false; }
     if r.kind == RESP_WALLET_POLL && r.seq == w.auth_seq { w.poll_inflight = false; }
+    if r.kind == RESP_QR_CREATE && r.seq == w.qr_seq { w.qr_create_inflight = false; }
+    if r.kind == RESP_QR_POLL { w.qr_poll_inflight = false; }
     if r.kind == RESP_AUTH_START && r.seq == w.auth_seq { w.auth_inflight = false; }
     out = r;
     return true;

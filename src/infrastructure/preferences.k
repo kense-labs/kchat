@@ -596,7 +596,9 @@ fn save_session(dir: const u8[:], s: const SavedSession&) -> bool {
     json_codec::jb_str(buf, "authorization", s.authorization[..], true);
     json_codec::jb_str(buf, "kchat_token", s.kchat_token[..], true);
     buf.append("}\n");
-    return write_file_atomic(str(dir, "/session.json"), buf[..]);
+    let path = str(dir, "/session.json");
+    if !write_file_atomic(path, buf[..]) { return false; }
+    return chmod(path, 384);
 }
 
 fn clear_session(dir: const u8[:]) -> bool {

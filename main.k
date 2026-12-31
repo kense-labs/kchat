@@ -2879,6 +2879,33 @@ fn main() {
             active_field = if wallet_backup::start_restore(st, net_worker) { kchat_ui::FLD_NONE } else { kchat_ui::FLD_PASSWORD };
             changed = true;
         }
+        if !smoke && !demo && !st.session.active && st.qr_login_tab && st.qr_ui_state.len == 0 &&
+           !st.qr_pending && !st.qr_create_pending && !st.wallet_pending && !st.device_form {
+            let _ = chat_state::start_qr_login(st);
+        }
+        if !smoke && !demo && st.qr_create_pending {
+            st.qr_create_pending = false;
+            if !async_net::request_qr_create(net_worker, trim(st.in_server[..]), chat_state::login_route(st)) {
+                chat_state::apply_qr_create_result(st, false, "", "", "", "", "", theme::tr(st.zh, "Please retry.", "请稍后重试。"));
+            }
+        }
+        if !smoke && !demo && st.qr_cancel_pending {
+            st.qr_cancel_pending = false;
+            let _ = async_net::request_qr_poll(net_worker, trim(st.in_server[..]), st.wallet_app_key[..], st.qr_cancel_ticket[..], st.qr_cancel_secret[..], true, 0);
+            st.qr_cancel_ticket.clear();
+            secure_zero(st.qr_cancel_secret[..]);
+            st.qr_cancel_secret.clear();
+        }
+        chat_state::tick_qr_login(st);
+        if !smoke && !demo && !st.session.active && st.qr_pending && !st.qr_poll_inflight {
+            let qnow = ws_client::mono_ms();
+            if qnow >= st.qr_last_poll_ms + 900 {
+                st.qr_last_poll_ms = qnow;
+                if async_net::request_qr_poll(net_worker, trim(st.in_server[..]), st.wallet_app_key[..], st.qr_ticket_id[..], st.qr_poll_secret[..], false, st.qr_poll_seq) {
+                    st.qr_poll_inflight = true;
+                }
+            }
+        }
         if !smoke && !demo && st.auth_start_pending {
             st.auth_start_pending = false;
             let wallet_dir = preferences::directory();
@@ -3078,6 +3105,14 @@ fn main() {
                 } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == net_worker.auth_seq {
                     chat_state::apply_device_result(st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "desktop");
                     changed = true;
+                } else if nresp.kind == async_net::RESP_QR_CREATE && nresp.seq == net_worker.qr_seq {
+                    chat_state::apply_qr_create_result(st, nresp.ok, nresp.status[..], nresp.source_name[..], nresp.text[..], nresp.arg2[..], nresp.arg1[..], nresp.err[..]);
+                    changed = true;
+                } else if nresp.kind == async_net::RESP_QR_POLL {
+                    if chat_state::apply_qr_poll_result(st, wsc, nresp.seq, nresp.arg1[..], nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
+                        if st.session.active { active_field = kchat_ui::FLD_COMPOSER; }
+                        changed = true;
+                    }
                 } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == net_worker.auth_seq {
                     if chat_state::apply_wallet_poll_result(st, wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
                         if st.session.active { active_field = kchat_ui::FLD_COMPOSER; }

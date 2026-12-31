@@ -23,6 +23,8 @@ import src.domain.release_info;
 import src.infrastructure.api_client;
 import src.infrastructure.device_vault;
 import src.domain.device_wallet;
+import src.domain.qr_login_payload;
+import src.domain.mobile_qr;
 import src.infrastructure.attachments;
 import src.infrastructure.http_bridge;
 import src.infrastructure.preferences;
@@ -418,6 +420,24 @@ root struct KChatState {
     wallet_challenge_id:   u8[..64]  = "",
     wallet_poll_secret:    u8[..64]  = "",
     wallet_next_poll:      i64       = 0,
+    qr_login_tab:          bool      = true,
+    qr_pending:            bool      = false,
+    qr_create_pending:     bool      = false,
+    qr_cancel_pending:     bool      = false,
+    qr_cancel_ticket:      u8[..64]  = "",
+    qr_cancel_secret:      u8[..64]  = "",
+    qr_ticket_id:          u8[..64]  = "",
+    qr_poll_secret:        u8[..64]  = "",
+    qr_expires_ms:         i64       = 0,
+    qr_last_poll_ms:       i64       = 0,
+    qr_poll_seq:           i64       = 0,
+    qr_poll_inflight:      bool      = false,
+    qr_ui_state:           u8[..16]  = "",
+    qr_verify_code:        u8[..16]  = "",
+    qr_server_origin:      u8[..256] = "",
+    qr_bound_server:       u8[..256] = "",
+    qr_modules:            u8[>..]   = [],
+    qr_side:               i64       = 0,
     pending_copy_text:     u8[..512] = "",
     confirm_dissolve:      bool      = false,
     confirm_kick:          u8[..128] = "",
@@ -2029,6 +2049,137 @@ fn apply_wallet_poll_result(st: KChatState&, wsc: ws_client::WsClient&, ok: bool
         return true;
     }
     return false;
+}
+
+fn clear_qr_secret(st: KChatState&) {
+    secure_zero(st.qr_poll_secret[..]);
+    st.qr_poll_secret.clear();
+}
+
+fn cancel_qr_login(st: KChatState&, notify_server: bool) {
+    if notify_server && st.qr_ticket_id.len > 0 && st.qr_poll_secret.len > 0 {
+        st.qr_cancel_pending = true;
+        set64(st.qr_cancel_ticket, st.qr_ticket_id[..]);
+        set64(st.qr_cancel_secret, st.qr_poll_secret[..]);
+    }
+    st.qr_pending = false;
+    st.qr_create_pending = false;
+    st.qr_poll_inflight = false;
+    st.qr_ticket_id.clear();
+    clear_qr_secret(st);
+    st.qr_modules.clear();
+    st.qr_side = 0;
+    st.qr_verify_code.clear();
+    st.qr_expires_ms = 0;
+    if st.qr_ui_state[..] != "cancelled" && st.qr_ui_state[..] != "expired" {
+        st.qr_ui_state.clear();
+        st.qr_ui_state.append("cancelled");
+    }
+}
+
+fn start_qr_login(st: KChatState&) -> bool {
+    if st.session.active || st.demo { return false; }
+    if !validate_auth_form(st) {
+        st.qr_ui_state.clear();
+        st.qr_ui_state.append("expired");
+        return false;
+    }
+    cancel_qr_login(st, st.qr_ticket_id.len > 0);
+    st.qr_login_tab = true;
+    st.qr_ui_state.clear();
+    st.qr_ui_state.append("pending");
+    st.qr_create_pending = true;
+    set256(st.qr_bound_server, trim(st.in_server[..]));
+    set128(st.server_status, message::tr(st.zh, "Preparing QR code…", "正在生成二维码…"));
+    return true;
+}
+
+fn apply_qr_create_result(st: KChatState&, ok: bool, ticket_id: const u8[:], poll_secret: const u8[:],
+                          payload: const u8[:], origin: const u8[:], app_key: const u8[:], err: const u8[:]) {
+    st.qr_create_pending = false;
+    if st.session.active || !st.qr_login_tab { return; }
+    if !ok || ticket_id.len == 0 || poll_secret.len == 0 || payload.len == 0 {
+        st.qr_pending = false;
+        set256(st.auth_error, if err.len > 0 { err } else { message::tr(st.zh, "Could not create QR login.", "无法创建扫码登录。") });
+        st.qr_ui_state.clear();
+        st.qr_ui_state.append("expired");
+        return;
+    }
+    set64(st.qr_ticket_id, ticket_id);
+    set64(st.qr_poll_secret, poll_secret);
+    set256(st.qr_server_origin, origin);
+    set128(st.wallet_app_key, app_key);
+    st.qr_modules.clear();
+    st.qr_side = mobile_qr::encode_payload(payload, st.qr_modules);
+    var code: u8[>..] = [];
+    qr_login_payload::verify_code(ticket_id, code);
+    st.qr_verify_code.clear();
+    let code_n = if code.len > 16 { 16 } else { code.len };
+    if code_n > 0 { st.qr_verify_code.append(code[..code_n]); }
+    st.qr_pending = st.qr_side > 0;
+    st.qr_expires_ms = ws_client::mono_ms() + 120000;
+    st.qr_last_poll_ms = 0;
+    st.qr_poll_seq += 1;
+    st.qr_ui_state.clear();
+    st.qr_ui_state.append("pending");
+    st.auth_error.clear();
+    set128(st.server_status, message::tr(st.zh, "Scan with the KChat phone app", "请使用手机 KChat 扫码"));
+}
+
+fn apply_qr_poll_result(st: KChatState&, wsc: ws_client::WsClient&, seq: i64, ticket_id: const u8[:],
+                        ok: bool, status: const u8[:], auth: const api_client::AuthResult&,
+                        resolved_ws: const u8[:]) -> bool {
+    st.qr_poll_inflight = false;
+    if seq != st.qr_poll_seq || ticket_id != st.qr_ticket_id[..] || st.session.active { return false; }
+    if !ok {
+        return false;
+    }
+    if status == "scanned" {
+        st.qr_ui_state.clear();
+        st.qr_ui_state.append("scanned");
+        return true;
+    }
+    if status == "pending" {
+        if st.qr_ui_state[..] != "scanned" {
+            st.qr_ui_state.clear();
+            st.qr_ui_state.append("pending");
+        }
+        return true;
+    }
+    if status == "cancelled" || status == "expired" {
+        st.qr_pending = false;
+        clear_qr_secret(st);
+        st.qr_ui_state.clear();
+        st.qr_ui_state.append(status);
+        return true;
+    }
+    if status == "authorized" && auth.kchat_token.len > 0 {
+        clear_qr_secret(st);
+        st.qr_pending = false;
+        let srv = trim(st.in_server[..]);
+        let org = login_route(st);
+        let app_key = st.wallet_app_key;
+        activate_wallet_session(st, wsc, srv, org, app_key[..], srv, auth, resolved_ws);
+        st.qr_ticket_id.clear();
+        st.qr_modules.clear();
+        st.qr_side = 0;
+        return true;
+    }
+    return false;
+}
+
+fn tick_qr_login(st: KChatState&) {
+    if st.session.active || !st.qr_pending { return; }
+    if trim(st.in_server[..]) != st.qr_bound_server[..] {
+        cancel_qr_login(st, true);
+        return;
+    }
+    if st.qr_expires_ms > 0 && ws_client::mono_ms() >= st.qr_expires_ms {
+        st.qr_pending = false;
+        clear_qr_secret(st);
+        st.qr_ui_state.clear();
+        st.qr_ui_state.append("expired");
+    }
 }
 
 fn tick_wallet_login(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
