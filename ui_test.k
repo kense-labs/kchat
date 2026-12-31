@@ -1565,6 +1565,14 @@ fn main() {
     assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
     chat_state::apply_saved_gateway(st, chat_state::PREVIOUS_SERVER_URL);
     assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:8080");
+    assert(st.in_server[..] == "http://212.74.39.37:8080");
+    assert(!chat_state::is_legacy_http_gateway("http://212.74.39.37:9000/custom"));
+    assert(chat_state::is_legacy_http_gateway("http://212.74.39.37:9000/"));
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:9000");
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:80");
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
     var ws_name: u8[>..] = [];
     var ws_port: i32     = 0;
     var ws_tls = false;

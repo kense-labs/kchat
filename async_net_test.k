@@ -170,6 +170,7 @@ fn check_reconnect() {
         buf.clear();
         if pass == 0 {
             assert(result == 1 && ws.sock > 0 && ws.handshaken && !ws.connected);
+            assert(ws.last_dial_err.len == 0);
             assert(net::read(peer, buf, 2048) > 0);
             ws.connected = true;
             var events: ws_client::WsEvent[>..] = [];
@@ -197,6 +198,8 @@ fn check_reconnect() {
         } else {
             assert(result == (if pass == 1 { 0 } else { -1 }));
             assert(ws.sock < 0 && !ws.handshaken && net::read(peer, buf, 2048) == 0);
+            if pass == 1 { assert(ws.last_dial_err.len == 0); }
+            else { assert(find(ws.last_dial_err[..], "WS upgrade rejected (no 101)") >= 0); }
         }
     }
 }

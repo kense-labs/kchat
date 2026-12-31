@@ -5,6 +5,7 @@ import tests.application.push_registration;
 import tests.application.mobile_recovery;
 import src.application.update_status;
 import channel;
+import net;
 import src.domain.mobile_qr;
 import src.application.mobile_profile;
 import kense_plugin_protocol;
@@ -1221,6 +1222,187 @@ fn test_mobile_visibility() {
     assert(!mobile_session::may_redial(true,false,false,true,false));
     assert(!mobile_session::may_redial(true,false,false,false,true));
     assert(!mobile_session::may_redial(true,false,true,false,false));
+}
+
+fn test_gateway_migration_ports() {
+    assert(chat_state::is_legacy_http_gateway("http://212.74.39.37"));
+    assert(chat_state::is_legacy_http_gateway("http://212.74.39.37/"));
+    assert(chat_state::is_legacy_http_gateway("http://212.74.39.37:80"));
+    assert(chat_state::is_legacy_http_gateway("http://212.74.39.37:80/"));
+    assert(chat_state::is_legacy_http_gateway("http://212.74.39.37:9000"));
+    assert(chat_state::is_legacy_http_gateway(" http://212.74.39.37:9000// "));
+    assert(!chat_state::is_legacy_http_gateway("http://212.74.39.37:8080"));
+    assert(!chat_state::is_legacy_http_gateway("http://212.74.39.37:9000/custom"));
+    assert(!chat_state::is_legacy_http_gateway("http://212.74.39.37.evil.com:9000"));
+    assert(!chat_state::is_legacy_http_gateway("https://212.74.39.37:9000"));
+
+    var st = chat_state::KChatState { .. };
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:9000");
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:80");
+    assert(st.in_server[..] == chat_state::DEFAULT_SERVER_URL);
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:8080");
+    assert(st.in_server[..] == "http://212.74.39.37:8080");
+    chat_state::apply_saved_gateway(st, "http://212.74.39.37:9000/custom");
+    assert(st.in_server[..] == "http://212.74.39.37:9000/custom");
+
+    var dir: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-gw-port-", dir));
+    defer { let _ = os::remove_dir_all(dir[..]); }
+    var expected_ws: u8[>..] = [];
+    chat_state::resolve_ws_target(chat_state::DEFAULT_SERVER_URL, chat_state::DEFAULT_SERVER_URL,
+        !http_bridge::has_mobile_http(), expected_ws);
+    assert(expected_ws.len > 0);
+
+    for round in 3 {
+        var prefs = preferences::Desktop { device_id: "port-test", .. };
+        var saved = preferences::SavedSession { user_id:"u1", app_key:"kchat", authorization:"auth-keep",
+            kchat_token:"token-keep", .. };
+        if round == 0 {
+            chat_state::set256(prefs.server_url, "http://212.74.39.37:9000/");
+            chat_state::set512(saved.server_url, "http://212.74.39.37:9000");
+            chat_state::set256(saved.ws_host, "http://212.74.39.37:9000");
+        } else if round == 1 {
+            chat_state::set256(prefs.server_url, "http://212.74.39.37:80");
+            chat_state::set512(saved.server_url, "http://212.74.39.37:80");
+            chat_state::set256(saved.ws_host, "212.74.39.37:9000");
+        } else {
+            chat_state::set256(prefs.server_url, "http://212.74.39.37:8080");
+            chat_state::set512(saved.server_url, "http://212.74.39.37:8080");
+            chat_state::set256(saved.ws_host, "212.74.39.37:9000");
+        }
+        assert(preferences::save(dir[..], prefs) && preferences::save_session(dir[..], saved));
+        assert(chat_state::migrate_gateway(dir[..], prefs, saved, true));
+        var disk_prefs = preferences::Desktop { .. };
+        var disk_saved = preferences::SavedSession { .. };
+        assert(preferences::load(dir[..], disk_prefs) && preferences::load_session(dir[..], disk_saved));
+        if round < 2 {
+            assert(prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+            assert(saved.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+            assert(saved.ws_host[..] == expected_ws[..] && disk_saved.ws_host[..] == expected_ws[..]);
+            assert(saved.authorization[..] == "auth-keep" && saved.kchat_token[..] == "token-keep");
+            assert(disk_prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+        } else {
+            assert(saved.server_url[..] == "http://212.74.39.37:8080");
+            assert(prefs.server_url[..] == "http://212.74.39.37:8080");
+            assert(saved.ws_host[..] == "212.74.39.37:9000");
+            assert(disk_prefs.server_url[..] == "http://212.74.39.37:8080");
+        }
+    }
+}
+
+thread_fn serve_503_once(listener: i64) {
+    let peer = net::accept(listener, 3000);
+    if peer <= 0 { return; }
+    defer net::close(peer);
+    let _ = net::set_timeout(peer, 2000, 2000);
+    var req: u8[>..] = [];
+    while find(req[..], "\r\n\r\n") < 0 {
+        if net::read(peer, req, 2048) <= 0 { return; }
+    }
+    let _ = net::write_all(peer, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+}
+
+fn test_ws_dial_error_surface() {
+    // 1. Upgrade rejection (HTTP 503 instead of 101) keeps its concrete reason in WsClient.
+    let l503 = net::listen_tcp("127.0.0.1", 0);
+    assert(l503 > 0);
+    defer net::close(l503);
+    let srv503 = thread_spawn(serve_503_once, l503);
+    let addr503 = str("ws://127.0.0.1:", net::local_port(l503));
+    var ws503 = ws_client::WsClient { nonblocking_tx: true, .. };
+    assert(ws_client::begin_reconnect(ws503, addr503[..], "kchat", "tok", "dev"));
+    var outcome: i32 = 0;
+    for i in 1500 {
+        outcome = ws_client::poll_reconnect(ws503, true);
+        if ws503.dial_thread < 0 { break; }
+        sleep_ms(2);
+    }
+    thread_wait(srv503);
+    assert(outcome == -1 && ws503.dial_thread < 0);
+    assert(find(ws503.last_dial_err[..], "WS upgrade rejected (no 101)") >= 0);
+    ws_client::disconnect(ws503);
+
+    // 2. Reserve then close a loopback port so TCP connect fails fast and deterministically.
+    let l = net::listen_tcp("127.0.0.1", 0);
+    assert(l > 0);
+    let closed_port = net::local_port(l);
+    net::close(l);
+    let target = str("ws://127.0.0.1:", closed_port);
+
+    var cerr: u8[>..] = [];
+    var ws_block = ws_client::WsClient { .. };
+    assert(!ws_client::connect(ws_block, target[..], "kchat", "tok", "dev", cerr));
+    assert(find(cerr[..], "TCP connect failed") >= 0);
+    assert(find(ws_block.last_dial_err[..], "TCP connect failed") >= 0);
+
+    // 3. tick_reconnect surfaces the asynchronous failure into ws_status_text and ws_last_error.
+    var st = chat_state::KChatState { zh: false, .. };
+    st.session.active = true;
+    chat_state::set128(st.session.user_id, "alice");
+    chat_state::set128(st.session.app_key, "kchat");
+    chat_state::set512(st.session.kchat_token, "tok");
+    chat_state::set256(st.session.ws_host, target[..]);
+    st.reconnect_next_ms = 1;
+    var ws = ws_client::WsClient { nonblocking_tx: true, .. };
+    var saw_dialing = false;
+    var drained_failed = false;
+    for i in 600 {
+        let before = ws.dial_thread;
+        chat_state::tick_reconnect(st, ws);
+        if ws.dial_thread >= 0 { saw_dialing = true; }
+        if before >= 0 && ws.dial_thread < 0 {
+            drained_failed = st.ws_last_error.len > 0;
+            break;
+        }
+        sleep_ms(5);
+    }
+    assert(saw_dialing && drained_failed);
+    assert(find(st.ws_last_error[..], "TCP connect failed") >= 0);
+    assert(find(st.ws_status_text[..], "TCP connect failed") >= 0);
+
+    // 4. Mobile Inbox banner and Chat header subtitle both display the failure reason and stay tappable.
+    var ui = mobile_theme::MobileUiState { w: 411, h: 914, scale: 3, safe_top: 40, safe_bottom: 24, .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var frame: u8[>..] = [];
+    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_TABS);
+    ui.tab = mobile_nav::TAB_CHATS;
+    ui.redial_busy = false;
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    assert(find(fb.txt_pool[..], st.ws_last_error[..]) >= 0);
+    var found_reconnect = false;
+    for hz in fb.hits { if hz.action == mobile_theme::ACT_RECONNECT { found_reconnect = true; } }
+    assert(found_reconnect);
+
+    st.has_active_conv = true;
+    st.active_ch_type = 1;
+    chat_state::set128(st.active_target, "peer");
+    chat_state::set128(st.active_title, "Peer");
+    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_CHAT);
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    assert(find(fb.txt_pool[..], st.ws_last_error[..]) >= 0);
+    found_reconnect = false;
+    for hz in fb.hits { if hz.action == mobile_theme::ACT_RECONNECT { found_reconnect = true; } }
+    assert(found_reconnect);
+
+    // 5. Post-connect drops (e.g. connect_ack auth rejection) also record and render their reason.
+    st.ws_connected = true;
+    st.connected_since_ms = ws_client::mono_ms();
+    ws.connected = true;
+    let ack_err = ws_client::WsEvent { kind: ws_client::EV_DISCONNECTED, reason: "connect_ack error 11005", .. };
+    chat_state::handle_ws_event(st, ws, ack_err);
+    assert(!st.ws_connected && st.ws_last_error[..] == "connect_ack error 11005");
+    mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_TABS);
+    let _ = mobile_ui::render_frame(fb, st, ui, frame);
+    assert(find(fb.txt_pool[..], "connect_ack error 11005") >= 0);
+
+    // A successful connect clears the stale error.
+    st.ws_connected = false;
+    ws.connected = true;
+    let online = ws_client::WsEvent { kind: ws_client::EV_CONNECTED, session: "s-1", .. };
+    chat_state::handle_ws_event(st, ws, online);
+    assert(st.ws_connected && st.ws_last_error.len == 0);
+    ws.connected = false;
 }
 
 fn test_mobile_reconnect() {
@@ -3251,6 +3433,8 @@ fn main() {
     test_individual_forward();
     test_mobile_visibility();
     test_mobile_reconnect();
+    test_gateway_migration_ports();
+    test_ws_dial_error_surface();
     test_android_text_input();
     test_chat_layout_and_gestures();
     test_lru();

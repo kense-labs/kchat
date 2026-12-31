@@ -118,6 +118,25 @@ fn check_login_gateway_migration() {
     assert(preferences::load_session(https_dir, saved) && saved.server_url[..] == chat_state::DEFAULT_SERVER_URL);
     assert(saved.ws_host[..] == "wss://212.74.39.37" && saved.authorization[..] == "tok1");
     assert(preferences::load_outbox(https_dir, pending) && pending.items.len == 1);
+
+    // Legacy HTTP gateway with explicit :9000 port also upgrades, including a stale :9000 ws_host.
+    chat_state::set256(prefs.server_url, "http://212.74.39.37:9000");
+    chat_state::set512(saved.server_url, "http://212.74.39.37:9000");
+    chat_state::set256(saved.ws_host, "http://212.74.39.37:9000");
+    assert(preferences::save(https_dir, prefs) && preferences::save_session(https_dir, saved));
+    assert(chat_state::migrate_gateway(https_dir, prefs, saved, true));
+    assert(preferences::load(https_dir, prefs) && prefs.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(preferences::load_session(https_dir, saved) && saved.server_url[..] == chat_state::DEFAULT_SERVER_URL);
+    assert(saved.ws_host[..] == "wss://212.74.39.37" && saved.authorization[..] == "tok1");
+    assert(preferences::load_outbox(https_dir, pending) && pending.items.len == 1);
+
+    // Custom non-gateway ports on the same host are left untouched.
+    chat_state::set256(prefs.server_url, "http://212.74.39.37:8080");
+    chat_state::set512(saved.server_url, "http://212.74.39.37:8080");
+    assert(preferences::save(https_dir, prefs) && preferences::save_session(https_dir, saved));
+    assert(chat_state::migrate_gateway(https_dir, prefs, saved, true));
+    assert(preferences::load(https_dir, prefs) && prefs.server_url[..] == "http://212.74.39.37:8080");
+    assert(preferences::load_session(https_dir, saved) && saved.server_url[..] == "http://212.74.39.37:8080");
 }
 
 // Drive the desktop worker boundary without a socket. The live send path below

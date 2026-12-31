@@ -184,13 +184,18 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
     // Slim non-intrusive status strip (offline preview / connecting)
     if st.demo || !st.ws_connected {
         mobile_kmob::rect(fb, 0, y, ui.w, 36, 0, p.bg);
-        let banner_txt = if st.demo {
-            message::tr(zh, "Offline Preview · Tap to configure gateway", "离线预览模式 · 点击配置服务网关")
+        var banner_buf: u8[>..] = [];
+        if st.demo {
+            banner_buf.append(message::tr(zh, "Offline Preview · Tap to configure gateway", "离线预览模式 · 点击配置服务网关"));
         } else if ui.redial_busy {
-            message::tr(zh, "Reconnecting…", "正在重连…")
+            banner_buf.append(message::tr(zh, "Reconnecting…", "正在重连…"));
+        } else if st.ws_last_error.len > 0 {
+            banner_buf.append(message::tr(zh, "Offline · ", "已断开 · "));
+            banner_buf.append(st.ws_last_error[..]);
         } else {
-            message::tr(zh, "Offline · Tap to reconnect", "网络已断开 · 点击立即重连")
-        };
+            banner_buf.append(message::tr(zh, "Offline · Tap to reconnect", "网络已断开 · 点击立即重连"));
+        }
+        let banner_txt = banner_buf[..];
         let ic_x = if rtl { ui.w - 26 } else { 26 };
         mobile_theme::draw_server_icon(fb, ic_x, y + 18, p.muted);
         mobile_kmob::text(fb, 46, y, ui.w - 82, 36, banner_txt, 12, 400, p.muted, if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);

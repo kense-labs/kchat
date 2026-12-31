@@ -396,6 +396,7 @@ root struct KChatState {
     // Live WS status
     ws_connected:   bool      = false,
     ws_status_text: u8[..128] = "未连接",
+    ws_last_error:  u8[..128] = "",
     toast_until:    i64       = 0,
     toast_text:     u8[..256] = "",
     auth_error:     u8[..256] = "",
@@ -1027,7 +1028,9 @@ fn remember_route(st: KChatState&, server: const u8[:], alias: const u8[:]) {
 }
 
 fn is_legacy_http_gateway(url: const u8[:]) -> bool {
-    return matches_gateway_root(url, LEGACY_HTTP_SERVER_URL);
+    return matches_gateway_root(url, LEGACY_HTTP_SERVER_URL) ||
+           matches_gateway_root(url, "http://212.74.39.37:80") ||
+           matches_gateway_root(url, "http://212.74.39.37:9000");
 }
 
 // A remote gateway may advertise the service's default loopback endpoint.
@@ -1126,8 +1129,21 @@ fn migrate_gateway(dir: const u8[:], prefs: preferences::Desktop&, saved: prefer
     }
     if upgrade_session {
         preferences::cpy512(saved.server_url, DEFAULT_SERVER_URL);
+        // A saved ws_host that is merely the legacy HTTP gateway or its :9000 API port
+        // is not a real WS endpoint. Recompute the canonical WS target for DEFAULT_SERVER_URL.
+        var ws_seed: u8[>..] = [];
+        ws_seed.append(saved.ws_host[..]);
+        var seed_host: u8[>..] = [];
+        var seed_port: i32 = 0;
+        var seed_tls = false;
+        ws_client::parse_endpoint(ws_seed[..], seed_host, seed_port, seed_tls);
+        if ws_seed.len == 0 || is_legacy_http_gateway(ws_seed[..]) ||
+           (seed_host[..] == "212.74.39.37" && !seed_tls && seed_port == 9000) {
+            ws_seed.clear();
+            ws_seed.append(DEFAULT_SERVER_URL);
+        }
         var upgraded_ws: u8[>..] = [];
-        resolve_ws_target(DEFAULT_SERVER_URL, saved.ws_host[..], !http_bridge::has_mobile_http(), upgraded_ws);
+        resolve_ws_target(DEFAULT_SERVER_URL, ws_seed[..], !http_bridge::has_mobile_http(), upgraded_ws);
         if upgraded_ws.len > 0 { preferences::cpy256(saved.ws_host, upgraded_ws[..]); }
         if !preferences::save_session(dir, saved) { return false; }
     }
@@ -2033,6 +2049,17 @@ fn submit_auth(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     return start_wallet_login(st);
 }
 
+fn set_offline_ws_status(st: KChatState&) {
+    if st.ws_last_error.len > 0 {
+        var s: u8[>..] = [];
+        s.append(message::tr(st.zh, "Offline: ", "已断开: "));
+        s.append(st.ws_last_error[..]);
+        set128(st.ws_status_text, s[..]);
+    } else {
+        set128(st.ws_status_text, message::tr(st.zh, "Offline", "已断开"));
+    }
+}
+
 fn reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     if !st.session.active || st.demo || st.session.kchat_token.len == 0 { return false; }
     // The mobile frame loop already polls the dial worker. Keep the
@@ -2042,10 +2069,12 @@ fn reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     let dev_id = str("kchat-k-", st.session.user_id[..]);
     st.ws_connected = false;
     if !ws_client::connect(wsc, st.session.ws_host[..], st.session.app_key[..], st.session.kchat_token[..], dev_id[..], err) {
+        set128(st.ws_last_error, err[..]);
         set128(st.ws_status_text, err[..]);
         notify_toast(st, err[..]);
         return false;
     } else {
+        st.ws_last_error.clear();
         set128(st.ws_status_text, message::tr(st.zh, "Connecting…", "连接中…"));
     }
     return true;
@@ -2083,7 +2112,8 @@ fn request_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
         return true;
     }
 
-    set128(st.ws_status_text, message::tr(st.zh, "Offline", "已断开"));
+    if st.ws_last_error.len == 0 { set128(st.ws_last_error, message::tr(st.zh, "dial start failed", "无法启动拨号")); }
+    set_offline_ws_status(st);
     notify_toast(st, message::tr(st.zh, "Reconnect could not start", "无法开始重连，请稍后再试"));
     st.reconnect_next_ms = ws_client::mono_ms() + retry_delay_ms(st.reconnect_attempts);
     return false;
@@ -2218,6 +2248,7 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.read_detail_cnt = 0;
     st.read_detail_mem = 0;
     set128(st.ws_status_text, message::tr(st.zh, "Disconnected", "未连接"));
+    st.ws_last_error.clear();
     st.drafts.clear();
     st.confirm_exit = false;
     st.exit_for_update = false;
@@ -3656,10 +3687,14 @@ fn tick_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
     let outcome = ws_client::poll_reconnect(wsc, active);
     if !active || wsc.dial_thread >= 0 { return false; }
     let now = ws_client::mono_ms();
-    if outcome == 1 { return true; }
+    if outcome == 1 {
+        st.ws_last_error.clear();
+        return true;
+    }
     if wsc.handshaken {
         // The server may still be sending its login acknowledgement.
         if now - wsc.last_ping_ms < 8000 { return false; }
+        set128(st.ws_last_error, "connect ack timeout");
         ws_client::disconnect(wsc);
     } else if outcome == 0 {
         if st.reconnect_next_ms == 0 {
@@ -3672,9 +3707,13 @@ fn tick_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
             set128(st.ws_status_text, message::tr(st.zh, "Reconnecting…", "正在重连…"));
             return true;
         }
+        set128(st.ws_last_error, message::tr(st.zh, "dial start failed", "无法启动拨号"));
+    } else if outcome == -1 {
+        if wsc.last_dial_err.len > 0 { set128(st.ws_last_error, wsc.last_dial_err[..]); }
+        else if st.ws_last_error.len == 0 { set128(st.ws_last_error, message::tr(st.zh, "connect failed", "连接失败")); }
     }
     schedule_retry(st, now);
-    set128(st.ws_status_text, message::tr(st.zh, "Offline", "已断开"));
+    set_offline_ws_status(st);
     return true;
 }
 
@@ -4602,6 +4641,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         st.ws_connected = true;
         st.connected_since_ms = ws_client::mono_ms();
         st.reconnect_next_ms = 0;
+        st.ws_last_error.clear();
         set128(st.ws_status_text, message::tr(st.zh, "Connected", "已连接"));
         set128(st.session.ws_session_id, ev.session[..]);
         refresh_ws_bootstrap(st, wsc);
@@ -4674,6 +4714,7 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         s.append(message::tr(st.zh, "Disconnected: ", "已断开: "));
         s.append(ev.reason[..]);
         set128(st.ws_status_text, s[..]);
+        if ev.reason.len > 0 { set128(st.ws_last_error, ev.reason[..]); }
     } else if ev.kind == ws_client::EV_ONLINE_STATUS {
         set_user_online(st, ev.user_id[..], ev.online);
     } else if ev.kind == ws_client::EV_PUBLISH_ACK || ev.kind == ws_client::EV_TEXT_TIMEOUT {

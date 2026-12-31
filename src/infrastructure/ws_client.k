@@ -76,12 +76,14 @@ struct Upgrade {
     tls_conn: tls::Conn   = tls::Conn { .. },
     is_tls:   bool        = false,
     tail:     u8[..2048]  = "",
+    err:      u8[..256]   = "",
 }
 
 root struct WsClient {
     dial_reply: channel::Channel<Upgrade> = channel::Channel<Upgrade> { id: 0 },
     dial_thread: i64 = -1,
     dial_current: bool = false,
+    last_dial_err: u8[..256] = "",
     sock:           i64              = -1,
     tls_conn:       tls::Conn        = tls::Conn { .. },
     is_tls:         bool             = false,
@@ -357,6 +359,7 @@ fn disconnect(c: WsClient&) {
 
 fn prepare_connection(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token: const u8[:], device_id: const u8[:]) {
     disconnect(c);
+    c.last_dial_err.clear();
     parse_endpoint(ws_addr, c.host, c.port, c.use_tls);
     c.app_key.clear(); c.app_key.append(app_key);
     c.kchat_token.clear(); c.kchat_token.append(kchat_token);
@@ -472,7 +475,9 @@ fn upgrade_transport(host: const u8[:], port: i32, use_tls: bool, result: Upgrad
 thread_fn upgrade_worker(address: u8[..256], port: i32, use_tls: bool, reply: channel::Channel<Upgrade>) {
     var result = Upgrade { .. };
     var err: u8[>..] = [];
-    let _ = upgrade_transport(address[..], port, use_tls, result, err);
+    if !upgrade_transport(address[..], port, use_tls, result, err) {
+        ws_set256(result.err, err[..]);
+    }
     if channel::try_send<Upgrade>(reply, result) <= 0 { close_upgrade(result); }
     channel::close<Upgrade>(reply);
 }
@@ -511,10 +516,16 @@ fn poll_reconnect(c: WsClient&, active: bool, stopping: bool = false) -> i32 {
     c.dial_current = false;
     if status <= 0 || !may_adopt_upgrade(current, active && !stopping, answer.socket) {
         if status > 0 { close_upgrade(answer); }
-        return if current && active && !stopping { -1 } else { 0 };
+        if current && active && !stopping {
+            if answer.err.len > 0 { ws_set256(c.last_dial_err, answer.err[..]); }
+            else { ws_set256(c.last_dial_err, "WS upgrade failed"); }
+            return -1;
+        }
+        return 0;
     }
     var err: u8[>..] = [];
     if start_session(c, answer, err) { return 1; }
+    ws_set256(c.last_dial_err, err[..]);
     return -1;
 }
 
@@ -530,8 +541,15 @@ fn connect(c: WsClient&, ws_addr: const u8[:], app_key: const u8[:], kchat_token
     }
     prepare_connection(c, ws_addr, app_key, kchat_token, device_id);
     var result = Upgrade { .. };
-    if !upgrade_transport(c.host[..], c.port, c.use_tls, result, err) { return false; }
-    return start_session(c, result, err);
+    if !upgrade_transport(c.host[..], c.port, c.use_tls, result, err) {
+        ws_set256(c.last_dial_err, err[..]);
+        return false;
+    }
+    if !start_session(c, result, err) {
+        ws_set256(c.last_dial_err, err[..]);
+        return false;
+    }
+    return true;
 }
 
 fn start_session(c: WsClient&, answer: const Upgrade&, err: u8[>..]&) -> bool {

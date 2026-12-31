@@ -405,8 +405,13 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         let offline = !st.demo && !st.ws_connected;
         mobile_kmob::text(fb, 56, lay.header_y, ui.w - 112, if offline { hh - 16 } else { hh }, hdr_name[..], 17, 600, if is_typing { p.primary_fg } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         if offline {
-            let status = if ui.redial_busy { message::tr(zh,"Reconnecting…","正在重连…") }
-                else { message::tr(zh,"Offline · Tap to retry","已断开 · 点击重连") };
+            var status_buf: u8[>..] = [];
+            if ui.redial_busy { status_buf.append(message::tr(zh,"Reconnecting…","正在重连…")); }
+            else if st.ws_last_error.len > 0 {
+                status_buf.append(message::tr(zh,"Tap to retry · ","点击重连 · "));
+                status_buf.append(st.ws_last_error[..]);
+            } else { status_buf.append(message::tr(zh,"Offline · Tap to retry","已断开 · 点击重连")); }
+            let status = status_buf[..];
             mobile_kmob::text(fb,56,lay.header_y+hh-21,ui.w-112,18,status,11,500,p.link,mobile_kmob::ALIGN_CENTER,true,rtl,true);
             if !ui.redial_busy {
                 mobile_kmob::add_hit(fb,mobile_theme::ACT_RECONNECT,0,56,lay.header_y,ui.w-112,hh,mobile_kmob::ROLE_BUTTON,"chat_reconnect",status);
