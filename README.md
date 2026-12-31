@@ -30,6 +30,16 @@ Wallet identities remain scoped to the application and normalized Ethereum addre
 
 For a fresh installation, inject `KCHAT_ADMIN_INITIAL_PASSWORD` from the deployment secret to provision `admin`. Restarts preserve changed passwords. To rotate, run `./build/kchat-server reset-admin` with the same database configuration and the new value in the environment. Update the deployment secret too. Keep passwords out of source control and command-line arguments.
 
+## Sign in on desktop with your phone
+
+1. Select **QR sign-in** on your computer. Take a photo of the code with your phone, including the white border.
+2. On a phone already signed in to KChat, open the chat list and select **+ → Scan → Choose a QR image from album**. Select a PNG or baseline JPEG up to 20 MiB.
+3. Check the device name and server address. Select **Confirm login** only if the six digits match on both screens. The code expires after two minutes. Select **Refresh QR code** on desktop to try again.
+
+Never approve a sign-in code sent by someone else. The phone rejects codes for a different server. You can revoke the separate desktop session from the device list on your phone.
+
+For self-hosted deployments, set `KCHAT_PUBLIC_URL` to the public address both clients use. The scheme, host and port must match. Update the server before upgrading the clients.
+
 ## KChat Wallet
 
 ### Desktop and Android
