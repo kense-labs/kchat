@@ -67,8 +67,9 @@ fn check_worker(dir: const u8[:]) {
     for i in 30 { mobile_recovery::pump(r, st, w, 110); }
     assert(r.request == 1 && w.restore_seq == 1 && !st.session.active);
     serve(listener, "/kchat/nav/general", "503 Unavailable", "{}");
+    serve(listener, "/kchat/v1/users/info?user_id=alice", "503 Unavailable", "{}");
     wait_for_reply(w, reply);
-    assert(!reply.ok && !reply.flag_a);
+    assert(!reply.ok && !reply.flag_a && reply.err.len > 0);
     assert(mobile_recovery::receive(r, store, st, ws, w.auth_seq, reply, 120) == mobile_recovery::WAITING);
     assert(mobile_recovery::flush(store, st, dir, 121));
     assert(r.active && r.request == 0 && r.due_ms == 1120 && preferences::load_session(dir, saved));
@@ -169,6 +170,93 @@ fn check_write_retry(dir: const u8[:]) {
     assert(saved.nickname[..] == "edited");
 }
 
+fn check_nav_fallback() {
+    var sub: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-navfb-", sub));
+    defer { let _ = os::remove_dir_all(sub[..]); }
+    let listener = net::listen_tcp("127.0.0.1", 0);
+    assert(listener > 0);
+    defer net::close(listener);
+    let origin = str("http://127.0.0.1:", net::local_port(listener));
+    var initial = preferences::SavedSession { app_key:"fixture", user_id:"alice", nickname:"saved",
+        authorization:"fixture-auth", kchat_token:"fixture-token", .. };
+    initial.server_url.append(origin[..]);
+    chat_state::set256(initial.ws_host, "127.0.0.1:4321");
+    assert(preferences::save_session(sub[..], initial));
+    var saved = preferences::SavedSession { .. };
+    assert(preferences::load_session(sub[..], saved));
+    var w = async_net::Worker { .. };
+    async_net::start(w, sub[..]);
+    defer async_net::stop(w);
+    var st = chat_state::KChatState { .. };
+    var ws = ws_client::WsClient { dial_thread:42, .. };
+    var r = mobile_recovery::Recovery { .. };
+    var store = mobile_recovery::Store { .. };
+    var reply = async_net::NetResp { .. };
+
+    // 1. Discovery returns 503, but profile confirms the token: restore with saved ws_host.
+    assert(mobile_recovery::begin(r, saved, w.auth_seq));
+    mobile_recovery::pump(r, st, w, 100);
+    assert(r.request == 1 && !st.session.active);
+    serve(listener, "/kchat/nav/general", "503 Unavailable", "{}");
+    serve(listener, "/kchat/v1/users/info?user_id=alice", "200 OK",
+        "{\"code\":0,\"data\":{\"user_id\":\"alice\",\"nickname\":\"fallback-ok\",\"avatar\":\"fb-av\"}}");
+    wait_for_reply(w, reply);
+    assert(reply.ok && !reply.flag_a && reply.arg2.len == 0);
+    assert(reply.user.user_id[..] == "alice" && reply.user.nickname[..] == "fallback-ok");
+    assert(mobile_recovery::receive(r, store, st, ws, w.auth_seq, reply, 200) == mobile_recovery::RESTORED);
+    assert(st.session.active && st.session.user_id[..] == "alice");
+    assert(st.session.ws_host[..] == "127.0.0.1:4321" && st.session.nickname[..] == "fallback-ok");
+    assert(st.session.avatar[..] == "fb-av" && st.session.server_url[..] == origin[..]);
+
+    // 2. Same fallback with an empty saved ws_host falls back to server_url.
+    st.session.active = false;
+    saved.ws_host.clear();
+    assert(mobile_recovery::begin(r, saved, w.auth_seq));
+    mobile_recovery::pump(r, st, w, 1000);
+    serve(listener, "/kchat/nav/general", "404 Not Found", "{}");
+    serve(listener, "/kchat/v1/users/info?user_id=alice", "200 OK",
+        "{\"code\":0,\"data\":{\"user_id\":\"alice\"}}");
+    wait_for_reply(w, reply);
+    assert(reply.ok && reply.arg2.len == 0);
+    assert(mobile_recovery::receive(r, store, st, ws, w.auth_seq, reply, 1100) == mobile_recovery::RESTORED);
+    assert(st.session.ws_host[..] == origin[..]);
+
+    // 3. Both endpoints fail with non-auth errors: keep session.json and stay WAITING.
+    st.session.active = false;
+    assert(preferences::save_session(sub[..], initial));
+    assert(mobile_recovery::begin(r, saved, w.auth_seq));
+    mobile_recovery::pump(r, st, w, 2000);
+    serve(listener, "/kchat/nav/general", "503 Unavailable", "{}");
+    serve(listener, "/kchat/v1/users/info?user_id=alice", "502 Bad Gateway", "{}");
+    wait_for_reply(w, reply);
+    assert(!reply.ok && !reply.flag_a && reply.err.len > 0);
+    assert(mobile_recovery::receive(r, store, st, ws, w.auth_seq, reply, 2100) == mobile_recovery::WAITING);
+    assert(r.active && r.request == 0 && r.due_ms == 2100 + r.delay_ms && !st.session.active);
+    assert(preferences::load_session(sub[..], saved) && saved.user_id[..] == "alice");
+
+    // 4. Discovery fails 503 but profile explicitly rejects credentials (401): reject and clear.
+    mobile_recovery::retry_now(r);
+    mobile_recovery::pump(r, st, w, 2200);
+    assert(r.active && r.request > 0);
+    serve(listener, "/kchat/nav/general", "503 Unavailable", "{}");
+    serve(listener, "/kchat/v1/users/info?user_id=alice", "401 Unauthorized", "{}");
+    wait_for_reply(w, reply);
+    assert(!reply.ok && reply.flag_a);
+    assert(mobile_recovery::receive(r, store, st, ws, w.auth_seq, reply, 2201) == mobile_recovery::REJECTED);
+    assert(!r.active && store.needs_clear && !st.session.active);
+    assert(mobile_recovery::flush(store, st, sub[..], 2202));
+    assert(!preferences::load_session(sub[..], saved));
+
+    // 5. Auth rejection from navigator itself still short-circuits without a profile call.
+    assert(mobile_recovery::begin(r, initial, w.auth_seq));
+    mobile_recovery::pump(r, st, w, 3000);
+    serve(listener, "/kchat/nav/general", "401 Unauthorized", "{}");
+    wait_for_reply(w, reply);
+    assert(!reply.ok && reply.flag_a);
+    assert(mobile_recovery::receive(r, store, st, ws, w.auth_seq, reply, 3001) == mobile_recovery::REJECTED);
+}
+
 fn run() {
     assert(async_net::restore_rejected("HTTP status 401 on /kchat/nav/general"));
     assert(async_net::restore_rejected("HTTP status 403 on /kchat/nav/general"));
@@ -179,5 +267,6 @@ fn run() {
     defer { let _ = os::remove_dir_all(dir[..]); }
     check_deadline();
     check_worker(dir[..]);
+    check_nav_fallback();
     check_write_retry(dir[..]);
 }

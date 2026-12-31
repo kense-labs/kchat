@@ -446,6 +446,7 @@ root struct MobileUiState {
     wallet_import_seq: i64 = 0,
     recovering: bool = false,
     recovery_waiting: bool = false,
+    recovery_error: u8[..256] = "",
     wallet_backup_pick: bool = false,
     wallet_backup_req: i32 = 0,
     attachment_ordinal: i64 = 0,

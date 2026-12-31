@@ -266,6 +266,7 @@ fn save_mobile_session_if_changed(force: bool = false) {
 fn show_recovery() {
     g_ui.recovering = g_recovery.active;
     g_ui.recovery_waiting = g_recovery.active && g_recovery.request == 0 && g_recovery.delay_ms > 0;
+    if !g_ui.recovery_waiting { g_ui.recovery_error.clear(); }
 }
 
 fn start_mobile_store() {
@@ -3308,6 +3309,10 @@ fn pump_runtime() {
         n_done += 1;
         if nresp.kind == async_net::RESP_RESTORE_SESSION {
             let outcome = mobile_recovery::receive(g_recovery, g_session_store, g_st, g_wsc, g_net.auth_seq, nresp, ws_client::mono_ms());
+            if outcome == mobile_recovery::WAITING {
+                g_ui.recovery_error.clear();
+                g_ui.recovery_error.append(nresp.err[..]);
+            }
             show_recovery();
             if outcome == mobile_recovery::RESTORED {
                 start_mobile_store();

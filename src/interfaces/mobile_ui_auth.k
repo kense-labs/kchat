@@ -336,6 +336,10 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
         mobile_kmob::add_hit(fb, mobile_theme::ACT_RETRY_SESSION, 0, mgn, cy - 6, cw, 44,
             mobile_kmob::ROLE_BUTTON, "auth_retry_session", tag_l);
     }
+    if !editing && ui.recovery_waiting && ui.recovery_error.len > 0 {
+        mobile_kmob::text(fb, mgn, cy + 22, cw, 30, ui.recovery_error[..], 10, 400,
+            mobile_kmob::rgba(0x9aa3b8), mobile_kmob::ALIGN_CENTER, false, rtl, false);
+    }
     cy += if editing { 32 } else { 56 };
     if editing {
         let count: i64 = if st.device_setup { 2 } else { 1 };

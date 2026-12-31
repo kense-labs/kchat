@@ -399,7 +399,8 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var resp = NetResp { auth_seq:req.auth_seq, kind:RESP_RESTORE_SESSION, seq:req.seq, done:true,
                 server_url:req.server_url, arg1:req.arg1, .. };
             var servers: api_client::StrItem[>..] = [];
-            resp.ok = api_client::navigator_servers(client, req.payload[..], servers, err);
+            var nav_err: u8[>..] = [];
+            resp.ok = api_client::navigator_servers(client, req.payload[..], servers, nav_err);
             if resp.ok {
                 if servers.len > 0 { resp.arg2 = servers[0].val; }
                 var profile = api_client::UserItem { .. };
@@ -408,8 +409,35 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                 } else if restore_rejected(err[..]) {
                     resp.ok = false;
                 }
+                if !resp.ok { resp.flag_a = restore_rejected(err[..]); }
+            } else if restore_rejected(nav_err[..]) {
+                // Explicit credential rejection from discovery: stop retrying and clear the session.
+                resp.flag_a = true;
+                cpy256(resp.err, nav_err[..]);
+            } else {
+                // Navigator discovery can fail on a non-auth error (503, proxy rewrite, unreachable
+                // endpoint) while HTTPS API and credentials are still healthy. Confirm the session
+                // with get_user_info before falling back to the saved WS hint. A fully offline
+                // device fails both calls and keeps session.json while backing off in WAITING.
+                var profile = api_client::UserItem { .. };
+                var info_err: u8[>..] = [];
+                let info_ok = api_client::get_user_info(client, req.arg1[..], profile, info_err);
+                if info_ok && profile.user_id[..] == req.arg1[..] {
+                    resp.ok = true;
+                    resp.flag_a = false;
+                    resp.user = profile;
+                    // Keep resp.arg2 empty so activate_wallet_session uses saved ws_host or server_url.
+                } else {
+                    resp.ok = false;
+                    if info_ok { resp.flag_a = false; } else { resp.flag_a = restore_rejected(info_err[..]); }
+                    var detail: u8[>..] = [];
+                    detail.append("nav: ");
+                    detail.append(nav_err[..]);
+                    detail.append(" | profile: ");
+                    if info_ok { detail.append("user_id mismatch"); } else { detail.append(info_err[..]); }
+                    cpy256(resp.err, detail[..]);
+                }
             }
-            if !resp.ok { resp.flag_a = restore_rejected(err[..]); }
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_WALLET_IMPORT {
