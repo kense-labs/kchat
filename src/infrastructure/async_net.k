@@ -25,6 +25,8 @@ import src.infrastructure.dictation;
 import ffi;
 import kasr;
 import src.infrastructure.updater;
+import src.domain.image_decode;
+import src.domain.qr_decode;
 
 // Request kinds
 const REQ_SHUTDOWN:      i32 = 0;
@@ -78,6 +80,7 @@ const REQ_QR_POLL: i32 = 48;
 const REQ_QR_SCAN: i32 = 49;
 const REQ_QR_AUTHORIZE: i32 = 50;
 const REQ_QR_CANCEL: i32 = 51;
+const REQ_QR_ALBUM_DECODE: i32 = 52;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -120,6 +123,7 @@ const RESP_QR_POLL: i32 = 42;
 const RESP_QR_SCAN: i32 = 43;
 const RESP_QR_AUTHORIZE: i32 = 44;
 const RESP_QR_CANCEL: i32 = 45;
+const RESP_QR_ALBUM_DECODE: i32 = 46;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -564,6 +568,25 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                     cpy256(resp.arg2, nav_servers[0].val[..]);
                 }
             }
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_QR_ALBUM_DECODE {
+            var resp = NetResp { kind: RESP_QR_ALBUM_DECODE, seq: req.seq, done: true, .. };
+            var bytes: u8[>..] = [];
+            var rgba: u8[>..] = [];
+            var text: u8[>..] = [];
+            var w: i64 = 0;
+            var h: i64 = 0;
+            let path = req.payload[..];
+            if path.len > 0 && read_file(path, bytes) && bytes.len > 0 && bytes.len <= 20971520 &&
+               image_decode::decode_album(bytes[..], rgba, w, h) &&
+               qr_decode::decode_qr_rgba(rgba[..], w, h, text) {
+                resp.ok = true;
+                cpy512(resp.text, text[..]);
+            } else {
+                cpy256(resp.err, "qr album decode failed");
+            }
+            if path.len > 0 { let _ = os::delete_file(path); }
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_QR_SCAN || req.kind == REQ_QR_AUTHORIZE || req.kind == REQ_QR_CANCEL {
@@ -1319,6 +1342,18 @@ fn request_qr_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
         if !cancel { w.qr_poll_inflight = true; }
         return true;
     }
+    return false;
+}
+
+fn request_qr_album_decode(w: Worker&, bytes: const u8[:]) -> bool {
+    if !w.started || w.att_tmp_dir.len == 0 || bytes.len == 0 || bytes.len > 20971520 { return false; }
+    w.qr_seq += 1;
+    let dpath = str(w.att_tmp_dir[..], "/qr-", w.qr_seq, ".bin");
+    if !write_file(dpath, bytes) { return false; }
+    var req = NetReq { kind: REQ_QR_ALBUM_DECODE, seq: w.qr_seq, .. };
+    req.payload.append(dpath);
+    if channel::try_send<NetReq>(w.req_ch, req) > 0 { return true; }
+    let _ = os::delete_file(dpath);
     return false;
 }
 

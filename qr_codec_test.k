@@ -2,6 +2,7 @@ import std;
 import src.domain.mobile_qr;
 import src.domain.qr_decode;
 import src.domain.qr_login_payload;
+import src.domain.image_decode;
 
 fn fill_payload(n: i64, out: u8[>..]&) {
     out.clear();
@@ -200,10 +201,87 @@ fn test_encode_card_unchanged() {
     }
 }
 
+fn put_be32(out: u8[>..]&, v: u32) {
+    out.push(((v >> 24) & 255) as! u8);
+    out.push(((v >> 16) & 255) as! u8);
+    out.push(((v >> 8) & 255) as! u8);
+    out.push((v & 255) as! u8);
+}
+
+fn album_png(rgba: const u8[:], w: i64, h: i64, png: u8[>..]&) {
+    png.clear();
+    var raw: u8[>..] = [];
+    for y in 512 {
+        if y >= h { break; }
+        raw.push(0);
+        for x in 512 {
+            if x >= w { break; }
+            let i = (y * w + x) * 4;
+            raw.push(rgba[i]); raw.push(rgba[i + 1]); raw.push(rgba[i + 2]); raw.push(rgba[i + 3]);
+        }
+    }
+    var z: u8[>..] = [];
+    z.push(0x78); z.push(0x01);
+    var off: i64 = 0;
+    for _blk in 64 {
+        if off >= raw.len { break; }
+        var n = raw.len - off;
+        if n > 65535 { n = 65535; }
+        z.push(if off + n >= raw.len { 1 } else { 0 });
+        z.push((n & 255) as! u8);
+        z.push(((n >> 8) & 255) as! u8);
+        let nn = (n ^ 0xffff) & 0xffff;
+        z.push((nn & 255) as! u8);
+        z.push(((nn >> 8) & 255) as! u8);
+        for i in 65535 {
+            if i >= n { break; }
+            z.push(raw[off + i]);
+        }
+        off += n;
+    }
+    var a: u32 = 1;
+    var b: u32 = 0;
+    for px in raw { a = (a + px) % 65521; b = (b + a) % 65521; }
+    put_be32(z, (b << 16) | a);
+    png.append([0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    var ihdr: u8[>..] = [];
+    put_be32(ihdr, w as! u32); put_be32(ihdr, h as! u32);
+    ihdr.push(8); ihdr.push(6); ihdr.push(0); ihdr.push(0); ihdr.push(0);
+    put_be32(png, 13); png.append("IHDR"); png.append(ihdr[..]); put_be32(png, 0);
+    put_be32(png, z.len as! u32); png.append("IDAT"); png.append(z[..]); put_be32(png, 0);
+    put_be32(png, 0); png.append("IEND"); put_be32(png, 0);
+}
+
+fn test_album_png() {
+    var payload: u8[>..] = [];
+    assert(qr_login_payload::build_payload("AbCdEfGhIjKlMnOpQrStUvWx", "https://chat.example.com", payload));
+    var grid: u8[>..] = [];
+    let side = mobile_qr::encode_payload(payload[..], grid);
+    var rgba: u8[>..] = [];
+    var w: i64 = 0;
+    var h: i64 = 0;
+    render(grid[..], side, 4, 4, rgba, w, h);
+    var png: u8[>..] = [];
+    album_png(rgba[..], w, h, png);
+    var decoded: u8[>..] = [];
+    var dw: i64 = 0;
+    var dh: i64 = 0;
+    assert(image_decode::decode_album(png[..], decoded, dw, dh) && dw == w && dh == h);
+    var text: u8[>..] = [];
+    assert(qr_decode::decode_qr_rgba(decoded[..], dw, dh, text) && text[..] == payload[..]);
+    var junk: u8[>..] = [];
+    junk.append([0x89, 'P', 'N', 'G']);
+    assert(!image_decode::decode_album(junk[..], decoded, dw, dh));
+    var badjpg: u8[>..] = [];
+    badjpg.append([0xff, 0xd8, 0xff, 0xd9]);
+    assert(!image_decode::decode_album(badjpg[..], decoded, dw, dh));
+}
+
 fn main() {
     test_payload_helpers();
     test_malformed();
     test_encode_card_unchanged();
+    test_album_png();
     test_roundtrip(41);
     test_roundtrip(70);
     test_roundtrip(78);

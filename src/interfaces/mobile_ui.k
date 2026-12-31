@@ -107,6 +107,10 @@ fn render_single_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
         mobile_ui_sub::render_sessions_screen(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_QR_CARD {
         mobile_ui_sub::render_qr_card_screen(fb, p, st, ui);
+    } else if screen == mobile_nav::SCREEN_QR_SCAN {
+        mobile_ui_sub::render_qr_scan_screen(fb, p, st, ui);
+    } else if screen == mobile_nav::SCREEN_QR_CONFIRM {
+        mobile_ui_sub::render_qr_confirm_screen(fb, p, st, ui);
     } else if screen == mobile_nav::SCREEN_MENTIONS {
         mobile_ui_sub::render_mentions(fb,p,st,ui);
     } else if screen == mobile_nav::SCREEN_MEMBERS {

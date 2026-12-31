@@ -88,7 +88,13 @@ fn test_nav_and_new_contracts() {
     var nav = mobile_nav::NavStack { .. };
     mobile_nav::nav_reset(nav, mobile_nav::SCREEN_AUTH);
     assert(mobile_nav::nav_current(nav) == mobile_nav::SCREEN_AUTH);
+    assert(mobile_nav::is_valid_screen(mobile_nav::SCREEN_QR_SCAN) && mobile_nav::is_valid_screen(mobile_nav::SCREEN_QR_CONFIRM));
+    assert(!mobile_nav::is_valid_screen(mobile_nav::SCREEN_MAX_ID + 1));
     assert(mobile_nav::nav_push(nav, mobile_nav::SCREEN_QR_CARD));
+    assert(mobile_nav::nav_push(nav, mobile_nav::SCREEN_QR_SCAN));
+    assert(mobile_nav::nav_push(nav, mobile_nav::SCREEN_QR_CONFIRM));
+    assert(mobile_nav::nav_pop(nav) && mobile_nav::nav_current(nav) == mobile_nav::SCREEN_QR_SCAN);
+    assert(mobile_nav::nav_pop(nav) && mobile_nav::nav_current(nav) == mobile_nav::SCREEN_QR_CARD);
     assert(mobile_nav::nav_push(nav, mobile_nav::SCREEN_FAVORITES));
     assert(mobile_nav::nav_push(nav, mobile_nav::SCREEN_BLOCKED));
     assert(!mobile_nav::nav_push(nav, 999));
@@ -1815,7 +1821,7 @@ fn test_all_mobile_screens_and_rtl() {
 
     // 3. All Secondary Sub-Screens (Search, Add Friend, Create Group, Profile, Chat Info,
     //    Group Info, Forward, Merged, Favorites, Sessions, QR Card, Blocked, Settings Detail, Viewer)
-    let subs: i32[18] = [
+    let subs: i32[20] = [
         mobile_nav::SCREEN_TRADE,
         mobile_nav::SCREEN_FEEDBACK,
         mobile_nav::SCREEN_DOCUMENT,
@@ -1823,7 +1829,8 @@ fn test_all_mobile_screens_and_rtl() {
         mobile_nav::SCREEN_PROFILE_CARD, mobile_nav::SCREEN_CHAT_INFO, mobile_nav::SCREEN_GROUP_INFO,
         mobile_nav::SCREEN_FORWARD_PICK, mobile_nav::SCREEN_MERGED_VIEW, mobile_nav::SCREEN_FAVORITES,
         mobile_nav::SCREEN_SESSIONS, mobile_nav::SCREEN_QR_CARD, mobile_nav::SCREEN_BLOCKED,
-        mobile_nav::SCREEN_SETTINGS_DETAIL, mobile_nav::SCREEN_MESSAGE_DETAILS, mobile_nav::SCREEN_MEMBERS
+        mobile_nav::SCREEN_SETTINGS_DETAIL, mobile_nav::SCREEN_MESSAGE_DETAILS, mobile_nav::SCREEN_MEMBERS,
+        mobile_nav::SCREEN_QR_SCAN, mobile_nav::SCREEN_QR_CONFIRM
     ];
     for si in subs.len {
         mobile_nav::nav_reset(ui.nav, subs[si]);
@@ -3351,6 +3358,29 @@ fn test_wallet_password_fields() {
 
 // Rasterize the actual KMOB drawing stream, independent of the encoder's
 // internal grid. The platform reader gets raw pixels, including the quiet zone.
+fn write_login_rgba(payload: const u8[:]) {
+    var grid: u8[>..] = [];
+    let side = mobile_qr::encode_payload(payload, grid);
+    assert(side == 33 || side == 45);
+    let quiet: i64 = 4;
+    let scale: i64 = 6;
+    let dim = (side + quiet * 2) * scale;
+    var pixels: u8[>..] = [];
+    for y in 318 {
+        if y >= dim { break; }
+        for x in 318 {
+            if x >= dim { break; }
+            let mx = x / scale - quiet;
+            let my = y / scale - quiet;
+            var dark = false;
+            if mx >= 0 && my >= 0 && mx < side && my < side { dark = grid[my * side + mx] != 0; }
+            let v: u8 = if dark { 0 } else { 255 };
+            pixels.push(v); pixels.push(v); pixels.push(v); pixels.push(255);
+        }
+    }
+    write_stdout(pixels[..]);
+}
+
 fn write_qr_rgba(uid: const u8[:]) {
     var ui = mobile_theme::MobileUiState { .. };
     var fb = mobile_kmob::FrameBuilder { .. };
@@ -3395,6 +3425,11 @@ fn main() {
         if mode[..] == "--qr-rgba" {
             var uid: u8[>..] = []; arg(2,uid);
             write_qr_rgba(uid[..]);
+            return;
+        }
+        if mode[..] == "--qr-login" {
+            var payload: u8[>..] = []; arg(2,payload);
+            write_login_rgba(payload[..]);
             return;
         }
     }

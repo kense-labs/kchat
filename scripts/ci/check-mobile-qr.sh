@@ -39,4 +39,26 @@ for uid in ["A", "kABC123def4", "a-z_~A.94", String(repeating: "x", count: 65),
     }
     print("Core Image QR passed, UID bytes =", uid.utf8.count)
 }
+let login = "kchat://qr-login/AbCdEfGhIjKlMnOpQrStUvWx?s=https://chat.example.com"
+let process = Process(), pipe = Pipe()
+process.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+process.arguments = ["--qr-login", login]
+process.standardOutput = pipe
+try process.run()
+let data = pipe.fileHandleForReading.readDataToEndOfFile()
+process.waitUntilExit()
+let side = data.count == 246 * 246 * 4 ? 246 : (data.count == 318 * 318 * 4 ? 318 : 0)
+guard process.terminationStatus == 0, side > 0 else {
+    print("Invalid login QR raster", data.count)
+    exit(1)
+}
+let image = CIImage(bitmapData: data, bytesPerRow: side * 4,
+                    size: CGSize(width: side, height: side), format: .RGBA8,
+                    colorSpace: CGColorSpaceCreateDeviceRGB())
+let decoded = reader.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+guard decoded == [login] else {
+    print("Login QR mismatch", decoded)
+    exit(1)
+}
+print("Core Image login QR passed")
 SWIFT

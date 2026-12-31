@@ -197,7 +197,7 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
         starts_with(path, "/kchat/v1/auth/qr-login/")) {
         // Preserve only known admission errors. Never expose a poll secret in a UI error.
         let code = json_codec::body_i64(resp.body[..], "code", -1);
-        if code >= 18101 && code <= 18104 {
+        if (code >= 18101 && code <= 18104) || (code >= 18110 && code <= 18115) {
             resp_body.append(resp.body[..]);
             let _ = json_codec::check_envelope(resp.body[..], err);
             return false;

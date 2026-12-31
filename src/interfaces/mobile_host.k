@@ -128,6 +128,16 @@ fn download_file_ptr() -> u64 {
     return g_fp_dl_file;
 }
 
+fn qr_scan_supported() -> bool {
+    return false;
+}
+
+fn qr_scan_start() {
+}
+
+fn qr_scan_stop() {
+}
+
 fn is_mobile_host() -> bool {
     ensure_loaded();
     return g_fp_redraw != 0;

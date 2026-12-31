@@ -950,6 +950,64 @@ fn render_qr_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
     mobile_kmob::rect(fb, 48, cy + 412, ui.w - 96, 46, 10, p.primary);
     mobile_kmob::text(fb, 48, cy + 412, ui.w - 96, 46, cp_l, 15, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_COPY_MY_WALLET, 0, 48, cy + 412, ui.w - 96, 46, mobile_kmob::ROLE_BUTTON, "qr_copy", cp_l);
+    let scan_l = message::tr(zh, "Scan", "扫一扫");
+    mobile_kmob::text(fb, if rtl { 8 } else { ui.w - 84 }, ui.safe_top, 76, 48, scan_l, 14, 600, p.primary, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_QR_SCAN, 0, if rtl { 0 } else { ui.w - 88 }, ui.safe_top, 88, 48, mobile_kmob::ROLE_BUTTON, "qr_scan", scan_l);
+}
+
+fn render_qr_scan_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                         st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let zh = st.zh;
+    let rtl = st.rtl;
+    mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
+    let y0 = mobile_theme::draw_nav_header(fb, p, ui, message::tr(zh, "Scan", "扫一扫"), rtl);
+    let box = if ui.w < ui.h { ui.w - 72 } else { ui.h - 220 };
+    let bx = (ui.w - box) / 2;
+    let by = y0 + 28;
+    mobile_kmob::rect(fb, bx, by, box, box, 16, p.surface, p.divider, 1);
+    let hint = if mobile_host::qr_scan_supported() {
+        message::tr(zh, "Point the camera at the desktop QR code", "将相机对准桌面二维码")
+    } else {
+        message::tr(zh, "Album scan is available. Upgrade the host for live camera.", "相册扫码可用，升级宿主支持实时取景")
+    };
+    mobile_kmob::text(fb, 24, by + box / 2 - 16, ui.w - 48, 32, hint, 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    if ui.qr_status.len > 0 {
+        mobile_kmob::text(fb, 24, by + box + 12, ui.w - 48, 24, ui.qr_status[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    }
+    let album = message::tr(zh, "Choose a QR image from album", "从相册选择二维码图片");
+    mobile_kmob::rect(fb, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, 10, p.primary);
+    mobile_kmob::text(fb, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, album, 15, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_ALBUM, 0, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_album", album);
+}
+
+fn render_qr_confirm_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                            st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let zh = st.zh;
+    let rtl = st.rtl;
+    mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
+    let y0 = mobile_theme::draw_nav_header(fb, p, ui, message::tr(zh, "Confirm login", "确认登录"), rtl);
+    mobile_kmob::text(fb, 24, y0 + 24, ui.w - 48, 32, message::tr(zh, "Sign in to KChat Desktop?", "登录桌面版 KChat？"), 20, 700, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, 24, y0 + 68, ui.w - 48, 22, ui.qr_device[..], 15, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, 24, y0 + 94, ui.w - 48, 20, ui.qr_origin[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, false, true);
+    mobile_kmob::text(fb, 24, y0 + 132, ui.w - 48, 44, ui.qr_verify[..], 28, 700, p.primary, mobile_kmob::ALIGN_CENTER, true, false, true);
+    var left = ui.qr_expires_time - ui.now_ms;
+    if left < 0 { left = 0; }
+    var clock: u8[>..] = [];
+    clock.append(message::tr(zh, "Expires in ", "剩余 "));
+    format(clock, left / 1000);
+    clock.append(message::tr(zh, "s", " 秒"));
+    mobile_kmob::text(fb, 24, y0 + 184, ui.w - 48, 22, clock[..], 14, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, 32, y0 + 216, ui.w - 64, 40, message::tr(zh, "You can sign this device out later from logged-in devices.", "可随时在登录设备里下线该桌面端。"), 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    let ok_l = message::tr(zh, "Confirm login", "确认登录");
+    let no_l = message::tr(zh, "Cancel", "取消");
+    mobile_kmob::rect(fb, 32, y0 + 276, ui.w - 64, 48, 10, p.primary);
+    mobile_kmob::text(fb, 32, y0 + 276, ui.w - 64, 48, ok_l, 16, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    if !ui.qr_authorizing {
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_CONFIRM_LOGIN, 0, 32, y0 + 276, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_ok", ok_l);
+    }
+    mobile_kmob::rect(fb, 32, y0 + 336, ui.w - 64, 48, 10, p.tonal);
+    mobile_kmob::text(fb, 32, y0 + 336, ui.w - 64, 48, no_l, 16, 600, p.primary_fg, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_CANCEL_LOGIN, 0, 32, y0 + 336, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_no", no_l);
 }
 
 fn render_blocked_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,

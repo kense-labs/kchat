@@ -368,34 +368,36 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
         let pw: i32 = 178;
         let px = if rtl { 10 } else { ui.w - pw - 10 };
         let py = hy + hh + 7;
-        let ph: i32 = 200;
+        let ph: i32 = 250;
         if a_u8 > 0 {
             mobile_kmob::layer_begin(fb, px - 24, py - 24, pw + 48, ph + 48, a_u8);
             mobile_kmob::layer_scale_pivot(fb, plus_cx, py - 4, sc);
             mobile_kmob::shadow(fb, px + 2, py + 4, pw - 4, ph - 4, 8, 16, mobile_kmob::rgba(0x000000, 68));
             mobile_kmob::triangle(fb, plus_cx - 6, py - 6, 12, 7, 5, p.popover);
             mobile_kmob::rect(fb, px, py, pw, ph, 8, p.popover, p.divider, 1);
-            let qlabels: const u8[:][4] = [
+            let qlabels: const u8[:][5] = [
+                message::tr(zh, "Scan", "扫一扫"),
                 message::tr(zh, "New Group", "发起群聊"),
                 message::tr(zh, "Add Friend", "添加朋友"),
                 message::tr(zh, "My QR Code", "我的二维码"),
                 message::tr(zh, "Sync Messages", "刷新同步")
             ];
-            let qacts: i32[4] = [
+            let qacts: i32[5] = [
+                mobile_theme::ACT_OPEN_QR_SCAN,
                 mobile_theme::ACT_OPEN_CREATE_GRP,
                 mobile_theme::ACT_OPEN_ADD_FRIEND,
                 mobile_theme::ACT_OPEN_QR_CARD,
                 mobile_theme::ACT_REFRESH
             ];
-            for qi in 4 {
+            for qi in 5 {
                 let ry = py + (qi as! i32) * 50;
                 let qic_x = if rtl { px + pw - 26 } else { px + 24 };
-                if qi == 0 { mobile_theme::draw_tab_icon(fb, 0, qic_x, ry + 25, 0xffffffff, false); }
-                else if qi == 1 { mobile_theme::draw_add_friend_icon(fb, qic_x, ry + 25, 0xffffffff); }
-                else if qi == 2 { mobile_theme::draw_qr_icon(fb, qic_x, ry + 25, 0xffffffff); }
+                if qi == 0 || qi == 3 { mobile_theme::draw_qr_icon(fb, qic_x, ry + 25, 0xffffffff); }
+                else if qi == 1 { mobile_theme::draw_tab_icon(fb, 0, qic_x, ry + 25, 0xffffffff, false); }
+                else if qi == 2 { mobile_theme::draw_add_friend_icon(fb, qic_x, ry + 25, 0xffffffff); }
                 else { mobile_theme::draw_sync_icon(fb, qic_x, ry + 25, 0xffffffff); }
                 mobile_kmob::text(fb, if rtl { px + 14 } else { px + 48 }, ry, pw - 62, 50, qlabels[qi], 15, 400, 0xffffffff, if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
-                if qi < 3 { mobile_kmob::line(fb, if rtl { px + 14 } else { px + 48 }, ry + 49, if rtl { px + pw - 48 } else { px + pw - 12 }, ry + 49, 6, mobile_kmob::rgba(0xffffff, 24)); }
+                if qi < 4 { mobile_kmob::line(fb, if rtl { px + 14 } else { px + 48 }, ry + 49, if rtl { px + pw - 48 } else { px + pw - 12 }, ry + 49, 6, mobile_kmob::rgba(0xffffff, 24)); }
                 mobile_kmob::add_hit(fb, qacts[qi], 0, px, ry, pw, 50, mobile_kmob::ROLE_BUTTON, "qm_item", qlabels[qi]);
             }
             mobile_kmob::layer_end(fb);

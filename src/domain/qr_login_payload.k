@@ -114,14 +114,11 @@ fn normalize_origin(raw: const u8[:], out: u8[>..]&) -> bool {
     if scheme_end <= 0 { return false; }
     for k in scheme_end { out.push(ascii_lower(s[k])); }
     out.append("://");
-    var host = s[scheme_end + 3..];
-    if host.len == 0 { out.clear(); return false; }
-    let slash = find(host, "/");
-    var path: const u8[:] = "";
-    if slash >= 0 {
-        path = host[slash..];
-        host = host[..slash];
-    }
+    let host_full = s[scheme_end + 3..];
+    if host_full.len == 0 { out.clear(); return false; }
+    let slash = find(host_full, "/");
+    let host = if slash >= 0 { host_full[..slash] } else { host_full };
+    let path = if slash >= 0 { host_full[slash..] } else { host_full[host_full.len..] };
     if host.len == 0 { out.clear(); return false; }
     if path.len > 0 && path != "/" { out.clear(); return false; }
     var host_out: u8[>..] = [];

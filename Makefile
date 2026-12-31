@@ -166,11 +166,11 @@ test: layers build/ui_test
 LIVE_INPUTS := k.kcl k.lock $(shell find server src tests/server -name '*.k')
 build/lan_live: tests/application/lan.k tests/live_wallet.k
 build/soak_live: tests/application/soak.k tests/live_wallet.k
-build/e2e_live build/cli_live build/session_live build/admission_live build/plugin_live build/push_live build/soak_live build/lan_live: build/%: %.k $(LIVE_INPUTS)
+build/e2e_live build/cli_live build/session_live build/admission_live build/plugin_live build/push_live build/soak_live build/lan_live build/live_qr_login: build/%: %.k $(LIVE_INPUTS)
 	@mkdir -p build
 	$(K) build --locked --offline $< -O0 -o $@
 
-e2e: layers build/e2e_live build/cli_live build/session_live build/admission_live
+e2e: layers build/e2e_live build/cli_live build/session_live build/admission_live build/live_qr_login
 	$(MAKE) build
 	python3 -B scripts/check_e2e_ports.py "$(KACT_PORT)"
 	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); export KCHAT_ADMIN_INITIAL_PASSWORD=$$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))'); \
@@ -183,6 +183,7 @@ e2e: layers build/e2e_live build/cli_live build/session_live build/admission_liv
 	  wait_for_api() { i=0; while [ $$i -lt 90 ]; do if curl --max-time 2 -fsS http://127.0.0.1:9001/health >/dev/null 2>&1; then return 0; fi; i=$$((i + 1)); sleep 1; done; echo 'kchat e2e: API did not become ready' >&2; return 1; }; \
 	  wait_for_api; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live; \
+	  KCHAT_STORAGE_BACKEND=local ./build/live_qr_login; \
 	  KCHAT_ADMIN_TEST_DB=isolated python3 -B scripts/test_admin_console.py
 
 .PHONY: test-storage test-storage-upgrade test-plugins test-push test-observability check-proofs release-check android-live test-soak

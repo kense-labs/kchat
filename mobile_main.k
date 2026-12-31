@@ -16,6 +16,7 @@ import src.domain.mobile_nav;
 import src.domain.mobile_input;
 import src.domain.mobile_motion;
 import src.domain.mobile_qr;
+import src.domain.qr_login_payload;
 import src.domain.release_info;
 import src.infrastructure.preferences;
 import src.infrastructure.attachments;
@@ -2247,6 +2248,38 @@ fn dispatch_action(action: i32, arg_i: i32) {
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_QR_CARD);
         return;
     }
+    if action == mobile_theme::ACT_OPEN_QR_SCAN {
+        g_ui.quick_menu_open = false;
+        if !g_st.session.active { return; }
+        g_ui.qr_status.clear();
+        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_QR_SCAN);
+        if mobile_host::qr_scan_supported() {
+            g_pending_perm_action = 4;
+            mobile_host::request_permission(mobile_host::PERM_CAMERA);
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_QR_ALBUM {
+        if !g_st.session.active || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_SCAN { return; }
+        if g_ui.qr_album_pick || g_ui.media_selection.id != 0 { return; }
+        let req_id = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
+        g_ui.qr_album_pick = true;
+        g_ui.qr_album_req = req_id;
+        mobile_host::pick_media(req_id, mobile_host::MEDIA_PHOTO);
+        return;
+    }
+    if action == mobile_theme::ACT_QR_CONFIRM_LOGIN {
+        if g_ui.qr_authorizing || g_ui.qr_ticket.len == 0 || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_CONFIRM { return; }
+        if async_net::request_qr_phone(g_net, async_net::REQ_QR_AUTHORIZE, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_ui.qr_ticket[..]) {
+            g_ui.qr_authorizing = true;
+            g_ui.qr_scan_seq = g_net.qr_seq;
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_QR_CANCEL_LOGIN {
+        cancel_qr_login();
+        return;
+    }
     if action == mobile_theme::ACT_OPEN_BLOCKED {
         g_ui.list_scroll_y = 0;
         g_st.async_blocked_pending = !g_st.demo;
@@ -3373,6 +3406,18 @@ fn pump_runtime() {
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
             chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, mobile_host::wallet_platform());
 
+        } else if nresp.kind == async_net::RESP_QR_ALBUM_DECODE && nresp.seq == g_ui.qr_decode_seq {
+            handle_qr_album_text(nresp.ok, nresp.text[..]);
+        } else if nresp.kind == async_net::RESP_QR_SCAN && nresp.seq == g_ui.qr_scan_seq {
+            handle_qr_scan_result(nresp);
+        } else if nresp.kind == async_net::RESP_QR_AUTHORIZE && nresp.seq == g_ui.qr_scan_seq {
+            g_ui.qr_authorizing = false;
+            if nresp.ok {
+                leave_qr_login(false);
+                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Desktop signed in", "已登录桌面版"));
+            } else {
+                chat_state::notify_toast(g_st, qr_error_text(nresp.err[..]));
+            }
         } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == g_net.auth_seq {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
                 if g_st.session.active {
@@ -4204,6 +4249,8 @@ fn pop_mobile_screen() -> i32 {
     }
     if cur == mobile_nav::SCREEN_FEEDBACK { g_ui.list_scroll_y = 0; }
     if cur == mobile_nav::SCREEN_DOCUMENT { mobile_document::close(g_ui.document); }
+    if cur == mobile_nav::SCREEN_QR_CONFIRM { cancel_qr_login(); return 1; }
+    if cur == mobile_nav::SCREEN_QR_SCAN { leave_qr_scan(); }
     if cur == mobile_nav::SCREEN_FORWARD_PICK { g_st.recipients.clear(); }
     if cur == mobile_nav::SCREEN_MESSAGE_DETAILS { g_st.modal = chat_state::MODAL_NONE; g_st.read_detail_id.clear(); }
     if cur == mobile_nav::SCREEN_SEARCH { end_mobile_search(); return 1; }
@@ -4252,7 +4299,134 @@ export fn kmobile_media_limit() -> i32
     return attachments::LIMIT as! i32;
 }
 
+fn read_album_bytes(path: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if path.len == 0 || path.len > 1024 { return false; }
+    if stat_kind(path, false) != 1 { return false; }
+    let size = stat_size(path, false);
+    if size <= 0 || size > 20971520 { return false; }
+    return read_file(path, out) && out.len == size;
+}
+
+fn leave_qr_scan() {
+    mobile_host::qr_scan_stop();
+    mobile_host::evict_image(901);
+    mobile_host::evict_image(902);
+    g_ui.qr_album_pick = false;
+    g_ui.qr_album_req = 0;
+}
+
+fn clear_qr_confirm() {
+    g_ui.qr_authorizing = false;
+    g_ui.qr_ticket.clear();
+    g_ui.qr_device.clear();
+    g_ui.qr_origin.clear();
+    g_ui.qr_verify.clear();
+    g_ui.qr_expires_time = 0;
+}
+
+fn leave_qr_login(cancel_remote: bool) {
+    if cancel_remote && g_ui.qr_ticket.len > 0 && g_st.session.active {
+        let _ = async_net::request_qr_phone(g_net, async_net::REQ_QR_CANCEL, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_ui.qr_ticket[..]);
+    }
+    leave_qr_scan();
+    clear_qr_confirm();
+    for _ in 4 {
+        let cur = mobile_nav::nav_current(g_ui.nav);
+        if cur != mobile_nav::SCREEN_QR_CONFIRM && cur != mobile_nav::SCREEN_QR_SCAN { break; }
+        if !mobile_nav::nav_pop(g_ui.nav) { break; }
+    }
+}
+
+fn cancel_qr_login() {
+    leave_qr_login(true);
+}
+
+fn qr_error_text(err: const u8[:]) -> const u8[:] {
+    if find(err, "expired") >= 0 || find(err, "not found") >= 0 {
+        return message::tr(g_st.zh, "QR code expired", "二维码已过期");
+    }
+    if find(err, "another account") >= 0 {
+        return message::tr(g_st.zh, "QR code was scanned by another account", "二维码已被其他账号扫描");
+    }
+    if find(err, "no longer") >= 0 || find(err, "cannot be") >= 0 || find(err, "not allowed") >= 0 {
+        return message::tr(g_st.zh, "QR code was already used", "二维码已被使用");
+    }
+    return message::tr(g_st.zh, "Desktop login failed", "桌面登录失败");
+}
+
+fn begin_qr_scan(ticket: const u8[:]) {
+    if !async_net::request_qr_phone(g_net, async_net::REQ_QR_SCAN, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], ticket) {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot reach the server", "无法连接服务器"));
+        return;
+    }
+    g_ui.qr_scan_seq = g_net.qr_seq;
+    g_ui.qr_ticket.clear();
+    g_ui.qr_ticket.append(ticket);
+}
+
+fn handle_qr_album_text(ok: bool, text: const u8[:]) {
+    if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_SCAN || !g_st.session.active { return; }
+    if !ok {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "No QR code found in that image", "未在图片中识别到二维码"));
+        return;
+    }
+    var ticket: u8[>..] = [];
+    var origin: u8[>..] = [];
+    if !qr_login_payload::parse_payload(text, ticket, origin) {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Not a desktop login QR code", "不是桌面登录二维码"));
+        return;
+    }
+    if origin.len > 0 && !qr_login_payload::same_origin(origin[..], g_st.session.server_url[..]) {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "This QR code belongs to another server", "该二维码属于另一台服务器，与当前登录服务器不一致"));
+        return;
+    }
+    begin_qr_scan(ticket[..]);
+}
+
+fn handle_qr_scan_result(nresp: const async_net::NetResp&) {
+    if !nresp.ok {
+        chat_state::notify_toast(g_st, qr_error_text(nresp.err[..]));
+        return;
+    }
+    if nresp.arg2.len > 0 && !qr_login_payload::same_origin(nresp.arg2[..], g_st.session.server_url[..]) {
+        let _ = async_net::request_qr_phone(g_net, async_net::REQ_QR_CANCEL, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], nresp.arg1[..]);
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "This QR code belongs to another server", "该二维码属于另一台服务器，与当前登录服务器不一致"));
+        return;
+    }
+    g_ui.qr_device.clear(); g_ui.qr_device.append(nresp.source_name[..]);
+    g_ui.qr_origin.clear(); g_ui.qr_origin.append(nresp.arg2[..]);
+    g_ui.qr_expires_time = nresp.num_a;
+    var code: u8[>..] = [];
+    qr_login_payload::verify_code(g_ui.qr_ticket[..], code);
+    g_ui.qr_verify.clear(); g_ui.qr_verify.append(code[..]);
+    leave_qr_scan();
+    let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_QR_CONFIRM);
+}
+
 export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32) -> i32 {
+    if g_ui.qr_album_pick && req_id == g_ui.qr_album_req {
+        g_ui.qr_album_pick = false;
+        g_ui.qr_album_req = 0;
+        if status != 1 || !g_st.session.active || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_SCAN { return 0; }
+        var raw: u8[>..] = [];
+        var path: u8[>..] = [];
+        copy_c_utf8(utf8_ptr, len, raw);
+        mobile_input::decode_ime(raw[..], path);
+        var bytes: u8[>..] = [];
+        if !read_album_bytes(path[..], bytes) {
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot read that image or it is over 20 MB", "无法读取图片或超过 20MB"));
+            return 0;
+        }
+        if !async_net::request_qr_album_decode(g_net, bytes[..]) {
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot start QR recognition", "无法开始识别二维码"));
+            return 0;
+        }
+        g_ui.qr_decode_seq = g_net.qr_seq;
+        g_ui.qr_status.clear();
+        g_ui.qr_status.append(message::tr(g_st.zh, "Recognizing…", "正在识别…"));
+        return 1;
+    }
     if g_ui.wallet_backup_pick && req_id == g_ui.wallet_backup_req {
         g_ui.wallet_backup_pick = false;
         g_ui.wallet_backup_req = 0;
@@ -4344,10 +4518,16 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
         }
         if perm_id == mobile_host::PERM_MICROPHONE { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone permission denied", "未授予麦克风权限")); }
         else if perm_id == mobile_host::PERM_CAMERA { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Camera permission denied", "未授予相机权限")); }
+        if pend == 4 {
+            g_ui.qr_status.clear();
+            g_ui.qr_status.append(message::tr(g_st.zh, "Camera permission denied. Use album scan.", "相机权限未授予，请使用相册识别"));
+        }
         return 0;
     }
     if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id > 0 {
         mobile_host::pick_media(req_id, mobile_host::MEDIA_CAMERA);
+    } else if perm_id == mobile_host::PERM_CAMERA && pend == 4 {
+        if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_QR_SCAN { mobile_host::qr_scan_start(); }
     } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 3 {
         // Keep the original press alive across the native permission dialog.
         // Android and iOS both suspend the touch stream while the dialog is
