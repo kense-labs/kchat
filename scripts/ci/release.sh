@@ -196,7 +196,7 @@ if [ "$NEED_VM" = "1" ]; then
     VM_STARTED_BY_US=1
   fi
   if [ "$VM_READY" = "0" ]; then
-    "$KACT_BIN" vm start "$VM_NAME" --ram 16384 --wait >/dev/null
+    "$KACT_BIN" vm start "$VM_NAME" --ram auto --wait
   fi
   "$KACT_BIN" vm ssh "$VM_NAME" -- 'if [ ! -f /swapfile ]; then fallocate -l 16G /swapfile && chmod 600 /swapfile && mkswap /swapfile; fi; swapon /swapfile >/dev/null 2>&1 || true; ip link set eth0 up; if ! ip -4 addr show eth0 | grep -q "inet "; then dhcpcd -4 -w --timeout 20 eth0; fi; getent hosts www.sqlite.org >/dev/null'
   bash scripts/ci/stage-c.sh
@@ -272,13 +272,18 @@ if [ "$PUBLISH" = "1" ]; then
     git commit -m "release(v${VERSION}): cross-platform 6-arch release"
   fi
   git fetch origin main
-  git rebase origin/main
-  git tag -f -a "v${VERSION}" -m "KChat v${VERSION}"
-  git push origin main "v${VERSION}"
+  # A post-build rebase can tag code that was never tested or packaged.
+  # On a feature branch, the local main ref may also be behind the build.
+  git merge-base --is-ancestor origin/main HEAD || {
+    echo "[release] origin/main advanced. Integrate it and rebuild before publishing." >&2
+    exit 1
+  }
+  git tag -a "v${VERSION}" -m "KChat v${VERSION}"
+  git push --atomic origin HEAD:refs/heads/main "refs/tags/v${VERSION}"
   UPLOAD_ARGS=()
   for f in "${FILES[@]}"; do UPLOAD_ARGS+=("$DIST/$f"); done
   UPLOAD_ARGS+=("$DIST/SHA256SUMS")
-  gh release create "v${VERSION}" --repo kense-labs/kchat \
+  gh release create "v${VERSION}" --verify-tag --repo kense-labs/kchat \
     --title "KChat v${VERSION}" --generate-notes "${UPLOAD_ARGS[@]}"
 fi
 T_END=$(date +%s)
