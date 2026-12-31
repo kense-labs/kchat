@@ -10,6 +10,12 @@ import kboot_http;
 import kboot_orm;
 import server.domain.types;
 import server.domain.admin_policy;
+import server.domain.admin_page;
+import server.infrastructure.admin_directory;
+import server.infrastructure.admin_metrics;
+import server.infrastructure.admin_mutations;
+import server.domain.interceptor;
+import server.infrastructure.interceptors;
 import server.interfaces.admin_console;
 import server.application.admission_service;
 import server.interfaces.admission_http;
@@ -21,6 +27,7 @@ import server.infrastructure.admission_repo;
 import server.infrastructure.ext_repo;
 import server.application.auth_service;
 import server.interfaces.http_envelope;
+import server.interfaces.api_gateway;
 
 fn check_admin_auth(db: const kboot_orm::Db&, req: const kboot_http::Request&,
                     account_out: u8[>..]&) -> bool {
@@ -60,6 +67,23 @@ fn format_app_info_json(db: const kboot_orm::Db&, a: const types::AppInfo&, out:
     json_codec::jb_raw(out, "config_fields", "{}", true);
     json_codec::jb_i64(out, "expired_time", 0, true);
     out.push('}');
+}
+
+fn read_page(req: const kboot_http::Request&, resp: kboot_http::Response&, page: admin_page::Page&, reviews: bool = false) -> bool {
+    var size: u8[>..] = [];
+    var cursor: u8[>..] = [];
+    if kboot_http::req_query(req, "limit", size) { page.size = json_codec::parse_i64_or(size[..], -1); }
+    if kboot_http::req_query(req, "offset", cursor) && cursor.len > 0 {
+        if reviews && cursor[0] == 'r' {
+            page.pending = false;
+            page.before_id = json_codec::parse_i64_or(cursor[1..], -1);
+        } else {
+            page.before_id = json_codec::parse_i64_or(cursor[..], -1);
+        }
+    }
+    if admin_page::accepts(page.size, page.before_id) { return true; }
+    http_envelope::err_json(resp, 400, 17001, "invalid list limit or cursor");
+    return false;
 }
 
 fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
@@ -210,35 +234,21 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
 
     // ---- Accounts ----
     if sub == "/accounts/list" {
+        var page = admin_page::Page { .. };
+        if !read_page(req, resp, page) { return; }
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT account, state, role_type, parent_account, created_time, updated_time FROM accounts ORDER BY id DESC LIMIT 100");
-        var first = true;
-        if e.is_ok() {
-            var a: u8[>..] = []; var pa: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if !first { out.push(','); }
-                first = false;
-                chat_repo::col_str(st, 0, a); chat_repo::col_str(st, 3, pa);
-                out.push('{');
-                json_codec::jb_str(out, "account", a[..], false);
-                json_codec::jb_i64(out, "state", kboot_orm::sqlite_col_int(st, 1), true);
-                json_codec::jb_i64(out, "role_type", kboot_orm::sqlite_col_int(st, 2), true);
-                json_codec::jb_str(out, "parent_account", pa[..], true);
-                json_codec::jb_i64(out, "created_time", kboot_orm::sqlite_col_int(st, 4), true);
-                json_codec::jb_i64(out, "updated_time", kboot_orm::sqlite_col_int(st, 5), true);
-                out.push('}');
-            }
-            kboot_orm::sqlite_finalize(st);
+        if !admin_directory::accounts(db, page, out) {
+            http_envelope::err_json(resp, 503, 17000, "directory unavailable");
+            return;
         }
-        out.append("],\"has_more\":false,\"offset\":\"\"}");
         http_envelope::ok_json(resp, out[..]);
         return;
     }
 
     var cur_role: i64 = -1;
     let policy_route = sub == "/apps/admission-policies" || sub == "/apps/registration-requests" || sub == "/apps/registration-requests/decisions";
-    if policy_route ||
+    let change_rule = sub == "/apps/interceptors/add" || sub == "/apps/interceptors/update" || sub == "/apps/interceptors/delete";
+    if policy_route || change_rule ||
        sub == "/accounts/add" || sub == "/accounts/delete" || sub == "/accounts/disable" {
         let rst, re = kboot_orm::db_prepare(db, "SELECT role_type FROM accounts WHERE account = ? LIMIT 1");
         if re.is_ok() {
@@ -277,7 +287,9 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             out.push('}');
             http_envelope::ok_json(resp, out[..]);
         } else if sub == "/apps/registration-requests" && req.method[..] == "GET" {
-            if !admission_repo::requests(db, ak[..], out) {
+            var page = admin_page::Page { .. };
+            if !read_page(req, resp, page, true) { return; }
+            if !admission_repo::requests(db, ak[..], page, out) {
                 http_envelope::err_json(resp, 503, 17000, "review list unavailable");
                 return;
             }
@@ -332,11 +344,15 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         if acc.len == 0 || npass.len == 0 { http_envelope::err_json(resp, 400, 17001, "param illegal"); return; }
         var oldh: u8[>..] = []; token::sha1_hex(pass[..], oldh);
         var newh: u8[>..] = []; token::sha1_hex(npass[..], newh);
-        let st, e = kboot_orm::db_prepare(db, "UPDATE accounts SET password = ?, updated_time = ? WHERE account = ? AND password = ?");
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, newh[..]); let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-            let _ = kboot_orm::sqlite_bind_text(st, 3, acc[..]); let _ = kboot_orm::sqlite_bind_text(st, 4, oldh[..]);
-            let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
+        let st, e = kboot_orm::db_prepare(db, "UPDATE accounts SET password = ?, updated_time = ? WHERE account = ? AND password = ? RETURNING id");
+        if !e.is_ok() { http_envelope::err_json(resp,503,17000,"account storage unavailable"); return; }
+        defer kboot_orm::sqlite_finalize(st);
+        if kboot_orm::sqlite_bind_text(st,1,newh[..]) != kboot_orm::SQLITE_OK ||
+           kboot_orm::sqlite_bind_int(st,2,now) != kboot_orm::SQLITE_OK ||
+           kboot_orm::sqlite_bind_text(st,3,acc[..]) != kboot_orm::SQLITE_OK ||
+           kboot_orm::sqlite_bind_text(st,4,oldh[..]) != kboot_orm::SQLITE_OK ||
+           !admin_mutations::changed(st) {
+            http_envelope::err_json(resp,409,17001,"password change failed"); return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -345,26 +361,10 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     if sub == "/accounts/delete" || sub == "/accounts/disable" {
         var accs_nl: u8[>..] = [];
         json_codec::body_str_array_nl(body, "accounts", accs_nl);
-        let is_dis = json_codec::body_i64(body, "is_disable", 1);
-        var pos: i64 = 0;
-        while pos < accs_nl.len {
-            let nl = find(accs_nl[pos..], "\n");
-            let end = if nl < 0 { accs_nl.len } else { pos + nl };
-            let a = accs_nl[pos..end];
-            if a.len > 0 && admin_policy::can_change_account(cur_role, a == cur_account[..], a == "admin") {
-                if sub == "/accounts/delete" {
-                    let st, e = kboot_orm::db_prepare(db, "DELETE FROM accounts WHERE account = ?");
-                    if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, a); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
-                } else {
-                    let st, e = kboot_orm::db_prepare(db, "UPDATE accounts SET state = ?, updated_time = ? WHERE account = ?");
-                    if e.is_ok() {
-                        let _ = kboot_orm::sqlite_bind_int(st, 1, is_dis); let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-                        let _ = kboot_orm::sqlite_bind_text(st, 3, a); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
-                    }
-                }
-            }
-            if nl < 0 { break; }
-            pos = end + 1;
+        let is_dis = json_codec::body_i64(body,"is_disable",1);
+        let op = if sub == "/accounts/delete" { "remove_account" } else { "disable_account" };
+        if !admin_mutations::batch(db,op,"",accs_nl[..],now,is_dis,cur_account[..],cur_role) {
+            http_envelope::err_json(resp,409,17001,"account change failed"); return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -390,30 +390,13 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     }
 
     if sub == "/apps/list" {
+        var page = admin_page::Page { .. };
+        if !read_page(req, resp, page) { return; }
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT app_key, app_type, app_name, max_user_count, created_time FROM apps ORDER BY id DESC LIMIT 100");
-        var first = true;
-        if e.is_ok() {
-            var ak: u8[>..] = []; var an: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if !first { out.push(','); }
-                first = false;
-                chat_repo::col_str(st, 0, ak); chat_repo::col_str(st, 2, an);
-                let ucnt = chat_repo::count_app_users(db, ak[..]);
-                out.push('{');
-                json_codec::jb_str(out, "app_key", ak[..], false);
-                json_codec::jb_i64(out, "app_type", kboot_orm::sqlite_col_int(st, 1), true);
-                json_codec::jb_str(out, "app_name", an[..], true);
-                json_codec::jb_i64(out, "max_user_count", kboot_orm::sqlite_col_int(st, 3), true);
-                json_codec::jb_i64(out, "cur_user_count", ucnt, true);
-                json_codec::jb_i64(out, "created_time", kboot_orm::sqlite_col_int(st, 4), true);
-                json_codec::jb_i64(out, "ended_time", 0, true);
-                out.push('}');
-            }
-            kboot_orm::sqlite_finalize(st);
+        if !admin_directory::apps(db, page, out) {
+            http_envelope::err_json(resp, 503, 17000, "directory unavailable");
+            return;
         }
-        out.append("],\"has_more\":false,\"offset\":\"\"}");
         http_envelope::ok_json(resp, out[..]);
         return;
     }
@@ -436,17 +419,17 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         let _ = json_codec::body_str(body, "app_key", ak);
         if sub == "/apps/alias/set" { let _ = json_codec::body_str(body, "alias", val); }
         else { let _ = json_codec::body_str(body, "url", val); }
-        let sql = if sub == "/apps/alias/set" { "UPDATE apps SET alias = ?, updated_time = ? WHERE app_key = ?" }
-                  else if sub == "/apps/wsurl/set" { "UPDATE apps SET ws_url = ?, updated_time = ? WHERE app_key = ?" }
-                  else if sub == "/apps/appurl/set" { "UPDATE apps SET app_url = ?, updated_time = ? WHERE app_key = ?" }
-                  else { "UPDATE apps SET api_url = ?, updated_time = ? WHERE app_key = ?" };
+        let sql = if sub == "/apps/alias/set" { "UPDATE apps SET alias = ?, updated_time = ? WHERE app_key = ? RETURNING app_key" }
+                  else if sub == "/apps/wsurl/set" { "UPDATE apps SET ws_url = ?, updated_time = ? WHERE app_key = ? RETURNING app_key" }
+                  else if sub == "/apps/appurl/set" { "UPDATE apps SET app_url = ?, updated_time = ? WHERE app_key = ? RETURNING app_key" }
+                  else { "UPDATE apps SET api_url = ?, updated_time = ? WHERE app_key = ? RETURNING app_key" };
         let st, e = kboot_orm::db_prepare(db, sql);
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, val[..]);
-            let _ = kboot_orm::sqlite_bind_int(st, 2, now);
-            let _ = kboot_orm::sqlite_bind_text(st, 3, ak[..]);
-            let _ = kboot_orm::sqlite_step(st);
-            kboot_orm::sqlite_finalize(st);
+        if !e.is_ok() { http_envelope::err_json(resp,503,17000,"application storage unavailable"); return; }
+        defer kboot_orm::sqlite_finalize(st);
+        if ak.len == 0 || kboot_orm::sqlite_bind_text(st,1,val[..]) != kboot_orm::SQLITE_OK ||
+           kboot_orm::sqlite_bind_int(st,2,now) != kboot_orm::SQLITE_OK ||
+           kboot_orm::sqlite_bind_text(st,3,ak[..]) != kboot_orm::SQLITE_OK || !admin_mutations::changed(st) {
+            http_envelope::err_json(resp,409,17001,"application change failed"); return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -454,8 +437,13 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
 
     if sub == "/apps/configs/get" || sub == "/apps/configs/set" {
         var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
+        if sub == "/apps/configs/get" && ak.len == 0 { let _ = kboot_http::req_query(req,"app_key",ak); }
+        if ak.len == 0 { http_envelope::err_json(resp,400,17001,"app_key required"); return; }
         if sub == "/apps/configs/set" {
-            let _ = chat_repo::set_app_config(db, ak[..], "configs", body);
+            if !chat_repo::set_app_config(db, ak[..], "configs", body) {
+                http_envelope::err_json(resp,503,17000,"configuration unavailable");
+                return;
+            }
             http_envelope::ok_null(resp);
         } else {
             var v: u8[>..] = [];
@@ -472,75 +460,33 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     if sub == "/apps/users/list" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
         var uid_q: u8[>..] = []; let _ = kboot_http::req_query(req, "user_id", uid_q);
+        var page = admin_page::Page { .. };
+        if !read_page(req, resp, page) { return; }
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let sql = if uid_q.len > 0 {
-            "SELECT user_id, nickname, user_portrait, user_type, phone, email, login_account, status, created_time, updated_time FROM users WHERE app_key = ? AND user_id = ? ORDER BY id DESC LIMIT 100"
-        } else {
-            "SELECT user_id, nickname, user_portrait, user_type, phone, email, login_account, status, created_time, updated_time FROM users WHERE app_key = ? AND user_type != 1 ORDER BY id DESC LIMIT 100"
-        };
-        let st, e = kboot_orm::db_prepare(db, sql);
-        var first = true;
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
-            if uid_q.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 2, uid_q[..]); }
-            var u = types::UserRecord { .. };
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if !first { out.push(','); }
-                first = false;
-                chat_repo::col_str(st, 0, u.user_id); chat_repo::col_str(st, 1, u.nickname);
-                chat_repo::col_str(st, 2, u.user_portrait); u.user_type = kboot_orm::sqlite_col_int(st, 3) as! i32;
-                chat_repo::col_str(st, 4, u.phone); chat_repo::col_str(st, 5, u.email);
-                chat_repo::col_str(st, 6, u.login_account); u.status = kboot_orm::sqlite_col_int(st, 7) as! i32;
-                u.created_time = kboot_orm::sqlite_col_int(st, 8); u.updated_time = kboot_orm::sqlite_col_int(st, 9);
-                chat_repo::format_user_obj_json(u, out);
-            }
-            kboot_orm::sqlite_finalize(st);
+        if !admin_directory::users(db, ak[..], uid_q[..], page, out) {
+            http_envelope::err_json(resp, 503, 17000, "directory unavailable");
+            return;
         }
-        out.append("],\"offset\":\"\"}");
         http_envelope::ok_json(resp, out[..]);
         return;
     }
 
     if sub == "/apps/users/ban" || sub == "/apps/users/unban" {
         var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-        var uids_nl: u8[>..] = []; json_codec::body_obj_field_array_nl(body, "items", "user_id", uids_nl);
+        var uids_nl: u8[>..] = [];
+        json_codec::body_obj_field_array_nl(body,"items","user_id",uids_nl);
+        let ban = sub == "/apps/users/ban";
+        if !admin_mutations::batch(db,if ban { "ban" } else { "unban" },ak[..],uids_nl[..],now) {
+            http_envelope::err_json(resp,409,17001,"user change failed"); return;
+        }
+        // Only kick after the database has committed the entire batch.
         var pos: i64 = 0;
-        while ak.len > 0 && pos < uids_nl.len {
-            let nl = find(uids_nl[pos..], "\n");
-            let end = if nl < 0 { uids_nl.len } else { pos + nl };
-            let uid = uids_nl[pos..end];
-            if uid.len > 0 {
-                if sub == "/apps/users/ban" {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO ban_users(app_key, user_id, end_time, scope_key, created_time) VALUES(?, ?, 0, 'default', ?) ON CONFLICT(app_key, user_id, scope_key) DO UPDATE SET end_time = excluded.end_time, created_time = excluded.created_time");
-                    if e.is_ok() {
-                        let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, uid);
-                        let _ = kboot_orm::sqlite_bind_int(st, 3, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
-                    }
-                    let st2, e2 = kboot_orm::db_prepare(db, "UPDATE users SET status = 1 WHERE app_key = ? AND user_id = ?");
-                    if e2.is_ok() { let _ = kboot_orm::sqlite_bind_text(st2, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st2, 2, uid); let _ = kboot_orm::sqlite_step(st2); kboot_orm::sqlite_finalize(st2); }
-                    if ws_port > 0 {
-                        var kb: u8[>..] = []; kb.push('{');
-                        json_codec::jb_str(kb, "app_key", ak[..], false);
-                        json_codec::jb_str(kb, "user_id", uid, true);
-                        json_codec::jb_str(kb, "ext", "banned", true);
-                        kb.push('}');
-                        var rh: u8[>..] = []; var rb: u8[>..] = [];
-                        var isec: u8[>..] = [];
-                        id_gen::internal_api_secret(isec);
-                        var ihdr: u8[>..] = [];
-                        format(ihdr, "X-KChat-Internal-Secret: ", isec[..], "\r\n");
-                        let _ = kboot_http::client_request("127.0.0.1", ws_port, "POST", "/kchat/internal/kick", "application/json", ihdr[..], kb[..], 1500, rh, rb);
-                    }
-                } else {
-                    let st, e = kboot_orm::db_prepare(db, "DELETE FROM ban_users WHERE app_key = ? AND user_id = ?");
-                    if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, uid); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
-                    let st2, e2 = kboot_orm::db_prepare(db, "UPDATE users SET status = 0 WHERE app_key = ? AND user_id = ?");
-                    if e2.is_ok() { let _ = kboot_orm::sqlite_bind_text(st2, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st2, 2, uid); let _ = kboot_orm::sqlite_step(st2); kboot_orm::sqlite_finalize(st2); }
-                }
-            }
+        while ban && ws_port > 0 && pos < uids_nl.len {
+            let nl = find(uids_nl[pos..],"\n");
+            let end = if nl < 0 { uids_nl.len } else { pos+nl };
+            api_gateway::notify_ws_kick(ws_port,ak[..],uids_nl[pos..end],"banned");
             if nl < 0 { break; }
-            pos = end + 1;
+            pos = end+1;
         }
         http_envelope::ok_null(resp);
         return;
@@ -549,43 +495,23 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     // ---- Groups ----
     if sub == "/apps/groups/list" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
+        var page = admin_page::Page { .. };
+        if !read_page(req, resp, page) { return; }
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT group_id, group_name, group_portrait, created_time, (SELECT COUNT(1) FROM group_members m WHERE m.app_key = groups.app_key AND m.group_id = groups.group_id) FROM groups WHERE app_key = ? ORDER BY id DESC LIMIT 100");
-        var first = true;
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
-            var gid: u8[>..] = []; var gn: u8[>..] = []; var gp: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if !first { out.push(','); }
-                first = false;
-                chat_repo::col_str(st, 0, gid); chat_repo::col_str(st, 1, gn); chat_repo::col_str(st, 2, gp);
-                out.push('{');
-                json_codec::jb_str(out, "group_id", gid[..], false);
-                json_codec::jb_str(out, "group_name", gn[..], true);
-                json_codec::jb_str(out, "group_portrait", gp[..], true);
-                json_codec::jb_i64(out, "created_time", kboot_orm::sqlite_col_int(st, 3), true);
-                json_codec::jb_i64(out, "member_count", kboot_orm::sqlite_col_int(st, 4), true);
-                out.push('}');
-            }
-            kboot_orm::sqlite_finalize(st);
+        if !admin_directory::groups(db, ak[..], page, out) {
+            http_envelope::err_json(resp, 503, 17000, "directory unavailable");
+            return;
         }
-        out.append("],\"offset\":\"\"}");
         http_envelope::ok_json(resp, out[..]);
         return;
     }
 
     if sub == "/apps/groups/dissolve" {
         var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-        var gids_nl: u8[>..] = []; json_codec::body_str_array_nl(body, "group_ids", gids_nl);
-        var pos: i64 = 0;
-        while ak.len > 0 && pos < gids_nl.len {
-            let nl = find(gids_nl[pos..], "\n");
-            let end = if nl < 0 { gids_nl.len } else { pos + nl };
-            let gid = gids_nl[pos..end];
-            if gid.len > 0 { chat_repo::dissolve_group(db, ak[..], gid); }
-            if nl < 0 { break; }
-            pos = end + 1;
+        var gids_nl: u8[>..] = [];
+        json_codec::body_str_array_nl(body,"group_ids",gids_nl);
+        if !admin_mutations::batch(db,"dissolve_group",ak[..],gids_nl[..],now) {
+            http_envelope::err_json(resp,409,17001,"group dissolution failed"); return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -679,22 +605,19 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         var ak: u8[>..] = []; var mid: u8[>..] = [];
         let _ = json_codec::body_str(body, "app_key", ak);
         let _ = json_codec::body_str(body, "msg_id", mid);
-        if ak.len > 0 && mid.len > 0 { let _ = chat_repo::recall_message(db, ak[..], mid[..]); }
+        if ak.len == 0 || mid.len == 0 || !chat_repo::recall_message(db,ak[..],mid[..]) {
+            http_envelope::err_json(resp,409,17001,"message recall failed"); return;
+        }
         http_envelope::ok_null(resp);
         return;
     }
 
     if sub == "/apps/historymsgs/del" {
         var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-        var mids_nl: u8[>..] = []; json_codec::body_obj_field_array_nl(body, "msgs", "msg_id", mids_nl);
-        var pos: i64 = 0;
-        while ak.len > 0 && pos < mids_nl.len {
-            let nl = find(mids_nl[pos..], "\n");
-            let end = if nl < 0 { mids_nl.len } else { pos + nl };
-            let mid = mids_nl[pos..end];
-            if mid.len > 0 { chat_repo::delete_message(db, ak[..], mid); }
-            if nl < 0 { break; }
-            pos = end + 1;
+        var mids_nl: u8[>..] = [];
+        json_codec::body_obj_field_array_nl(body,"msgs","msg_id",mids_nl);
+        if !admin_mutations::batch(db,"delete_message",ak[..],mids_nl[..],now) {
+            http_envelope::err_json(resp,409,17001,"message deletion failed"); return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -703,82 +626,29 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     // ---- Sensitive Words ----
     if sub == "/apps/sensitivewords/list" {
         var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
+        var page = admin_page::Page { size: 200, .. };
+        if !read_page(req, resp, page) { return; }
         var out: u8[>..] = [];
-        out.append("{\"items\":[");
-        let st, e = kboot_orm::db_prepare(db, "SELECT id, word, word_type FROM sensitive_words WHERE app_key = ? ORDER BY id DESC LIMIT 200");
-        var cnt: i64 = 0;
-        if e.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
-            var w: u8[>..] = [];
-            while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                if cnt > 0 { out.push(','); }
-                chat_repo::col_str(st, 1, w);
-                out.push('{');
-                json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
-                json_codec::jb_str(out, "word", w[..], true);
-                json_codec::jb_i64(out, "word_type", kboot_orm::sqlite_col_int(st, 2), true);
-                out.push('}');
-                cnt += 1;
-            }
-            kboot_orm::sqlite_finalize(st);
+        if !admin_directory::words(db, ak[..], page, out) {
+            http_envelope::err_json(resp, 503, 17000, "directory unavailable");
+            return;
         }
-        out.append("],\"total\":");
-        format(out, cnt);
-        out.push('}');
         http_envelope::ok_json(resp, out[..]);
         return;
     }
 
-    if sub == "/apps/sensitivewords/add" {
-        var ak: u8[>..] = []; var w: u8[>..] = [];
-        let _ = json_codec::body_str(body, "app_key", ak);
-        let _ = json_codec::body_str(body, "word", w);
-        let wt = json_codec::body_i64(body, "word_type", 1);
-        if ak.len > 0 && w.len > 0 {
-            let st, e = kboot_orm::db_prepare(db, "INSERT INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, ?, ?) ON CONFLICT(app_key, word) DO UPDATE SET word_type = excluded.word_type, created_time = excluded.created_time");
-            if e.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, w[..]);
-                let _ = kboot_orm::sqlite_bind_int(st, 3, wt); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
-                let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
-            }
-        } else if ak.len > 0 {
-            var words_nl: u8[>..] = [];
-            json_codec::body_obj_field_array_nl(body, "words", "word", words_nl);
-            var pos: i64 = 0;
-            while pos < words_nl.len {
-                let nl = find(words_nl[pos..], "\n");
-                let end = if nl < 0 { words_nl.len } else { pos + nl };
-                let ww = words_nl[pos..end];
-                if ww.len > 0 {
-                    let st, e = kboot_orm::db_prepare(db, "INSERT INTO sensitive_words(app_key, word, word_type, created_time) VALUES(?, ?, ?, ?) ON CONFLICT(app_key, word) DO UPDATE SET word_type = excluded.word_type, created_time = excluded.created_time");
-                    if e.is_ok() {
-                        let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, ww);
-                        let _ = kboot_orm::sqlite_bind_int(st, 3, wt); let _ = kboot_orm::sqlite_bind_int(st, 4, now);
-                        let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
-                    }
-                }
-                if nl < 0 { break; }
-                pos = end + 1;
-            }
-        }
-        http_envelope::ok_null(resp);
-        return;
-    }
-
-    if sub == "/apps/sensitivewords/delete" {
-        var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-        var ws_nl: u8[>..] = []; json_codec::body_str_array_nl(body, "words", ws_nl);
-        var pos: i64 = 0;
-        while ak.len > 0 && pos < ws_nl.len {
-            let nl = find(ws_nl[pos..], "\n");
-            let end = if nl < 0 { ws_nl.len } else { pos + nl };
-            let w = ws_nl[pos..end];
-            if w.len > 0 {
-                let st, e = kboot_orm::db_prepare(db, "DELETE FROM sensitive_words WHERE app_key = ? AND word = ?");
-                if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, w); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
-            }
-            if nl < 0 { break; }
-            pos = end + 1;
+    if sub == "/apps/sensitivewords/add" || sub == "/apps/sensitivewords/delete" {
+        var ak: u8[>..] = []; var words: u8[>..] = [];
+        let _ = json_codec::body_str(body,"app_key",ak);
+        let adding = sub == "/apps/sensitivewords/add";
+        if adding {
+            let _ = json_codec::body_str(body,"word",words);
+            if find(words[..],"\n") >= 0 { http_envelope::err_json(resp,400,17001,"invalid word"); return; }
+            if words.len == 0 { json_codec::body_obj_field_array_nl(body,"words","word",words); }
+        } else { json_codec::body_str_array_nl(body,"words",words); }
+        let kind = json_codec::body_i64(body,"word_type",1);
+        if !admin_mutations::batch(db,if adding { "set_word" } else { "delete_word" },ak[..],words[..],now,kind) {
+            http_envelope::err_json(resp,409,17001,"word change failed"); return;
         }
         http_envelope::ok_null(resp);
         return;
@@ -787,7 +657,11 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     if sub == "/apps/eventsubconfig/set" || sub == "/apps/eventsubconfig/get" {
         if sub == "/apps/eventsubconfig/set" {
             var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-            if ak.len > 0 { let _ = chat_repo::set_app_config(db, ak[..], "event_sub_config", body); }
+            if ak.len == 0 { http_envelope::err_json(resp,400,17001,"app_key required"); return; }
+            if !chat_repo::set_app_config(db, ak[..], "event_sub_config", body) {
+                http_envelope::err_json(resp,503,17000,"webhook configuration unavailable");
+                return;
+            }
             http_envelope::ok_null(resp);
         } else {
             var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
@@ -801,15 +675,24 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         return;
     }
 
-    if starts_with(sub, "/apps/statistic/") {
-        var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
-        let stype = if sub == "/apps/statistic/msg" || sub == "/apps/statistic/msgrealtime" { "msg" }
-                    else if sub == "/apps/statistic/userreg" { "userreg" }
-                    else if sub == "/apps/statistic/useractivity" { "useractivity" }
-                    else { "connect" };
+    let stat_prefix = "/apps/statistic/";
+    if starts_with(sub,stat_prefix) {
+        let kind = sub[stat_prefix.len..];
+        if admin_metrics::projection(kind).len == 0 {
+            http_envelope::err_json(resp,404,10000,"statistic not found");
+            return;
+        }
+        var ak: u8[>..] = [];
+        if !kboot_http::req_query(req,"app_key",ak) || ak.len == 0 {
+            http_envelope::err_json(resp,400,17001,"app_key required");
+            return;
+        }
         var out: u8[>..] = [];
-        ext_repo::query_stats_json(db, ak[..], stype, out);
-        http_envelope::ok_json(resp, out[..]);
+        if !admin_metrics::statistics(db,ak[..],kind,now,out) {
+            http_envelope::err_json(resp,503,17000,"statistics unavailable");
+            return;
+        }
+        http_envelope::ok_json(resp,out[..]);
         return;
     }
 
@@ -819,61 +702,62 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         var sess: u8[>..] = []; let _ = kboot_http::req_query(req, "session", sess);
         let kind = if sub == "/apps/serverlogs/userconnect" { "userconnect" } else if sub == "/apps/serverlogs/connect" { "connect" } else { "business" };
         var out: u8[>..] = [];
-        ext_repo::query_connect_logs_json(db, ak[..], kind, uid[..], sess[..], out);
+        if ak.len == 0 {
+            http_envelope::err_json(resp,400,17001,"app_key required");
+            return;
+        }
+        if !ext_repo::query_connect_logs_json(db, ak[..], kind, uid[..], sess[..], out) {
+            http_envelope::err_json(resp,503,17000,"server logs unavailable");
+            return;
+        }
         http_envelope::ok_json(resp, out[..]);
         return;
     }
 
-    if sub == "/apps/interceptors/add" || sub == "/apps/interceptors/update" || sub == "/apps/interceptors/delete" || sub == "/apps/interceptors/list" {
-        if sub == "/apps/interceptors/list" {
-            var ak: u8[>..] = []; let _ = kboot_http::req_query(req, "app_key", ak);
-            var out: u8[>..] = []; out.append("{\"items\":[");
-            let st, e = kboot_orm::db_prepare(db, "SELECT id, name, sort, is_async, request_url, interceptor_type, conf_json FROM interceptors WHERE app_key = ? ORDER BY sort ASC, id ASC");
-            var first = true;
-            if e.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]);
-                var nm: u8[>..] = []; var url: u8[>..] = []; var cf: u8[>..] = [];
-                while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-                    if !first { out.push(','); }
-                    first = false;
-                    chat_repo::col_str(st, 1, nm); chat_repo::col_str(st, 4, url); chat_repo::col_str(st, 6, cf);
-                    out.push('{');
-                    json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
-                    json_codec::jb_str(out, "name", nm[..], true);
-                    json_codec::jb_i64(out, "sort", kboot_orm::sqlite_col_int(st, 2), true);
-                    json_codec::jb_i64(out, "is_async", kboot_orm::sqlite_col_int(st, 3), true);
-                    json_codec::jb_str(out, "request_url", url[..], true);
-                    json_codec::jb_i64(out, "interceptor_type", kboot_orm::sqlite_col_int(st, 5), true);
-                    json_codec::jb_str(out, "conf", cf[..], true);
-                    out.push('}');
-                }
-                kboot_orm::sqlite_finalize(st);
+    if change_rule || sub == "/apps/interceptors/list" {
+        var ak: u8[>..] = [];
+        if change_rule {
+            if req.method[..] != "POST" { http_envelope::err_json(resp,405,17001,"POST required"); return; }
+            let _ = json_codec::body_str(body,"app_key",ak);
+        } else {
+            let _ = kboot_http::req_query(req,"app_key",ak);
+        }
+        if ak.len == 0 { http_envelope::err_json(resp,400,17001,"app_key required"); return; }
+        var app = types::AppInfo { .. };
+        if !chat_repo::find_app_by_key(db,ak[..],app) {
+            http_envelope::err_json(resp,404,17001,"application unavailable"); return;
+        }
+        if !change_rule {
+            var out: u8[>..] = [];
+            if !interceptors::list_json(db,ak[..],out) {
+                http_envelope::err_json(resp,503,17000,"interceptors unavailable"); return;
             }
-            out.append("]}");
-            http_envelope::ok_json(resp, out[..]);
+            http_envelope::ok_json(resp,out[..]);
             return;
         }
-        var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-        if sub == "/apps/interceptors/add" {
-            var nm: u8[>..] = []; var url: u8[>..] = [];
-            json_codec::body_str_def(body, "name", "rule", nm);
-            json_codec::body_str_def(body, "request_url", "", url);
-            let itype = json_codec::body_i64(body, "interceptor_type", 1);
-            let sort = json_codec::body_i64(body, "sort", 0);
-            let st, e = kboot_orm::db_prepare(db, "INSERT INTO interceptors(app_key, name, sort, is_async, request_url, interceptor_type, conf_json, created_time) VALUES(?, ?, ?, 0, ?, ?, ?, ?)");
-            if e.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, nm[..]);
-                let _ = kboot_orm::sqlite_bind_int(st, 3, sort); let _ = kboot_orm::sqlite_bind_text(st, 4, url[..]);
-                let _ = kboot_orm::sqlite_bind_int(st, 5, itype); let _ = kboot_orm::sqlite_bind_text(st, 6, body);
-                let _ = kboot_orm::sqlite_bind_int(st, 7, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
+        let adding = sub == "/apps/interceptors/add";
+        let id = if adding { 0 } else { json_codec::body_i64(body,"id",0) };
+        if !adding && id <= 0 { http_envelope::err_json(resp,400,17001,"interceptor id required"); return; }
+        var status: i32 = 0;
+        if sub == "/apps/interceptors/delete" {
+            status = interceptors::remove(db,ak[..],id);
+        } else {
+            var name: u8[>..] = []; var url: u8[>..] = []; var keyword: u8[>..] = [];
+            json_codec::body_str_def(body,"name","rule",name);
+            json_codec::body_str_def(body,"request_url","",url);
+            json_codec::body_str_def(body,"block_keyword","",keyword);
+            let blanket = json_codec::body_bool(body,"block_all",false);
+            if json_codec::body_i64(body,"interceptor_type",1) != 1 || url.len > 0 || json_codec::body_bool(body,"is_async",false) {
+                http_envelope::err_json(resp,501,17001,"only local keyword and block-all rules are supported"); return;
             }
-        } else if sub == "/apps/interceptors/delete" {
-            let iid = json_codec::body_i64(body, "id", 0);
-            if iid > 0 {
-                let st, e = kboot_orm::db_prepare(db, "DELETE FROM interceptors WHERE app_key = ? AND id = ?");
-                if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_int(st, 2, iid); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
+            if !interceptor::valid_rule(trim(name[..]).len,keyword.len,blanket) ||
+               (keyword.len > 0 && trim(keyword[..]).len == 0) {
+                http_envelope::err_json(resp,400,17001,"specify one block_keyword or block_all"); return;
             }
+            status = interceptors::save(db,ak[..],id,name[..],json_codec::body_i64(body,"sort",0),body,now);
         }
+        if status == interceptors::MISSING { http_envelope::err_json(resp,404,17001,"interceptor not found"); return; }
+        if status != interceptors::SAVED { http_envelope::err_json(resp,503,17000,"interceptor change failed"); return; }
         http_envelope::ok_null(resp);
         return;
     }
@@ -908,32 +792,36 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         var ak: u8[>..] = []; var aid: u8[>..] = []; var an: u8[>..] = []; var ai: u8[>..] = []; var au: u8[>..] = [];
         let _ = json_codec::body_str(body, "app_key", ak);
         json_codec::body_str_def(body, "app_id", "", aid);
-        if aid.len == 0 { id_gen::rand_alnum(10, aid); }
+        if ak.len == 0 { http_envelope::err_json(resp,400,17001,"app_key required"); return; }
+        if aid.len == 0 && sub == "/apps/applications/add" { id_gen::rand_alnum(10, aid); }
         json_codec::body_str_def(body, "app_name", "", an);
         json_codec::body_str_def(body, "app_icon", "", ai);
         json_codec::body_str_def(body, "app_url", "", au);
         let ord = json_codec::body_i64(body, "app_order", 0);
         if sub == "/apps/applications/add" || sub == "/apps/applications/update" {
-            let st, e = kboot_orm::db_prepare(db, "INSERT INTO applications(app_key, app_id, app_name, app_icon, app_url, app_order, created_time) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app_key, app_id) DO UPDATE SET app_name = excluded.app_name, app_icon = excluded.app_icon, app_url = excluded.app_url, app_order = excluded.app_order");
-            if e.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, aid[..]);
-                let _ = kboot_orm::sqlite_bind_text(st, 3, an[..]); let _ = kboot_orm::sqlite_bind_text(st, 4, ai[..]);
-                let _ = kboot_orm::sqlite_bind_text(st, 5, au[..]); let _ = kboot_orm::sqlite_bind_int(st, 6, ord);
-                let _ = kboot_orm::sqlite_bind_int(st, 7, now); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st);
+            let adding = sub == "/apps/applications/add";
+            if aid.len == 0 { http_envelope::err_json(resp,400,17001,"app_id required"); return; }
+            let sql = if adding {
+                "INSERT INTO applications(app_name,app_icon,app_url,app_order,app_key,app_id,created_time) VALUES(?,?,?,?,?,?,?) ON CONFLICT(app_key,app_id) DO UPDATE SET app_name=excluded.app_name,app_icon=excluded.app_icon,app_url=excluded.app_url,app_order=excluded.app_order RETURNING id"
+            } else { "UPDATE applications SET app_name=?,app_icon=?,app_url=?,app_order=? WHERE app_key=? AND app_id=? RETURNING id" };
+            let st,e = kboot_orm::db_prepare(db,sql);
+            if !e.is_ok() { http_envelope::err_json(resp,503,17000,"application storage unavailable"); return; }
+            defer kboot_orm::sqlite_finalize(st);
+            if kboot_orm::sqlite_bind_text(st,1,an[..]) != kboot_orm::SQLITE_OK ||
+               kboot_orm::sqlite_bind_text(st,2,ai[..]) != kboot_orm::SQLITE_OK ||
+               kboot_orm::sqlite_bind_text(st,3,au[..]) != kboot_orm::SQLITE_OK ||
+               kboot_orm::sqlite_bind_int(st,4,ord) != kboot_orm::SQLITE_OK ||
+               kboot_orm::sqlite_bind_text(st,5,ak[..]) != kboot_orm::SQLITE_OK ||
+               kboot_orm::sqlite_bind_text(st,6,aid[..]) != kboot_orm::SQLITE_OK ||
+               (adding && kboot_orm::sqlite_bind_int(st,7,now) != kboot_orm::SQLITE_OK) ||
+               !admin_mutations::changed(st) {
+                http_envelope::err_json(resp,409,17001,"application change failed"); return;
             }
         } else {
-            var aids_nl: u8[>..] = []; json_codec::body_str_array_nl(body, "app_ids", aids_nl);
-            var pos: i64 = 0;
-            while pos < aids_nl.len {
-                let nl = find(aids_nl[pos..], "\n");
-                let end = if nl < 0 { aids_nl.len } else { pos + nl };
-                let id_s = aids_nl[pos..end];
-                if id_s.len > 0 {
-                    let st, e = kboot_orm::db_prepare(db, "DELETE FROM applications WHERE app_key = ? AND app_id = ?");
-                    if e.is_ok() { let _ = kboot_orm::sqlite_bind_text(st, 1, ak[..]); let _ = kboot_orm::sqlite_bind_text(st, 2, id_s); let _ = kboot_orm::sqlite_step(st); kboot_orm::sqlite_finalize(st); }
-                }
-                if nl < 0 { break; }
-                pos = end + 1;
+            var ids: u8[>..] = [];
+            json_codec::body_str_array_nl(body,"app_ids",ids);
+            if !admin_mutations::batch(db,"delete_application",ak[..],ids[..],now) {
+                http_envelope::err_json(resp,409,17001,"application deletion failed"); return;
             }
         }
         http_envelope::ok_null(resp);
@@ -966,22 +854,24 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         return;
     }
 
-    if sub == "/apps/monitor/performance/nodes" {
+    if sub == "/apps/monitor/performance/nodes" || sub == "/apps/monitor/performance/get" ||
+       sub == "/apps/monitor/performance/list" {
+        var node: u8[>..] = [];
+        if kboot_http::req_query(req,"node_name",node) && node.len > 0 && node[..] != "kchat-connect" {
+            http_envelope::err_json(resp,404,10000,"node not found");
+            return;
+        }
         var out: u8[>..] = [];
-        format(out, "{\"items\":[{\"node_name\":\"im-k-node-1\",\"host\":\"127.0.0.1\",\"ws_port\":", ws_port, "}]}");
-        http_envelope::ok_json(resp, out[..]);
+        if !admin_metrics::sample(ws_port,out) {
+            http_envelope::err_json(resp,503,17000,"connect metrics unavailable");
+            return;
+        }
+        http_envelope::ok_json(resp,out[..]);
         return;
     }
 
-    if starts_with(sub, "/apps/monitor/performance/") || starts_with(sub, "/apps/clientlogs/") {
-        http_envelope::ok_json(resp, "{\"items\":[]}");
-        return;
-    }
-
-    // Bot listing belongs to the client gateway. Keep the admin surface
-    // closed instead of allowing the generic compatibility fallback below.
-    if sub == "/apps/bots/list" {
-        http_envelope::err_json(resp, 404, 10000, "not found");
+    if starts_with(sub,"/apps/clientlogs/") {
+        http_envelope::err_json(resp,503,17000,"client log collection is not configured");
         return;
     }
 
@@ -1018,22 +908,12 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
             http_envelope::err_json(resp, 400, 17001, "plugin_id required");
             return;
         }
-        let _ = ext_repo::toggle_plugin(db, ak[..], pid[..], en);
+        if !ext_repo::toggle_plugin(db,ak[..],pid[..],en) {
+            http_envelope::err_json(resp,409,17001,"plugin change failed"); return;
+        }
         http_envelope::ok_null(resp);
         return;
     }
 
-    if ends_with(sub, "/set") || ends_with(sub, "/upload") {
-        var ak: u8[>..] = []; let _ = json_codec::body_str(body, "app_key", ak);
-        if ak.len > 0 { let _ = chat_repo::set_app_config(db, ak[..], sub, body); }
-        http_envelope::ok_null(resp);
-        return;
-    }
-    if ends_with(sub, "/get") || ends_with(sub, "/list") {
-        if ends_with(sub, "/list") { http_envelope::ok_json(resp, "{\"items\":[]}"); }
-        else { http_envelope::ok_json(resp, "{}"); }
-        return;
-    }
-
-    http_envelope::ok_null(resp);
+    http_envelope::err_json(resp,404,10000,"not found");
 }

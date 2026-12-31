@@ -341,7 +341,7 @@ fn handle_connect(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
     hub.conns[idx].platform = kboot_ddd::clip(req.platform[..], 31);
 
     ext_repo::record_stat(db, req.appkey[..], "connect", 0, 1);
-    ext_repo::record_stat(db, req.appkey[..], "useractivity", 0, 1);
+    // Daily active users are counted once per account from successful userconnect logs.
     ext_repo::record_connect_log(db, req.appkey[..], tok.user_id[..], hub.conns[idx].session_id[..],
         "userconnect", "connect", "connect", "", 0, "127.0.0.1", req.platform[..]);
 
@@ -450,16 +450,18 @@ fn handle_publish(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_byt
         let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
         return;
     }
+    // A lost acknowledgement may cause a client to retry the same client_uid.
+    // Only the original commit owns delivery, activity counts and plugin events.
+    protocol::encode_publish_ack(pub_req.index, 0, sres.msg_id[..], sres.msg_time, sres.msg_seq,
+                           sres.member_count, up.client_uid[..], ack_pb);
+    let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
+    if sres.replayed { return; }
+
     hub.total_msgs += 1;
     ext_repo::record_stat(db, app_key[..], "msg", ch_type, 1);
     ext_repo::record_connect_log(db, app_key[..], sender_id[..], sess_id[..],
         "connect", "user_pub", pub_req.topic[..], pub_req.target_id[..], 0, "", "");
     ext_repo::enqueue_matching_plugin_events(db, app_key[..], sres.msg_id[..], sender_id[..], pub_req.target_id[..], ch_type, up.msg_type[..], up.msg_content[..]);
-
-    // 1. Ack sender
-    protocol::encode_publish_ack(pub_req.index, 0, sres.msg_id[..], sres.msg_time, sres.msg_seq,
-                           sres.member_count, up.client_uid[..], ack_pb);
-    let _ = send_im_msg(hub.conns[idx], protocol::CMD_PUBLISH_ACK, protocol::QOS_NO_ACK, ack_pb[..]);
 
     // 2. Push DownMsg to sender's other devices (sendbox sync)
     if has_push_target(hub,app_key[..],sender_id[..],sess_id[..]) {

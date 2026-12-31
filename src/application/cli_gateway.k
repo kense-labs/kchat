@@ -40,6 +40,22 @@ fn same_login(current: const preferences::SavedSession&, expected: const prefere
         current.authorization[..] == expected.authorization[..] && current.kchat_token[..] == expected.kchat_token[..];
 }
 
+// The old session may be the only record of a non-default wallet namespace.
+// Keep that routing hint separate from the credentials removed by sign-out.
+fn retain_route(dir: const u8[:], session: const preferences::SavedSession&) -> bool {
+    let server = session.server_url[..];
+    let route = chat_state::server_route(server,server,session.org_id[..]);
+    if route == chat_state::DEFAULT_ROUTE { return true; }
+    var raw: u8[>..] = [];
+    var prefs = preferences::Desktop { .. };
+    if !cli_storage::snapshot(dir,"desktop.json",4096,raw) ||
+       (raw.len > 0 && !preferences::load(dir,prefs)) { return false; }
+    prefs.route_server = session.server_url;
+    preferences::cpy64(prefs.route_alias,route);
+    if prefs.server_url.len == 0 && server.len <= 256 { preferences::cpy256(prefs.server_url,server); }
+    return cli_storage::save_preferences(dir,raw[..],prefs);
+}
+
 fn save_login(dir: const u8[:], session: const preferences::SavedSession&, stamp: i64, err: u8[>..]&) -> bool {
     var raw: u8[>..] = [];
     if !cli_storage::snapshot(dir,"session.json",8192,raw) { return fail(err,"Could not check the existing profile"); }
@@ -54,7 +70,7 @@ fn save_login(dir: const u8[:], session: const preferences::SavedSession&, stamp
 
 fn start_login(server: const u8[:], org: const u8[:], dir: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
     var settings = api_client::ServerSetting { .. };
-    if org.len == 0 || org.len > 64 { return fail(err, "Invalid organization"); }
+    if org.len == 0 || org.len > 64 { return fail(err, "Invalid server configuration"); }
     if !api_client::resolve_org(server, org, settings, err) { return false; }
     let c = api_client::make_client(server, settings.app_key[..], "");
     var ch = api_client::WalletChallenge { .. };
@@ -62,7 +78,7 @@ fn start_login(server: const u8[:], org: const u8[:], dir: const u8[:], out: u8[
     var raw: u8[>..] = [];
     raw.push('{');
     json_codec::jb_str(raw,"server",server,false);
-    json_codec::jb_str(raw,"orgId",org,true);
+    json_codec::jb_str(raw,"route",org,true);
     json_codec::jb_str(raw,"appKey",settings.app_key[..],true);
     json_codec::jb_str(raw,"challengeId",ch.challenge_id[..],true);
     json_codec::jb_str(raw,"pollSecret",ch.poll_secret[..],true);
@@ -80,7 +96,9 @@ fn poll_login(server: const u8[:], dir: const u8[:], out: u8[>..]&, err: u8[>..]
     var raw: u8[>..] = [];
     if !cli_profile::load_pending(dir,raw) { return fail(err,"Start with auth.login"); }
     let origin = text(raw[..],"server");
-    let org = text(raw[..],"orgId");
+    var org = text(raw[..],"route");
+    if org.len == 0 { org = text(raw[..],"orgId"); } // Sign-in started by a previous release.
+    if org.len == 0 { org.append(chat_state::DEFAULT_ROUTE); }
     let key = text(raw[..],"appKey");
     let id = text(raw[..],"challengeId");
     let secret = text(raw[..],"pollSecret");
@@ -133,7 +151,6 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
         if session.authorization.len > 0 {
             json_codec::jb_str(out,"userId",session.user_id[..],true);
             json_codec::jb_str(out,"nickname",session.nickname[..],true);
-            json_codec::jb_str(out,"orgId",session.org_id[..],true);
         }
         out.push('}');
         return true;
@@ -160,11 +177,10 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
         return true;
     }
     if name == "auth.login" || name == "auth.poll" || name == "gateway.resolve" {
-        var org = text(input,"orgId");
-        if org.len == 0 { org.append("100001"); }
+        let org = chat_state::server_route(server,server,session.org_id[..]);
         if name == "gateway.resolve" {
             var setting = api_client::ServerSetting { .. };
-            if !api_client::resolve_org(server, org[..], setting, err) { return false; }
+            if !api_client::resolve_org(server, org, setting, err) { return false; }
             out.push('{');
             json_codec::jb_str(out,"appKey",setting.app_key[..],false);
             out.append(",\"wsServers\":[");
@@ -178,7 +194,7 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
         }
         var saved = preferences::SavedSession { .. };
         if preferences::load_session(dir,saved) { return fail(err,"A session is already present. Use another profile or sign out."); }
-        if name == "auth.login" { return start_login(server,org[..],dir,out,err); }
+        if name == "auth.login" { return start_login(server,org,dir,out,err); }
         return poll_login(server,dir,out,err);
     }
     if name == "auth.cancel" {
@@ -189,10 +205,12 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
         if !preferences::load_session(dir,current) || !same_login(current,session) {
             return fail(err,"Session revoked. Profile changed during sign-out.");
         }
+        let retained = retain_route(dir,current);
         let isolated = preferences::archive_previous_outbox(dir,ws_client::now_ms());
         if !preferences::clear_session(dir) { return fail(err,"Session revoked. Could not clear local file."); }
         let _ = cli_profile::clear_pending(dir);
         if !isolated { return fail(err,"Session revoked. Pending messages could not be archived."); }
+        if !retained { return fail(err,"Signed out. Could not retain the previous server configuration."); }
     } else if name == "auth.refresh" {
         var token: u8[>..] = [];
         if !api_client::refresh_token(c,token,err) { return false; }
@@ -211,7 +229,7 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
         let n = cli_profile::size(path[..]);
         var data: u8[>..] = [];
         if !gateway_commands::valid_size(n) || !cli_profile::load_bytes(path[..],data) || data.len != n {
-            return fail(err,"Expected a readable file from 1 byte to 8 MiB");
+            return fail(err,"Expected a readable file from 1 byte to 50 MiB");
         }
         var file = api_client::UploadedFile { .. };
         if !api_client::upload_file(c,data[..],file,err) { return false; }

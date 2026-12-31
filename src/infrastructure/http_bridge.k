@@ -174,7 +174,7 @@ fn request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> b
         extract_header_ci(req.headers[..], "content-type", ctype);
         pack_mobile_headers(req.headers[..], auth);
         let raw_cap = if req.max_response_bytes <= 0 { 262144 }
-            else if req.max_response_bytes > 16777216 { 16777216 }
+            else if req.max_response_bytes > 52428800 { 52428800 }
             else { req.max_response_bytes };
         let cap: i32 = raw_cap as! i32;
         var buf: u8[>..] = [];

@@ -22,6 +22,11 @@ import server.infrastructure.ext_repo;
 import server.infrastructure.ws_hub;
 import server.infrastructure.update_proxy;
 import server.infrastructure.kfs_store;
+import server.domain.file_upload;
+import server.domain.push_delivery;
+import server.infrastructure.push_tokens;
+import server.infrastructure.fcm;
+import server.infrastructure.file_repo;
 import server.application.auth_service;
 import server.domain.admin_policy;
 import server.application.admission_service;
@@ -137,6 +142,24 @@ fn handle_internal(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var out: u8[>..] = [];
         format(out, "{\"code\":0,\"kicked\":", k, "}");
         kboot_http::resp_json(resp, 200, out[..]);
+        return;
+    }
+
+    if p == "/kchat/internal/session-status" {
+        var ak: u8[>..] = []; var uid: u8[>..] = []; var sid: u8[>..] = [];
+        if !json_codec::body_str(body,"appKey",ak) || !json_codec::body_str(body,"userId",uid) ||
+           !json_codec::body_str(body,"sessionId",sid) || sid.len == 0 {
+            http_envelope::err_json(resp,400,10007,"missing session");
+            return;
+        }
+        let now = kboot_ddd::now_ms();
+        for conn in hub.conns {
+            if conn.auth_sid[..] == sid[..] && ws_hub::push_target(conn,ak[..],uid[..],"",now) {
+                kboot_http::resp_json(resp,200,"{\"online\":true}");
+                return;
+            }
+        }
+        kboot_http::resp_json(resp,200,"{\"online\":false}");
         return;
     }
 
@@ -376,7 +399,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         json_codec::body_str_def(body, "device_id", "", dev_id);
         json_codec::body_str_def(body, "platform", "macos", plat);
         json_codec::body_str_def(body, "label", "KChat Desktop", lbl);
-        if native_login && plat[..] != "desktop" && plat[..] != "android" {
+        if native_login && plat[..] != "desktop" && plat[..] != "android" && plat[..] != "ios" {
             http_envelope::err_json(resp, 400, 18022, "unsupported platform"); return;
         }
         if !rate_limit_allow("wvf", if raw_addr.len > 0 { raw_addr[..] } else { appkey }, now) {
@@ -509,6 +532,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
 
+        if enroll { ext_repo::record_stat(db,appkey,"userreg",0,1); }
         if native_login {
             http_envelope::ok_json(resp, "{\"status\":\"authorized\"}");
             return;
@@ -603,6 +627,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         let _ = kboot_http::req_query(req,"platform",platform);
         // Display metadata only. The verifying browser can be on a different device.
         if platform[..] == "android" { plbl.clear(); plbl.append("KChat Android"); }
+        else if platform[..] == "ios" { plbl.clear(); plbl.append("KChat iOS"); }
         else { platform.clear(); }
         if pdev.len > 0 || plbl.len > 0 {
             var thash: u8[>..] = [];
@@ -660,6 +685,36 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     let me = me_buf[..];
     if chat_repo::is_user_banned(db, appkey, me) {
         http_envelope::err_json(resp, 403, 11010, "user banned");
+        return;
+    }
+
+    if sub == "/push-tokens" {
+        if req.method[..] == "DELETE" {
+            if !push_tokens::unbind(db,appkey,me,cur_sid[..]) {
+                http_envelope::err_json(resp,503,18000,"push token removal unavailable");
+                return;
+            }
+        } else if req.method[..] == "POST" {
+            var provider: u8[>..] = []; var platform: u8[>..] = []; var device_token: u8[>..] = [];
+            if !json_codec::body_str(body,"provider",provider) || provider[..] != "fcm" ||
+               !json_codec::body_str(body,"platform",platform) || (platform[..] != "android" && platform[..] != "ios") ||
+               !json_codec::body_str(body,"token",device_token) || !push_delivery::valid_token(device_token[..]) {
+                http_envelope::err_json(resp,400,10007,"invalid push registration");
+                return;
+            }
+            var registered: u8[>..] = [];
+            if !fcm::enabled() || !push_tokens::register(db,appkey,me,cur_sid[..],platform[..],device_token[..],registered) {
+                http_envelope::err_json(resp,503,18000,"push registration unavailable");
+                return;
+            }
+            let data = str("{\"registrationId\":\"",registered[..],"\"}");
+            http_envelope::ok_json(resp,data[..]);
+            return;
+        } else {
+            http_envelope::err_json(resp,405,10007,"method not allowed");
+            return;
+        }
+        http_envelope::ok_null(resp);
         return;
     }
 
@@ -768,6 +823,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 500, 18000, "session revocation failed");
             return;
         }
+        push_tokens::clear_revoked(db,appkey,me);
         let _ = ws_hub::kick_session(hub, db, appkey, me, cur_sid[..], false, "logout");
         if !ws_hub::is_user_online(hub, appkey, me) {
             ws_hub::notify_status_subscribers(hub, db, appkey, me, false);
@@ -798,6 +854,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 200, 18004, "session not found");
             return;
         }
+        push_tokens::clear_revoked(db,appkey,me);
         let _ = ws_hub::kick_session(hub, db, appkey, me, if others_only { cur_sid[..] } else { tsid[..] }, others_only, "session_revoked");
         http_envelope::ok_null(resp);
         return;
@@ -1594,13 +1651,16 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var pid: u8[>..] = []; var cid: u8[>..] = [];
         let _ = json_codec::body_str(body, "plugin_id", pid);
         let _ = json_codec::body_str(body, "channel_id", cid);
-        let ctype = json_codec::body_i64(body, "channel_type", 2) as! i32;
+        let ctype = json_codec::body_i64(body, "channel_type", 2);
         let en = json_codec::body_bool(body, "enabled", true);
-        if pid.len == 0 || cid.len == 0 {
+        if pid.len == 0 || cid.len == 0 || (ctype != 1 && ctype != 2) {
             http_envelope::err_json(resp, 400, 10007, "plugin_id and channel_id required");
             return;
         }
-        let _ = ext_repo::set_plugin_binding(db, appkey, pid[..], cid[..], ctype, en);
+        if !ext_repo::set_plugin_binding(db, appkey, pid[..], cid[..], ctype as! i32, en) {
+            http_envelope::err_json(resp, 503, 18000, "plugin binding unavailable");
+            return;
+        }
         http_envelope::ok_null(resp);
         return;
     }
@@ -1611,22 +1671,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     }
 
     http_envelope::err_json(resp, 404, 10000, "not found");
-}
-
-// kboot-http's canonical static-file check currently compares Windows paths
-// containing `\\` with a `/` separator.  The authenticated file id has already
-// been validated and looked up in `local_files`, so read that same file directly
-// on Windows while retaining kboot-http's canonical helper on POSIX hosts.
-fn serve_local_file_windows(rel: const u8[:], resp: kboot_http::Response&) -> bool {
-    var host: u8[>..] = [];
-    if !host_os(host) || host[..] != "windows" || rel.len == 0 { return false; }
-    var path: u8[>..] = [];
-    format(path, "data/files/", rel);
-    var bytes: u8[>..] = [];
-    if !read_file(path[..], bytes) { return false; }
-    kboot_http::resp_bytes(resp, 200, "application/octet-stream", bytes[..]);
-    kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=3600");
-    return true;
 }
 
 fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
@@ -1678,46 +1722,32 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
             http_envelope::err_json(resp, 403, 11010, "user banned");
             return;
         }
-        if req.body.len == 0 || req.body.len > 8388608 {
-            http_envelope::err_json(resp, 400, 15002, "file size must be 1B..8MB");
+        if !kfs_store::valid_object_size(req.body.len) {
+            http_envelope::err_json(resp, 400, 15002, "file size must be 1B..50MB");
             return;
         }
         var fid: u8[>..] = [];
         if !kboot_http::req_query(req, "id", fid) || fid.len == 0 { id_gen::rand_alnum(16, fid); }
-        if fid.len > 64 || find(fid[..], "/") >= 0 || find(fid[..], "\\") >= 0 || find(fid[..], "..") >= 0 {
+        if !file_upload::valid_id(fid[..]) {
             http_envelope::err_json(resp, 400, 15001, "invalid file id");
             return;
         }
-        var fpath: u8[>..] = []; format(fpath, "data/files/", fid[..]);
-        if !kfs_store::using_kfs() && stat_kind(fpath[..], false) != 0 {
+        let result = file_repo::upload(db, fid[..], appkey, me_buf[..], req.body[..]);
+        if result == file_upload::CONFLICT {
             http_envelope::err_json(resp, 409, 15003, "file already exists");
             return;
         }
-        let stored = if kfs_store::using_kfs() { kfs_store::put_file(appkey, me_buf[..], fid[..], req.body[..]) }
-                     else if kfs_store::enabled() { let _ = make_dir_all("data/files"); write_file(fpath[..], req.body[..]) }
-                     else { false };
-        if stored {
-            let stf, ef = kboot_orm::db_prepare(db,
-                "INSERT INTO local_files(file_id, app_key, uploader_id, size_bytes, created_time) VALUES(?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
-            if ef.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(stf, 1, fid[..]);
-                let _ = kboot_orm::sqlite_bind_text(stf, 2, appkey);
-                let _ = kboot_orm::sqlite_bind_text(stf, 3, me_buf[..]);
-                let _ = kboot_orm::sqlite_bind_int(stf, 4, req.body.len);
-                let _ = kboot_orm::sqlite_bind_int(stf, 5, kboot_ddd::now_ms());
-                let _ = kboot_orm::sqlite_step(stf);
-                kboot_orm::sqlite_finalize(stf);
-            }
-            var out: u8[>..] = [];
-            out.push('{');
-            json_codec::jb_str(out, "file_id", fid[..], false);
-            json_codec::jb_str(out, "url", str("/kchat/files/", fid[..]), true);
-            json_codec::jb_i64(out, "size", req.body.len, true);
-            out.push('}');
-            http_envelope::ok_json(resp, out[..]);
-        } else {
-            http_envelope::err_json(resp, 500, 15000, "file write failed");
+        if result != file_upload::PUBLISHED {
+            http_envelope::err_json(resp, 503, 15000, "file upload unavailable");
+            return;
         }
+        var out: u8[>..] = [];
+        out.push('{');
+        json_codec::jb_str(out, "file_id", fid[..], false);
+        json_codec::jb_str(out, "url", str("/kchat/files/", fid[..]), true);
+        json_codec::jb_i64(out, "size", req.body.len, true);
+        out.push('}');
+        http_envelope::ok_json(resp, out[..]);
         return;
     }
     if starts_with(p, "/kchat/files/") && req.method[..] == "GET" {
@@ -1736,31 +1766,25 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
             return;
         }
         let rel = p[13..];
-        var allowed = false;
-        var uploader: u8[>..] = [];
-        let stf, ef = kboot_orm::db_prepare(db, "SELECT app_key, uploader_id FROM local_files WHERE file_id = ? LIMIT 1");
-        if ef.is_ok() {
-            defer kboot_orm::sqlite_finalize(stf);
-            let _ = kboot_orm::sqlite_bind_text(stf, 1, rel);
-            if kboot_orm::sqlite_step(stf) == kboot_orm::SQLITE_ROW {
-                var owner_ak: u8[>..] = [];
-                chat_repo::col_str(stf, 0, owner_ak);
-                chat_repo::col_str(stf, 1, uploader);
-                allowed = owner_ak[..] == appkey && uploader[..] == me_buf[..];
-            }
-        }
         var file_bytes: u8[>..] = [];
-        let served_kfs = allowed && kfs_store::using_kfs() && kfs_store::get_file(appkey, uploader[..], rel, file_bytes);
-        if served_kfs {
+        if !file_repo::download(db, rel, appkey, me_buf[..], file_bytes) {
+            kboot_http::resp_empty(resp, 404);
+            return;
+        }
+        kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=3600");
+        if kfs_store::using_local() {
+            // Keep static-file caching semantics without reading the file a second time.
+            let etag = str("W/\"", file_bytes.len, "-", hash(file_bytes[..]), "\"");
+            kboot_http::resp_set_header(resp, "ETag", etag[..]);
+            kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+            if kboot_http::ends_with_fold(rel, ".svg") { kboot_http::resp_set_header(resp, "Content-Security-Policy", "sandbox"); }
+            if trim(kboot_http::req_header(req, "If-None-Match")) == etag[..] {
+                kboot_http::resp_empty(resp, 304);
+                return;
+            }
+            kboot_http::resp_bytes(resp, 200, kboot_http::mime_for_path(rel), file_bytes[..]);
+        } else {
             kboot_http::resp_bytes(resp, 200, "application/octet-stream", file_bytes[..]);
-            kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=3600");
-        } else if !allowed || !kfs_store::enabled() {
-            kboot_http::resp_empty(resp, 404);
-        } else if kfs_store::using_kfs() {
-            kboot_http::resp_empty(resp, 404);
-        } else if !serve_local_file_windows(rel, resp) &&
-                  !kboot_http::serve_static_file(req, resp, "data/files", rel, "private, max-age=3600") {
-            kboot_http::resp_empty(resp, 404);
         }
         return;
     }

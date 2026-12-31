@@ -12,7 +12,6 @@ fn page() -> const u8[:] {
 <link rel="icon" href="/admin/kchat.png" type="image/png" sizes="128x128">
 <link rel="apple-touch-icon" href="/admin/kchat.png">
 <link rel="stylesheet" href="/admin/console.css">
-<script>(function(){try{if(localStorage.getItem('kchat.theme')==='dark')document.documentElement.classList.add('dark')}catch(e){}})();</script>
 <script defer src="/admin/console.js"></script>
 </head>
 <body>
@@ -45,7 +44,7 @@ fn page() -> const u8[:] {
 </section>
 <div id="shell" hidden>
 <header><strong><img src="/admin/kchat.png" width="30" height="30" alt="">KChat</strong><span class="subtitle">管理控制台</span>
-<select id="scope" aria-label="当前应用" hidden><option value="kchat">KChat</option></select>
+<select id="scope" aria-label="当前应用" hidden></select>
 <div class="spacer"></div><button id="theme"></button><span id="identity"></span><button id="logout"></button></header>
 <aside><nav></nav><button id="fold"></button></aside>
 <main><div class="row"><h1 id="heading"></h1><div class="spacer"></div><button class="primary" id="add"></button></div>
@@ -266,6 +265,7 @@ function tool(id,name,label,action) {
   button.onclick=action;
 }
 const pages = {
+  apps:['应用管理','app_name app_key cur_user_count max_user_count created_time','创建应用'],
   users:['用户管理','nickname user_id account status created_time'],
   groups:['群组管理','group_name group_id member_count created_time'],
   sensitivewords:['敏感词','word word_type','添加敏感词'],
@@ -280,6 +280,7 @@ const titles = {
   role_type:'角色',state:'状态',parent_account:'创建人',phone:'手机',email:'邮箱',updated_time:'更新时间'
 };
 const scope=$('#scope'), query=$('#query'), content=$('#content'), modal=$('dialog');
+let morePath='', loadingMore=false;
 let session, page='apps', rows=[], visible=[], order='', direction=0, number=1, generation=0, timer;
 const fields=()=>pages[page][1].split(' ');
 const scoped=()=>!['apps','accounts'].includes(page);
@@ -435,6 +436,7 @@ async function restoreSession() {
 }
 function navigate(key) {
   page=key;
+  scope.hidden=!scoped() || !scope.options.length;
   if(innerWidth<=700) fold(true);
   document.querySelectorAll('nav button').forEach(b=>{
     if(b.dataset.key===key) b.setAttribute('aria-current','page');
@@ -452,8 +454,35 @@ function navigate(key) {
   $('#add').hidden=!add || (key==='accounts' && session.role_type!==0);
   load();
 }
+function nextPath(url, data) {
+  if(!data.has_more) return '';
+  if(!data.offset) throw Error('无效的分页标记，请刷新');
+  return url+(url.includes('?')?'&':'?')+'offset='+encodeURIComponent(data.offset);
+}
+async function loadMore() {
+  if(loadingMore || !morePath) return;
+  const version=generation, path=morePath;
+  loadingMore=true;
+  $('#more').disabled=true;
+  try {
+    const result=await request(path);
+    if(version!==generation) return;
+    const next=nextPath(path.split(/[?&]offset=/)[0],result);
+    if(next===path) throw Error('分页标记未更新，请刷新');
+    rows.push(...result.items);
+    morePath=next;
+    if(page==='apps') {
+      for(const a of result.items) scope.add(new Option(a.app_name+' · '+a.app_key,a.app_key));
+    }
+  } catch(error) {
+    if(version===generation) notify(error.message);
+  } finally {
+    if(version===generation) {loadingMore=false; render();}
+  }
+}
 async function load() {
   const version=++generation;
+  morePath=''; loadingMore=false;
   rows=[];
   $('#policy').hidden=true;
   $('#policy').replaceChildren();
@@ -463,11 +492,13 @@ async function load() {
   content.innerHTML='<div class="empty loading"><svg class="loading-mark" viewBox="0 0 100 100" aria-hidden="true"><g transform="translate(6 6) scale(.88)"><path class="loading-k" d="M33.8 14.6V46.7L47 35.8L52.2 41.3L38 54H57.4L85.8 86.4H57.3L34 61.2V72.5L17.6 86.8H14.2V34Z"/><path class="loading-k" d="M42.2 12.8H48.4L62.2 31.1L56.7 36.3L38.1 16.9L41.4 13.4Z"/><path class="loading-k" d="M55.3 12.8H65.1L72.9 22.8L66.5 27.9L55.3 13.5Z"/><path class="loading-k" d="M71.8 12.8H84.1L76.5 18.9L71.8 12.8Z"/></g></svg><span>加载中…</span></div>';
   try {
     if(page==='apps' || (scoped()&&!scope.value)) {
-      const apps=(await request('apps/list')).items;
+      const result=await request('apps/list');
+      const apps=result.items;
+      if(page==='apps') morePath=nextPath('apps/list',result);
       if(version!==generation) return;
-      const selected=scope.value;
+      const selected=scope.value || 'kchat';
       scope.replaceChildren(...apps.map(a=>new Option(a.app_name+' · '+a.app_key,a.app_key,false,a.app_key===selected)));
-      scope.hidden=!apps.length;
+      scope.hidden=!scoped() || !apps.length;
       rows=apps;
     }
     if(page!=='apps') {
@@ -484,11 +515,13 @@ async function load() {
         if(version!==generation) return;
         showPolicy(settings,params);
         rows=list.items;
+        morePath=nextPath('apps/registration-requests'+params,list);
       } else {
       const url=scoped()?'apps/'+page+'/list?app_key='+encodeURIComponent(scope.value):'accounts/list';
       const data=await request(url);
       if(version!==generation) return;
       rows=data.items;
+      morePath=nextPath(url,data);
       }
     }
     $('#add').disabled=false;
@@ -575,8 +608,8 @@ function render() {
     } else if(view!==undefined) details(slice[view]);
     else if(op!==undefined) operate(slice[op]);
   };
-  const limit=page==='sensitivewords'?200:100;
-  $('footer').innerHTML=(rows.length===limit?'仅检索当前 '+limit+' 条 · ':'')+'共 '+data.length+' 条<button id="prev"></button>'+number+' / '+last+'<button id="next"></button>';
+  $('footer').innerHTML=(morePath?'<button id="more">加载更多</button> 已加载 '+rows.length+' 条 · ':'')+(term?'匹配 ':'共 ')+data.length+' 条<button id="prev"></button>'+number+' / '+last+'<button id="next"></button>';
+  if(morePath) {$('#more').disabled=loadingMore;$('#more').onclick=loadMore;}
   tool('prev','prev','上一页',()=>{number--;render();});
   tool('next','next','下一页',()=>{number++;render();});
   $('#prev').disabled=number===1;
@@ -649,7 +682,7 @@ function fold(collapsed) {
 function theme(dark) {
   document.documentElement.classList.toggle('dark',dark);
   tool('theme',dark?'sun':'moon',dark?'浅色模式':'深色模式',()=>{
-    localStorage.setItem('kchat.theme',dark?'light':'dark');
+    try { localStorage.setItem('kchat.theme',dark?'light':'dark'); } catch {}
     theme(!dark);
   });
 }
@@ -664,11 +697,12 @@ for(const key of Object.keys(pages)) {
   $('nav').append(b);
 }
 const narrow=matchMedia('(max-width:1279px)');
-scope.value='kchat';
 scope.hidden=true;
 fold(narrow.matches);
 narrow.onchange=e=>fold(e.matches);
-theme(localStorage.getItem('kchat.theme')==='dark');
+let darkMode=false;
+try { darkMode=localStorage.getItem('kchat.theme')==='dark'; } catch {}
+theme(darkMode);
 restoreSession();
 tool('logout','logout','退出登录',logout);
 tool('refresh','refresh','刷新',load);

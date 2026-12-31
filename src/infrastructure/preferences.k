@@ -1,14 +1,18 @@
 namespace preferences;
 
 import os;
+import crypto;
+import hex;
 import std;
+import src.domain.outbox;
+import src.domain.settings_sync;
 import json;
 import src.domain.message;
 import src.domain.json_codec;
 
 // Device preferences only.
 struct Desktop {
-    dark: bool = true,
+    dark: bool = false,
     zh: bool = true,
     reduced_motion: bool = false,
     modified_return: bool = false,
@@ -16,7 +20,8 @@ struct Desktop {
     lang_manual: bool = false,
     notify_sound: bool = true,
     notify_dnd: bool = false,
-    theme_mode: i32 = 1,
+    // 0 = follow the system theme (default), 1 = dark, 2 = light.
+    theme_mode: i32 = settings_sync::DEFAULT_THEME_MODE as! i32,
     font_size_level: i32 = 1,
     compact_density: bool = false,
     sidebar_width: i32 = 0,
@@ -28,17 +33,23 @@ struct Desktop {
     notify_sound_name: u8[..32] = "Glass",
     device_id: u8[..64] = "",
     server_url: u8[..256] = "",
+    // Non-default legacy wallet scope. It remains tied to the original URL.
+    route_server: u8[..512] = "",
+    route_alias: u8[..64] = "",
     zhipu_api_key: u8[..128] = "",
     lang: i32 = -1,
     rtl_mode: i32 = message::RTL_AUTO,
     voice_engine: i32 = 0,
     voice_device: u8[..128] = "",
-    voice_model: u8[..64] = "whisper-tiny",
+    voice_model: u8[..64] = "kasr",
     voice_auto_translate: bool = false,
     screenshot_hide_window: bool = false,
 }
 
 struct OutboxEntry {
+    // Monotonic clock deadlines never cross a process restart.
+    retry_at_ms: i64 = 0,
+    retry_delay_ms: i64 = 0,
     client_uid:  u8[..128]  = "",
     target_id:   u8[..128]  = "",
     channel:     i32        = 1,
@@ -48,6 +59,7 @@ struct OutboxEntry {
 }
 
 root struct SavedOutbox {
+    scope: u8[..64] = "",
     items: OutboxEntry[>..] = [],
 }
 
@@ -251,9 +263,19 @@ fn load(dir: const u8[:], out: Desktop&) -> bool {
     out.notify_sound_name.append(if sn > 0 { sname[..sn] } else { "Glass" });
     cpy64(out.device_id, did[..]);
     cpy256(out.server_url, surl[..]);
+    var route: u8[>..] = [];
+    var origin: u8[>..] = [];
+    if !json_codec::body_str(raw[..],"route_alias",route) {
+        if !json_codec::body_str(raw[..],"org_id",route) { let _ = json_codec::body_str(raw[..],"orgId",route); }
+        origin.append(surl[..]);
+    } else { let _ = json_codec::body_str(raw[..],"route_server",origin); }
+    if route.len > 0 && route.len <= 64 && origin.len > 0 && origin.len <= 512 {
+        cpy512(out.route_server,origin[..]);
+        cpy64(out.route_alias,route[..]);
+    }
     cpy128(out.zhipu_api_key, zkey[..]);
     cpy128(out.voice_device, vdev[..]);
-    cpy64(out.voice_model, if vmod.len > 0 { vmod[..] } else { "whisper-tiny" });
+    cpy64(out.voice_model, if vmod.len > 0 { vmod[..] } else { "kasr" });
     return true;
 }
 
@@ -282,6 +304,10 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_str(buf, "notify_sound_name", if prefs.notify_sound_name.len > 0 { prefs.notify_sound_name[..] } else { "Glass" }, true);
     json_codec::jb_str(buf, "device_id", prefs.device_id[..], true);
     json_codec::jb_str(buf, "server_url", prefs.server_url[..], true);
+    if prefs.route_server.len > 0 && prefs.route_alias.len > 0 {
+        json_codec::jb_str(buf, "route_server", prefs.route_server[..], true);
+        json_codec::jb_str(buf, "route_alias", prefs.route_alias[..], true);
+    }
     json_codec::jb_str(buf, "zhipu_api_key", prefs.zhipu_api_key[..], true);
     let eff_lang = if prefs.lang >= 0 { prefs.lang } else if prefs.zh { message::LANG_ZH } else { message::LANG_EN };
     let lang_code = if eff_lang == message::LANG_FA { "fa" } else if eff_lang == message::LANG_ZH { "zh" } else { "en" };
@@ -289,7 +315,7 @@ fn save(dir: const u8[:], prefs: Desktop) -> bool {
     json_codec::jb_i64(buf, "rtl_mode", prefs.rtl_mode, true);
     json_codec::jb_i64(buf, "voice_engine", prefs.voice_engine, true);
     json_codec::jb_str(buf, "voice_device", prefs.voice_device[..], true);
-    json_codec::jb_str(buf, "voice_model", if prefs.voice_model.len > 0 { prefs.voice_model[..] } else { "whisper-tiny" }, true);
+    json_codec::jb_str(buf, "voice_model", if prefs.voice_model.len > 0 { prefs.voice_model[..] } else { "kasr" }, true);
     json_codec::jb_bool(buf, "voice_auto_translate", prefs.voice_auto_translate, true);
     json_codec::jb_bool(buf, "screenshot_hide_window", prefs.screenshot_hide_window, true);
     buf.append("}\n");
@@ -307,19 +333,63 @@ fn archive_previous_outbox(dir: const u8[:], stamp: i64) -> bool {
     return !file_exists(dated) && os::rename_file(path, dated);
 }
 
+fn outbox_scope(server: const u8[:], org: const u8[:], app: const u8[:], user: const u8[:]) -> u8[..64] {
+    var scope: u8[..64] = "";
+    if server.len == 0 || app.len == 0 || user.len == 0 { return scope; }
+    let identity = str(server.len, "/", server, org.len, "/", org, app.len, "/", app, user);
+    let digest = crypto::sha256(identity[..]);
+    var encoded: u8[>..] = [];
+    hex::encode(encoded, digest[..]);
+    scope.append(encoded[..]);
+    return scope;
+}
+
+// Both desktop and CLI must resolve the same account even though the CLI
+// strips trailing slashes. A legacy profile-wide drafts.json has no owner.
+fn account_draft_dir(base: const u8[:], server: const u8[:], org: const u8[:],
+                     app: const u8[:], user: const u8[:]) -> u8[>..] {
+    var end = server.len;
+    while end > 0 && server[end-1] == '/' { end -= 1; }
+    let key = outbox_scope(server[..end],if org.len == 0 { "100001" } else { org },app,user);
+    if base.len == 0 || key.len != 64 { return []; }
+    return str(base,"/accounts/",key[..]);
+}
+
+// Local commands are also usable without signing in. Never select a signed-in
+// account's drafts (including older unscoped files) for these commands.
+fn local_draft_dir(base: const u8[:], server: const u8[:]) -> u8[>..] {
+    if base.len == 0 { return []; }
+    var digest: u8[>..] = [];
+    crypto::sha256_hex(server,digest);
+    return str(base,"/local-drafts/",digest[..]);
+}
+
 fn load_outbox(dir: const u8[:], out: SavedOutbox&) -> bool {
     out.items.clear();
+    out.scope.clear();
     if dir.len == 0 { return false; }
     let path = str(dir, "/outbox.json");
-    if stat_kind(path, false) != 1 || stat_size(path, false) > 131072 { return false; }
+    if stat_kind(path, false) != 1 || stat_size(path, false) > outbox::MAX_FILE_BYTES { return false; }
     var raw: u8[>..] = [];
     if !read_file(path, raw) { return false; }
     var nodes: json::Node[>..] = [];
     var dec: u8[>..] = [];
     let root, perr = json::parse(raw[..], nodes, dec);
     if perr.len > 0 || !root { return false; }
+    if json_codec::j_i64(root, "version", 0) != 1 { return false; }
+    if json::member(root, "scope") {
+        var scope: u8[>..] = [];
+        json_codec::j_str_def(root, "scope", "", scope);
+        if scope.len != 64 { return false; }
+        out.scope.append(scope[..]);
+    }
+    let arr = json::member(root, "items");
+    guard arr else { return false; }
     decode_outbox(root, out.items);
-    return true;
+    match arr.val {
+        Arr a => { return a.count == out.items.len; },
+        _ => { return false; },
+    }
 }
 
 fn decode_outbox(root: json::Node?, items: OutboxEntry[>..]&) {
@@ -328,24 +398,34 @@ fn decode_outbox(root: json::Node?, items: OutboxEntry[>..]&) {
     json::each(arr) { elem =>
         var it = OutboxEntry { .. };
         var tmp: u8[>..] = [];
-        json_codec::j_str_def(elem, "client_uid", "", tmp); cpy128(it.client_uid, tmp[..]);
+        json_codec::j_str_def(elem, "client_uid", "", tmp);
+        var valid = tmp.len > 0 && tmp.len <= 128;
+        cpy128(it.client_uid, tmp[..]);
         json_codec::j_str_def(elem, "target_id", "", tmp); cpy128(it.target_id, tmp[..]);
-        it.channel = json_codec::j_i64(elem, "channel", 1) as! i32;
+        valid = valid && tmp.len > 0 && tmp.len <= 128;
+        let channel = json_codec::j_i64(elem, "channel", 1);
+        valid = valid && (channel == 1 || channel == 2);
+        if valid { it.channel = channel as! i32; }
         json_codec::j_str_def(elem, "msg_type", "", tmp); cpy64(it.msg_type, tmp[..]);
+        valid = valid && tmp.len <= 64;
         json_codec::j_str_def(elem, "msg_content", "", tmp);
-        let n = if tmp.len > 4096 { 4096 } else { tmp.len };
-        it.msg_content.append(tmp[..n]);
+        valid = valid && tmp.len <= 4096;
+        if valid { it.msg_content.append(tmp[..]); }
         it.created_ms = json_codec::j_i64(elem, "created_ms", 0);
-        if it.client_uid.len > 0 && it.target_id.len > 0 && items.len < 64 { items.push(it); }
+        if valid && items.len < outbox::OUTBOX_CAPACITY { items.push(it); }
     };
 }
 
 fn save_outbox(dir: const u8[:], src: const SavedOutbox&) -> bool {
     if dir.len == 0 || !make_dir_all(dir) { return false; }
     var buf: u8[>..] = [];
-    buf.append("{\"version\":1,\"items\":[");
+    if src.items.len > outbox::OUTBOX_CAPACITY || (src.scope.len > 0 && src.scope.len != 64) { return false; }
+    buf.append("{\"version\":1");
+    if src.scope.len > 0 { json_codec::jb_str(buf, "scope", src.scope[..], true); }
+    buf.append(",\"items\":[");
     encode_outbox_items(src.items[..], buf);
     buf.append("]}\n");
+    if buf.len > outbox::encoded_limit(src.items.len) { return false; }
     return write_file_atomic(str(dir, "/outbox.json"), buf[..]);
 }
 
@@ -371,7 +451,7 @@ fn load_drafts(dir: const u8[:], out: SavedDrafts&) -> bool {
     out.saved_faces.clear();
     if dir.len == 0 { return false; }
     let path = str(dir, "/drafts.json");
-    if stat_kind(path, false) != 1 || stat_size(path, false) > 4194304 { return false; }
+    if stat_kind(path, false) != 1 || stat_size(path, false) > outbox::MAX_DRAFT_BYTES { return false; }
     var raw: u8[>..] = [];
     if !read_file(path, raw) { return false; }
     var nodes: json::Node[>..] = [];

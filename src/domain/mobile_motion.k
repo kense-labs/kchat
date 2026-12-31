@@ -263,9 +263,8 @@ fn lerp_i32(a: i32, b: i32, t_milli: i32) -> i32
 {
     if t_milli == 0 { return a; }
     if t_milli == 1000 { return b; }
-    let d: i64 = b - a;
-    let tm: i64 = t_milli;
-    return a + (((d * tm) / 1000) as! i32);
+    // The largest product is 20,000 * 999, within i32.
+    return a + ((b - a) * t_milli) / 1000;
 }
 
 fn scale_alpha_u8(base_alpha: i32, t_milli: i32) -> i32

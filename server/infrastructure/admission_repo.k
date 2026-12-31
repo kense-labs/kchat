@@ -3,6 +3,8 @@ namespace admission_repo;
 import std;
 import kboot_orm;
 import server.domain.admin_policy;
+import server.domain.admin_page;
+import server.infrastructure.admin_directory;
 import server.domain.json_codec;
 import server.infrastructure.chat_repo;
 
@@ -71,22 +73,31 @@ fn decide(db: const kboot_orm::Db&, app: const u8[:], id: i64, decision: i64, ac
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
-fn requests(db: const kboot_orm::Db&, app: const u8[:], out: u8[>..]&) -> bool {
+fn requests(db: const kboot_orm::Db&, app: const u8[:], page: admin_page::Page&, out: u8[>..]&) -> bool {
     let st, e = kboot_orm::db_prepare(db,
-        "SELECT id,source,subject,state,created_time,reviewed_by,reviewed_time FROM registration_requests WHERE app_key=? ORDER BY CASE WHEN state=1 THEN 0 ELSE 1 END,id DESC LIMIT 100");
+        "SELECT id,source,subject,state,created_time,reviewed_by,reviewed_time FROM registration_requests WHERE app_key=? AND ((state=1 AND ?=1 AND id<?) OR (state!=1 AND (?=1 OR id<?))) ORDER BY CASE WHEN state=1 THEN 0 ELSE 1 END,id DESC LIMIT ?");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app);
+    let pending: i64 = if page.pending { 1 } else { 0 };
+    if kboot_orm::sqlite_bind_text(st, 1, app) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 2, pending) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 3, page.before_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 4, pending) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 5, page.before_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st, 6, admin_page::fetch_count(page.size)) != kboot_orm::SQLITE_OK { return false; }
     out.append("{\"items\":[");
-    var first = true;
+    var count: i64 = 0;
     var step = kboot_orm::sqlite_step(st);
     while step == kboot_orm::SQLITE_ROW {
         var source: u8[>..] = []; var subject: u8[>..] = []; var actor: u8[>..] = [];
         chat_repo::col_str(st, 1, source);
         chat_repo::col_str(st, 2, subject);
         chat_repo::col_str(st, 5, actor);
-        if !first { out.push(','); }
-        first = false;
+        if count == page.size { page.more = true; break; }
+        if count > 0 { out.push(','); }
+        count += 1;
+        page.before_id = kboot_orm::sqlite_col_int(st, 0);
+        page.pending = kboot_orm::sqlite_col_int(st, 3) == 1;
         out.push('{');
         json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
         json_codec::jb_str(out, "source", source[..], true);
@@ -98,6 +109,6 @@ fn requests(db: const kboot_orm::Db&, app: const u8[:], out: u8[>..]&) -> bool {
         out.push('}');
         step = kboot_orm::sqlite_step(st);
     }
-    out.append("]}");
-    return step == kboot_orm::SQLITE_DONE;
+    admin_directory::finish(page, out);
+    return page.more || step == kboot_orm::SQLITE_DONE;
 }

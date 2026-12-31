@@ -79,3 +79,14 @@ fn current_reply(active: bool, generation: i64, reply: i64) -> bool
 {
     return active && generation >= 0 && reply == generation;
 }
+
+// Only a second Back press within the visible warning window may leave with unsent files.
+fn warn_before_exit(count: i64, warned_ms: i64, now_ms: i64) -> bool
+    ensures no_files: count > 0 || !result
+    ensures first_warning: count <= 0 || warned_ms > 0 || result
+    ensures confirmed: result || count <= 0 || (warned_ms > 0 && now_ms >= warned_ms && now_ms - warned_ms <= 2500)
+{
+    if count <= 0 { return false; }
+    if warned_ms <= 0 || now_ms < warned_ms { return true; }
+    return now_ms - warned_ms > 2500;
+}

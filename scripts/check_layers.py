@@ -42,7 +42,7 @@ def check_root(root_name: str) -> list[str]:
         if not layer_dir.exists():
             errors.append(f"missing DDD layer directory: {layer_dir}/")
             continue
-        for path in sorted(layer_dir.glob("*.k")):
+        for path in sorted(layer_dir.rglob("*.k")):
             text = path.read_text(encoding="utf-8")
             for module in re.findall(r"^import ([.\w]+);", text, re.M):
                 if module.startswith(f"{root_name}."):

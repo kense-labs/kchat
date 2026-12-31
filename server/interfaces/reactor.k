@@ -43,7 +43,9 @@ fn serve<OnStep>(host: const u8[:], port: i32, tick_interval_ms: i32) -> i32 {
     kboot_http::reactor_set_keepalive_timeout(rh, scfg.keepalive_timeout_ms);
     kboot_http::reactor_set_read_timeout(rh, scfg.read_timeout_ms);
 
-    let p_arena_cap: i64 = 16777216;
+    // Partial request buffering must hold a complete maximum-size upload while
+    // the HTTP parser waits for the next socket read.
+    let p_arena_cap: i64 = 52428800;
     var last_tick = kboot_ddd::now_ms();
     let wait_ms: i32 = if tick_interval_ms > 0 && tick_interval_ms < 100 { tick_interval_ms } else { 100 };
 

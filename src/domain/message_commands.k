@@ -31,8 +31,8 @@ fn valid_text_size(text_bytes: i64, payload_bytes: i64) -> bool
 fn register(ops: cli_contract::Operation[>..]&) {
     cli_contract::add(ops, "messages.compose", "Send 1 to 9 local paths (PNG and JPEG as photos), then optional text. Wait for each receipt in order", "target:string,channel?:integer,files:array,text?:string,clientUid?:string", true, true);
     cli_contract::add(ops, "messages.send", "Send text to a peer (channel 1) or group (2), optionally as a reply", "target:string,channel?:integer,text:string,replyTo?:string,replyPreview?:string,mentionAll?:boolean,clientUid?:string", true, true);
-    cli_contract::add(ops, "messages.send-file", "Upload and send a local file up to 8 MiB", "target:string,channel?:integer,path:string,clientUid?:string", true, true);
-    cli_contract::add(ops, "messages.send-image", "Upload and send a local PNG or JPEG up to 8 MiB", "target:string,channel?:integer,path:string,clientUid?:string", true, true);
+    cli_contract::add(ops, "messages.send-file", "Upload and send a local file up to 50 MiB", "target:string,channel?:integer,path:string,clientUid?:string", true, true);
+    cli_contract::add(ops, "messages.send-image", "Upload and send a local PNG or JPEG up to 50 MiB", "target:string,channel?:integer,path:string,clientUid?:string", true, true);
     cli_contract::add(ops, "messages.forward", "Forward a visible text, file or image message", "messageId:string,target:string,channel?:integer,clientUid?:string", true, true);
     cli_contract::add(ops, "messages.get", "Get a visible message by ID", "messageId:string", false, true);
     cli_contract::add(ops, "messages.history", "List up to 100 messages before a sequence or Unix time in ms", "target:string,channel?:integer,limit?:integer,beforeSeq?:integer,beforeTime?:integer", false, true);

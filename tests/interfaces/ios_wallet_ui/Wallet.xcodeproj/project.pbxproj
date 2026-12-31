@@ -1,0 +1,21 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  800000000000000000000001 = {isa = PBXProject; buildConfigurationList = 800000000000000000000010; compatibilityVersion = "Xcode 14.0"; mainGroup = 800000000000000000000002; productRefGroup = 800000000000000000000003; projectDirPath = ""; targets = (800000000000000000000006,); };
+  800000000000000000000002 = {isa = PBXGroup; children = (800000000000000000000003,800000000000000000000004,); sourceTree = "<group>"; };
+  800000000000000000000003 = {isa = PBXGroup; children = (800000000000000000000005,); name = Products; sourceTree = "<group>"; };
+  800000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletTests.swift; sourceTree = "<group>"; };
+  800000000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WalletUI.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+  800000000000000000000006 = {isa = PBXNativeTarget; buildConfigurationList = 800000000000000000000011; buildPhases = (800000000000000000000007,); buildRules = (); dependencies = (); name = WalletUI; productName = WalletUI; productReference = 800000000000000000000005; productType = "com.apple.product-type.bundle.ui-testing"; };
+  800000000000000000000007 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (800000000000000000000008,); runOnlyForDeploymentPostprocessing = 0; };
+  800000000000000000000008 = {isa = PBXBuildFile; fileRef = 800000000000000000000004; };
+  800000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (800000000000000000000012,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  800000000000000000000011 = {isa = XCConfigurationList; buildConfigurations = (800000000000000000000013,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  800000000000000000000012 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; CLANG_ENABLE_MODULES = YES; }; };
+  800000000000000000000013 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = local.test.KChatWalletUI; PRODUCT_NAME = WalletUI; GENERATE_INFOPLIST_FILE = YES; TARGETED_DEVICE_FAMILY = 1; TEST_TARGET_BUNDLE_IDENTIFIER = com.kenselabs.kchat; }; };
+ };
+ rootObject = 800000000000000000000001;
+}

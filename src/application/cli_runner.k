@@ -111,7 +111,12 @@ fn execute(c: const Catalog&, idx: i64, input: const u8[:], dir: const u8[:], ov
         if active { return error(out,"gateway_mismatch","Use the session's original gateway or a different --profile",4); }
         return error(out,"sign_in_required","Run kchat auth login --confirm",4);
     }
-    if !usable { saved = preferences::SavedSession { .. }; }
+    if !usable {
+        saved = preferences::SavedSession { .. };
+        if name == "auth.login" || name == "gateway.resolve" {
+            preferences::cpy64(saved.org_id,chat_state::server_route(server,prefs.route_server[..],prefs.route_alias[..]));
+        }
+    }
     preferences::cpy512(saved.server_url,server);
     var result: u8[>..] = [];
     let ok = if idx < c.gateway_end { cli_gateway::execute(name,input,saved,dir,result,err) }

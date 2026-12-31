@@ -8,6 +8,7 @@ import json;
 import http.client;
 import src.infrastructure.http_bridge;
 import src.domain.json_codec;
+import src.domain.push_registration;
 
 struct StrItem {
     val: u8[..256] = "",
@@ -152,8 +153,13 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
     }
     req.allow_private = true;
     req.connect_timeout_ms = 5000;
-    req.timeout_ms = if starts_with(path, "/kchat/v1/attachments") { 45000 } else { 10000 };
-    req.max_response_bytes = 8388608;
+    let is_file_transfer = find(path, "/kchat/v1/attachments") >= 0 || find(path, "/kchat/files/") >= 0;
+    req.timeout_ms = if is_file_transfer { 45000 } else { 10000 };
+    // Attachment downloads return the original object and may be 50 MiB.
+    // Keep ordinary API responses at the smaller defensive bound.
+    req.max_response_bytes = if starts_with(path, "/kchat/v1/attachments") || starts_with(path, "/kchat/files/") {
+        52428800
+    } else { 8388608 };
     if content_type.len > 0 {
         req.headers.append("Content-Type: ");
         req.headers.append(content_type);
@@ -216,6 +222,36 @@ fn post_envelope(c: const ApiClient&, path: const u8[:], json_body: const u8[:],
     return json_codec::check_envelope(body_out[..], err);
 }
 
+fn decode_push_reply(body: const u8[:], binding: bool, registration_id: u8[..24]&, err: u8[>..]&) -> bool {
+    registration_id.clear();
+    if !json_codec::check_envelope(body, err) { return false; }
+    if !binding { return true; }
+    var id: u8[>..] = [];
+    if !json_codec::data_str(body, "registrationId", id) || !push_registration::valid_registration_id(id[..]) {
+        err.append("Missing or invalid push registration ID");
+        return false;
+    }
+    registration_id.append(id[..]);
+    return true;
+}
+
+fn update_push_token(c: const ApiClient&, token: const u8[:], registration_id: u8[..24]&, err: u8[>..]&) -> bool {
+    registration_id.clear();
+    if token.len > 4096 || c.auth_token.len == 0 { return false; }
+    let path = "/kchat/v1/push-tokens";
+    var reply: u8[>..] = [];
+    if token.len == 0 {
+        return do_http(c, "DELETE", path, "", "", "", reply, err) &&
+               decode_push_reply(reply[..], false, registration_id, err);
+    }
+    var payload: u8[>..] = [];
+    payload.append("{\"platform\":\"android\",\"provider\":\"fcm\"");
+    json_codec::jb_str(payload, "token", token, true);
+    payload.push('}');
+    return do_http(c, "POST", path, "application/json", payload[..], "", reply, err) &&
+           decode_push_reply(reply[..], true, registration_id, err);
+}
+
 fn health_check(base_url: const u8[:], err: u8[>..]&) -> bool {
     let c = make_client(base_url, "", "");
     var body: u8[>..] = [];
@@ -234,7 +270,7 @@ fn resolve_org(base_url: const u8[:], org_id: const u8[:], out: ServerSetting&, 
     var plain: u8[>..] = [];
     if !json_codec::data_str(body[..], "server_info_plain", plain) || plain.len == 0 {
         err.clear();
-        err.append("organization not found (server_info_plain empty)");
+        err.append("KChat is unavailable at this server address.");
         return false;
     }
     var nodes: json::Node[>..] = [];
@@ -242,7 +278,7 @@ fn resolve_org(base_url: const u8[:], org_id: const u8[:], out: ServerSetting&, 
     let root, perr = json::parse(plain[..], nodes, dec);
     if perr.len > 0 || !root {
         err.clear();
-        err.append("invalid server_info_plain JSON");
+        err.append("Invalid KChat server response.");
         return false;
     }
     var ak_tmp: u8[>..] = [];
@@ -320,13 +356,14 @@ fn wallet_verify(c: const ApiClient&, challenge_id: const u8[:], address: const 
     return true;
 }
 
-fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: const u8[:], status_out: u8[>..]&, out: AuthResult&, err: u8[>..]&, device_id: const u8[:] = "", android: bool = false) -> bool {
+fn wallet_poll(c: const ApiClient&, challenge_id: const u8[:], poll_secret: const u8[:], status_out: u8[>..]&, out: AuthResult&, err: u8[>..]&, device_id: const u8[:] = "", platform: const u8[:] = "") -> bool {
     status_out.clear();
     out = AuthResult { .. };
     var body: u8[>..] = [];
     var path: u8[>..] = [];
     format(path, "/kchat/v1/auth/wallet/poll?id=", challenge_id, "&secret=", poll_secret);
-    if android { path.append("&platform=android"); }
+    if platform == "ios" { path.append("&platform=ios"); }
+    else if platform == "android" { path.append("&platform=android"); }
     if device_id.len > 0 {
         path.append("&device_id=");
         path.append(device_id);

@@ -1,4 +1,8 @@
-K ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" k
+export PATH := $(PATH):$(HOME)/.local/bin:/opt/homebrew/bin
+K_BIN ?= $(if $(wildcard ../klang/build/k),$(abspath ../klang/build/k),k)
+K ?= $(K_BIN)
+export K_BIN
+export K_OFFLINE := 1
 KACT ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kact
 KFIK ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kfik
 KMOBILE ?= ../kmobile/build/kmobile
@@ -11,14 +15,31 @@ lock:
 
 build: build-server build-client build-cli
 
+.PHONY: stage-kasr test-dictation test-desktop-dictation test-windows-sqlite-binding
+stage-kasr:
+	bash scripts/ci/stage-kasr.sh build/kasr
+
+test-windows-sqlite-binding:
+	python3 -B scripts/ci/test-windows-sqlite-binding.py
+
+KASR_PUBLIC_WAV ?= $(abspath ../kchat-asr-lab/build/audio/public.wav)
+test-desktop-dictation: stage-kasr
+	KASR_PUBLIC_WAV="$(KASR_PUBLIC_WAV)" K_BIN="$(K)" python3 -B tests/interfaces/desktop_dictation.py
+
+test-dictation: stage-kasr
+	$(K) build --locked --offline dictation_test.k -o build/dictation_test
+	KASR_PUBLIC_WAV="$(KASR_PUBLIC_WAV)" ./build/dictation_test
+
 .PHONY: build-cli install-cli
 build-cli: build/cli/kchat
+	bash scripts/ci/stage-kasr.sh build/cli/kasr
 
 build/cli/kchat: cli_main.k k.kcl k.lock Makefile $(shell find src -name '*.k')
 	@mkdir -p build/cli
 	$(K) build --locked --offline cli_main.k -o build/cli/kchat
 
 install-cli: build-cli
+	bash scripts/ci/stage-kasr.sh "$(HOME)/.local/share/kchat/kasr"
 	install -d "$(HOME)/.local/bin"
 	install -m 755 build/cli/kchat "$(HOME)/.local/bin/kchat"
 
@@ -34,7 +55,7 @@ build/kchat-server: server_main.k assets/kchat-flat-128.png assets/auth-bg.png k
 
 # Cold -O2 desktop builds can take longer than the kact readiness window.
 # Build once before starting the supervisor, then let kact track input changes.
-build-client: build/kchat
+build-client: build/kchat stage-kasr
 
 build/kchat: server/domain/eth_wallet.k scripts/ci/build-client-offline.sh main.k k.kcl k.lock Makefile $(shell find src assets -type f ! -name 'cli_*.k' ! -name '*_commands.k' ! -name 'kchat_cli.k')
 	@mkdir -p build
@@ -73,23 +94,49 @@ check: layers
 	$(K) check --locked --offline pb_test.k
 	$(K) check --locked --offline draft_writer_test.k
 	$(K) check --locked --offline session_test.k
+	$(K) check --locked --offline storage_test.k
+	$(K) check --locked --offline outbox_test.k
+	$(K) check --locked --offline plugin_test.k
+	$(K) check --locked --offline plugin_live.k
+	$(K) check --locked --offline push_test.k
+	$(K) check --locked --offline push_live.k
+	$(K) check --locked --offline observability_test.k
+	$(K) check --locked --offline soak_live.k
+	$(K) check --locked --offline soak_test.k
+	$(K) check --locked --offline lan_live.k
 	$(K) check --locked --offline ui_test.k
 	$(K) check --locked --offline update_e2e.k
 	$(K) check --locked --offline e2e_live.k
 	$(K) check --locked --offline session_live.k
+	$(K) check --locked --offline dictation_test.k
 	$(K) check --locked --offline mobile_main.k
 	$(K) check --locked --offline mobile_test.k
+	$(K) check --locked --offline mobile_alert_test.k
 	$(K) verify --locked --offline src/domain/unread.k --solver builtin --stats
 	$(K) verify --locked --offline server/domain/admin_policy.k --solver builtin --stats
 
-build/ui_test: scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server -name '*.k')
+build/ui_test: scripts/ci/ui-test-cc.sh ui_test.k k.kcl k.lock Makefile $(shell find src server tests/application -name '*.k')
 	@mkdir -p build
 	$(K) build --locked --offline --debug -O2 --cc "$(CURDIR)/scripts/ci/ui-test-cc.sh" ui_test.k -o build/ui_test
 
 test: layers build/ui_test
+	$(K) build --locked --offline --debug storage_test.k -o build/storage_test
+	./build/storage_test
+	$(K) build --locked --offline --debug outbox_test.k -o build/outbox_test
+	./build/outbox_test
+	$(K) build --locked --offline --debug plugin_test.k -o build/plugin_test
+	./build/plugin_test
+	$(K) build --locked --offline --debug push_test.k -o build/push_test
+	./build/push_test
+	$(K) build --locked --offline --debug soak_test.k -o build/soak_test
+	./build/soak_test
+	python3 -B scripts/test_soak_output.py
+	$(K) build --locked --offline --debug observability_test.k -o build/observability_test
+	./build/observability_test
 	$(K) build --locked --offline device_wallet_test.k -O2 -o build/device_wallet_test
 	./build/device_wallet_test
 	python3 -B scripts/test_e2e_ports.py
+	python3 -B scripts/test_metal_samples.py
 	@set -e; for entry in cli_test.k cli_*_test.k; do \
 	  $(K) --locked --offline --debug "$$entry"; done
 	# The large client-state fixtures exceed TinyCC's expression stack.
@@ -108,8 +155,10 @@ test: layers build/ui_test
 
 # Build the live test clients before the final server/desktop freshness
 # check. A long native build must not consume kact's readiness window.
-LIVE_INPUTS := k.kcl k.lock $(shell find server src -name '*.k')
-build/e2e_live build/cli_live build/session_live build/admission_live: build/%: %.k $(LIVE_INPUTS)
+LIVE_INPUTS := k.kcl k.lock $(shell find server src tests/server -name '*.k')
+build/lan_live: tests/application/lan.k tests/live_wallet.k
+build/soak_live: tests/application/soak.k tests/live_wallet.k
+build/e2e_live build/cli_live build/session_live build/admission_live build/plugin_live build/push_live build/soak_live build/lan_live: build/%: %.k $(LIVE_INPUTS)
 	@mkdir -p build
 	$(K) build --locked --offline $< -O0 -o $@
 
@@ -117,7 +166,7 @@ e2e: layers build/e2e_live build/cli_live build/session_live build/admission_liv
 	$(MAKE) build
 	python3 -B scripts/check_e2e_ports.py "$(KACT_PORT)"
 	@set -e; test_dir=$$(mktemp -d build/e2e.XXXXXXXX); export KCHAT_ADMIN_INITIAL_PASSWORD=$$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))'); \
-	  KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
+	  KCHAT_STORAGE_DIR="$(CURDIR)/$$test_dir/objects" KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL=$$test_dir/kchat.db $(KACT) up --port $(KACT_PORT) --arg db_path=$$test_dir/kchat.db >build/kchat_kact_e2e.log 2>&1 & up_pid=$$!; \
 	  trap 'if kill -0 $$up_pid 2>/dev/null; then $(KACT) down --port $(KACT_PORT) >/dev/null 2>&1 || kill $$up_pid; fi; wait $$up_pid || true; rm -r "$$test_dir"' EXIT; \
 	  sleep 2; kill -0 $$up_pid; $(KACT) wait --port $(KACT_PORT) --timeout 600; \
 	  test -s "$$test_dir/kchat.db"; \
@@ -127,6 +176,78 @@ e2e: layers build/e2e_live build/cli_live build/session_live build/admission_liv
 	  wait_for_api; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live; \
 	  KCHAT_ADMIN_TEST_DB=isolated python3 -B scripts/test_admin_console.py
+
+.PHONY: test-storage test-storage-upgrade test-plugins test-push test-observability check-proofs release-check android-live test-soak
+SOAK_MODE ?= short
+test-soak: build/soak_live build-server
+	python3 -B -u scripts/test_soak.py --mode "$(SOAK_MODE)"
+
+.PHONY: test-lan test-ios-wallet test-ios-system test-ios-update test-ios-migration test-android-alerts test-android-dictation test-metal
+test-lan: build/lan_live build-server
+	python3 -B -u scripts/test_lan.py
+
+test-ios-wallet: build-server stage-kasr
+	K_BIN="$(K)" KMOBILE_BIN="$(KMOBILE)" python3 -B -u tests/interfaces/ios_wallet.py
+
+test-ios-system: build-server stage-kasr
+	K_BIN="$(K)" KMOBILE_BIN="$(KMOBILE)" python3 -B -u tests/interfaces/ios_system.py
+
+test-ios-update: build-server stage-kasr
+	K_BIN="$(K)" KMOBILE_BIN="$(KMOBILE)" python3 -B -u tests/interfaces/ios_update.py
+
+test-ios-migration: build-server stage-kasr
+	K_BIN="$(K)" KMOBILE_BIN="$(KMOBILE)" python3 -B -u tests/interfaces/ios_system.py --migration
+
+test-android-alerts: stage-kasr
+	KMOBILE_BUNDLE_FILE="$(CURDIR)/build/kasr/zh.tzf" K_BIN="$(K)" KMOBILE_BIN="$(KMOBILE)" python3 -B -u scripts/test_android_alerts.py
+
+test-android-dictation: stage-kasr
+	KASR_PUBLIC_WAV="$(KASR_PUBLIC_WAV)" KMOBILE_BUNDLE_FILE="$(CURDIR)/build/kasr/zh.tzf" K_BIN="$(K)" KMOBILE_BIN="$(KMOBILE)" python3 -B -u scripts/test_android_dictation.py
+
+test-metal:
+	bash scripts/ci/build-client-offline.sh --release "$(K)"
+	python3 -B scripts/test_metal_frames.py
+
+test-observability: layers build/plugin_live build-server
+	KCHAT_OBSERVABILITY_TEST_POSTGRES=1 python3 -B -u scripts/test_observability.py
+
+android-live:
+	K="$(K)" KMOBILE="$(KMOBILE)" bash scripts/android-emulator-live.sh
+	K="$(K)" bash scripts/android-network-live.sh
+
+test-push: layers build/push_live build-server
+	KCHAT_PUSH_TEST_POSTGRES=1 python3 -B -u scripts/test_push_delivery.py
+
+test-plugins: layers build/plugin_live build-server
+	python3 -B -u scripts/test_plugin_dispatch.py
+
+test-storage: layers build/e2e_live build/cli_live build/admission_live build-server build-cli
+	python3 -B -u scripts/test_storage_matrix.py
+
+test-storage-upgrade: build-server
+	python3 -B -u scripts/test_storage_upgrade.py
+
+check-proofs:
+	K_BIN="$(K)" bash scripts/ci/verify-native.sh
+
+# All live tests own the same kfik ports. Always run them sequentially.
+release-check:
+	$(MAKE) check
+	$(MAKE) test
+	$(MAKE) test-dictation
+	$(MAKE) check-proofs
+	$(MAKE) check-models
+	$(MAKE) android-test
+	$(MAKE) e2e
+	$(MAKE) test-storage
+	$(MAKE) test-storage-upgrade
+	$(MAKE) test-plugins
+	$(MAKE) test-push
+	$(MAKE) test-observability
+	$(MAKE) test-lan
+	$(MAKE) test-soak
+	KCHAT_TEST_POSTGRES=1 KCHAT_TEST_STACK=1 $(MAKE) test-redis
+	python3 -B scripts/test_smoke.py
 
 .PHONY: test-redis
 test-redis:
@@ -140,6 +261,7 @@ clean:
 
 .PHONY: macos-app
 macos-app: build-client
+	bash scripts/ci/stage-kasr.sh build/KChat.app/Contents/Resources/kasr
 	mkdir -p build/KChat.app/Contents/MacOS build/KChat.app/Contents/Resources
 	cp build/kchat build/KChat.app/Contents/MacOS/
 	cp assets/KChat.icns build/KChat.app/Contents/Resources/KChat.icns
@@ -162,8 +284,13 @@ android-test: layers
 	$(K) check --locked --offline mobile_main.k
 	$(K) check --locked --offline mobile_test.k
 	@mkdir -p build
-	$(K) build --locked --offline mobile_test.k -o build/mobile_test
+	$(K) build --locked --offline --debug mobile_alert_test.k -o build/mobile_alert_test
+	./build/mobile_alert_test
+	$(K) build --locked --offline --debug mobile_test.k -O0 --cc "$(CURDIR)/scripts/ci/ui-test-cc.sh" -o build/mobile_test
 	./build/mobile_test
+	@if [ "$$(uname -s)" = Darwin ]; then sh scripts/ci/check-mobile-qr.sh; fi
+	$(K) build --locked --offline --debug mobile_main.k -O0 --cc "$(CURDIR)/scripts/ci/ui-test-cc.sh" -o build/mobile_entry
+	@set -e; for screen in chat contacts settings; do ./build/mobile_entry --kact-probe --screen "$$screen"; done
 	$(K) verify --locked --offline src/domain/mobile_nav.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/mobile_motion.k --solver builtin --stats
 	$(K) verify --locked --offline src/domain/ios_iloader.k --solver builtin --stats
@@ -171,19 +298,19 @@ android-test: layers
 	$(K) verify --locked --offline src/interfaces/mobile_aurora.k --solver builtin --stats
 	$(K) verify --locked --offline update_e2e.k --solver builtin --stats
 
-android-apk:
-	$(KMOBILE) build --dir . --target android-apk
+android-apk: stage-kasr
+	KMOBILE_BUNDLE_FILE="$(CURDIR)/build/kasr/zh.tzf" $(KMOBILE) build --dir . --target android-apk
 
 android-release:
 	bash scripts/ci/build-android.sh
 
-ios-sim:
-	$(KMOBILE) build --dir . --target ios-sim
+ios-sim: stage-kasr
+	KMOBILE_BUNDLE_FILE="$(CURDIR)/build/kasr/zh.tzf" $(KMOBILE) build --dir . --target ios-sim
 
 ios-iloader:
 	bash scripts/ci/build-ios-iloader.sh
 
 ios-test: android-test ios-iloader
 
-mobile-dev:
-	$(KMOBILE) dev --dir .
+mobile-dev: stage-kasr
+	KMOBILE_BUNDLE_FILE="$(CURDIR)/build/kasr/zh.tzf" $(KMOBILE) dev --dir .

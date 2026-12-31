@@ -6,19 +6,22 @@
 namespace kfs_store;
 
 import std;
+import os;
 import crypto;
 import hex;
 import http.client;
 import kboot_ddd;
 
-const MAX_OBJECT_BYTES: i64 = 8388608;
+// KChat accepts one attachment/file object up to 50 MiB end to end.
+const MAX_OBJECT_BYTES: i64 = 52428800;
 
 struct Store {
     enabled: bool = false,
     local: bool = false,
     endpoint: u8[..256] = "",
     bucket: u8[..128] = "",
-    region: u8[..64] = "us-east-1",
+    region: u8[..64] = "",
+    local_root: u8[..4096] = "",
     access_key: u8[..128] = "",
     secret_key: u8[..256] = "",
 }
@@ -30,6 +33,10 @@ fn init() -> bool {
     var mode: u8[>..] = [];
     let _ = env("KCHAT_STORAGE_BACKEND", mode);
     if trim(mode[..]) == "local" {
+        var dir: u8[>..] = [];
+        let _ = env("KCHAT_STORAGE_DIR", dir);
+        if dir.len > 4096 { return false; }
+        STORE.local_root.append(if dir.len > 0 { dir[..] } else { "data" });
         STORE.local = true;
         return true;
     }
@@ -74,6 +81,14 @@ fn init() -> bool {
 
 fn enabled() -> bool { return STORE.enabled || STORE.local; }
 fn using_kfs() -> bool { return STORE.enabled; }
+fn using_local() -> bool { return STORE.local; }
+
+fn local_directory(name: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    if !STORE.local || STORE.local_root.len == 0 { return false; }
+    format(out, STORE.local_root[..], "/", name);
+    return true;
+}
 
 fn object_key(app: const u8[:], scope: const u8[:], key: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
@@ -184,7 +199,7 @@ fn uri_encode_s3_key(key: const u8[:], out: u8[>..]&) {
 }
 
 fn make_sigv4_headers(method: const u8[:], host: const u8[:], path: const u8[:],
-                      body: const u8[:], content_type: const u8[:], out: u8[>..]&) {
+                      body: const u8[:], content_type: const u8[:], out: u8[>..]&, create_only: bool = false) {
     out.clear();
     let payload_hash = crypto::sha256(body);
     var payload_hex: u8[>..] = [];
@@ -193,10 +208,13 @@ fn make_sigv4_headers(method: const u8[:], host: const u8[:], path: const u8[:],
     amz_date(kboot_ddd::now_sec(), date);
     let stamp = date[..8];
     var canonical: u8[>..] = [];
-    format(canonical, method, "\n", path, "\n\nhost:", host,
-           "\nx-amz-content-sha256:", payload_hex[..],
+    let signed = if create_only { "host;if-none-match;x-amz-content-sha256;x-amz-date" }
+                 else { "host;x-amz-content-sha256;x-amz-date" };
+    format(canonical, method, "\n", path, "\n\nhost:", host);
+    if create_only { canonical.append("\nif-none-match:*"); }
+    format(canonical, "\nx-amz-content-sha256:", payload_hex[..],
            "\nx-amz-date:", date[..],
-           "\n\nhost;x-amz-content-sha256;x-amz-date\n", payload_hex[..]);
+           "\n\n", signed, "\n", payload_hex[..]);
     let canonical_hash = crypto::sha256(canonical[..]);
     var canonical_hex: u8[>..] = [];
     hex::encode(canonical_hex, canonical_hash[..]);
@@ -215,15 +233,16 @@ fn make_sigv4_headers(method: const u8[:], host: const u8[:], path: const u8[:],
     var signature_hex: u8[>..] = [];
     hex::encode(signature_hex, signature[..]);
     if content_type.len > 0 { format(out, "Content-Type: ", content_type, "\r\n"); }
+    if create_only { out.append("If-None-Match: *\r\n"); }
     format(out, "Host: ", host, "\r\n",
            "x-amz-content-sha256: ", payload_hex[..], "\r\n",
            "x-amz-date: ", date[..], "\r\n",
            "Authorization: AWS4-HMAC-SHA256 Credential=", STORE.access_key[..], "/", scope[..],
-           ", SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=", signature_hex[..], "\r\n");
+           ", SignedHeaders=", signed, ", Signature=", signature_hex[..], "\r\n");
 }
 
 fn remote_request(method: const u8[:], key: const u8[:], body: const u8[:], content_type: const u8[:],
-                  response_body: u8[>..]&) -> i32 {
+                  response_body: u8[>..]&, create_only: bool = false) -> i32 {
     response_body.clear();
     if !STORE.enabled || key.len == 0 || body.len > MAX_OBJECT_BYTES { return -1; }
     var host: u8[>..] = [];
@@ -244,7 +263,7 @@ fn remote_request(method: const u8[:], key: const u8[:], body: const u8[:], cont
     if default_port { host_header.append(host[..]); }
     else { format(host_header, host[..], ":", port); }
     var headers: u8[>..] = [];
-    make_sigv4_headers(method, host_header[..], path[..], body, content_type, headers);
+    make_sigv4_headers(method, host_header[..], path[..], body, content_type, headers, create_only);
 
     var req = http::Request { .. };
     req.method.clear();
@@ -295,8 +314,13 @@ fn get_attachment(app: const u8[:], sender: const u8[:], key: const u8[:], out: 
     return get(app, sender, key, out);
 }
 
-fn put_file(app: const u8[:], uploader: const u8[:], file_id: const u8[:], bytes: const u8[:]) -> bool {
-    return put(app, str("file:", uploader), str("file:", file_id), bytes, "application/octet-stream");
+// Generic file IDs are immutable. Never drop the precondition, even on retry.
+fn create_file(app: const u8[:], uploader: const u8[:], file_id: const u8[:], bytes: const u8[:]) -> i32 {
+    var obj: u8[>..] = [];
+    if !STORE.enabled || !valid_object_size(bytes.len) ||
+       !object_key(app, str("file:", uploader), str("file:", file_id), obj) { return -1; }
+    var response: u8[>..] = [];
+    return remote_request("PUT", obj[..], bytes, "application/octet-stream", response, true);
 }
 
 fn get_file(app: const u8[:], uploader: const u8[:], file_id: const u8[:], out: u8[>..]&) -> bool {

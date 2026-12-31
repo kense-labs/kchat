@@ -8,6 +8,7 @@ import sync;
 import src.domain.local_commands;
 import src.domain.voice;
 import src.infrastructure.voice_client;
+import src.infrastructure.dictation;
 
 extern ptr fn screen_access(fp: u64) -> u8;
 
@@ -152,6 +153,19 @@ fn uninstall(root: const u8[:], idx: i32) -> bool {
     voice_client::model_marker_path(root, idx, path);
     if file_exists(path[..]) && !delete_file(path[..]) { return false; }
     return true;
+}
+
+fn transcribe_kasr(source: const u8[:], lang: const u8[:], text: u8[>..]&, err: u8[>..]&) -> bool {
+    if lang != "auto" && lang != "zh" && lang != "zho" && lang != "cmn" {
+        err.append("KASR recognizes Mandarin. Use auto or zh, or explicitly select another model.");
+        return false;
+    }
+    if !local_commands::simple_path(source) || stat_kind(source,false) != 1 ||
+       !dictation::valid_size(stat_size(source,false)) {
+        err.append("KASR expects a 16 kHz mono PCM16 WAV file up to 60 seconds long.");
+        return false;
+    }
+    return dictation::transcribe_file(source,text,err);
 }
 
 fn transcribe(root: const u8[:], idx: i32, source: const u8[:], lang: const u8[:],

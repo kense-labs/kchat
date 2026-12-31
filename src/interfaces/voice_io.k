@@ -1,5 +1,5 @@
 // KChat Client Interface Layer: Cross-Platform SDL3 Microphone Capture,
-// Device Enumeration, macOS Fn-Key & Microphone Permission, and Native macOS Speech.framework ASR.
+// Device Enumeration, Microphone Permission, and Native macOS Speech.framework ASR.
 
 namespace voice_io;
 
@@ -18,13 +18,6 @@ const SDL_INIT_AUDIO:                   u32 = 0x00000010;
 const SDL_AUDIO_S16:                    u32 = 0x8010;
 const SDL_AUDIO_DEVICE_DEFAULT_REC:     u32 = 0xfffffffe;
 
-// SDL_AudioSpec layout: { SDL_AudioFormat (u32), int channels, int freq } = 12 bytes
-struct SDLAudioSpec {
-    format:   u32 = SDL_AUDIO_S16,
-    channels: i32 = 1,
-    freq:     i32 = voice::SAMPLE_RATE,
-}
-
 // SDL3 audio recording APIs (statically linked via k-gfx across macOS/Windows/Linux)
 extern fn sdl_init_subsys(flags: u32) -> bool = "SDL_InitSubSystem";
 extern fn sdl_get_rec_devs(count_out: u64) -> u64 = "SDL_GetAudioRecordingDevices";
@@ -38,7 +31,6 @@ extern fn sdl_cleanup_tls() = "SDL_CleanupTLS";
 extern fn sdl_free(ptr: u64) = "SDL_free";
 
 // macOS CoreGraphics + Objective-C runtime FFI pointers (dynamically resolved, safe on Windows/Linux)
-extern ptr fn cg_source_flags(fp: u64, state_id: i32) -> u64;
 extern ptr fn objc_msg_u64_u64(fp: u64, obj: u64, sel: u64, a0: u64) -> u64;
 extern ptr fn objc_msg_void_u64_u64(fp: u64, obj: u64, sel: u64, a0: u64, a1: u64);
 extern ptr fn objc_msg_u64_u64_u64(fp: u64, obj: u64, sel: u64, a0: u64, a1: u64) -> u64;
@@ -54,6 +46,9 @@ struct AudioDevice {
 
 root struct Capture {
     stream:       u64     = 0,
+    open_thread:  u64     = 0,
+    open_slot:    u64     = 0,
+    open_cancelled: bool  = false,
     close_thread: u64     = 0,
     close_slot:   u64     = 0,
     pcm:          u8[>..] = [],
@@ -64,8 +59,6 @@ root struct Capture {
 }
 
 var g_audio_ready: bool = false;
-var g_cg_flags_fn: u64 = 0;
-var g_cg_flags_checked: bool = false;
 var g_speech_lib: u64 = 0;
 var g_speech_checked: bool = false;
 
@@ -136,20 +129,6 @@ fn find_device_id(wanted_name: const u8[:]) -> u32 {
         if d.name[..] == wanted_name { return d.id; }
     }
     return SDL_AUDIO_DEVICE_DEFAULT_REC;
-}
-
-// ---- macOS Fn key polling (WeChat "Hold Fn" ergonomics) ----
-fn macos_fn_key_down() -> bool {
-    if !is_macos_host() { return false; }
-    if !g_cg_flags_checked {
-        g_cg_flags_checked = true;
-        let cg = ffi::dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
-        if cg != 0 { g_cg_flags_fn = ffi::dlsym(cg, "CGEventSourceFlagsState"); }
-    }
-    if g_cg_flags_fn == 0 { return false; }
-    // kCGEventSourceStateCombinedSessionState = 0, kCGEventFlagMaskSecondaryFn = 0x800000
-    let flags = cg_source_flags(g_cg_flags_fn, 0);
-    return (flags & 0x800000) != 0;
 }
 
 // ---- macOS bundle & privacy permission helpers ----
@@ -241,6 +220,10 @@ export raw fn close_capture_worker(slot: u64) {
 }
 
 fn close_capture_stream(cap: Capture&) {
+    if cap.open_thread != 0 {
+        cap.open_cancelled = true;
+        ffi::atomic_store_i64(cap.open_slot + 8, 1);
+    }
     let stream = cap.stream;
     if stream == 0 { return; }
     cap.stream = 0;
@@ -271,73 +254,114 @@ fn poll_close(cap: Capture&) {
     release_close_slot(cap);
 }
 
+// Keep a slow USB/CoreAudio device wake-up off the event loop. The worker
+// receives a private copy of the device id and SDL_AudioSpec. It publishes
+// the stream only after its final SDL call. It never accesses Capture.
+export raw fn open_capture_worker(slot: u64) {
+    let id = ffi::load_u32(slot + 24);
+    var stream = sdl_open_audio_stream(id, slot + 28, 0, 0);
+    if stream == 0 && id != SDL_AUDIO_DEVICE_DEFAULT_REC && ffi::atomic_load_i64(slot + 8) == 0 {
+        stream = sdl_open_audio_stream(SDL_AUDIO_DEVICE_DEFAULT_REC, slot + 28, 0, 0);
+    }
+    if stream != 0 && (ffi::atomic_load_i64(slot + 8) != 0 || !sdl_resume_stream(stream)) {
+        sdl_destroy_stream(stream);
+        stream = 0;
+    }
+    sdl_cleanup_tls();
+    ffi::store_u64(slot + 16, stream);
+    ffi::atomic_store_i64(slot, 1);
+}
+
+fn capture_available(stream: u64, open_thread: u64, close_thread: u64) -> bool
+    ensures exclusive: result == (stream == 0 && open_thread == 0 && close_thread == 0)
+{
+    return stream == 0 && open_thread == 0 && close_thread == 0;
+}
+
+fn open_result(cancelled: bool, stream: u64) -> i32
+    ensures discard: (result == 0) == cancelled
+    ensures success: (result == 1) == (!cancelled && stream != 0)
+    ensures failed: (result == -1) == (!cancelled && stream == 0)
+{
+    if cancelled { return 0; }
+    return if stream == 0 { -1 } else { 1 };
+}
+
+// Return 1 only for the current recording. If stop raced with resume,
+// asynchronously destroy the late stream without delivering any samples.
+fn poll_open(cap: Capture&, now_ms: i64) -> i32 {
+    if cap.open_thread == 0 || ffi::atomic_load_i64(cap.open_slot) == 0 { return 0; }
+    ffi::thread_detach_raw(cap.open_thread);
+    cap.stream = ffi::load_u64(cap.open_slot + 16);
+    ffi::free(cap.open_slot);
+    cap.open_slot = 0;
+    cap.open_thread = 0;
+    let result = open_result(cap.open_cancelled, cap.stream);
+    cap.open_cancelled = false;
+    if result == 0 { close_capture_stream(cap); }
+    if result == 1 {
+        cap.started_ms = now_ms;
+        voice::meter_start(cap.meter, now_ms);
+    }
+    return result;
+}
+
 // Only application teardown waits, before the host shuts down SDL.
 fn shutdown_capture(cap: Capture&) {
     stop_capture(cap);
+    if cap.open_thread != 0 {
+        ffi::thread_join_raw(cap.open_thread);
+        let stream = ffi::load_u64(cap.open_slot + 16);
+        if stream != 0 { sdl_destroy_stream(stream); }
+        ffi::free(cap.open_slot);
+        cap.open_thread = 0;
+        cap.open_slot = 0;
+        cap.open_cancelled = false;
+    }
     if cap.close_thread == 0 { return; }
     ffi::thread_join_raw(cap.close_thread);
     release_close_slot(cap);
 }
 
-fn capture_available(stream: u64, close_thread: u64) -> bool
-    ensures exclusive: !result || (stream == 0 && close_thread == 0)
-    ensures ready_when_idle: stream != 0 || close_thread != 0 || result
-{
-    return stream == 0 && close_thread == 0;
-}
-
-fn start_capture(cap: Capture&, device_name: const u8[:], now_ms: i64, err_out: u8[>..]&, zh: bool = false) -> bool {
+fn start_capture(cap: Capture&, device_name: const u8[:], err_out: u8[>..]&, zh: bool = false) -> bool {
     err_out.clear();
     poll_close(cap);
-    if !capture_available(cap.stream, cap.close_thread) {
+    if !capture_available(cap.stream, cap.open_thread, cap.close_thread) {
         err_out.append(if zh { "麦克风正忙，请稍后重试" } else { "Microphone busy. Try again shortly." });
         return false;
     }
+    // SDL subsystem initialization stays on the application's main thread.
     if !ensure_audio_init() {
-        err_out.append("Audio subsystem unavailable");
+        err_out.append(if zh { "无法初始化音频设备" } else { "Audio subsystem unavailable" });
         return false;
     }
-    let dev_id = find_device_id(device_name);
-    var spec = SDLAudioSpec { format: SDL_AUDIO_S16, channels: 1, freq: voice::SAMPLE_RATE };
-    let sp_buf = ffi::alloc(12);
-    if sp_buf == 0 {
-        err_out.append("Out of memory");
+    let id = find_device_id(device_name);
+    let slot = ffi::alloc(40);
+    if slot == 0 { return false; }
+    ffi::atomic_store_i64(slot, 0);
+    ffi::atomic_store_i64(slot + 8, 0);
+    ffi::store_u64(slot + 16, 0);
+    ffi::store_u32(slot + 24, id);
+    ffi::store_u32(slot + 28, SDL_AUDIO_S16);
+    ffi::store_i32(slot + 32, 1);
+    ffi::store_i32(slot + 36, voice::SAMPLE_RATE);
+    let worker = ffi::thread_spawn_raw(c_fn_ptr(open_capture_worker), slot);
+    if worker == 0 {
+        ffi::free(slot);
         return false;
     }
-    defer ffi::free(sp_buf);
-    ffi::store_u32(sp_buf, spec.format);
-    ffi::store_i32(sp_buf + 4, spec.channels);
-    ffi::store_i32(sp_buf + 8, spec.freq);
-
-    let stream = sdl_open_audio_stream(dev_id, sp_buf, 0, 0);
-    if stream == 0 {
-        // Fallback to default recording device if selected device disconnected
-        let fb = if dev_id != SDL_AUDIO_DEVICE_DEFAULT_REC {
-            sdl_open_audio_stream(SDL_AUDIO_DEVICE_DEFAULT_REC, sp_buf, 0, 0)
-        } else { 0 };
-        if fb == 0 {
-            err_out.append("Could not open microphone");
-            return false;
-        }
-        cap.stream = fb;
-    } else {
-        cap.stream = stream;
-    }
-    if !sdl_resume_stream(cap.stream) {
-        close_capture_stream(cap);
-        err_out.append("Could not start microphone capture");
-        return false;
-    }
+    cap.open_slot = slot;
+    cap.open_thread = worker;
+    cap.open_cancelled = false;
     cap.pcm.clear();
-    cap.started_ms = now_ms;
+    cap.started_ms = 0;
     cap.got_audio = false;
-    voice::meter_start(cap.meter, now_ms);
     if cap.temp_buf.len < 8192 { cap.temp_buf.resize(8192, 0); }
     return true;
 }
 
 // Drains newly recorded 16kHz mono PCM16 bytes from SDL3 and updates the KCode audio meter.
-// Returns true if audio level bars or audio availability changed.
+// Returns true only when the visible audio meter advances.
 fn poll_capture(cap: Capture&, now_ms: i64) -> bool {
     if cap.stream == 0 { return false; }
     var chunk_rms: f32 = 0.0;
@@ -361,7 +385,9 @@ fn poll_capture(cap: Capture&, now_ms: i64) -> bool {
         cap.got_audio = true;
     }
     let meter_changed = voice::meter_record(cap.meter, now_ms, chunk_rms);
-    return meter_changed || drained;
+    // Multiple SDL packets can arrive in one 60 ms level interval. A packet
+    // is not a layout change. Only publish one update per visible meter step.
+    return meter_changed;
 }
 
 fn reached_max_duration(cap: const Capture&, now_ms: i64) -> bool {

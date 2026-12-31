@@ -13,16 +13,19 @@ import kboot_http;
 import kboot_orm;
 import kense_plugin_protocol;
 import server.domain.types;
-import server.domain.json_codec;
+import server.domain.plugin_delivery;
+import server.infrastructure.plugin_outbox;
 import server.infrastructure.chat_repo;
 import server.infrastructure.ext_repo;
 import server.interfaces.api_gateway;
+import server.interfaces.push_broker;
 import server.interfaces.http_envelope;
 
 struct BrokerStats {
     delivered: i64 = 0,
     retried:   i64 = 0,
     dead:      i64 = 0,
+    suppressed: i64 = 0,
     cards_sent:i64 = 0,
 }
 
@@ -112,127 +115,74 @@ fn deliver_cards_from_response(
     return sent;
 }
 
-fn poll_outbox(db: const kboot_orm::Db&, ws_port: i32, now: i64, stats: BrokerStats&) {
-    let st, err = kboot_orm::db_prepare(db,
-        "SELECT id, app_key, plugin_id, event_type, sender_id, target_id, channel_type, payload_json, attempts FROM plugin_event_outbox WHERE status = 0 AND next_attempt_ms <= ? ORDER BY id ASC LIMIT 8");
-    if !err.is_ok() { return; }
-    let _ = kboot_orm::sqlite_bind_int(st, 1, now);
-
-    var ids: i64[>..] = [];
-    var app_keys: u8[..64][>..] = [];
-    var plugin_ids: u8[..64][>..] = [];
-    var ev_types: u8[..32][>..] = [];
-    var senders: u8[..64][>..] = [];
-    var targets: u8[..64][>..] = [];
-    var ch_types: i32[>..] = [];
-    var payloads: u8[..4096][>..] = [];
-    var attempts: i32[>..] = [];
-
-    var tmp: u8[>..] = [];
-    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-        ids.push(kboot_orm::sqlite_col_int(st, 0));
-        var ak: u8[..64] = ""; chat_repo::col_str(st, 1, tmp); kplugin::copy_trunc_str64(ak, tmp[..]); app_keys.push(ak);
-        var pid: u8[..64] = ""; chat_repo::col_str(st, 2, tmp); kplugin::copy_trunc_str64(pid, tmp[..]); plugin_ids.push(pid);
-        var evt: u8[..32] = ""; chat_repo::col_str(st, 3, tmp); kplugin::copy_trunc_str32(evt, tmp[..]); ev_types.push(evt);
-        var snd: u8[..64] = ""; chat_repo::col_str(st, 4, tmp); kplugin::copy_trunc_str64(snd, tmp[..]); senders.push(snd);
-        var tgt: u8[..64] = ""; chat_repo::col_str(st, 5, tmp); kplugin::copy_trunc_str64(tgt, tmp[..]); targets.push(tgt);
-        ch_types.push(kboot_orm::sqlite_col_int(st, 6) as! i32);
-        var pay: u8[..4096] = ""; chat_repo::col_str(st, 7, tmp);
-        let pn = min(tmp.len, 4096);
-        if pn > 0 { pay.append(tmp[0..pn]); }
-        payloads.push(pay);
-        attempts.push(kboot_orm::sqlite_col_int(st, 8) as! i32);
+fn dispatch_event(db: const kboot_orm::Db&, event: const plugin_outbox::Event&,
+                  bot: u8[>..]&, resp: http::Response&, error: u8[>..]&) -> i32 {
+    if event.plugin_id[..] == "__webhook__" {
+        return ext_repo::deliver_event_webhook(db,event.app_key[..],event.event_type[..],event.payload[..],error);
     }
-    kboot_orm::sqlite_finalize(st);
+    var endpoint: u8[>..] = [];
+    if !ext_repo::plugin_endpoint(db,event.app_key[..],event.plugin_id[..],event.target_id[..],
+                                 event.channel_type,endpoint,bot) {
+        error.append("configuration_unavailable");
+        return types::OUTBOX_PENDING;
+    }
+    if endpoint.len == 0 { return plugin_delivery::SUPPRESSED; }
+    if !ends_with(endpoint[..], "/v1/events") {
+        if !ends_with(endpoint[..], "/") { endpoint.push('/'); }
+        endpoint.append("v1/events");
+    }
+    var req = http::Request { .. };
+    req.method.clear(); req.method.append("POST");
+    req.url.clear(); req.url.append(endpoint[..]);
+    req.allow_private = true;
+    req.connect_timeout_ms = 2000;
+    req.timeout_ms = 4000;
+    req.headers.append("Content-Type: application/json\r\nX-KChat-Plugin-Event: ");
+    req.headers.append(event.event_type[..]);
+    req.headers.append("\r\n");
+    req.body.append(event.payload[..]);
+    var http_error: u8[>..] = [];
+    let ok = http::request(req, resp, http_error);
+    if !plugin_delivery::accepted(ok,resp.status) {
+        if ok { format(error, "http_", resp.status); } else { error.append("transport_error"); }
+        return types::OUTBOX_PENDING;
+    }
+    return types::OUTBOX_DELIVERED;
+}
 
+fn poll_outbox(db: const kboot_orm::Db&, ws_port: i32, now: i64, stats: BrokerStats&) {
+    push_broker::poll(db,ws_port,now);
+    var ids: i64[>..] = [];
+    plugin_outbox::due_ids(db,now,ids);
     for i in ids.len {
-        let row_id = ids[i];
-        let ak = app_keys[i][..];
-        let pid = plugin_ids[i][..];
-        let cur_att = clamp(attempts[i], 0, types::OUTBOX_MAX_ATTEMPTS);
-
-        // Claim row atomically (status 0 -> 1)
-        let claim, ce = kboot_orm::db_prepare(db, "UPDATE plugin_event_outbox SET status = 1, updated_time = ? WHERE id = ? AND status = 0");
-        if ce.is_ok() {
-            let _ = kboot_orm::sqlite_bind_int(claim, 1, now);
-            let _ = kboot_orm::sqlite_bind_int(claim, 2, row_id);
-            let _ = kboot_orm::sqlite_step(claim);
-            kboot_orm::sqlite_finalize(claim);
-        }
-
-        var delivered = false;
-        var err_msg: u8[>..] = [];
-
-        if pid == "__webhook__" {
-            ext_repo::deliver_event_webhook(db, ak, ev_types[i][..], payloads[i][..]);
-            delivered = true;
-        } else {
-            var ep_url: u8[>..] = [];
-            var bot_uid: u8[>..] = [];
-            var enabled: i64 = 0;
-            let pst, pe = kboot_orm::db_prepare(db, "SELECT endpoint_url, bot_user_id, enabled FROM plugins WHERE app_key = ? AND plugin_id = ? LIMIT 1");
-            if pe.is_ok() {
-                let _ = kboot_orm::sqlite_bind_text(pst, 1, ak);
-                let _ = kboot_orm::sqlite_bind_text(pst, 2, pid);
-                if kboot_orm::sqlite_step(pst) == kboot_orm::SQLITE_ROW {
-                    chat_repo::col_str(pst, 0, ep_url);
-                    chat_repo::col_str(pst, 1, bot_uid);
-                    enabled = kboot_orm::sqlite_col_int(pst, 2);
-                }
-                kboot_orm::sqlite_finalize(pst);
-            }
-            if enabled == 0 || ep_url.len == 0 {
-                delivered = true; // plugin disabled; retire event cleanly
-            } else {
-                var full_url: u8[>..] = [];
-                full_url.append(ep_url[..]);
-                if !ends_with(full_url[..], "/v1/events") {
-                    if ends_with(full_url[..], "/") { full_url.append("v1/events"); }
-                    else { full_url.append("/v1/events"); }
-                }
-                var req = http::Request { .. };
-                req.method.clear(); req.method.append("POST");
-                req.url.clear(); req.url.append(full_url[..]);
-                req.allow_private = true;
-                req.connect_timeout_ms = 2000;
-                req.timeout_ms = 4000;
-                req.headers.append("Content-Type: application/json\r\nX-KChat-Plugin-Event: ");
-                req.headers.append(ev_types[i][..]);
-                req.headers.append("\r\n");
-                req.body.append(payloads[i][..]);
-                var resp = http::Response { .. };
-                let ok = http::request(req, resp, err_msg);
-                if ok && resp.status >= 200 && resp.status < 300 {
-                    delivered = true;
-                    let _ = deliver_cards_from_response(
-                        db, ws_port, ak, bot_uid[..], senders[i][..], targets[i][..], ch_types[i], resp.body[..], stats
-                    );
-                } else if err_msg.len == 0 {
-                    format(err_msg, "http_", resp.status);
-                }
+        var event = plugin_outbox::Event { .. };
+        let claimed_at = max(now,kboot_ddd::now_ms());
+        if !plugin_outbox::claim(db,ids[i],claimed_at,event) { continue; }
+        if event.exhausted { stats.dead += 1; continue; }
+        if event.reclaimed { stats.retried += 1; }
+        var error: u8[>..] = [];
+        var bot: u8[>..] = [];
+        var response = http::Response { .. };
+        let outcome = dispatch_event(db,event,bot,response,error);
+        let cur_att = clamp(event.attempts,0,types::OUTBOX_MAX_ATTEMPTS);
+        let failed = outcome == types::OUTBOX_PENDING;
+        let next_att = if failed { min(types::OUTBOX_MAX_ATTEMPTS,cur_att + 1) } else { cur_att };
+        let status = if failed { types::outbox_next_status(next_att,false) } else { outcome };
+        let finished = max(claimed_at,kboot_ddd::now_ms());
+        let delay_ms = if status == types::OUTBOX_PENDING { types::outbox_backoff_ms(next_att) } else { 0 };
+        let due = plugin_delivery::deadline(finished,delay_ms);
+        if !plugin_outbox::finish(db,ids[i],claimed_at,finished,status,next_att,due,error[..]) { continue; }
+        if status == types::OUTBOX_DELIVERED {
+            stats.delivered += 1;
+            // A superseded lease cannot publish a second set of cards.
+            if response.body.len > 0 {
+                let _ = deliver_cards_from_response(db,ws_port,event.app_key[..],bot[..],event.sender_id[..],
+                                                    event.target_id[..],event.channel_type,response.body[..],stats);
             }
         }
-
-        let next_att = if delivered { cur_att } else { min(types::OUTBOX_MAX_ATTEMPTS, cur_att + 1) };
-        let next_st = types::outbox_next_status(next_att, delivered);
-        let backoff = types::outbox_backoff_ms(next_att);
-        let next_due = if next_st == types::OUTBOX_PENDING { now + backoff } else { now };
-        if delivered { stats.delivered += 1; }
-        else if next_st == types::OUTBOX_DEAD { stats.dead += 1; }
+        else if status == plugin_delivery::SUPPRESSED { stats.suppressed += 1; }
+        else if status == types::OUTBOX_DEAD { stats.dead += 1; }
         else { stats.retried += 1; }
-
-        let upd, ue = kboot_orm::db_prepare(db,
-            "UPDATE plugin_event_outbox SET status = ?, attempts = ?, next_attempt_ms = ?, last_error = ?, updated_time = ? WHERE id = ?");
-        if ue.is_ok() {
-            let _ = kboot_orm::sqlite_bind_int(upd, 1, next_st);
-            let _ = kboot_orm::sqlite_bind_int(upd, 2, next_att);
-            let _ = kboot_orm::sqlite_bind_int(upd, 3, next_due);
-            let _ = kboot_orm::sqlite_bind_text(upd, 4, err_msg[..]);
-            let _ = kboot_orm::sqlite_bind_int(upd, 5, now);
-            let _ = kboot_orm::sqlite_bind_int(upd, 6, row_id);
-            let _ = kboot_orm::sqlite_step(upd);
-            kboot_orm::sqlite_finalize(upd);
-        }
     }
 }
 
@@ -246,7 +196,7 @@ fn dispatch(stats: const BrokerStats&, req: const kboot_http::Request&, resp: kb
     }
     if p == "/kchat/broker/stats" {
         var out: u8[>..] = [];
-        format(out, "{\"delivered\":", stats.delivered, ",\"retried\":", stats.retried, ",\"dead\":", stats.dead, ",\"cards_sent\":", stats.cards_sent, "}");
+        format(out, "{\"delivered\":", stats.delivered, ",\"retried\":", stats.retried, ",\"dead\":", stats.dead, ",\"suppressed\":", stats.suppressed, ",\"cards_sent\":", stats.cards_sent, "}");
         kboot_http::resp_json(resp, 200, out[..]);
         return;
     }

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [AGENTS.md](AGENTS.md) · [Gateway ACL](gateway/kchat.acl) · [Service Topology](kact.kcl)
 
-KChat is a 100% self-contained Pure-K (`klang >= 0.8.3`) instant messaging platform built on **KBoot DDD microservices**, the **`kfik` unified edge gateway**, **`kact` local orchestration**, and a **native Metal GPUI desktop client (`kgpui`)**.
+KChat is a 100% self-contained Pure-K (`klang >= 0.9.3`) instant messaging platform built on **KBoot DDD microservices**, the **`kfik` unified edge gateway**, **`kact` local orchestration**, and a **native Metal GPUI desktop client (`kgpui`)**.
 
 Attachments, avatars, and generic files use KFS's S3-compatible object storage by default. The server never silently falls back to local disk.
 
@@ -34,7 +34,9 @@ For a fresh installation, inject `KCHAT_ADMIN_INITIAL_PASSWORD` from the deploym
 
 ### Desktop and Android
 
-Create or unlock your local KChat Wallet with a password of at least 8 characters. Each device encrypts its own local sign-in key (`key.v1`) and supports exporting/importing an encrypted `.kcb` backup. KChat uses KChat Wallet exclusively.
+Create or unlock your local KChat Wallet with a password of at least 8 characters. Each device encrypts its own sign-in key (`key.v1`). On desktop, export a `.kcb` backup from the unlock screen or **Settings → Security & Devices**. Each export creates a new folder under `~/Downloads/KChat`. On the sign-in screen, select **Restore from .kcb backup**, paste the file path (or browse on macOS and Windows), and enter the original password. Unlock the restored wallet to sign in.
+
+Restore the backup on the same client platform using the original server address. For example, an Android backup cannot restore a desktop wallet. Existing wallets cannot be overwritten. The browser wallet has a separate JSON backup.
 
 ### Web wallet
 
@@ -67,7 +69,7 @@ Both backend (`server/`) and desktop client (`src/`) enforce strict inward DDD d
 - **Routes**: `/kchat/ws`, `/kchat/ws/bot`, `/kchat/v1/*`, `/kchat/nav/*`, `/kchat/api/*`, `/admin`, `/admin/api/*`, `/kchat/files/*`
 - **Headers**: `x-kchat-app`, `x-kchat-token`, `Authorization`, `x-kchat-nonce`, `x-kchat-timestamp`, `x-kchat-signature`, `x-kchat-request-id`
 - **Wire protocol & message types**: `protoId = "kchat1v1"` (Protobuf3 + 8-byte XOR); `kchat:text`, `kchat:img`, `kchat:file`, `kchat:recall`, `kchat:recallinfo`, `kchat:stream`, `kchat:online`
-- **Default local workspace**: `app_key = "kchat"`, `alias = "100001"`
+- The server uses `app_key = "kchat"` by default. Clients only need the server address.
 
 | `kact` resource | Role | Port / Probe |
 | :--- | :--- | :--- |
@@ -90,11 +92,13 @@ Use `k task cli` to build the pure-K command line client with `kcli` or `k task 
 
 [Redis caching, K3s deployment and performance tests (Chinese)](docs/performance.zh-CN.md) · [KFS file storage (Chinese)](docs/kfs-storage.zh-CN.md)
 
-The full test suite uses a K 1.0.1-rc.1 development build with `http::Loopback` and `provide` support. K 0.9.3 cannot parse these tests.
+[Acceptance plan (Chinese)](docs/acceptance.zh-CN.md) · [Offline push (Chinese)](docs/offline-push.zh-CN.md)
+
+The full test suite requires a K compiler with native contract verification, `http::Loopback` and `provide` support. K 0.9.3 cannot parse these tests.
 
 ## Development
 
-Install `k` (`>= 0.8.3`), `kact`, `kfik`, `make`, and `python3`.
+Install `k` (`>= 0.9.3`), `kact`, `kfik`, `make`, and `python3`.
 
 ```sh
 git clone git@github.com:kense-labs/kchat.git
@@ -116,15 +120,17 @@ k task dev -- --smoke
 # Test desktop and CLI workflows through kfik (:9000), then inject SQLite session write failures
 k task e2e
 
-# Run 6 TLC models and 23 counterexamples, plus 3 SQL proofs and 9 Z3 mutants
+# Run 9 TLC models and 35 counterexamples, plus 3 SQL proofs and 9 Z3 mutants
 make check-models
+make check-proofs
+make release-check
 ```
 
 ## Session verification
 
 HTTP, navigation and WebSocket authentication require a matching live session in SQLite. Service-issued tokens from older versions without a session ID must be reissued via the signed registration API. A successful refresh preserves the session ID, retires the old credential and disconnects its sockets. Reconnect with the new token.
 
-Run `k task e2e` with local ports 9000–9004 and 10358 free. It starts a dedicated kact stack with a temporary database under `build/`. The session suite uses real SQLite triggers to reject writes and checks that no user, token or success response leaks across the rollback.
+Run `k task e2e` with local ports 9000–9005 and 10358 free. It starts a dedicated kact stack with a temporary database under `build/`. The session suite uses real SQLite triggers to reject writes and checks that no user, token or success response leaks across the rollback.
 
 `make check-models` needs Z3, Java and the TLC tools JAR (set `TLA2TOOLS_JAR` if needed). The rotation model assumes a single connect reactor and fair handling of pending refreshes. The Z3 checks cover row eligibility for authentication, refresh and logout. After editing any of the three guarded functions, review its SQL and bindings, rerun the integration tests, then update the reviewed digest in `scripts/check_session_guards.py`.
 
@@ -142,7 +148,9 @@ Under Contacts, search by account and send a request. New friends shows incoming
 
 Use + to name a group and select friends, or start a group from direct chat details with the current peer selected. Group details support invitations and notices. Owners and admins can publish notices. Use @ in the composer to select a member.
 
-Screenshots, pasted photos, dropped files and files selected with the folder button appear in the current composer. Keep typing, add more items or remove individual items with ×. Each file must be nonempty, up to 8 MiB with a name of up to 128 bytes. A chat can hold nine items. All chats share a limit of 32 items and 64 MiB including thumbnails. Pending attachments stay in memory across chat switches and are cleared on exit or sign-out.
+Screenshots, pasted photos, dropped files and files selected with the folder button appear in the current composer. Keep typing, add more items or remove individual items with ×. Each file must be nonempty, up to 50 MiB with a name of up to 128 bytes. A chat can hold nine items. All chats share a limit of 32 items and 64 MiB including thumbnails. Pending attachments stay in memory when you switch chats. The desktop app reminds you when you leave a chat with pending attachments and asks for confirmation before discarding them on quit, sign-out or restart for an update.
+
+The desktop app and CLI share text drafts only for the same account on the same server and app. The CLI keeps signed-out drafts separate for each server. Older drafts without an account stay in the original `drafts.json` and are never imported automatically. Confirming sign-out on desktop clears that account's pending texts, drafts and unsent attachments on this device.
 
 Send with the button or your configured shortcut. The client waits for each attachment receipt in order and then sends the text as a separate message. Edits made during upload stay in the draft for review. After a failure check history before retrying the unconfirmed items.
 
@@ -160,4 +168,10 @@ When a message arrives while the window is in the background, you are searching 
 
 Cmd/Ctrl + K, the left rail magnifier and sidebar search use the same list. The All tab also searches visible message text and filenames across conversations, showing the most recent match in up to 50 chats. Choose a result to browse matches in that chat. Search by name, alias or account to find recent chats, contacts and joined groups. Use ↑ and ↓ to select a row. Return opens the selected row or the first match. Unread and pinned filters only show existing chats. Click a bubble to reply, react, save or pin. Return sends, Shift + Return adds a line break, and Esc dismisses a menu or cancels a reply. Click to place the caret, use Shift + ← or → to extend the selection, or use Cmd/Ctrl + A, C, X and V to select all, copy, cut and paste. Editing a mention removes its notification target.
 
-Open Settings from the bottom-left menu. Profile contains the photo, nickname and sign-out controls. Security contains the password form. General contains dark mode, language, motion and accent colour. In Shortcuts, switch to Cmd/Ctrl + Enter to send and Enter to insert a new line. The desktop app stores these keyboard and appearance preferences in `~/.config/kchat/desktop.json` on this device.
+Open Settings from the bottom-left menu. Edit your photo and nickname in Profile. Use Security & Devices to review sessions, revoke access or sign out. Change dark mode, motion and accent colour in Appearance and choose a language in Language & Translation. In Shortcuts, switch to Cmd/Ctrl + Enter to send and Enter to insert a new line. The desktop app stores these keyboard and appearance preferences in `~/.config/kchat/desktop.json` on this device. While signed in, the desktop app retries failed settings syncs until the server acknowledges the latest changes or the session ends.
+
+### On-device speech input
+
+KASR is the default for desktop and mobile Mandarin dictation and the CLI. The application includes the weights. No additional recognizer, download, network or API key is needed at runtime. Desktop users can explicitly select Apple Speech on macOS or configured Zhipu ASR. Translation is a separate preference.
+
+Source builds need read access to the private `kense-labs/kasr` dependency. Supply authorized weights via `KCHAT_KASR_MODEL` or `build/kasr/zh.tzf`. Run `make stage-kasr` to verify the exact size and SHA-256. Client and packaging targets include this resource automatically. Set `KASR_PUBLIC_WAV` to the public Mandarin fixture for `make test-dictation` and `make test-desktop-dictation`. The latter uses SDL dummy capture and injected window clicks.

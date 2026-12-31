@@ -36,7 +36,7 @@ Usage: scripts/ci/release.sh [options]
   --bump X.Y.Z      Bump version across all KChat manifests/scripts + `k lock`
   --targets CSV     Comma-separated targets (default: all 6 arches)
   --dry-run         Validate kact DAG, version consistency & signing without building
-  --skip-tests      Skip `make check && make test`
+  --skip-tests      Skip checks for a local build only
   --android         Build and attach signed Android APK/AAB artifacts
   --keep-vm         Leave krun-arm64 running after build completes
   --publish         Commit, tag vX.Y.Z, push origin/main & create GitHub Release
@@ -56,6 +56,11 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+if [ "$PUBLISH" = 1 ] && [ "$SKIP_TESTS" = 1 ]; then
+  echo "[release] --publish requires all release checks" >&2
+  exit 2
+fi
 
 cd "$ROOT"
 T_START=$(date +%s)
@@ -144,8 +149,17 @@ fi
 
 T_TEST_0=$(date +%s)
 if [ "$SKIP_TESTS" = "0" ]; then
-  make K="$K_BIN" check
-  make K="$K_BIN" test
+  if [ "$PUBLISH" = 1 ]; then
+    make K="$K_BIN" K_BIN="$K_BIN" release-check
+    python3 -B scripts/test_desktop_update.py
+    python3 -B -u scripts/test_admin_browser.py
+    if [ "$INCLUDE_ANDROID" = 1 ]; then
+      make K="$K_BIN" K_BIN="$K_BIN" KMOBILE="$KMOBILE_BIN" android-live
+    fi
+  else
+    make K="$K_BIN" check
+    make K="$K_BIN" test
+  fi
 fi
 T_TEST_1=$(date +%s)
 
@@ -154,6 +168,10 @@ if [ "$DRY_RUN" = "1" ]; then
   echo "[release] DRY-RUN PASS (elapsed $(( $(date +%s) - T_START ))s)"
   exit 0
 fi
+
+# Pin a verified local resource for all build runners and archive checks.
+bash "$ROOT/scripts/ci/stage-kasr.sh" "$ROOT/build/kasr"
+export KCHAT_KASR_MODEL="$ROOT/build/kasr/zh.tzf"
 
 NEED_VM=0
 if printf '%s' "$TARGETS" | grep -qE 'linux-|win32-'; then
@@ -202,6 +220,31 @@ T_ANDROID_1=$(date +%s)
 # Verify artifacts & generate SHA256SUMS
 bash "$ROOT/scripts/ci/verify-gui.sh" "$ROOT/dist" "$VERSION" "$TARGETS"
 DIST="$ROOT/dist"
+# Verify the delivered bytes before writing checksums or publishing. A
+# previously cached installer can contain the right executable but no model.
+IFS=, read -ra desktop_targets <<<"$TARGETS"
+for target in "${desktop_targets[@]}"; do
+  base="KChat-v$VERSION-$target"
+  case "$target" in
+    darwin-*)
+      tar -xzOf "$DIST/$base.tar.gz" KChat.app/Contents/Resources/kasr/zh.tzf | cmp - "$KCHAT_KASR_MODEL"
+      ;;
+    linux-*)
+      deb_arch="${target#linux-}"
+      if [ "$deb_arch" = x64 ]; then deb_arch=amd64; fi
+      dpkg-deb --fsys-tarfile "$DIST/kchat_${VERSION}_$deb_arch.deb" |
+        tar -xOf - ./usr/share/kchat/kasr/zh.tzf | cmp - "$KCHAT_KASR_MODEL"
+      tar -xzOf "$DIST/$base.tar.gz" "kchat-v$VERSION-$target/kasr/zh.tzf" | cmp - "$KCHAT_KASR_MODEL"
+      ;;
+    win32-*)
+      seven="$(command -v 7zz || command -v 7z)"
+      "$seven" x -so "$DIST/$base-setup.exe" kasr/zh.tzf | cmp - "$KCHAT_KASR_MODEL"
+      unzip -p "$DIST/$base.zip" "$base/kasr/zh.tzf" | cmp - "$KCHAT_KASR_MODEL"
+      ;;
+    *) echo "[release] unexpected desktop target: $target" >&2; exit 1 ;;
+  esac
+  echo "[release] $target bundled KASR weights verified"
+done
 FILES=()
 printf '%s' "$TARGETS" | grep -q 'darwin-arm64' && FILES+=("KChat-v${VERSION}-darwin-arm64.dmg" "KChat-v${VERSION}-darwin-arm64.tar.gz")
 printf '%s' "$TARGETS" | grep -q 'darwin-x64'   && FILES+=("KChat-v${VERSION}-darwin-x64.dmg" "KChat-v${VERSION}-darwin-x64.tar.gz")

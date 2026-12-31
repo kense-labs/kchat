@@ -10,6 +10,7 @@ import http.client;
 import kboot_orm;
 import kense_plugin_protocol;
 import server.domain.types;
+import server.domain.plugin_delivery;
 import server.domain.protocol;
 import server.domain.json_codec;
 import server.domain.token;
@@ -39,31 +40,6 @@ fn record_stat(db: const kboot_orm::Db&, app_key: const u8[:], stat_type: const 
     let _ = kboot_orm::sqlite_step(st);
 }
 
-fn query_stats_json(db: const kboot_orm::Db&, app_key: const u8[:], stat_type: const u8[:], out: u8[>..]&) {
-    out.clear();
-    out.append("{\"items\":[");
-    let st, e = kboot_orm::db_prepare(db,
-        "SELECT stat_date, channel_type, stat_count FROM stat_daily WHERE app_key = ? AND stat_type = ? ORDER BY stat_date DESC LIMIT 60");
-    var first = true;
-    if e.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st, 2, stat_type);
-        var sd: u8[>..] = [];
-        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-            if !first { out.push(','); }
-            first = false;
-            chat_repo::col_str(st, 0, sd);
-            out.push('{');
-            json_codec::jb_str(out, "time_mark", sd[..], false);
-            json_codec::jb_i64(out, "channel_type", kboot_orm::sqlite_col_int(st, 1), true);
-            json_codec::jb_i64(out, "count", kboot_orm::sqlite_col_int(st, 2), true);
-            out.push('}');
-        }
-        kboot_orm::sqlite_finalize(st);
-    }
-    out.append("]}");
-}
-
 fn record_connect_log(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
                       session: const u8[:], log_kind: const u8[:], action: const u8[:],
                       method: const u8[:], target_id: const u8[:], code: i32,
@@ -87,10 +63,12 @@ fn record_connect_log(db: const kboot_orm::Db&, app_key: const u8[:], user_id: c
 }
 
 fn query_connect_logs_json(db: const kboot_orm::Db&, app_key: const u8[:], log_kind: const u8[:],
-                           user_id: const u8[:], session: const u8[:], out: u8[>..]&) {
+                           user_id: const u8[:], session: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     out.append("{\"items\":[");
-    let sql = if session.len > 0 {
+    let sql = if session.len > 0 && user_id.len > 0 {
+        "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? AND session = ? AND user_id = ? ORDER BY id DESC LIMIT 100"
+    } else if session.len > 0 {
         "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? AND session = ? ORDER BY id DESC LIMIT 100"
     } else if user_id.len > 0 {
         "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? AND user_id = ? ORDER BY id DESC LIMIT 100"
@@ -98,35 +76,37 @@ fn query_connect_logs_json(db: const kboot_orm::Db&, app_key: const u8[:], log_k
         "SELECT id, user_id, session, action, method, target_id, code, client_ip, platform, created_time FROM connect_logs WHERE app_key = ? AND log_kind = ? ORDER BY id DESC LIMIT 100"
     };
     let st, e = kboot_orm::db_prepare(db, sql);
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_text(st,1,app_key) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,2,log_kind) != kboot_orm::SQLITE_OK { return false; }
+    if session.len > 0 && kboot_orm::sqlite_bind_text(st,3,session) != kboot_orm::SQLITE_OK { return false; }
+    if user_id.len > 0 && kboot_orm::sqlite_bind_text(st,if session.len > 0 { 4 } else { 3 },user_id) != kboot_orm::SQLITE_OK { return false; }
     var first = true;
-    if e.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st, 2, log_kind);
-        if session.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 3, session); }
-        else if user_id.len > 0 { let _ = kboot_orm::sqlite_bind_text(st, 3, user_id); }
-        var uid: u8[>..] = []; var sess: u8[>..] = []; var act: u8[>..] = [];
-        var mth: u8[>..] = []; var tid: u8[>..] = []; var ip: u8[>..] = []; var plat: u8[>..] = [];
-        while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
-            if !first { out.push(','); }
-            first = false;
-            chat_repo::col_str(st, 1, uid); chat_repo::col_str(st, 2, sess); chat_repo::col_str(st, 3, act);
-            chat_repo::col_str(st, 4, mth); chat_repo::col_str(st, 5, tid); chat_repo::col_str(st, 7, ip); chat_repo::col_str(st, 8, plat);
-            out.push('{');
-            json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
-            json_codec::jb_str(out, "user_id", uid[..], true);
-            json_codec::jb_str(out, "session", sess[..], true);
-            json_codec::jb_str(out, "action", act[..], true);
-            json_codec::jb_str(out, "method", mth[..], true);
-            json_codec::jb_str(out, "target_id", tid[..], true);
-            json_codec::jb_i64(out, "code", kboot_orm::sqlite_col_int(st, 6), true);
-            json_codec::jb_str(out, "client_ip", ip[..], true);
-            json_codec::jb_str(out, "platform", plat[..], true);
-            json_codec::jb_i64(out, "timestamp", kboot_orm::sqlite_col_int(st, 9), true);
-            out.push('}');
-        }
-        kboot_orm::sqlite_finalize(st);
+    var step = kboot_orm::sqlite_step(st);
+    var uid: u8[>..] = []; var sess: u8[>..] = []; var act: u8[>..] = [];
+    var mth: u8[>..] = []; var tid: u8[>..] = []; var ip: u8[>..] = []; var plat: u8[>..] = [];
+    while step == kboot_orm::SQLITE_ROW {
+        if !first { out.push(','); }
+        first = false;
+        chat_repo::col_str(st, 1, uid); chat_repo::col_str(st, 2, sess); chat_repo::col_str(st, 3, act);
+        chat_repo::col_str(st, 4, mth); chat_repo::col_str(st, 5, tid); chat_repo::col_str(st, 7, ip); chat_repo::col_str(st, 8, plat);
+        out.push('{');
+        json_codec::jb_i64(out, "id", kboot_orm::sqlite_col_int(st, 0), false);
+        json_codec::jb_str(out, "user_id", uid[..], true);
+        json_codec::jb_str(out, "session", sess[..], true);
+        json_codec::jb_str(out, "action", act[..], true);
+        json_codec::jb_str(out, "method", mth[..], true);
+        json_codec::jb_str(out, "target_id", tid[..], true);
+        json_codec::jb_i64(out, "code", kboot_orm::sqlite_col_int(st, 6), true);
+        json_codec::jb_str(out, "client_ip", ip[..], true);
+        json_codec::jb_str(out, "platform", plat[..], true);
+        json_codec::jb_i64(out, "timestamp", kboot_orm::sqlite_col_int(st, 9), true);
+        out.push('}');
+        step = kboot_orm::sqlite_step(st);
     }
     out.append("]}");
+    return step == kboot_orm::SQLITE_DONE;
 }
 
 // ---- Global Mute & Group Mute Checks ----
@@ -243,11 +223,16 @@ fn parse_http_url(url: const u8[:], host_out: u8[>..]&, port_out: i32&, path_out
 }
 
 fn deliver_event_webhook(db: const kboot_orm::Db&, app_key: const u8[:], event_type: const u8[:],
-                         payload_json: const u8[:]) {
+                         payload_json: const u8[:], error: u8[>..]&) -> i32 {
+    error.clear();
     var cfg: u8[>..] = [];
-    if !chat_repo::get_app_config(db, app_key, "event_sub_config", cfg) || cfg.len == 0 { return; }
     var url: u8[>..] = [];
-    if !json_codec::body_str(cfg[..], "event_sub_url", url) || url.len == 0 { return; }
+    if !chat_repo::get_app_config(db, app_key, "event_sub_config", cfg) ||
+       !json_codec::body_str(cfg[..], "event_sub_url", url) {
+        error.append("configuration_unavailable");
+        return types::OUTBOX_PENDING;
+    }
+    if trim(url[..]).len == 0 { return plugin_delivery::SUPPRESSED; }
     var auth: u8[>..] = [];
     json_codec::body_str_def(cfg[..], "event_sub_auth", "", auth);
 
@@ -274,7 +259,11 @@ fn deliver_event_webhook(db: const kboot_orm::Db&, app_key: const u8[:], event_t
     req.body.append(body[..]);
     var resp = http::Response { .. };
     var herr: u8[>..] = [];
-    let _ = http::request(req, resp, herr);
+    let ok = http::request(req, resp, herr);
+    if plugin_delivery::accepted(ok, resp.status) { return types::OUTBOX_DELIVERED; }
+    // Never persist request details, authorization or the response body.
+    if ok { format(error, "http_", resp.status); } else { error.append("transport_error"); }
+    return types::OUTBOX_PENDING;
 }
 
 // ---- Async Plugin Event Outbox & Plugin Registry ----
@@ -309,19 +298,13 @@ fn enqueue_plugin_event(
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
-fn enqueue_matching_plugin_events(
-    db: const kboot_orm::Db&,
-    app_key: const u8[:],
-    msg_id: const u8[:],
-    sender_id: const u8[:],
-    target_id: const u8[:],
-    ch_type: i32,
-    msg_type: const u8[:],
-    msg_content: const u8[:],
-) {
-    // Also enqueue legacy event_sub_config asynchronously so WS reactor never stalls on HTTP I/O
+// Both the signed service API and WebSocket clients use the same retryable queue.
+fn enqueue_webhook(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], sender_id: const u8[:],
+                   target_id: const u8[:], ch_type: i32, msg_type: const u8[:]) {
     var wcfg: u8[>..] = [];
-    if chat_repo::get_app_config(db, app_key, "event_sub_config", wcfg) && wcfg.len > 0 {
+    var url: u8[>..] = [];
+    if chat_repo::get_app_config(db, app_key, "event_sub_config", wcfg) &&
+       json_codec::body_str(wcfg[..], "event_sub_url", url) && trim(url[..]).len > 0 {
         var wh_pay: u8[>..] = [];
         wh_pay.push('{');
         json_codec::jb_str(wh_pay, "msg_id", msg_id, false);
@@ -332,7 +315,19 @@ fn enqueue_matching_plugin_events(
         wh_pay.push('}');
         let _ = enqueue_plugin_event(db, app_key, "__webhook__", "msg_send", msg_id, sender_id, target_id, ch_type, wh_pay[..]);
     }
+}
 
+fn enqueue_matching_plugin_events(
+    db: const kboot_orm::Db&,
+    app_key: const u8[:],
+    msg_id: const u8[:],
+    sender_id: const u8[:],
+    target_id: const u8[:],
+    ch_type: i32,
+    msg_type: const u8[:],
+    msg_content: const u8[:],
+) {
+    enqueue_webhook(db, app_key, msg_id, sender_id, target_id, ch_type, msg_type);
     // Prevent plugin self-echo loops (ignore card replies and bot senders)
     if msg_type != types::MSG_TEXT || sender_id == "ktrade-bot" { return; }
     var text: u8[>..] = [];
@@ -345,10 +340,12 @@ fn enqueue_matching_plugin_events(
     if !is_slash && tag_cnt == 0 { return; }
 
     let st, e = kboot_orm::db_prepare(db,
-        "SELECT plugin_id, bot_user_id FROM plugins WHERE app_key = ? AND enabled = 1 LIMIT 16");
+        "SELECT p.plugin_id,p.bot_user_id FROM plugins p LEFT JOIN plugin_bindings b ON b.app_key=p.app_key AND b.plugin_id=p.plugin_id AND b.channel_id=? AND b.channel_type=? WHERE p.app_key=? AND p.enabled=1 AND COALESCE(b.enabled,1)=1 ORDER BY p.plugin_id LIMIT 16");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    if kboot_orm::sqlite_bind_text(st,1,target_id) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st,2,ch_type) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,3,app_key) != kboot_orm::SQLITE_OK { return; }
     var pid: u8[>..] = [];
     var buid: u8[>..] = [];
     var ev_pay: u8[>..] = [];
@@ -398,13 +395,38 @@ fn upsert_plugin(
 }
 
 fn toggle_plugin(db: const kboot_orm::Db&, app_key: const u8[:], plugin_id: const u8[:], enabled: bool) -> bool {
-    let st, e = kboot_orm::db_prepare(db, "UPDATE plugins SET enabled = ?, updated_time = ? WHERE app_key = ? AND plugin_id = ?");
+    let st, e = kboot_orm::db_prepare(db, "UPDATE plugins SET enabled = ?, updated_time = ? WHERE app_key = ? AND plugin_id = ? RETURNING plugin_id");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_int(st, 1, if enabled { 1 } else { 0 });
     let _ = kboot_orm::sqlite_bind_int(st, 2, kboot_ddd::now_ms());
     let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 4, plugin_id);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+// Recheck at dispatch time so disabling a binding also affects queued retries.
+// An empty endpoint indicates deliberate suppression. A failed read is retryable.
+fn plugin_endpoint(db: const kboot_orm::Db&, app: const u8[:], plugin: const u8[:], target: const u8[:],
+                   channel_type: i32, endpoint: u8[>..]&, bot: u8[>..]&) -> bool {
+    endpoint.clear();
+    bot.clear();
+    let st,e = kboot_orm::db_prepare(db,
+        "SELECT p.endpoint_url,p.bot_user_id,p.enabled,COALESCE(b.enabled,-1) FROM plugins p LEFT JOIN plugin_bindings b ON b.app_key=p.app_key AND b.plugin_id=p.plugin_id AND b.channel_id=? AND b.channel_type=? WHERE p.app_key=? AND p.plugin_id=?");
+    if !e.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    if kboot_orm::sqlite_bind_text(st,1,target) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_int(st,2,channel_type) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,3,app) != kboot_orm::SQLITE_OK ||
+       kboot_orm::sqlite_bind_text(st,4,plugin) != kboot_orm::SQLITE_OK { return false; }
+    let step = kboot_orm::sqlite_step(st);
+    if step == kboot_orm::SQLITE_DONE { return true; }
+    if step != kboot_orm::SQLITE_ROW { return false; }
+    if plugin_delivery::channel_enabled(kboot_orm::sqlite_col_int(st,2) == 1, kboot_orm::sqlite_col_int(st,3)) {
+        chat_repo::col_str(st,0,endpoint);
+        chat_repo::col_str(st,1,bot);
+        if endpoint.len == 0 { return false; }
+    }
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 

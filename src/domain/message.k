@@ -52,15 +52,36 @@ fn resolve_rtl(rtl_mode: i32, lang: i32) -> bool
     return lang == LANG_FA;
 }
 
-// Collapses newlines/tabs/runs of whitespace into a single clean line for quotes & reply bars.
+// The desktop line breaker also recognizes NEL, LINE SEPARATOR and
+// PARAGRAPH SEPARATOR. Consume those as a unit so UTF-8 stays intact.
+fn preview_space_bytes(first: u8, second: u8, third: u8) -> i64
+    ensures bounded: result >= 0 && result <= 3
+    ensures ascii: (result == 1) == (first == 32 || (first >= 9 && first <= 13))
+    ensures next_line: (result == 2) == (first == 0xc2 && second == 0x85)
+    ensures unicode_break: (result == 3) == (first == 0xe2 && second == 0x80 && (third == 0xa8 || third == 0xa9))
+{
+    if first == 32 || (first >= 9 && first <= 13) { return 1; }
+    if first == 0xc2 && second == 0x85 { return 2; }
+    if first == 0xe2 && second == 0x80 && (third == 0xa8 || third == 0xa9) { return 3; }
+    return 0;
+}
+
+// Normalize only the displayed copy. Leave message and draft bytes unchanged.
 fn single_line_preview(src: const u8[:], out: u8[>..]&, max_bytes: i64)
     requires max_bytes >= 0
 {
     out.clear();
     var prev_space = true;
-    for b in src {
+    var skip: i64 = 0;
+    for i in src.len {
         if out.len >= max_bytes { break; }
-        if b == '\n' || b == '\r' || b == '\t' || b == ' ' {
+        if skip > 0 { skip -= 1; continue; }
+        let b = src[i];
+        let next: u8 = if (b == 0xc2 || b == 0xe2) && src.len - i >= 2 { src[i+1] } else { 0 };
+        let last: u8 = if b == 0xe2 && src.len - i >= 3 { src[i+2] } else { 0 };
+        let space = preview_space_bytes(b, next, last);
+        if space > 0 {
+            skip = space - 1;
             if !prev_space {
                 out.push(' ');
                 prev_space = true;
@@ -70,7 +91,6 @@ fn single_line_preview(src: const u8[:], out: u8[>..]&, max_bytes: i64)
             prev_space = false;
         }
     }
-    while out.len > 0 && out[out.len - 1] == ' ' { out.pop(); }
     if out.len > 0 {
         var n = out.len;
         var cont: i64 = 0;
@@ -90,6 +110,7 @@ fn single_line_preview(src: const u8[:], out: u8[>..]&, max_bytes: i64)
             }
         }
     }
+    while out.len > 0 && out[out.len - 1] == ' ' { out.pop(); }
 }
 
 fn is_rtl_codepoint(cp: u32) -> bool

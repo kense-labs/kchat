@@ -4,6 +4,9 @@ namespace chat_state;
 
 import std;
 import src.domain.unread;
+import src.domain.outbox;
+import src.domain.retry;
+import src.domain.settings_sync;
 import src.domain.thumbnail;
 import src.domain.media_queue;
 import json;
@@ -27,6 +30,8 @@ import src.infrastructure.ws_client;
 
 // Default API endpoints (production cloud vs --dev/KCHAT_DEV loopback)
 const DEFAULT_SERVER_URL:     const u8[:] = "https://212.74.39.37";
+// Kept for server discovery and for the existing wallet and draft namespaces.
+const DEFAULT_ROUTE:          const u8[:] = "100001";
 const LEGACY_HTTP_SERVER_URL: const u8[:] = "http://212.74.39.37";
 const PREVIOUS_SERVER_URL:    const u8[:] = "http://169.40.32.237:9000";
 const DEV_SERVER_URL:         const u8[:] = "http://127.0.0.1:9000";
@@ -397,6 +402,11 @@ root struct KChatState {
     server_status:  u8[..128] = "",
     device_form:    bool      = false,
     device_setup:   bool      = false,
+    restoring_wallet: bool = false,
+    wallet_backup_path: u8[..4096] = "",
+    wallet_import_requested: bool = false,
+    wallet_import_seq: i64 = 0,
+    wallet_notice: u8[..256] = "",
     // Desktop web-wallet compatibility state. Android never reads or launches this URL.
     wallet_launch_pending: bool      = false,
     wallet_connect_url:    u8[..512] = "",
@@ -418,7 +428,8 @@ root struct KChatState {
     in_feedback:           u8[..256] = "",
     notify_sound:          bool      = true,
     notify_dnd:            bool      = false,
-    theme_mode:            i32       = 1,
+    // 0 = follow the system theme (default), 1 = dark, 2 = light.
+    theme_mode:            i32       = settings_sync::DEFAULT_THEME_MODE as! i32,
     font_size_level:       i32       = 1,
     compact_density:       bool      = false,
     sidebar_width:         i32       = 0,
@@ -459,6 +470,7 @@ root struct KChatState {
     drafts_dirty:          bool      = false,
     outbox_dirty:          bool      = false,
     settings_sync_dirty:   bool      = false,
+    settings_request:      settings_sync::Pending = settings_sync::Pending { .. },
     last_sync_ms:          i64       = 0,
     connected_since_ms:    i64       = 0,
     reconnect_attempts:    i32       = 0,
@@ -485,7 +497,9 @@ root struct KChatState {
     // Auth / form inputs (mirrors editors for headless + native parity)
     dev_mode:       bool      = false,
     in_server:      u8[..256] = DEFAULT_SERVER_URL,
-    in_org:         u8[..64]  = "100001",
+    // Only a restored profile may select a non-default route.
+    in_org:         u8[..64]  = DEFAULT_ROUTE,
+    route_server:   u8[..512] = "",
     in_account:     u8[..128] = "",
     in_password:    u8[..128] = "",
     in_confirm:     u8[..128] = "",
@@ -513,7 +527,6 @@ root struct KChatState {
 
     // Field validation messages
     err_server:      u8[..128] = "",
-    err_org:         u8[..128] = "",
     err_account:     u8[..128] = "",
     err_password:    u8[..128] = "",
     err_confirm:     u8[..128] = "",
@@ -529,10 +542,12 @@ root struct KChatState {
     view_epoch:             i64            = 0,
     confirm_clear:          bool           = false,
     confirm_logout:         bool           = false,
+    confirm_exit:           bool           = false,
+    exit_for_update:        bool           = false,
+    quit_requested:         bool           = false,
     confirm_clear_cache:    bool           = false,
     menu_above:             bool           = false,
     saved_server:           u8[..256]      = "",
-    saved_org:              u8[..64]       = "",
     clear_target:           u8[..128]      = "",
     removal:                Removal        = Removal { .. },
     removal_seq:            i64            = 0,
@@ -639,8 +654,6 @@ root struct KChatState {
     // Voice dictation (WeChat + KCode ergonomics)
     voice_backend:           i32                       = voice::ENGINE_AUTO,
     screen_access_requested: bool                      = false,
-    voice_cli_ready:         bool                      = false,
-    voice_failed_model:      i32                       = -1,
     voice_phase:             i32                       = voice::PHASE_IDLE,
     voice_serial:            i64                       = 0,
     voice_start_ms:          i64                       = 0,
@@ -652,19 +665,10 @@ root struct KChatState {
     voice_device:            u8[..128]                 = "",
     voice_devices:           api_client::StrItem[>..]  = [],
     voice_action_req:        i32                       = 0,
+    voice_note_owner:        u8[..128]                 = "",
     voice_target:            u8[..128]                 = "",
     voice_ch_type:           i32                       = 0,
     voice_elapsed_sec:       i32                       = 0,
-    voice_model_idx:         i32                       = voice::MODEL_TINY,
-    voice_model_installed:   bool[3]                   = [false, false, false],
-    voice_dl_idx:            i32                       = -1,
-    voice_dl_serial:         i64                       = 0,
-    voice_dl_done:           i64                       = 0,
-    voice_dl_total:          i64                       = 0,
-    voice_dl_bps:            i64                       = 0,
-    voice_dl_req_idx:        i32                       = -1,
-    voice_dl_cancel_req:     bool                      = false,
-    voice_rm_req_idx:        i32                       = -1,
     voice_auto_translate:    bool                      = false,
     settings_scroll_voice:   bool                      = false,
     search_hits:             ChatMessage[>..]          = [],
@@ -985,8 +989,69 @@ fn is_previous_gateway(url: const u8[:]) -> bool {
     return matches_gateway_root(url, PREVIOUS_SERVER_URL);
 }
 
+fn use_saved_route(same_server: bool, size: i64) -> bool
+    ensures same_origin: !result || same_server
+    ensures fits_record: !result || (size > 0 && size <= 64)
+    ensures preserve: !same_server || size <= 0 || size > 64 || result
+{
+    return same_server && size > 0 && size <= 64;
+}
+
+// A server edit must never carry the previous server's private wallet scope.
+fn server_route(server: const u8[:], original: const u8[:], alias: const u8[:]) -> const u8[:] {
+    let root = trim(original);
+    var n = root.len;
+    while n > 0 && root[n-1] == '/' { n -= 1; }
+    let route = trim(alias);
+    if use_saved_route(n > 0 && matches_gateway_root(server,root[..n]),route.len) { return route; }
+    return DEFAULT_ROUTE;
+}
+
+fn login_route(st: const KChatState&) -> const u8[:] {
+    return server_route(st.in_server[..],st.route_server[..],st.in_org[..]);
+}
+
+fn remember_route(st: KChatState&, server: const u8[:], alias: const u8[:]) {
+    let route = server_route(server,server,alias);
+    if server.len > 512 { return; }
+    if route == DEFAULT_ROUTE {
+        // A newer saved login on this server supersedes an older profile hint.
+        if server_route(server,st.route_server[..],st.in_org[..]) != DEFAULT_ROUTE {
+            st.route_server.clear();
+            set64(st.in_org,DEFAULT_ROUTE);
+        }
+        return;
+    }
+    set512(st.route_server,server);
+    set64(st.in_org,route);
+}
+
 fn is_legacy_http_gateway(url: const u8[:]) -> bool {
     return matches_gateway_root(url, LEGACY_HTTP_SERVER_URL);
+}
+
+// A remote gateway may advertise the service's default loopback endpoint.
+// On another device that endpoint would lead back to the client itself.
+fn use_gateway_for_hint(has_server: bool, local_server: bool, local_hint: bool, port: i32) -> bool
+    ensures preserve_local: !local_server || !result
+    ensures preserve_custom: (local_hint && port == 9000) || !result
+    ensures reachable: result == (has_server && !local_server && local_hint && port == 9000)
+{
+    return has_server && !local_server && local_hint && port == 9000;
+}
+
+fn gateway_hint(server: const u8[:], hint: const u8[:]) -> const u8[:] {
+    if hint.len == 0 { return server; }
+    var target: u8[>..] = [];
+    var port: i32 = 0;
+    ws_client::parse_host_port(hint, target, port);
+    if target[..] != "127.0.0.1" && target[..] != "localhost" { return hint; }
+    var origin: u8[>..] = [];
+    var api_port: i32 = 0;
+    ws_client::parse_host_port(server, origin, api_port);
+    let local = origin[..] == "127.0.0.1" || origin[..] == "localhost" || origin[..] == "[::1]";
+    if use_gateway_for_hint(server.len > 0, local, true, port) { return server; }
+    return hint;
 }
 
 // Upgrade plain WS hints from an HTTPS gateway to wss:// on desktop/CLI where native TLS is available.
@@ -994,7 +1059,7 @@ fn is_legacy_http_gateway(url: const u8[:]) -> bool {
 fn resolve_ws_target(server_url: const u8[:], raw_ws: const u8[:], allow_tls: bool, out: u8[>..]&) {
     out.clear();
     let srv = trim(server_url);
-    let cand = if trim(raw_ws).len > 0 { trim(raw_ws) } else { srv };
+    let cand = gateway_hint(srv, trim(raw_ws));
     if cand.len == 0 { return; }
     var ws_host: u8[>..] = [];
     var ws_port: i32     = 0;
@@ -1078,7 +1143,7 @@ fn validate_server_field(st: KChatState&) -> bool {
     st.err_server.clear();
     let srv = trim(st.in_server[..]);
     if srv.len == 0 {
-        set128(st.err_server, message::tr(st.zh, "Gateway URL is required", "请输入 kfik 网关地址"));
+        set128(st.err_server, message::tr(st.zh, "Enter a server address", "请输入服务器地址"));
         return false;
     }
     if !starts_with(srv, "http://") && !starts_with(srv, "https://") {
@@ -1088,31 +1153,19 @@ fn validate_server_field(st: KChatState&) -> bool {
     return true;
 }
 
-fn validate_org_field(st: KChatState&) -> bool {
-    st.err_org.clear();
-    let org = trim(st.in_org[..]);
-    if org.len == 0 {
-        set128(st.err_org, message::tr(st.zh, "Org ID is required", "请输入组织号"));
-        return false;
-    }
-    return true;
-}
-
 fn validate_auth_form(st: KChatState&) -> bool {
     st.auth_error.clear();
-    let ok_srv = validate_server_field(st);
-    let ok_org = validate_org_field(st);
-    return ok_srv && ok_org;
+    return validate_server_field(st);
 }
 
 fn apply_health_result(st: KChatState&, ok: bool) {
     st.health_check_pending = false;
     if ok {
         st.gateway_online = 1;
-        set128(st.server_status, message::tr(st.zh, "kfik Gateway Online", "kfik 网关已连通"));
+        set128(st.server_status, message::tr(st.zh, "Server connected", "服务器已连通"));
     } else {
         st.gateway_online = -1;
-        set128(st.server_status, message::tr(st.zh, "Gateway unreachable (check server)", "网关未响应，请检查服务器地址"));
+        set128(st.server_status, message::tr(st.zh, "Server unreachable. Check the address.", "服务器未响应，请检查地址"));
     }
 }
 
@@ -1207,26 +1260,35 @@ fn resolve_conv_title(st: const KChatState&, target_id: const u8[:], ch_type: i3
     return target_id;
 }
 
+// K's to_lower folds ASCII only. Keep all other bytes identical, including
+// UTF-8 continuation bytes, and compare only candidate starts without copies.
+fn folded_byte(c: u8) -> u8
+    ensures upper: c < 'A' || c > 'Z' || result == c + 32
+    ensures unchanged: (c >= 'A' && c <= 'Z') || result == c
+{
+    if c >= 'A' && c <= 'Z' { return c + 32; }
+    return c;
+}
+
 fn matches_ci(value: const u8[:], query: const u8[:]) -> bool {
     if query.len == 0 { return true; }
     if query.len > value.len { return false; }
-    if find(value, query) >= 0 { return true; }
-    if value.len > 128 {
-        var full: u8[>..] = [];
-        var term: u8[>..] = [];
-        full.append(value);
-        term.append(query);
-        to_lower(full[..]);
-        to_lower(term[..]);
-        return find(full[..], term[..]) >= 0;
+    var mixed = false;
+    for c in query {
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { mixed = true; break; }
     }
-    var hay: u8[..128] = "";
-    var ndl: u8[..128] = "";
-    set128(hay, value);
-    set128(ndl, query);
-    to_lower(hay[..]);
-    to_lower(ndl[..]);
-    return find(hay[..], ndl[..]) >= 0;
+    if !mixed { return find(value,query) >= 0; }
+    let lower = folded_byte(query[0]);
+    let upper = if lower >= 'a' && lower <= 'z' { lower - 32 } else { lower };
+    for i in (value.len - query.len + 1) {
+        if value[i] != lower && value[i] != upper { continue; }
+        var matched = true;
+        for j in 1..query.len {
+            if folded_byte(value[i+j]) != folded_byte(query[j]) { matched = false; break; }
+        }
+        if matched { return true; }
+    }
+    return false;
 }
 
 fn sync_contact_title(st: KChatState&, uid: const u8[:], name: const u8[:]) {
@@ -1376,16 +1438,17 @@ fn is_blocked_user(st: const KChatState&, uid: const u8[:]) -> bool {
     return false;
 }
 
-fn apply_settings_pull_raw(st: KChatState&, raw: const u8[:]) {
-    if raw.len == 0 { return; }
+fn try_apply_settings_pull(st: KChatState&, raw: const u8[:]) -> bool {
+    if raw.len == 0 { return false; }
     var nodes: json::Node[>..] = [];
     var dec:   u8[>..]         = [];
     let root, perr = json::parse(raw, nodes, dec);
-    if perr.len > 0 || !root { return; }
+    if perr.len > 0 || !root { return false; }
     let data = json::member(root, "data");
-    if !data { return; }
+    if !data { return false; }
     let s = json::member(data, "settings");
-    if !s { return; }
+    if !s { return false; }
+    match s.val { Obj => {}, _ => { return false; }, }
     let ns = json::member(s, "notify_sound");
     if ns { let v, ok = json::as_bool(ns); if ok { st.notify_sound = v; } }
     let nd = json::member(s, "notify_dnd");
@@ -1405,7 +1468,7 @@ fn apply_settings_pull_raw(st: KChatState&, raw: const u8[:]) {
     let ac = json::member(s, "accent");
     if ac { let v, ok = json::as_i64(ac); if ok && v >= 0 && v <= message::ACCENT_AMBER { st.accent = v as! i32; } }
     let tm = json::member(s, "theme_mode");
-    if tm { let v, ok = json::as_i64(tm); if ok && v >= 0 && v <= 2 { st.theme_mode = v as! i32; } }
+    if tm { let v, ok = json::as_i64(tm); if ok && settings_sync::valid_theme_mode(v) { st.theme_mode = v as! i32; } }
     let fs = json::member(s, "font_size_level");
     if fs { let v, ok = json::as_i64(fs); if ok && v >= 0 && v <= 2 { st.font_size_level = v as! i32; } }
     let sn = json::member(s, "notify_sound_name");
@@ -1416,6 +1479,11 @@ fn apply_settings_pull_raw(st: KChatState&, raw: const u8[:]) {
             st.notify_sound_name.append(sv);
         }
     }
+    return true;
+}
+
+fn apply_settings_pull_raw(st: KChatState&, raw: const u8[:]) {
+    let _ = try_apply_settings_pull(st, raw);
 }
 
 fn sync_user_settings_pull(st: KChatState&) {
@@ -1645,7 +1713,7 @@ fn clear_wallet_input(st: KChatState&) {
 
 fn has_device_key(st: const KChatState&, platform: const u8[:]) -> bool {
     let dir = preferences::directory();
-    return device_vault::exists(dir[..], trim(st.in_server[..]), trim(st.in_org[..]), platform);
+    return device_vault::exists(dir[..], trim(st.in_server[..]), login_route(st), platform);
 }
 
 fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
@@ -1654,7 +1722,7 @@ fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
         if st.wallet_connect_url.len > 0 { st.wallet_launch_pending = true; }
         return false;
     }
-    if !validate_server_field(st) || !validate_org_field(st) { return false; }
+    if !validate_server_field(st) { return false; }
     let url = trim(st.in_server[..]);
     if !starts_with(url, "https://") && !starts_with(url, "http://127.0.0.1:") && !starts_with(url, "http://localhost:") {
         set256(st.auth_error, message::tr(st.zh, "Wallet sign-in requires HTTPS.", "本机钱包登录需要 HTTPS。")); return false;
@@ -1682,6 +1750,11 @@ fn submit_device(st: KChatState&, platform: const u8[:]) -> bool {
 
 fn cancel_wallet_login(st: KChatState&) {
     clear_wallet_input(st);
+    st.restoring_wallet = false;
+    st.wallet_import_requested = false;
+    st.wallet_import_seq = 0;
+    st.wallet_backup_path.clear();
+    st.wallet_notice.clear();
     st.auth_start_pending = false;
     st.device_form = false;
     st.device_setup = false;
@@ -1724,7 +1797,8 @@ fn activate_wallet_session(st: KChatState&, wsc: ws_client::WsClient&, srv: cons
 
     st.session = Session { active: true, .. };
     set512(st.session.server_url, srv);
-    set64(st.session.org_id, org);
+    set64(st.session.org_id, if trim(org).len > 0 { trim(org) } else { DEFAULT_ROUTE });
+    remember_route(st,st.session.server_url[..],st.session.org_id[..]);
     set128(st.session.app_key, app_key);
     set256(st.session.ws_host, final_ws[..]);
     set128(st.session.user_id, auth.user_id[..]);
@@ -1790,7 +1864,7 @@ fn restore_session(st: KChatState&, wsc: ws_client::WsClient&, saved: const pref
 
     st.session = Session { active: true, .. };
     set512(st.session.server_url, saved.server_url[..]);
-    set64(st.session.org_id, if saved.org_id.len > 0 { saved.org_id[..] } else { "100001" });
+    set64(st.session.org_id, if saved.org_id.len > 0 { saved.org_id[..] } else { DEFAULT_ROUTE });
     set128(st.session.app_key, saved.app_key[..]);
     set256(st.session.ws_host, final_ws[..]);
     set128(st.session.user_id, saved.user_id[..]);
@@ -1801,7 +1875,7 @@ fn restore_session(st: KChatState&, wsc: ws_client::WsClient&, saved: const pref
     set512(st.session.kchat_token, saved.kchat_token[..]);
 
     if st.in_server[..] == DEFAULT_SERVER_URL { set256(st.in_server, st.session.server_url[..]); }
-    set64(st.in_org, st.session.org_id[..]);
+    remember_route(st,st.session.server_url[..],st.session.org_id[..]);
     // Refresh latest profile nickname & avatar from server so cross-device updates apply immediately
     var fresh_me = api_client::UserItem { .. };
     if api_client::get_user_info(c, saved.user_id[..], fresh_me, err) {
@@ -1871,10 +1945,7 @@ fn apply_device_result(st: KChatState&, ok: bool, app: const u8[:], ws: const u8
 }
 
 fn start_wallet_login(st: KChatState&) -> bool {
-    st.auth_error.clear();
-    let ok_srv = validate_server_field(st);
-    let ok_org = validate_org_field(st);
-    if !ok_srv || !ok_org { return false; }
+    if !validate_auth_form(st) { return false; }
     if st.async_net_enabled {
         st.auth_start_pending = true;
         st.wallet_pending = true;
@@ -1882,7 +1953,7 @@ fn start_wallet_login(st: KChatState&) -> bool {
         return true;
     }
     let srv = trim(st.in_server[..]);
-    let org = trim(st.in_org[..]);
+    let org = login_route(st);
 
     var setting = api_client::ServerSetting { .. };
     var err: u8[>..] = [];
@@ -1906,7 +1977,7 @@ fn apply_wallet_poll_result(st: KChatState&, wsc: ws_client::WsClient&, ok: bool
                             resolved_ws: const u8[:] = "") -> bool {
     if !ok || st.session.active || !st.wallet_pending { return false; }
     let srv = trim(st.in_server[..]);
-    let org = trim(st.in_org[..]);
+    let org = login_route(st);
     if status == "authorized" {
         if st.device_form && (st.device_address.len != 42 || st.device_address[..] != auth.address[..]) {
             cancel_wallet_login(st);
@@ -2038,7 +2109,11 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.async_blocked_pending = false;
     st.async_contacts_pending = false;
     st.async_sessions_pending = false;
+    st.async_settings_pull_pending = false;
+    st.settings_sync_dirty = false;
+    st.settings_request = settings_sync::Pending { .. };
     st.voice_serial = 0;
+    st.voice_action_req = 0;
     ws_client::disconnect(wsc);
     wsc.app_key.clear();
     wsc.kchat_token.clear();
@@ -2065,7 +2140,6 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.gateway_online = 0;
     st.health_check_pending = st.async_net_enabled;
     st.err_server.clear();
-    st.err_org.clear();
     st.err_account.clear();
     st.err_password.clear();
     st.err_confirm.clear();
@@ -2145,6 +2219,9 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.read_detail_mem = 0;
     set128(st.ws_status_text, message::tr(st.zh, "Disconnected", "未连接"));
     st.drafts.clear();
+    st.confirm_exit = false;
+    st.exit_for_update = false;
+    st.quit_requested = false;
     st.draft_attachments.clear();
     st.draft_attachment_data.clear();
     reset_draft_upload(st);
@@ -2234,11 +2311,39 @@ fn conversation_before(pin_a: bool, time_a: i64, pin_b: bool, time_b: i64) -> bo
 }
 
 fn sort_conversations(st: KChatState&) {
-    // Stable natural merge sort recognizes an already ordered run and keeps
-    // equal-time conversations in their previous order.
-    stable_sort(st.conversations[..]) { a, b =>
-        conversation_before(a.is_top, a.sort_time, b.is_top, b.sort_time)
+    let n = st.conversations.len;
+    if n < 2 { return; }
+    var ordered = true;
+    for i in 1..n {
+        if conversation_before(st.conversations[i].is_top,st.conversations[i].sort_time,
+                               st.conversations[i-1].is_top,st.conversations[i-1].sort_time) {
+            ordered = false;
+            break;
+        }
+    }
+    if ordered { return; }
+
+    // Move lightweight indices through the stable sort. Every destination
+    // has one distinct source, so each wide conversation moves once per cycle.
+    var order: i64[>..] = [];
+    for i in n { order.push(i); }
+    stable_sort(order[..]) { a, b =>
+        conversation_before(st.conversations[a].is_top,st.conversations[a].sort_time,
+                            st.conversations[b].is_top,st.conversations[b].sort_time)
     };
+    for i in n {
+        if order[i] == i { continue; }
+        let saved = st.conversations[i];
+        var slot = i;
+        while order[slot] != i {
+            let source = order[slot];
+            order[slot] = slot;
+            st.conversations[slot] = st.conversations[source];
+            slot = source;
+        }
+        st.conversations[slot] = saved;
+        order[slot] = slot;
+    }
 }
 
 const HISTORY_PAGE: i32 = 50;
@@ -3105,6 +3210,89 @@ fn target_speech_blocked(st: KChatState&, target: const u8[:], channel: i32) -> 
     return channel == 2 && st.active_ch_type == 2 && target == st.active_target[..] && speech_blocked(st);
 }
 
+// Keep the same client UID until final acknowledgement, including messages
+// accepted by the socket whose acknowledgement may be lost on disconnect.
+fn track_text(st: KChatState&, uid: const u8[:], target: const u8[:], channel: i32,
+              content: const u8[:], created: i64) -> bool {
+    if uid.len == 0 || uid.len > 128 { return false; }
+    for i in st.outbox.len {
+        if st.outbox[i].client_uid[..] == uid {
+            if st.outbox[i].target_id[..] != target || st.outbox[i].channel != channel ||
+               st.outbox[i].msg_content[..] != content { return false; }
+            st.outbox[i].retry_at_ms = 0;
+            return true;
+        }
+    }
+    if !outbox::can_enqueue(st.outbox.len, content.len, target.len, channel) {
+        if st.outbox.len >= outbox::OUTBOX_CAPACITY {
+            notify_toast(st, message::tr(st.zh, "Send queue full. Draft kept.", "发送队列已满，草稿已保留"));
+        } else {
+            notify_toast(st, message::tr(st.zh, "Invalid target or message too long", "收件人无效或消息过长，请检查后重试"));
+        }
+        return false;
+    }
+    var item = preferences::OutboxEntry { channel: channel, created_ms: created, .. };
+    item.client_uid.append(uid);
+    item.target_id.append(target);
+    item.msg_type.append(message::MSG_TEXT);
+    item.msg_content.append(content);
+    st.outbox.push(item);
+    st.outbox_dirty = true;
+    return true;
+}
+
+fn outbox_scope(st: const KChatState&) -> u8[..64] {
+    return preferences::outbox_scope(st.session.server_url[..], st.session.org_id[..],
+        st.session.app_key[..], st.session.user_id[..]);
+}
+
+fn restore_outbox(st: KChatState&, saved: const preferences::SavedOutbox&) -> bool {
+    if !st.session.active || st.outbox.len != 0 || saved.scope.len == 0 { return false; }
+    let scope = outbox_scope(st);
+    if scope[..] != saved.scope[..] { return false; }
+    for i in saved.items.len {
+        let item = saved.items[i];
+        if item.msg_type[..] != message::MSG_TEXT || item.client_uid.len == 0 ||
+           !outbox::can_enqueue(i, item.msg_content.len, item.target_id.len, item.channel) { return false; }
+        for j in i {
+            if saved.items[j].client_uid[..] == item.client_uid[..] { return false; }
+        }
+    }
+    for item in saved.items {
+        st.outbox.push(item);
+        var row = ChatMessage { conv_target: item.target_id, channel_type: item.channel,
+            client_uid: item.client_uid, msg_time: item.created_ms, uncertain: true, is_send: true, .. };
+        record_outgoing(st, row, item.target_id[..], item.channel, item.msg_type[..], item.msg_content[..]);
+    }
+    return true;
+}
+
+fn retry_pending(st: KChatState&, wsc: ws_client::WsClient&, now: i64) -> bool {
+    if !wsc.connected || !st.ws_connected { return false; }
+    for i in st.outbox.len {
+        if st.outbox[i].retry_at_ms == 0 || st.outbox[i].retry_at_ms > now { continue; }
+        let item = st.outbox[i];
+        if target_speech_blocked(st, item.target_id[..], item.channel) {
+            st.outbox[i].retry_at_ms = retry::after_ms(now, 30000);
+            continue;
+        }
+        let topic = if item.channel == 2 { "g_msg" } else { "p_msg" };
+        if !ws_client::publish(wsc, topic, item.target_id[..], item.msg_type[..], item.msg_content[..], 3, item.client_uid[..]) {
+            st.outbox[i].retry_at_ms = retry::after_ms(now, 1000);
+            return false;
+        }
+        st.outbox[i].retry_at_ms = 0;
+        for j in st.messages.len {
+            if st.messages[j].is_send && st.messages[j].client_uid[..] == item.client_uid[..] {
+                st.messages[j].uncertain = false;
+                break;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const u8[:], ch_type: i32,
                    msg_type: const u8[:], raw_content: const u8[:]) -> bool {
     if target_speech_blocked(st, target_id, ch_type) { return false; }
@@ -3127,24 +3315,16 @@ fn publish_message(st: KChatState&, wsc: ws_client::WsClient&, target_id: const 
     set128(m.client_uid, cuid[..]);
     if st.demo {
         set128(m.msg_id, cuid[..]);
-    } else if !wsc.connected || !ws_client::publish(wsc, topic, target_id, msg_type, raw_content, 3, cuid[..]) {
-        if msg_type == message::MSG_TEXT && st.outbox.len < 64 {
-            var oe = preferences::OutboxEntry {
-                channel:    ch_type,
-                created_ms: m.msg_time,
-                ..
-            };
-            set128(oe.client_uid, cuid[..]);
-            set128(oe.target_id, target_id);
-            set64(oe.msg_type, msg_type);
-            set4096(oe.msg_content, raw_content);
-            st.outbox.push(oe);
-            st.outbox_dirty = true;
+    } else {
+        let text = msg_type == message::MSG_TEXT;
+        if text && !track_text(st, cuid[..], target_id, ch_type, raw_content, m.msg_time) { return false; }
+        if !wsc.connected || !ws_client::publish(wsc, topic, target_id, msg_type, raw_content, 3, cuid[..]) {
+            if !text {
+                notify_toast(st, message::tr(st.zh, "Not sent. Reconnect with F5.", "未发出，草稿已保留。按 F5 重连"));
+                return false;
+            }
             m.uncertain = true;
             notify_toast(st, message::tr(st.zh, "Queued offline — will send on reconnect", "已加入离线队列，恢复连接后自动发送"));
-        } else {
-            notify_toast(st, message::tr(st.zh, "Not sent. Reconnect with F5.", "未发出，草稿已保留。按 F5 重连"));
-            return false;
         }
     }
     record_outgoing(st, m, target_id, ch_type, msg_type, raw_content);
@@ -3385,7 +3565,13 @@ fn retry_message(st: KChatState&, wsc: ws_client::WsClient&, idx: i64) -> bool {
         return false;
     }
     let topic = if m.channel_type == 2 { "g_msg" } else { "p_msg" };
+    if m.msg_type[..] == message::MSG_TEXT && !track_text(st, m.client_uid[..], m.conv_target[..],
+        m.channel_type, m.raw_content[..], m.msg_time) { return false; }
     if !ws_client::publish(wsc, topic, m.conv_target[..], m.msg_type[..], m.raw_content[..], 3, m.client_uid[..]) {
+        if m.msg_type[..] == message::MSG_TEXT {
+            st.messages[idx].uncertain = true;
+            st.messages[idx].rejected = false;
+        }
         notify_toast(st, message::tr(st.zh, "Retry failed", "重发失败，请稍后再试"));
         return false;
     }
@@ -4430,15 +4616,19 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
                 let _ = retry_message(st, wsc, i);
             }
         }
-        // Flush any persisted offline outbox items not already in st.messages
-        for oe in st.outbox {
+        // A history refresh may already contain the message. Obtain its
+        // acknowledgement again so a stale disk record is removed as well.
+        for oi in st.outbox.len {
+            let oe = st.outbox[oi];
             var in_msgs = false;
             for m in st.messages {
-                if m.client_uid[..] == oe.client_uid[..] { in_msgs = true; break; }
+                if m.is_send && m.msg_id.len == 0 && m.client_uid[..] == oe.client_uid[..] { in_msgs = true; break; }
             }
             if !in_msgs && oe.client_uid.len > 0 && oe.target_id.len > 0 {
                 let topic = if oe.channel == 2 { "g_msg" } else { "p_msg" };
-                let _ = ws_client::publish(wsc, topic, oe.target_id[..], oe.msg_type[..], oe.msg_content[..], 3, oe.client_uid[..]);
+                if ws_client::publish(wsc, topic, oe.target_id[..], oe.msg_type[..], oe.msg_content[..], 3, oe.client_uid[..]) {
+                    st.outbox[oi].retry_at_ms = 0;
+                }
             }
         }
         // Reconnect refreshes the active conversation even while another tab is
@@ -4486,11 +4676,30 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         set128(st.ws_status_text, s[..]);
     } else if ev.kind == ws_client::EV_ONLINE_STATUS {
         set_user_online(st, ev.user_id[..], ev.online);
-    } else if ev.kind == ws_client::EV_PUBLISH_ACK {
+    } else if ev.kind == ws_client::EV_PUBLISH_ACK || ev.kind == ws_client::EV_TEXT_TIMEOUT {
         if ev.client_uid.len == 0 { return; }
-        if st.draft_publish_uid[..] == ev.client_uid[..] {
+        let timed_out = ev.kind == ws_client::EV_TEXT_TIMEOUT;
+        if !timed_out && st.draft_publish_uid[..] == ev.client_uid[..] {
             accept_draft_ack(st, wsc, ev);
             return;
+        }
+        if timed_out || outbox::requires_retry(ev.code, ev.msg_id.len > 0) {
+            for i in st.outbox.len {
+                if st.outbox[i].client_uid[..] != ev.client_uid[..] { continue; }
+                let delay = retry::retry_delay_ms(st.outbox[i].retry_delay_ms);
+                st.outbox[i].retry_delay_ms = delay;
+                st.outbox[i].retry_at_ms = retry::after_ms(ws_client::mono_ms(), delay);
+                for j in st.messages.len {
+                    if st.messages[j].is_send && st.messages[j].client_uid[..] == ev.client_uid[..] && st.messages[j].msg_id.len == 0 {
+                        st.messages[j].uncertain = true;
+                    }
+                }
+                if delay == 1000 {
+                    notify_toast(st, message::tr(st.zh, "Delivery unconfirmed. Retrying…", "发送尚未确认，将自动重试"));
+                }
+                return;
+            }
+            if timed_out { return; }
         }
         var okeep: i64 = 0;
         for oi in st.outbox.len {
@@ -4520,12 +4729,14 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
             else { hint.append(message::tr(st.zh, "Send failed [", "发送失败 [")); format(hint, ev.code); hint.push(']'); }
             notify_toast(st, hint[..]);
             st.messages[idx].rejected = true;
+            st.messages[idx].uncertain = false;
         } else {
             mark_lookup_stale(st);
             set128(st.messages[idx].msg_id, ev.msg_id[..]);
             st.messages[idx].msg_seq = ev.msg_seq;
             st.messages[idx].msg_time = ev.timestamp;
             st.messages[idx].uncertain = false;
+            st.messages[idx].rejected = false;
             if st.messages[idx].forwarded {
                 notify_toast(st, message::tr(st.zh, "Forwarded", "已转发"));
                 var listed = false;
@@ -4964,7 +5175,8 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
     if wsc.last_rtt_ms > 0 { st.ws_rtt_ms = wsc.last_rtt_ms; }
     var evs: ws_client::WsEvent[>..] = [];
     let _ = ws_client::poll(wsc, timeout_ms, evs);
-    if evs.len == 0 { return false; }
+    if st.outbox.len > 0 { ws_client::expire_text_acks(wsc, ws_client::mono_ms(), evs); }
+    if evs.len == 0 { return st.outbox.len > 0 && retry_pending(st, wsc, ws_client::mono_ms()); }
     var contacts_changed = false;
     st.media_only = true;
     for ev in evs {
@@ -4972,6 +5184,9 @@ fn pump_ws(st: KChatState&, wsc: ws_client::WsClient&, timeout_ms: i32) -> bool 
         if ev.kind == ws_client::EV_CONTACTS { contacts_changed = true; }
         else { handle_ws_event(st, wsc, ev); }
     }
+    // Process receipts before resending. A busy stream of incoming frames
+    // must not starve a retry, even when every event was a media response.
+    if st.outbox.len > 0 && retry_pending(st, wsc, ws_client::mono_ms()) { st.media_only = false; }
     if contacts_changed {
         let prev_in = incoming_count(st);
         mark_lookup_stale(st);
@@ -5028,7 +5243,7 @@ fn seed_demo_state(st: KChatState&) {
     st.has_editing = false;
     st.session = Session { active: true, .. };
     set512(st.session.server_url, "http://127.0.0.1:9000");
-    set64(st.session.org_id, "100001");
+    set64(st.session.org_id, DEFAULT_ROUTE);
     set128(st.session.app_key, "appkey");
     set128(st.session.user_id, "alice");
     set128(st.session.nickname, "Alice");
@@ -5128,12 +5343,12 @@ fn seed_demo_state(st: KChatState&) {
 const DRAFT_ATTACHMENT_BYTES: i64 = 67108864;
 
 fn draft_attachment_fits(used: i64, size: i64, thumb: i64, total: i64, local: i64) -> bool
-    ensures valid_file: !result || (size > 0 && size <= 8388608 && thumb >= 0)
+    ensures valid_file: !result || (size > 0 && size <= 52428800 && thumb >= 0)
     ensures bounded_memory: !result || (used >= 0 && used + size + thumb <= DRAFT_ATTACHMENT_BYTES)
     ensures bounded_items: !result || (total >= 0 && total < 32 && local >= 0 && local < 9)
 {
     if total < 0 || total >= 32 || local < 0 || local >= 9 { return false; }
-    if size <= 0 || size > 8388608 || thumb < 0 || thumb > DRAFT_ATTACHMENT_BYTES { return false; }
+    if size <= 0 || size > 52428800 || thumb < 0 || thumb > DRAFT_ATTACHMENT_BYTES { return false; }
     return used >= 0 && used <= DRAFT_ATTACHMENT_BYTES - size - thumb;
 }
 
@@ -5211,7 +5426,7 @@ fn queue_attachment(st: KChatState&, send_now: bool = false) -> bool {
         set128(st.err_modal, message::tr(st.zh, "Finish editing the message first", "请先完成消息编辑"));
     } else if !draft_attachment_fits(draft_bytes_used(st), st.attachment_bytes.len, st.attachment_thumb.len,
                                     st.draft_attachments.len, draft_attachment_count(st)) {
-        set128(st.err_modal, message::tr(st.zh, "Up to 9 items per chat, 8 MiB each and 64 MiB total", "每个会话最多 9 个附件，单个限 8 MiB，共限 64 MiB"));
+        set128(st.err_modal, message::tr(st.zh, "Up to 9 items per chat, 50 MiB each and 64 MiB total", "每个会话最多 9 个附件，单个限 50 MiB，共限 64 MiB"));
     } else {
         if st.draft_attachment_data.len > DRAFT_ATTACHMENT_BYTES - st.attachment_bytes.len - st.attachment_thumb.len {
             compact_draft_bytes(st);
@@ -5501,7 +5716,7 @@ fn stage_attachment(st: KChatState&, index: i64) -> bool {
     clear_attachment(st);
     if !attachments::read_local(st.file_folder[..], entry.name[..], st.attachment_bytes) {
         st.attachment_bytes.clear();
-        set128(st.err_modal, message::tr(st.zh, "Unreadable, empty, name too long or over 8 MiB", "无法读取、空文件、名称过长或超过 8 MiB"));
+        set128(st.err_modal, message::tr(st.zh, "Unreadable, empty, name too long or over 50 MiB", "无法读取、空文件、名称过长或超过 50 MiB"));
         return false;
     }
     set128(st.attachment_name, entry.name[..]);
@@ -5619,7 +5834,7 @@ fn stage_file_path(st: KChatState&, full_path: const u8[:]) -> bool {
     clear_attachment(st);
     if !attachments::read_local(dir[..], name[..], st.attachment_bytes) {
         st.attachment_bytes.clear();
-        set128(st.err_modal, message::tr(st.zh, "Unreadable, empty, name too long or over 8 MiB", "无法读取、空文件、名称过长或超过 8 MiB"));
+        set128(st.err_modal, message::tr(st.zh, "Unreadable, empty, name too long or over 50 MiB", "无法读取、空文件、名称过长或超过 50 MiB"));
         return false;
     }
     set128(st.attachment_name, name[..]);
@@ -5937,6 +6152,7 @@ fn cancel_voice_state(st: KChatState&) {
     st.voice_hold_mode = false;
     st.voice_send_on_done = false;
     st.voice_levels.clear();
+    st.voice_note_owner.clear();
     st.voice_target.clear();
     st.voice_ch_type = 0;
     st.voice_elapsed_sec = 0;
@@ -6046,19 +6262,6 @@ fn apply_voice_transcript(st: KChatState&, serial: i64, spoken: const u8[:]) -> 
         st.voice_send_on_done = should_send && take == clean.len;
     }
     return true;
-}
-
-fn has_any_voice_model(st: const KChatState&) -> bool {
-    return st.voice_model_installed[0] || st.voice_model_installed[1] || st.voice_model_installed[2];
-}
-
-fn selected_voice_model_installed(st: const KChatState&) -> bool {
-    let idx = voice::clamp_model_idx(st.voice_model_idx);
-    return st.voice_model_installed[idx];
-}
-
-fn set_voice_model(st: KChatState&, idx: i32) {
-    st.voice_model_idx = voice::clamp_model_idx(idx);
 }
 
 fn set_voice_engine(st: KChatState&, engine: i32) {

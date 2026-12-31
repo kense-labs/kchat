@@ -15,11 +15,15 @@ import src.domain.translator;
 import src.domain.voice;
 import src.domain.thumbnail;
 import src.infrastructure.api_client;
+import src.infrastructure.push_host;
 import src.infrastructure.device_vault;
 import src.infrastructure.attachments;
 import src.infrastructure.link_fetcher;
 import src.infrastructure.translate_client;
 import src.infrastructure.voice_client;
+import src.infrastructure.dictation;
+import ffi;
+import kasr;
 import src.infrastructure.updater;
 
 // Request kinds
@@ -65,6 +69,10 @@ const REQ_MEMBER_DEMOTE: i32 = 40;
 const REQ_MEMBER_TRANSFER: i32 = 41;
 const REQ_MEMBER_REMOVE: i32 = 42;
 const REQ_LOGOUT: i32 = 32;
+const REQ_NICKNAME: i32 = 43;
+const REQ_WALLET_IMPORT: i32 = 44;
+const REQ_PUSH_TOKEN: i32 = 45;
+const REQ_RESTORE_SESSION: i32 = 46;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -98,6 +106,10 @@ const RESP_CONTACT_CHANGE: i32 = 33;
 const RESP_GROUP_EDIT: i32 = 35;
 const RESP_MEMBER_CHANGE: i32 = 36;
 const RESP_LOGOUT: i32 = 34;
+const RESP_NICKNAME: i32 = 37;
+const RESP_WALLET_IMPORT: i32 = 38;
+const RESP_PUSH_TOKEN: i32 = 39;
+const RESP_RESTORE_SESSION: i32 = 40;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -105,6 +117,7 @@ const UPD_STAGE_VERIFY_INSTALL: i32 = 3;
 const UPD_STAGE_DONE:           i32 = 4;
 
 struct NetReq {
+    auth_seq: i64 = 0,
     setup: bool = false,
     kind:       i32      = 0,
     seq:        i64      = 0,
@@ -118,6 +131,7 @@ struct NetReq {
 }
 
 struct NetResp {
+    auth_seq: i64 = 0,
     kind:        i32                     = 0,
     seq:         i64                     = 0,
     ok:          bool                    = false,
@@ -131,7 +145,7 @@ struct NetResp {
     status:      u8[..64]                = "",
     arg1:        u8[..128]               = "",
     arg2:        u8[..256]               = "",
-    item_key:    u8[..64]                = "",
+    registration_id: u8[..24]            = "",
     source_name: u8[..64]                = "",
     profile:     u8[..32]                = "",
     text:        u8[..512]               = "",
@@ -151,6 +165,7 @@ struct UpdateReq {
     install_target:  u8[..256]                  = "",
     // The blocking request channel uses a 4 KiB native task frame. Send
     // only install metadata back to the worker, never the Markdown body.
+    target:               u8[..32]  = "",
     latest_version:       u8[..32]  = "",
     asset_name:           u8[..128] = "",
     asset_api_url:        u8[..256] = "",
@@ -254,13 +269,19 @@ struct VoiceReq {
     model_idx:  i32               = 0,
     cancel_tok: sync::CancelToken = sync::cancel_token_none(),
     models_dir: u8[..256]         = "",
-    model_path: u8[..256]         = "",
-    wav_path:   u8[..256]         = "",
+    auth_seq:   i64               = 0,
+    backend:    i32               = voice::ENGINE_KASR,
+    audio:      u64               = 0,
+    size_bytes: i64               = 0,
+    recording:  u8[..512]         = "",
+    decoder:    u64               = 0,
+    asset_reader: u64             = 0,
     lang_hint:  u8[..16]          = "",
     api_key:    u8[..128]         = "",
 }
 
 struct VoiceResp {
+    auth_seq:    i64        = 0,
     kind:       i32        = 0,
     serial:     i64        = 0,
     model_idx:  i32        = 0,
@@ -297,12 +318,17 @@ struct Worker {
     att_tmp_dir:     u8[..256]                    = "",
     health_seq:      i64                          = 0,
     auth_seq:        i64                          = 0,
+    restore_seq:     i64                          = 0,
     group_seq:       i64                          = 0,
     contacts_seq:    i64                          = 0,
     groups_seq:      i64                          = 0,
     blocked_seq:     i64                          = 0,
     sessions_seq:    i64                          = 0,
     search_seq:      i64                          = 0,
+    settings_seq: i64 = 0,
+    push_seq: i64 = 0,
+    nickname_seq: i64 = 0,
+    wallet_import_seq: i64 = 0,
     group_edit_seq: i64 = 0,
     member_change_seq: i64 = 0,
     feedback_seq: i64 = 0,
@@ -368,6 +394,41 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             cpy256(resp.err, err[..]);
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
+        } else if req.kind == REQ_RESTORE_SESSION {
+            let client = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var resp = NetResp { auth_seq:req.auth_seq, kind:RESP_RESTORE_SESSION, seq:req.seq, done:true,
+                server_url:req.server_url, arg1:req.arg1, .. };
+            var servers: api_client::StrItem[>..] = [];
+            resp.ok = api_client::navigator_servers(client, req.payload[..], servers, err);
+            if resp.ok {
+                if servers.len > 0 { resp.arg2 = servers[0].val; }
+                var profile = api_client::UserItem { .. };
+                if api_client::get_user_info(client, req.arg1[..], profile, err) {
+                    if profile.user_id[..] == req.arg1[..] { resp.user = profile; }
+                } else if restore_rejected(err[..]) {
+                    resp.ok = false;
+                }
+            }
+            if !resp.ok { resp.flag_a = restore_rejected(err[..]); }
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_WALLET_IMPORT {
+            defer secure_zero(req.arg2[..]);
+            var resp = NetResp { auth_seq:req.auth_seq,kind:RESP_WALLET_IMPORT,seq:req.seq,done:true,.. };
+            if req.payload.len > 148 {
+                resp.ok = device_vault::import_backup_bytes(req.payload[148..],req.server_url[..],req.arg1[..],
+                    req.arg3[..],req.payload[..148],req.arg2[..]);
+            }
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_NICKNAME {
+            var resp = NetResp { auth_seq:req.auth_seq,kind:RESP_NICKNAME,seq:req.seq,done:true,.. };
+            let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
+            // Empty avatar means preserve the server's current portrait.
+            resp.ok = api_client::update_profile(c,req.arg1[..],"",err);
+            cpy256(resp.err,err[..]);
+            if !deliver<NetResp>(resp_ch, resp) { return; }
+
         } else if req.kind == REQ_AUTH_START {
             defer secure_zero(req.arg2[..]);
             var resp = NetResp { kind: RESP_AUTH_START, seq: req.seq, done: true, server_url: req.server_url, .. };
@@ -408,7 +469,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             var resp = NetResp { kind: RESP_WALLET_POLL, seq: req.seq, done: true, server_url: req.server_url, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], "");
             var status: u8[>..] = [];
-            resp.ok = api_client::wallet_poll(c, req.arg1[..], req.arg2[..], status, resp.auth, err, req.arg3[..],req.payload[..] == "android");
+            resp.ok = api_client::wallet_poll(c, req.arg1[..], req.arg2[..], status, resp.auth, err, req.arg3[..],req.payload[..]);
             cpy64(resp.status, status[..]);
             cpy256(resp.err, err[..]);
             // Resolve navigator WS server off the UI thread as soon as wallet authorizes!
@@ -465,8 +526,28 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
             let revoked = api_client::logout_server(c,err);
             if !deliver<NetResp>(resp_ch,NetResp { kind:RESP_LOGOUT,seq:req.seq,ok:revoked,done:true,.. }) { return; }
+        } else if req.kind == REQ_PUSH_TOKEN {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            // The request frame is limited to 4 KiB. Read the token in
+            // the worker, only if the consent, owner and digest still match.
+            var token: u8[>..] = [];
+            var valid = req.arg1.len == 0;
+            if !valid {
+                var value: u8[>..] = [];
+                var digest: u8[>..] = [];
+                if push_host::consented(req.payload[..], req.arg2[..]) &&
+                   push_host::read(req.payload[..], "status", 32, value) && value[..] == "ready" &&
+                   push_host::read(req.payload[..], "token", 4096, token) {
+                    updater::compute_sha256_hex(token[..], digest);
+                    valid = digest[..] == req.arg1[..];
+                }
+            }
+            var registration_id: u8[..24] = "";
+            let ok = valid && api_client::update_push_token(c, token[..], registration_id, err);
+            if !deliver<NetResp>(resp_ch, NetResp { kind: RESP_PUSH_TOKEN, auth_seq: req.auth_seq,
+                seq: req.seq, done: true, ok: ok, registration_id: registration_id, .. }) { return; }
         } else if req.kind == REQ_SYNC_SETTINGS {
-            var resp = NetResp { kind: RESP_SYNC_SETTINGS, seq: req.seq, done: true, .. };
+            var resp = NetResp { auth_seq:req.auth_seq,kind: RESP_SYNC_SETTINGS, seq: req.seq,  done: true, .. };
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
             resp.ok = api_client::set_user_settings(c, req.payload[..], err);
             cpy256(resp.err, err[..]);
@@ -572,8 +653,8 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
             var raw: u8[>..] = [];
             let ok_p = api_client::get_user_settings(c, raw, err);
-            var resp = NetResp { kind: RESP_SETTINGS_PULL, seq: req.seq, ok: ok_p, done: true, .. };
-            cpy512(resp.text, raw[..]);
+            var resp = NetResp { auth_seq:req.auth_seq,kind: RESP_SETTINGS_PULL, seq: req.seq,  ok: ok_p && raw.len <= 512, done: true, .. };
+            if resp.ok { cpy512(resp.text, raw[..]); }
             if !deliver<NetResp>(resp_ch, resp) { return; }
 
         } else if req.kind == REQ_SEARCH_USERS {
@@ -615,24 +696,24 @@ thread_fn update_worker(req_ch: channel::Channel<UpdateReq>, resp_ch: channel::C
                 });
                 let dest_dir = if req.install_target.len > 0 { req.install_target[..] } else { "/tmp" };
                 let asset = release_info::ReleaseCheck {
-                    latest_version: req.latest_version, asset_name: req.asset_name,
+                    latest_version: req.latest_version, target: req.target, asset_name: req.asset_name,
                     asset_api_url: req.asset_api_url, asset_browser_url: req.asset_browser_url, asset_size: req.asset_size,
                     checksum_api_url: req.checksum_api_url, checksum_browser_url: req.checksum_browser_url, ..
                 };
-                var apk_path: u8[>..] = [];
+                var package_path: u8[>..] = [];
                 var sha_hex: u8[>..] = [];
                 let _ = deliver<UpdateResp>(resp_ch, UpdateResp {
                     kind: RESP_UPDATE_PROGRESS, seq: req.seq, ok: true,
                     progress_pct: 12, progress_stage: UPD_STAGE_DOWNLOAD,
                     total_bytes: req.asset_size, ..
                 });
-                if !updater::download_and_verify_apk(asset, dest_dir, apk_path, sha_hex, err) {
+                if !updater::download_and_verify_mobile(asset, dest_dir, package_path, sha_hex, err) {
                     cpy256(resp.update_apply.err, err[..]);
                     cpy256(resp.err, err[..]);
                     if !deliver<UpdateResp>(resp_ch, resp) { return; }
                     continue;
                 }
-                updater::cpy512(resp.update_apply.installed_path, apk_path[..]);
+                updater::cpy512(resp.update_apply.staged_path, package_path[..]);
                 release_info::cpy64(resp.update_apply.sha256, sha_hex[..]);
                 resp.update_apply.ok = true;
                 resp.ok = true;
@@ -762,7 +843,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                 let up_ok = attachments::upload_stream(c, data[..], file_ref) { sent, tot, bps =>
                     let _ = tot;
                     let clamped_sent = if sent < 0 { 0 } else if sent > total_all { total_all } else { sent };
-                    let pct: i32 = if total_all > 0 && total_all <= 16777216 {
+                    let pct: i32 = if total_all > 0 && total_all <= attachments::LIMIT {
                         attachments::upload_progress_pct(clamped_sent, total_all, 2, 95)
                     } else { 50 };
                     let _ = deliver<AttResp>(resp_ch, AttResp {
@@ -782,7 +863,7 @@ thread_fn att_worker(req_ch: channel::Channel<AttReq>, resp_ch: channel::Channel
                                 let _ = tot;
                                 let comb = data.len + sent;
                                 let clamped_comb = if comb < 0 { 0 } else if comb > total_all { total_all } else { comb };
-                                let pct: i32 = if total_all > 0 && total_all <= 16777216 {
+                                let pct: i32 = if total_all > 0 && total_all <= attachments::LIMIT {
                                     attachments::upload_progress_pct(clamped_comb, total_all, 95, 99)
                                 } else { 98 };
                                 let _ = deliver<AttResp>(resp_ch, AttResp {
@@ -887,10 +968,48 @@ thread_fn translate_worker(req_ch: channel::Channel<TranslateReq>, resp_ch: chan
     }
 }
 
+// A successful enqueue transfers exactly one buffer or temporary recording
+// to this worker. Drain queued inputs on shutdown, even if publishing failed.
+fn release_voice_input(req: const VoiceReq&) {
+    if req.audio != 0 { ffi::free(req.audio); }
+    if req.recording.len > 0 { let _ = os::delete_file(req.recording[..]); }
+}
+
+fn recognize(network: model::Model&, req: const VoiceReq&, resp: VoiceResp&) {
+    var wav: u8[>..] = [];
+    if req.recording.len > 0 {
+        if req.backend != voice::ENGINE_KASR || req.asset_reader == 0 ||
+           !dictation::decode_recording(req.recording[..], req.decoder, wav) {
+            resp.err.append("Could not decode recording");
+            return;
+        }
+    } else if !voice::accepts_worker_input(req.backend, req.size_bytes, req.serial) ||
+              !ffi::bytes(req.audio, req.size_bytes, wav) {
+        resp.err.append("No speech audio captured");
+        return;
+    }
+    var text: u8[>..] = [];
+    var err: u8[>..] = [];
+    let success = if req.backend == voice::ENGINE_KASR {
+        dictation::transcribe(network, wav[..], req.asset_reader, text, err)
+    } else {
+        req.backend == voice::ENGINE_ZHIPU &&
+            voice_client::transcribe_wav_http(wav[..], req.lang_hint[..], req.api_key[..], text, err)
+    };
+    if success && text.len > 0 {
+        translator::cpy2048(resp.text, text[..]);
+        resp.ok = resp.text.len > 0;
+    } else {
+        translator::cpy128(resp.err, if err.len > 0 { err[..] } else { "No speech detected" });
+    }
+}
+
 thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Channel<VoiceResp>) {
+    var network = model::Model{};
     loop {
         var req, ok = channel::recv_blocking<VoiceReq>(req_ch);
         if !ok || req.kind == REQ_SHUTDOWN || channel::is_closed<VoiceReq>(req_ch) {
+            if ok { release_voice_input(req); }
             if ok && req.cancel_tok.h != 0 { sync::cancel_token_release(req.cancel_tok); }
             break;
         }
@@ -917,39 +1036,9 @@ thread_fn voice_worker(req_ch: channel::Channel<VoiceReq>, resp_ch: channel::Cha
             }
             if !deliver<VoiceResp>(resp_ch, resp) { return; }
         } else if req.kind == REQ_VOICE_ASR {
-            var resp = VoiceResp { kind: RESP_VOICE_ASR, serial: req.serial, .. };
-            var out_txt: u8[>..] = [];
-            var err_txt: u8[>..] = [];
-            var done_local = false;
-            if req.model_path.len > 0 && req.wav_path.len > 0 {
-                var cli_path: u8[>..] = [];
-                if voice_client::find_whisper_cli(req.models_dir[..], cli_path) {
-                    if voice_client::transcribe_local_whisper(cli_path[..], req.model_path[..], req.wav_path[..], req.lang_hint[..], out_txt, err_txt) {
-                        translator::cpy2048(resp.text, out_txt[..]);
-                        resp.ok = resp.text.len > 0;
-                        done_local = true;
-                    }
-                }
-            }
-            if !done_local && req.model_path.len > 0 {
-                if err_txt.len > 0 { translator::cpy128(resp.err, err_txt[..]); }
-                else { resp.err.append("Local transcription failed. Check whisper-cli and model."); }
-            } else if !done_local {
-                var wav: u8[>..] = [];
-                let read_ok = req.wav_path.len > 0 && read_file(req.wav_path[..], wav);
-                if !read_ok || wav.len <= 44 {
-                    resp.err.append("No speech audio captured");
-                } else {
-                    if voice_client::transcribe_wav_http(wav[..], req.lang_hint[..], req.api_key[..], out_txt, err_txt) {
-                        translator::cpy2048(resp.text, out_txt[..]);
-                        resp.ok = resp.text.len > 0;
-                        if !resp.ok { resp.err.append("No speech detected"); }
-                    } else {
-                        translator::cpy128(resp.err, err_txt[..]);
-                    }
-                }
-            }
-            if req.wav_path.len > 0 { let _ = os::delete_file(req.wav_path[..]); }
+            var resp = VoiceResp { auth_seq: req.auth_seq, kind: RESP_VOICE_ASR, serial: req.serial, .. };
+            recognize(network, req, resp);
+            release_voice_input(req);
             if !deliver<VoiceResp>(resp_ch, resp) { return; }
         }
     }
@@ -1015,6 +1104,7 @@ fn stop(w: Worker&) {
     loop {
         let pending, status = channel::try_recv<VoiceReq>(w.voice_req_ch);
         if status <= 0 { break; }
+        release_voice_input(pending);
         if pending.cancel_tok.h != 0 { sync::cancel_token_release(pending.cancel_tok); }
     }
     channel::release<NetReq>(w.req_ch);
@@ -1100,7 +1190,7 @@ fn request_auth_start(w: Worker&, server_url: const u8[:], org: const u8[:],
 }
 
 fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
-                       challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "", android: bool = false) -> bool {
+                       challenge_id: const u8[:], poll_secret: const u8[:], device_id: const u8[:] = "", platform: const u8[:] = "") -> bool {
     if !w.started || w.poll_inflight || challenge_id.len == 0 { return false; }
     var req = NetReq { kind: REQ_WALLET_POLL, seq:w.auth_seq, .. };
     cpy256(req.server_url, server_url);
@@ -1108,7 +1198,7 @@ fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:]
     cpy128(req.arg1, challenge_id);
     cpy128(req.arg2, poll_secret);
     cpy64(req.arg3, device_id);
-    if android { req.payload.append("android"); }
+    if platform == "android" || platform == "ios" { req.payload.append(platform); }
     if channel::try_send<NetReq>(w.req_ch, req) > 0 {
         w.poll_inflight = true;
         return true;
@@ -1116,15 +1206,102 @@ fn request_wallet_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:]
     return false;
 }
 
+// Match only server responses. A transport error mentioning "token" or a
+// port containing 401 is not evidence that saved credentials were revoked.
+fn restore_rejected(err: const u8[:]) -> bool {
+    return starts_with(err,"HTTP status 401 on ") || starts_with(err,"HTTP status 403 on ") ||
+        ends_with(err," (code 11003)") || ends_with(err," (code 11004)") || ends_with(err," (code 11005)") ||
+        ends_with(err," (code 11010)") || ends_with(err," (code 18004)");
+}
+
+fn request_restore_session(w: Worker&, server: const u8[:], app_key: const u8[:], user: const u8[:],
+                           authorization: const u8[:], token: const u8[:]) -> bool {
+    if !w.started || w.restore_seq == 9223372036854775807 || server.len == 0 || server.len > 256 ||
+       app_key.len == 0 || app_key.len > 128 || user.len == 0 || user.len > 128 ||
+       authorization.len == 0 || authorization.len > 512 || token.len == 0 || token.len > 512 { return false; }
+    var req = NetReq { auth_seq:w.auth_seq, kind:REQ_RESTORE_SESSION, seq:w.restore_seq + 1, .. };
+    cpy256(req.server_url, server);
+    cpy128(req.app_key, app_key);
+    cpy128(req.arg1, user);
+    req.auth_token.append(authorization);
+    req.payload.append(token);
+    if channel::try_send<NetReq>(w.req_ch, req) <= 0 { return false; }
+    w.restore_seq = req.seq;
+    return true;
+}
+
+fn request_wallet_import_bytes(w: Worker&, server: const u8[:], org: const u8[:], platform: const u8[:],
+                              directory: const u8[:], backup: const u8[:], password: const u8[:]) -> bool {
+    if !w.started || w.wallet_import_seq == 9223372036854775807 || server.len == 0 || server.len > 256 ||
+       org.len == 0 || org.len > 128 || platform.len == 0 || platform.len > 64 || directory.len == 0 ||
+       directory.len > 512 || backup.len != 148 || password.len == 0 || password.len > 128 { return false; }
+    var req = NetReq { auth_seq:w.auth_seq,kind:REQ_WALLET_IMPORT,seq:w.wallet_import_seq+1,.. };
+    defer secure_zero(req.arg2[..]);
+    cpy256(req.server_url,server);
+    cpy128(req.arg1,org);
+    cpy128(req.arg2,password);
+    cpy64(req.arg3,platform);
+    // Fixed-size KCB1 backup followed by the destination directory.
+    req.payload.append(backup);
+    req.payload.append(directory);
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.wallet_import_seq = req.seq;
+    return true;
+}
+
+fn request_nickname(w: Worker&, c: const api_client::ApiClient&, nickname: const u8[:]) -> bool {
+    if !w.started || w.nickname_seq == 9223372036854775807 || nickname.len == 0 || nickname.len > 64 ||
+       c.base_url.len == 0 || c.base_url.len > 256 || c.app_key.len == 0 || c.app_key.len > 128 ||
+       c.auth_token.len == 0 || c.auth_token.len > 512 { return false; }
+    var req = NetReq { auth_seq:w.auth_seq,kind:REQ_NICKNAME,seq:w.nickname_seq+1,.. };
+    cpy256(req.server_url,c.base_url[..]);
+    cpy128(req.app_key,c.app_key[..]);
+    cpy512(req.auth_token,c.auth_token[..]);
+    cpy128(req.arg1,nickname);
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.nickname_seq = req.seq;
+    return true;
+}
+
+fn request_push_token(w: Worker&, server: const u8[:], app: const u8[:], auth: const u8[:],
+                      dir: const u8[:], owner: const u8[:], token: const u8[:]) -> bool {
+    if dir.len == 0 || dir.len > 512 || owner.len != 64 { return false; }
+    if !w.started || w.push_seq == 9223372036854775807 || auth.len == 0 || auth.len > 512 ||
+       server.len == 0 || server.len > 256 || app.len == 0 || app.len > 128 || token.len > 4096 { return false; }
+    var req = NetReq { auth_seq: w.auth_seq, kind: REQ_PUSH_TOKEN, seq: w.push_seq + 1, .. };
+    req.server_url.append(server);
+    req.app_key.append(app);
+    req.auth_token.append(auth);
+    req.payload.append(dir);
+    req.arg2.append(owner);
+    if token.len > 0 {
+        var digest: u8[>..] = [];
+        updater::compute_sha256_hex(token, digest);
+        req.arg1.append(digest[..]);
+    }
+    if channel::try_send<NetReq>(w.req_ch, req) <= 0 { return false; }
+    w.push_seq = req.seq;
+    return true;
+}
+
+fn enqueue_settings(w: Worker&, kind: i32, server_url: const u8[:], app_key: const u8[:],
+                    auth_token: const u8[:], payload: const u8[:]) -> bool {
+    if !w.started || w.settings_seq == 9223372036854775807 || auth_token.len == 0 || auth_token.len > 512 ||
+       server_url.len == 0 || server_url.len > 256 || app_key.len == 0 || app_key.len > 128 ||
+       payload.len > 512 || (kind == REQ_SYNC_SETTINGS && payload.len == 0) { return false; }
+    var req = NetReq { auth_seq:w.auth_seq,kind:kind,seq:w.settings_seq+1,.. };
+    cpy256(req.server_url,server_url);
+    cpy128(req.app_key,app_key);
+    cpy512(req.auth_token,auth_token);
+    req.payload.append(payload);
+    if channel::try_send<NetReq>(w.req_ch,req) <= 0 { return false; }
+    w.settings_seq = req.seq;
+    return true;
+}
+
 fn request_sync_settings(w: Worker&, server_url: const u8[:], app_key: const u8[:],
                          auth_token: const u8[:], payload: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 { return false; }
-    var req = NetReq { kind: REQ_SYNC_SETTINGS, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    req.payload.append(payload[..if payload.len > 512 { 512 } else { payload.len }]);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+    return enqueue_settings(w,REQ_SYNC_SETTINGS,server_url,app_key,auth_token,payload);
 }
 
 fn request_group_sync(w: Worker&, server_url: const u8[:], app_key: const u8[:],
@@ -1250,12 +1427,7 @@ fn request_groups(w: Worker&, server_url: const u8[:], app_key: const u8[:], aut
 }
 
 fn request_settings_pull(w: Worker&, server_url: const u8[:], app_key: const u8[:], auth_token: const u8[:]) -> bool {
-    if !w.started || auth_token.len == 0 { return false; }
-    var req = NetReq { kind: REQ_SETTINGS_PULL, .. };
-    cpy256(req.server_url, server_url);
-    cpy128(req.app_key, app_key);
-    cpy512(req.auth_token, auth_token);
-    return channel::try_send<NetReq>(w.req_ch, req) > 0;
+    return enqueue_settings(w,REQ_SETTINGS_PULL,server_url,app_key,auth_token,"");
 }
 
 fn request_search_users(w: Worker&, server_url: const u8[:], app_key: const u8[:],
@@ -1272,13 +1444,13 @@ fn request_search_users(w: Worker&, server_url: const u8[:], app_key: const u8[:
 
 fn request_update_check(w: Worker&, api_url_override: const u8[:] = "", current_ver_override: const u8[:] = "",
                         fallback_url_override: const u8[:] = "") -> bool {
-    if !w.started || w.update_inflight { return false; }
-    w.update_seq += 1;
-    var req = UpdateReq { kind: REQ_UPDATE_CHECK, seq: w.update_seq, .. };
+    if !w.started || w.update_inflight || w.update_seq == 9223372036854775807 { return false; }
+    var req = UpdateReq { kind: REQ_UPDATE_CHECK, seq: w.update_seq + 1, .. };
     cpy256(req.api_url, api_url_override);
     cpy256(req.fallback_url, fallback_url_override);
     release_info::cpy32(req.current_ver, current_ver_override);
     if channel::try_send<UpdateReq>(w.upd_req_ch, req) > 0 {
+        w.update_seq = req.seq;
         w.update_inflight = true;
         return true;
     }
@@ -1286,15 +1458,19 @@ fn request_update_check(w: Worker&, api_url_override: const u8[:] = "", current_
 }
 
 fn request_update_apply(w: Worker&, rel: const release_info::ReleaseCheck&, install_target_override: const u8[:] = "") -> bool {
-    if !w.started || w.update_inflight || rel.asset_name.len == 0 { return false; }
-    w.update_seq += 1;
+    if !w.started || w.update_inflight || rel.asset_name.len == 0 || install_target_override.len > 256 ||
+       w.update_seq == 9223372036854775807 { return false; }
+    let mobile = starts_with(rel.target[..],"ios-") || starts_with(rel.target[..],"android-");
+    if (mobile || release_info::is_mobile_package_asset(rel.asset_name[..])) &&
+       !updater::mobile_package_matches(rel.target[..],rel.asset_name[..]) { return false; }
     var req = UpdateReq {
-        kind: REQ_UPDATE_APPLY, seq: w.update_seq, latest_version: rel.latest_version, asset_name: rel.asset_name,
+        kind: REQ_UPDATE_APPLY, seq: w.update_seq + 1, target: rel.target, latest_version: rel.latest_version, asset_name: rel.asset_name,
         asset_api_url: rel.asset_api_url, asset_browser_url: rel.asset_browser_url, asset_size: rel.asset_size,
         checksum_api_url: rel.checksum_api_url, checksum_browser_url: rel.checksum_browser_url, ..
     };
     cpy256(req.install_target, install_target_override);
     if channel::try_send<UpdateReq>(w.upd_req_ch, req) > 0 {
+        w.update_seq = req.seq;
         w.update_inflight = true;
         return true;
     }
@@ -1421,24 +1597,32 @@ fn poll_translate(w: Worker&, out: TranslateResp&) -> bool {
     return true;
 }
 
-fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], lang_hint: const u8[:], api_key: const u8[:],
-                     models_dir: const u8[:] = "", model_path: const u8[:] = "") -> bool {
-    if !w.started || wav.len <= 44 || w.att_tmp_dir.len == 0 { return false; }
-    if model_path.len > 256 || models_dir.len > 256 { return false; }
-    let wpath: u8[>..] = str(w.att_tmp_dir[..], "/voice-", serial, ".wav");
-    if !write_file_atomic(wpath[..], wav) { return false; }
-    var req = VoiceReq { kind: REQ_VOICE_ASR, serial: serial, .. };
-    cpy256(req.wav_path, wpath[..]);
-    if models_dir.len > 0 { cpy256(req.models_dir, models_dir); }
-    if model_path.len > 0 { cpy256(req.model_path, model_path); }
-    let lcap = if lang_hint.len > 16 { 16 } else { lang_hint.len };
-    if lcap > 0 { req.lang_hint.append(lang_hint[..lcap]); }
-    translator::cpy128(req.api_key, api_key);
-    if channel::try_send<VoiceReq>(w.voice_req_ch, req) <= 0 {
-        let _ = os::delete_file(wpath[..]);
+fn request_voice_asr(w: Worker&, serial: i64, wav: const u8[:], backend: i32,
+                     lang_hint: const u8[:] = "", api_key: const u8[:] = "") -> bool {
+    if !w.started || !voice::accepts_worker_input(backend, wav.len, serial) { return false; }
+    var req = VoiceReq { kind: REQ_VOICE_ASR, serial: serial, auth_seq: w.auth_seq, backend: backend,
+                         audio: ffi::alloc(wav.len), size_bytes: wav.len, .. };
+    if req.audio == 0 { return false; }
+    if backend == voice::ENGINE_ZHIPU {
+        if lang_hint.len <= 16 { req.lang_hint.append(lang_hint); }
+        translator::cpy128(req.api_key, api_key);
+    }
+    if !ffi::write_bytes(req.audio, wav) || channel::try_send<VoiceReq>(w.voice_req_ch, req) <= 0 {
+        release_voice_input(req);
         return false;
     }
     return true;
+}
+
+// The mobile recorder owns the path until this function returns true.
+fn request_recording_asr(w: Worker&, serial: i64, path: const u8[:], decoder: u64, asset_reader: u64) -> bool {
+    if !w.started || serial <= 0 || path.len == 0 || path.len > 508 || decoder == 0 || asset_reader == 0 {
+        return false;
+    }
+    var req = VoiceReq { kind: REQ_VOICE_ASR, serial: serial, auth_seq: w.auth_seq, backend: voice::ENGINE_KASR,
+                         decoder: decoder, asset_reader: asset_reader, .. };
+    cpy512(req.recording, path);
+    return channel::try_send<VoiceReq>(w.voice_req_ch, req) > 0;
 }
 
 fn request_voice_model_download(w: Worker&, serial: i64, models_dir: const u8[:], model_idx: i32) -> bool {

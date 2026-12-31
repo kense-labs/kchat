@@ -17,3 +17,19 @@ fn open_provider(success: bool, pending: bool, pairing: bool) -> bool
 {
     return success && pending && pairing;
 }
+
+// KCB1 has a four-byte header, a 64-byte scope and one 80-byte KCW1 record.
+fn backup_shape(size: i64, envelope: bool, record: bool) -> bool
+    ensures exact: result == (size == 148 && envelope && record)
+{
+    return size == 148 && envelope && record;
+}
+
+fn can_restore(valid: bool, same_scope: bool, exists: bool, password_bytes: i64) -> bool
+    ensures no_overwrite: !result || !exists
+    ensures scoped: !result || (valid && same_scope)
+    ensures bounded: !result || (password_bytes > 0 && password_bytes <= 128)
+    ensures eligible: !valid || !same_scope || exists || password_bytes <= 0 || password_bytes > 128 || result
+{
+    return valid && same_scope && !exists && password_bytes > 0 && password_bytes <= 128;
+}

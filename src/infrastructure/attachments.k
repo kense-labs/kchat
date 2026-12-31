@@ -7,7 +7,9 @@ import time;
 import src.infrastructure.api_client;
 import src.domain.json_codec;
 
-const LIMIT: i64 = 8388608;
+// Keep the client-side attachment bound aligned with the gateway and KFS
+// object bound. 50 MiB is the largest request body accepted by KChat.
+const LIMIT: i64 = 52428800;
 const WINDOWS_DEVICE_NAMES = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
 struct Entry {
     name: u8[..256] = "",
@@ -47,6 +49,12 @@ fn extension_is_present(ext: const u8[:]) -> bool
     ensures exact: result == (ext.len > 0)
 {
     return ext.len > 0;
+}
+
+fn valid_size(size: i64) -> bool
+    ensures accepted: result == (size > 0 && size <= LIMIT)
+{
+    return size > 0 && size <= LIMIT;
 }
 
 fn has_extension(name: const u8[:], ext: const u8[:]) -> bool
@@ -126,7 +134,7 @@ fn read_local(folder: const u8[:], name: const u8[:], bytes: u8[>..]&) -> bool {
     let path = str(folder, "/", name);
     if stat_kind(path, false) != 1 { return false; }
     let size = stat_size(path, false);
-    if size <= 0 || size > LIMIT { return false; }
+    if !valid_size(size) { return false; }
     let reader = os_reader::open(path);
     if reader == 0 { return false; }
     defer os_reader::close(reader);
@@ -143,7 +151,7 @@ fn save_download(name: const u8[:], bytes: const u8[:], out: u8[>..]&) -> bool {
 }
 
 fn save_in(dir: const u8[:], name: const u8[:], bytes: const u8[:], out: u8[>..]&) -> bool {
-    if !valid_name(name) || bytes.len == 0 || bytes.len > LIMIT { return false; }
+    if !valid_name(name) || !valid_size(bytes.len) { return false; }
     if !make_dir_all(dir) { return false; }
     for i in 1000 {
         out.clear();
@@ -158,7 +166,7 @@ fn save_in(dir: const u8[:], name: const u8[:], bytes: const u8[:], out: u8[>..]
 }
 
 fn upload(c: const api_client::ApiClient&, bytes: const u8[:], ref: u8[>..]&) -> bool {
-    if bytes.len == 0 || bytes.len > LIMIT { return false; }
+    if !valid_size(bytes.len) { return false; }
     var response: u8[>..] = [];
     var err: u8[>..] = [];
     var key: u8[>..] = [];
@@ -226,7 +234,7 @@ fn dechunk_http_body(body: const u8[:], out: u8[>..]&) {
 }
 
 fn upload_progress_pct(sent: i64, total: i64, min_pct: i32, max_pct: i32) -> i32
-    requires total > 0 && total <= 16777216 && sent >= 0 && sent <= total && min_pct >= 0 && min_pct <= max_pct && max_pct <= 100
+    requires total > 0 && total <= LIMIT && sent >= 0 && sent <= total && min_pct >= 0 && min_pct <= max_pct && max_pct <= 100
     ensures result >= min_pct && result <= max_pct
 {
     let raw = (sent * max_pct) / total;
@@ -250,7 +258,7 @@ fn find_crlf2(buf: const u8[:]) -> i64
 // Streams POST /kchat/v1/attachments in 32 KB TCP chunks so desktop UI renders true byte-level
 // upload progress & transfer speed; automatically falls back to standard http::request for HTTPS.
 fn upload_stream<OnProgress>(c: const api_client::ApiClient&, bytes: const u8[:], ref: u8[>..]&) -> bool {
-    if bytes.len == 0 || bytes.len > LIMIT { return false; }
+    if !valid_size(bytes.len) { return false; }
     var host: u8[>..] = [];
     var port: i32 = 80;
     if !parse_http_host_port(c.base_url[..], host, port) {
@@ -334,7 +342,7 @@ fn upload_stream<OnProgress>(c: const api_client::ApiClient&, bytes: const u8[:]
 
 fn download(c: const api_client::ApiClient&, mid: const u8[:], size: i64, bytes: u8[>..]&, preview: bool = false) -> bool {
     bytes.clear();
-    if mid.len == 0 || size <= 0 || size > LIMIT { return false; }
+    if mid.len == 0 || !valid_size(size) { return false; }
     for b in mid {
         if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') && b != '-' && b != '_' { return false; }
     }

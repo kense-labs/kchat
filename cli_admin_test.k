@@ -48,6 +48,10 @@ fn main() {
     assert(!admin_commands::valid_type(4294967296));
     assert(!admin_commands::valid_rule(0, false) && !admin_commands::valid_rule(2, true));
     check("admin.address", "{}", "/admin/api/common/address", "");
+    check("admin.list-apps", "{\"limit\":1,\"offset\":\"43\"}", "/admin/api/apps/list?limit=1&offset=43", "");
+    check("admin.list-users", "{\"appKey\":\"app\",\"limit\":20}", "/admin/api/apps/users/list?app_key=app&limit=20", "");
+    check("admin.list-words", "{\"appKey\":\"app\",\"offset\":\"0\"}", "", "");
+    check("admin.list-accounts", "{\"limit\":201}", "", "");
     check("admin.list-apps", "{}", "/admin/api/apps/list", "");
     check("admin.list-users", "{\"appKey\":\"app\",\"userId\":\"u\"}", "/admin/api/apps/users/list?app_key=app&user_id=u", "");
     check("admin.get-app", "{\"appKey\":\"a&other=key\"}", "", "");

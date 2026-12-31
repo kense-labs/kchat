@@ -1,6 +1,12 @@
 // Pure-K Headless Verification Suite for KChat Mobile (Domain + KMOB v3 + 21 Screens + Gestures + RTL).
 
 import std;
+import tests.application.push_registration;
+import tests.application.mobile_recovery;
+import src.application.update_status;
+import channel;
+import src.domain.mobile_qr;
+import src.application.mobile_profile;
 import kense_plugin_protocol;
 import src.domain.protocol;
 import os;
@@ -10,6 +16,7 @@ import src.application.mobile_drafts;
 import src.application.mobile_session;
 import src.application.ordered_forward;
 import src.infrastructure.async_net;
+import src.infrastructure.device_vault;
 import src.infrastructure.draft_writer;
 import src.infrastructure.preferences;
 import src.domain.message;
@@ -26,6 +33,7 @@ import src.domain.release_info;
 import src.domain.ios_iloader;
 import src.domain.voice;
 import src.application.chat_state;
+import src.domain.settings_sync;
 import src.application.mobile_unread;
 import src.application.mobile_dictation;
 import src.application.mobile_mentions;
@@ -968,8 +976,8 @@ fn test_document_actions() {
     defer { let _ = os::remove_dir_all(root[..]); }
     let path = str(root[..],"/doc1");
     assert(!mobile_document::admissible(0,false,true,true));
-    assert(mobile_document::admissible(8388608,false,true,true));
-    assert(!mobile_document::admissible(8388609,false,true,true));
+    assert(mobile_document::admissible(52428800,false,true,true));
+    assert(!mobile_document::admissible(52428801,false,true,true));
     assert(!mobile_document::can_use(0,true,0,true) && !mobile_document::can_use(4,true,0,true));
     assert(!mobile_document::can_use(1,true,3,true) && !mobile_document::can_use(2,true,0,false));
     assert(mobile_document::select(ui.document,st,0));
@@ -1562,7 +1570,9 @@ fn test_all_mobile_screens_and_rtl() {
     // 1. Auth & Server Settings
     assert(st.in_server[..] == "https://212.74.39.37");
     chat_state::set256(st.in_server, "https://212.74.39.37");
-    chat_state::set64(st.in_org, "100001");
+    st.in_org.clear();
+    assert(chat_state::validate_auth_form(st) && chat_state::login_route(st) == chat_state::DEFAULT_ROUTE);
+    chat_state::remember_route(st,st.in_server[..],"private-legacy-route");
     chat_state::set_language(st, message::LANG_ZH, false);
     mobile_nav::nav_reset(ui.nav, mobile_nav::SCREEN_AUTH);
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
@@ -1572,6 +1582,17 @@ fn test_all_mobile_screens_and_rtl() {
     ui.focused_field = mobile_theme::MFLD_SERVER_URL;
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], true);
+    var server_fields: i64 = 0;
+    for hit in fb.hits {
+        if hit.action == mobile_theme::ACT_FOCUS_FIELD {
+            assert(hit.arg_i == mobile_theme::MFLD_SERVER_URL);
+            server_fields += 1;
+        }
+    }
+    assert(server_fields == 1 && find(buf[..],"服务器地址") >= 0);
+    assert(find(buf[..],"private-legacy-route") < 0 && find(buf[..],"工作区") < 0 && find(buf[..],"组织") < 0);
+    st.route_server.clear();
+    chat_state::set64(st.in_org,chat_state::DEFAULT_ROUTE);
 
     // 2. Demo Seeded: All 3 Main Tabs + Swipe Reveal + Dark Mode
     chat_state::seed_demo_state(st);
@@ -1773,6 +1794,7 @@ fn test_android_release_updater_and_voice_m4a() {
     var err: u8[>..] = [];
     assert(release_info::parse_github_release(gh_json, "0.2.17", "android-arm64", rel, err));
     assert(rel.has_update);
+    assert(update_status::checked_state(rel) == chat_state::UPD_AVAILABLE);
     assert(rel.asset_name[..] == "KChat-v0.2.18-android-arm64.apk");
     assert(rel.checksum_browser_url[..] == "https://github.com/dl/SHA256SUMS");
 
@@ -1782,6 +1804,7 @@ fn test_android_release_updater_and_voice_m4a() {
 
     assert(release_info::parse_github_release(gh_json, "0.2.18", "android-universal", rel, err));
     assert(!rel.has_update);
+    assert(update_status::checked_state(rel) == chat_state::UPD_UP_TO_DATE);
 
     // Fallback test: when only universal APK is present in release, android-arm64 falls back to universal
     let gh_univ_only = "{\"tag_name\":\"v0.2.19\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"KChat-v0.2.19-android-universal.apk\",\"size\":3500000,\"url\":\"u\",\"browser_download_url\":\"https://github.com/dl/univ19.apk\"}]}";
@@ -1827,6 +1850,25 @@ fn test_android_release_updater_and_voice_m4a() {
     st.update_state = chat_state::UPD_READY_RESTART;
     let _ = mobile_ui::render_frame(fb, st, ui, buf);
     verify_kmob_frame(buf[..], false);
+
+    // A more recent tag can ship packages for just one platform.
+    assert(release_info::parse_github_release(gh_json, "0.2.17", "ios-arm64", rel, err));
+    assert(!rel.has_update && update_status::checked_state(rel) == update_status::PACKAGE_MISSING);
+    assert(release_info::parse_github_release("{\"tag_name\":\"v0.2.19\",\"assets\":[]}", "0.2.18", "android-arm64", rel, err));
+    st.update_release = rel;
+    st.update_state = update_status::checked_state(rel);
+    assert(!rel.has_update && st.update_state == update_status::PACKAGE_MISSING);
+    st.update_status_msg = "No compatible package";
+    let _ = mobile_ui::render_frame(fb, st, ui, buf);
+    verify_kmob_frame(buf[..], false);
+    var can_retry = false;
+    var can_open = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_UPDATE_CHECK { can_retry = true; }
+        if hz.action == mobile_theme::ACT_UPDATE_OPEN_WEB { can_open = true; }
+        assert(hz.action != mobile_theme::ACT_UPDATE_DOWNLOAD && hz.action != mobile_theme::ACT_UPDATE_INSTALL);
+    }
+    assert(can_retry && can_open);
 }
 
 fn count_kmob_op(buf: const u8[:], target_kind: i32) -> i32 {
@@ -2009,6 +2051,21 @@ fn test_contact_remark_sync_and_chat_skeleton() {
     }
     assert(mobile_motion::skeleton_shimmer_milli(420, true) == 320);
 
+    // Default theme follows the system; explicit light/dark choices override it.
+    var sys_st = chat_state::KChatState { .. };
+    assert(sys_st.theme_mode == settings_sync::DEFAULT_THEME_MODE && sys_st.theme_mode == 0);
+    var sys_ui = ui;
+    sys_ui.sys_dark = false;
+    assert(!mobile_theme::effective_dark(sys_st, sys_ui));
+    sys_ui.sys_dark = true;
+    assert(mobile_theme::effective_dark(sys_st, sys_ui));
+    sys_st.theme_mode = 1;
+    sys_ui.sys_dark = false;
+    assert(mobile_theme::effective_dark(sys_st, sys_ui));
+    sys_st.theme_mode = 2;
+    sys_ui.sys_dark = true;
+    assert(!mobile_theme::effective_dark(sys_st, sys_ui));
+
     // Initial load skeleton (0 messages in active chat, history_busy = true) in Light & Dark modes
     st.messages.clear();
     st.history_busy = true;
@@ -2114,6 +2171,11 @@ fn test_ios_iloader_compliance_and_updater() {
 }
 
 fn test_mobile_logout() {
+    assert(!mobile_session::warn_before_exit(0,0,1000));
+    assert(mobile_session::warn_before_exit(1,0,1000));
+    assert(mobile_session::warn_before_exit(1,1000,999));
+    assert(!mobile_session::warn_before_exit(1,1000,3500));
+    assert(mobile_session::warn_before_exit(1,1000,3501));
     assert(mobile_session::confirm_logout(true,true,true,true,true));
     assert(!mobile_session::confirm_logout(false,true,true,true,true));
     assert(!mobile_session::confirm_logout(true,false,true,true,true));
@@ -2127,11 +2189,17 @@ fn test_mobile_logout() {
     mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TABS);
     ui.confirm_action = mobile_theme::ACT_LOGOUT;
     ui.confirm_name = st.session.user_id;
+    st.attachment_name = "draft.txt";
+    st.attachment_bytes.append("unsent");
+    assert(chat_state::queue_attachment(st));
+    chat_state::set128(st.active_target,"another");
+    assert(chat_state::draft_attachment_count(st) == 0 && st.draft_attachments.len == 1);
     var fb = mobile_kmob::FrameBuilder { .. };
     var data: u8[>..] = [];
     for side in 2 {
         st.rtl = side == 1;
         let _ = mobile_ui::render_frame(fb,st,ui,data);
+        assert(find(data[..],"logout_attachments") >= 0);
         var confirm = false;
         var cancel = false;
         for h in fb.hits {
@@ -2161,6 +2229,7 @@ fn test_mobile_logout() {
     assert(!st.session.active && st.session.authorization.len == 0 && st.in_composer.len == 0 && st.drafts.len == 0);
     assert(st.translations.len == 0 && st.link_previews.len == 0 && st.messages.len == 0 && st.friends.len == 0);
     assert(st.voice_serial == 0 && st.async_group_sync_target.len == 0 && st.conversations.len == 0);
+    assert(st.draft_attachments.len == 0 && st.attachment_bytes.len == 0);
 }
 
 fn test_mobile_store() {
@@ -2343,9 +2412,9 @@ fn test_mobile_history() {
         turns = mobile_nav::rotate_photo(turns);
         assert(turns == (i+1)%4);
     }
-    assert(mobile_nav::valid_photo_action(1,1) && mobile_nav::valid_photo_action(2,16777216));
+    assert(mobile_nav::valid_photo_action(1,1) && mobile_nav::valid_photo_action(2,52428800));
     assert(mobile_nav::valid_photo_action(3,1024) && !mobile_nav::valid_photo_action(4,1024));
-    assert(!mobile_nav::valid_photo_action(1,0) && !mobile_nav::valid_photo_action(3,16777217));
+    assert(!mobile_nav::valid_photo_action(1,0) && !mobile_nav::valid_photo_action(3,52428801));
     assert(mobile_nav::can_export_photo(true,true,true,256));
     assert(!mobile_nav::can_export_photo(true,true,false,256) && !mobile_nav::can_export_photo(true,false,true,256));
     st.messages[1].msg_type.clear();
@@ -2569,6 +2638,73 @@ fn test_mobile_dictation() {
     assert(mobile_dictation::begin(p,st,4,1000));
     assert(mobile_dictation::finish(p,st,4,st.voice_serial,"你好",true,false,1010));
     assert(st.in_composer[..] == "Hello 你好!");
+}
+
+fn test_conversation_preview() {
+    assert(mobile_ui_tabs::preview_width(16,true) == 0);
+    assert(mobile_ui_tabs::preview_tag_width(35,80) == 35);
+    let raw = "\r\n 预览\t👩‍💻\n中文\xe2\x80\xa9English long message with multiple lines that cannot fit in a narrow conversation list";
+    let line = "预览 👩‍💻 中文 English long message with multiple lines that cannot fit in a narrow conversation list";
+    for i in 3 {
+        let rtl = i == 2;
+        var st = chat_state::KChatState { zh:false, rtl:rtl, .. };
+        st.session.active = true;
+        st.ws_connected = true;
+        var c = chat_state::ConversationItem { target_id:"one", title:"Preview test", sort_time:60000,
+            unread_count:123, undisturb:i > 0, mentioned:i == 1, .. };
+        c.preview.append(raw);
+        st.conversations.push(c);
+        if rtl {
+            st.has_active_conv = true;
+            st.active_target = "one";
+            st.active_ch_type = 1;
+            st.in_composer.append(raw);
+        }
+        var ui = mobile_theme::MobileUiState { w:320, h:640, scale:2, .. };
+        mobile_nav::nav_reset(ui.nav,mobile_nav::SCREEN_TABS);
+        var fb = mobile_kmob::FrameBuilder { .. };
+        var frame: u8[>..] = [];
+        let _ = mobile_ui::render_frame(fb,st,ui,frame);
+        var title = false;
+        var stamp = false;
+        var badge = false;
+        var tag_x: i64 = -1;
+        var tag_w: i64 = 0;
+        var stamp_bottom: i64 = 0;
+        var bodies = 0;
+        for j in fb.op_cnt {
+            let pos = (j as i64)*40;
+            if read_u32_le(fb.ops_raw[..],pos) != 2 { continue; }
+            let off = read_u16_le(fb.ops_raw[..],pos+36);
+            let len = read_u16_le(fb.ops_raw[..],pos+38);
+            let text = fb.txt_pool[off..off+len];
+            let x = read_u32_le(fb.ops_raw[..],pos+4) as i64;
+            let y = read_u32_le(fb.ops_raw[..],pos+8) as i64;
+            let w = read_u32_le(fb.ops_raw[..],pos+12) as i64;
+            let h = read_u32_le(fb.ops_raw[..],pos+16) as i64;
+            // The bottom tab has a separate 16 pt total unread counter.
+            if text == "99+" && h == 18 { badge = true; assert(x+w <= 76); }
+            if text == "08:01" { stamp = true; stamp_bottom = y+h; }
+            if text == "Preview test" {
+                title = true;
+                assert(if rtl { x >= 72 && x+w <= 244 } else { x >= 76 && x+w <= 248 });
+            }
+            if text == "[@You]" || text == "[Draft]" { tag_x = x; tag_w = w; }
+            if text != line { continue; }
+            bodies += 1;
+            let flags = read_u16_le(fb.ops_raw[..],pos+32);
+            assert((flags & mobile_kmob::TEXT_ELLIPSIS) != 0 && (flags & mobile_kmob::TEXT_MULTILINE) == 0);
+            assert(stamp && y >= stamp_bottom && h == 19 && w > 0);
+            assert(pos >= 40 && read_u32_le(fb.ops_raw[..],pos-40) == 3 && read_u32_le(fb.ops_raw[..],pos+40) == 4);
+            assert(read_u32_le(fb.ops_raw[..],pos-36) == x && read_u32_le(fb.ops_raw[..],pos-28) == w);
+            if i == 0 { assert(x == 76 && x+w <= 304 && tag_x < 0); }
+            if i == 1 { assert(tag_x == 76 && x >= tag_x+tag_w && x+w <= 278); }
+            if rtl { assert(x >= 42 && x+w <= tag_x && tag_x+tag_w == 244); }
+        }
+        assert(title && stamp && bodies == 1 && badge == (i == 0));
+        assert(st.conversations[0].preview[..] == raw);
+        if rtl { assert(st.in_composer[..] == raw); }
+    }
 }
 
 fn test_unread_boundary() {
@@ -2836,18 +2972,152 @@ fn test_mention_picker() {
     assert(!mobile_mentions::is_wallet("me") && !mobile_mentions::is_wallet("0x0123456789abcdef0123456789ABCDEF0123456z"));
 }
 
+fn test_mobile_wallet_scope() {
+    let server = "https://wallet.example.test";
+    let org = "100001";
+    var dir: u8[>..] = [];
+    assert(os::create_temp_dir("mobile-scope-",dir));
+    defer { let _ = os::remove_dir_all(dir[..]); }
+    var legacy: u8[>..] = [];
+    var native: u8[>..] = [];
+    var resolved: u8[>..] = [];
+    device_vault::scope_id(server,org,"android",legacy);
+    device_vault::scope_id(server,org,"ios",native);
+    assert(native[..] != legacy[..]);
+    assert(!device_vault::local_scope(dir[..],server,org,"ios",resolved) && resolved[..] == native[..]);
+    var key: u8[>..] = [];
+    defer secure_zero(key[..]);
+    assert(device_vault::load_key(dir[..],legacy[..],"test-password",true,key));
+    assert(device_vault::local_scope(dir[..],server,org,"ios",resolved) && resolved[..] == legacy[..]);
+    assert(!device_vault::exists(dir[..],server,"100002","ios"));
+    assert(!device_vault::exists(dir[..],server,org,"desktop"));
+    var backup: u8[>..] = [];
+    assert(device_vault::export_backup(dir[..],server,org,"ios",backup));
+    var restored_dir: u8[>..] = [];
+    assert(os::create_temp_dir("mobile-restore-",restored_dir));
+    defer { let _ = os::remove_dir_all(restored_dir[..]); }
+    assert(!device_vault::import_backup(restored_dir[..],server,"100002","ios",backup[..],"test-password"));
+    assert(device_vault::import_backup(restored_dir[..],server,org,"ios",backup[..],"test-password"));
+    assert(device_vault::local_scope(restored_dir[..],server,org,"ios",resolved) && resolved[..] == legacy[..]);
+    var restored: u8[>..] = [];
+    defer secure_zero(restored[..]);
+    assert(device_vault::load_key(restored_dir[..],resolved[..],"test-password",false,restored));
+    assert(restored[..] == key[..]);
+    assert(!device_vault::use_legacy_scope(true,true,true));
+    assert(!device_vault::use_legacy_scope(false,false,true));
+    var w = async_net::Worker { started:true,.. };
+    w.req_ch = channel::open<async_net::NetReq>(1);
+    defer channel::release<async_net::NetReq>(w.req_ch);
+    assert(async_net::request_wallet_poll(w,server,"kchat","challenge","test","device","ios"));
+    let request, ok = channel::try_recv<async_net::NetReq>(w.req_ch);
+    assert(ok > 0 && request.payload[..] == "ios" && request.arg3[..] == "device");
+    channel::close<async_net::NetReq>(w.req_ch);
+}
+
+fn test_mobile_nickname() {
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.session.user_id = "me";
+    st.session.nickname = "old";
+    st.session.server_url = "https://example.test";
+    st.session.app_key = "kchat";
+    st.session.authorization = "test";
+    var change = mobile_profile::NicknameChange { .. };
+    var w = async_net::Worker { .. };
+    st.in_nick = "  new  ";
+    mobile_profile::submit(change,st,w);
+    assert(change.seq == 0 && st.session.nickname[..] == "old" && st.in_nick[..] == "  new  ");
+    w.auth_seq = 4;
+    w.req_ch = channel::open<async_net::NetReq>(1);
+    defer channel::release<async_net::NetReq>(w.req_ch);
+    w.started = true;
+    st.in_nick = "  ";
+    mobile_profile::submit(change,st,w);
+    assert(change.seq == 0 && w.nickname_seq == 0);
+    assert(mobile_profile::valid_size(64) && !mobile_profile::valid_size(65));
+    st.in_nick = "  new  ";
+    mobile_profile::submit(change,st,w);
+    mobile_profile::submit(change,st,w);
+    assert(change.seq == 1 && w.nickname_seq == 1 && st.session.nickname[..] == "old");
+    let req, status = channel::try_recv<async_net::NetReq>(w.req_ch);
+    assert(status > 0 && req.kind == async_net::REQ_NICKNAME && req.arg1[..] == "new" && req.auth_seq == 4);
+    var reply = async_net::NetResp { auth_seq:4,kind:async_net::RESP_NICKNAME,seq:1,ok:true,.. };
+    assert(!mobile_profile::receive(change,st,4,reply));
+    reply.done = true;
+    assert(!mobile_profile::receive(change,st,5,reply));
+    st.session.user_id = "other";
+    assert(!mobile_profile::receive(change,st,4,reply));
+    st.session.user_id = "me";
+    reply.ok = false;
+    assert(!mobile_profile::receive(change,st,4,reply));
+    assert(st.session.nickname[..] == "old" && change.seq == 0 && st.in_nick[..] == "  new  ");
+    mobile_profile::submit(change,st,w);
+    assert(change.seq == 2);
+    reply.ok = true;
+    assert(!mobile_profile::receive(change,st,4,reply));
+    reply.seq = 2;
+    st.in_nick = "newer";
+    assert(mobile_profile::receive(change,st,4,reply));
+    assert(st.session.nickname[..] == "new" && change.seq == 0 && st.in_nick[..] == "newer");
+    assert(!mobile_profile::receive(change,st,4,reply));
+    channel::close<async_net::NetReq>(w.req_ch);
+}
+
+fn test_mobile_qr() {
+    var fb = mobile_kmob::FrameBuilder { .. };
+    var ui = mobile_theme::MobileUiState { .. };
+    // Reference checksums of symbols independently decoded from --qr-rgba
+    // with Apple's Core Image QR detector, including both capacity boundaries.
+    let lengths: i64[4] = [11,65,66,128];
+    let checksums: i64[4] = [215401430,912243626,187827133,608313283];
+    for i in 4 {
+        var uid: u8[>..] = [];
+        if i == 0 { uid.append("kABC123def4"); }
+        else { uid.resize(lengths[i],if i == 1 { 120 } else if i == 2 { 121 } else { 90 }); }
+        mobile_kmob::reset(fb,224,224,1,false,0xffffffff,0,0);
+        assert(mobile_theme::draw_qr_card_matrix(fb,ui,0,0,224,uid[..]));
+        assert(ui.qr_side == (if i < 2 { 33 } else { 45 }));
+        assert(ui.qr_modules.len == ui.qr_side * ui.qr_side && ui.qr_owner[..] == uid[..]);
+        var checksum: i64 = 0;
+        for cell in ui.qr_modules {
+            assert(cell <= 1);
+            checksum = (checksum * 131 + cell) % 1000000007;
+        }
+        assert(checksum == checksums[i]);
+        let margin = if i < 2 { 29 } else { 22 };
+        assert(fb.op_cnt > 100 && fb.op_cnt < 1024 && fb.ops_raw.len == fb.op_cnt * 40);
+        for op in fb.op_cnt {
+            if op == 0 { continue; }
+            let offset: i64 = op * 40;
+            let x = read_u32_le(fb.ops_raw[..],offset+4) as i64;
+            let y = read_u32_le(fb.ops_raw[..],offset+8) as i64;
+            let w = read_u32_le(fb.ops_raw[..],offset+12) as i64;
+            let h = read_u32_le(fb.ops_raw[..],offset+16) as i64;
+            assert(x >= margin && y >= margin && x+w <= 224-margin && y+h <= 224-margin);
+            assert(h > 0 && w % h == 0 && margin >= h*4);
+        }
+    }
+    assert(!mobile_theme::draw_qr_card_matrix(fb,ui,0,0,224,"invalid/id"));
+    assert(ui.qr_owner.len == 0 && ui.qr_modules.len == 0 && ui.qr_side == 0);
+    assert(!mobile_qr::valid_id("") && !mobile_qr::valid_id("..") && !mobile_qr::valid_id("id#fragment"));
+    var oversized: u8[>..] = []; oversized.resize(129,90);
+    assert(!mobile_qr::valid_id(oversized[..]));
+}
+
 fn test_wallet_password_fields() {
-    let fields: i32[20] = [
+    assert(mobile_theme::ACT_WALLET_EXPORT > mobile_theme::ACT_TAB_BASE + 2);
+    assert(mobile_theme::ACT_WALLET_IMPORT > mobile_theme::ACT_TAB_BASE + 2);
+    let fields: i32[19] = [
         mobile_theme::MFLD_NONE, mobile_theme::MFLD_COMPOSER, mobile_theme::MFLD_SERVER_URL,
-        mobile_theme::MFLD_ORG_ID, mobile_theme::MFLD_SEARCH, mobile_theme::MFLD_USER_FIND,
+        mobile_theme::MFLD_SEARCH, mobile_theme::MFLD_USER_FIND,
         mobile_theme::MFLD_GROUP_NAME, mobile_theme::MFLD_ZHIPU_KEY, mobile_theme::MFLD_EMOJI_SEARCH,
         mobile_theme::MFLD_MY_NICK, mobile_theme::MFLD_GRP_ANNOUNCE, mobile_theme::MFLD_GRP_NICK,
         mobile_theme::MFLD_GREET, mobile_theme::MFLD_CONTACT_REMARK, mobile_theme::MFLD_GROUP_TITLE,
         mobile_theme::MFLD_FEEDBACK, mobile_theme::MFLD_MENTION, mobile_theme::MFLD_MEMBER_SEARCH,
         mobile_theme::MFLD_WALLET, mobile_theme::MFLD_CONFIRM,
     ];
-    for i in 20 {
-        for j in 20 {
+    for i in fields.len {
+        for j in fields.len {
             if i != j { assert(fields[i] != fields[j]); }
         }
     }
@@ -2861,6 +3131,20 @@ fn test_wallet_password_fields() {
     var ui = mobile_theme::MobileUiState { w: 411, h: 914, scale: 3, safe_top: 40, safe_bottom: 24, intro_active: false, .. };
     var fb = mobile_kmob::FrameBuilder { .. };
     var out: u8[>..] = [];
+    st.device_form = false;
+    ui.recovering = true;
+    ui.recovery_waiting = true;
+    assert(mobile_ui::render_frame(fb, st, ui, out) > 32);
+    var retry = false;
+    var manual = false;
+    for hz in fb.hits {
+        if hz.action == mobile_theme::ACT_RETRY_SESSION { retry = true; }
+        if hz.action == mobile_theme::ACT_LOGIN_WALLET { manual = true; }
+    }
+    assert(retry && manual);
+    ui.recovering = false;
+    ui.recovery_waiting = false;
+    st.device_form = true;
     assert(mobile_ui::render_frame(fb, st, ui, out) > 32);
     var found_w = false; var found_c = false;
     var wx: i32 = 0; var wy: i32 = 0; var cx: i32 = 0; var cy: i32 = 0;
@@ -2877,12 +3161,73 @@ fn test_wallet_password_fields() {
     var hit2 = mobile_kmob::HitZone { .. };
     assert(mobile_kmob::hit_test(fb, wx, wy, hit1) && hit1.action == mobile_theme::ACT_FOCUS_FIELD && hit1.arg_i == mobile_theme::MFLD_WALLET);
     assert(mobile_kmob::hit_test(fb, cx, cy, hit2) && hit2.action == mobile_theme::ACT_FOCUS_FIELD && hit2.arg_i == mobile_theme::MFLD_CONFIRM);
+    st.device_setup = false;
+    ui.wallet_backup = "encrypted";
+    assert(mobile_ui::render_frame(fb,st,ui,out) > 32);
+    assert(find(out[..],"wallet_password") >= 0 && find(out[..],"wallet_confirm") < 0 && find(out[..],"wallet_export") < 0);
+    ui.wallet_import_seq = 1;
+    assert(mobile_ui::render_frame(fb,st,ui,out) > 32);
+    assert(find(out[..],"wallet_password") < 0 && find(out[..],"wallet_back") < 0);
+}
+
+// Rasterize the actual KMOB drawing stream, independent of the encoder's
+// internal grid. The platform reader gets raw pixels, including the quiet zone.
+fn write_qr_rgba(uid: const u8[:]) {
+    var ui = mobile_theme::MobileUiState { .. };
+    var fb = mobile_kmob::FrameBuilder { .. };
+    mobile_kmob::reset(fb,224,224,1,false,0xffffffff,0,0);
+    assert(mobile_theme::draw_qr_card_matrix(fb,ui,0,0,224,uid));
+    var pixels: u8[>..] = [];
+    pixels.resize(224*224*4,0);
+    let raw = fb.ops_raw[..];
+    assert(raw.len == fb.op_cnt * 40);
+    for op in fb.op_cnt {
+        let p: i64 = op * 40;
+        assert(read_u32_le(raw,p) == 1 && read_u32_le(raw,p+20) == 0 && raw[p+24] == 255);
+        let x = read_u32_le(raw,p+4) as i64;
+        let y = read_u32_le(raw,p+8) as i64;
+        let w = read_u32_le(raw,p+12) as i64;
+        let h = read_u32_le(raw,p+16) as i64;
+        assert(x+w <= 224 && y+h <= 224);
+        for r in h {
+            for c in w {
+                let pos = ((y+r)*224 + x+c)*4;
+                for k in 4 { pixels[pos+k] = raw[p+27-k]; }
+            }
+        }
+    }
+    write_stdout(pixels[..]);
 }
 
 fn main() {
+    var route: u8[>..] = [];
+    chat_state::resolve_ws_target("http://10.0.2.2:9000", "127.0.0.1:9000", false, route);
+    assert(route[..] == "http://10.0.2.2:9000");
+    chat_state::resolve_ws_target("http://localhost:8800", "127.0.0.1:9000", true, route);
+    assert(route[..] == "127.0.0.1:9000");
+    chat_state::resolve_ws_target("https://chat.example", "ws://localhost:9000", true, route);
+    assert(route[..] == "https://chat.example");
+    chat_state::resolve_ws_target("https://chat.example", "wss://im.example:9443", true, route);
+    assert(route[..] == "wss://im.example:9443");
+    chat_state::resolve_ws_target("https://chat.example", "localhost:9443", true, route);
+    assert(route[..] == "localhost:9443");
+    if arg_count() == 3 {
+        var mode: u8[>..] = []; arg(1,mode);
+        if mode[..] == "--qr-rgba" {
+            var uid: u8[>..] = []; arg(2,uid);
+            write_qr_rgba(uid[..]);
+            return;
+        }
+    }
+    push_registration_test::run();
+    mobile_recovery_test::run();
+    test_mobile_qr();
+    test_mobile_nickname();
+    test_mobile_wallet_scope();
     test_inline_editor();
     test_mention_picker();
     test_mobile_dictation();
+    test_conversation_preview();
     test_unread_boundary();
     test_mention_history();
     test_message_links();

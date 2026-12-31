@@ -1,4 +1,5 @@
 """Smoke the admin console on a fresh, isolated kact E2E database."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import os
@@ -54,7 +55,9 @@ def check_console(port=9000):
             assert image.headers.get_content_type() == "image/png"
             assert image.read() == (Path(__file__).resolve().parents[1] / "assets" / asset).read_bytes()
     assert "--surface-base" in get("/admin/console.css")
-    assert "/admin/api/" in get("/admin/console.js")
+    script = get("/admin/console.js")
+    assert "/admin/api/" in script and "apps:['应用管理'" in script and "scope.onchange" in script
+    assert "scope.value='kchat'" not in script and "loadMore" in script
     get("/admin/api/apps/list", 401)
     get("/kchat/admin/apps/list", 404)
 
@@ -82,6 +85,24 @@ def check_console(port=9000):
     for page in ["users", "groups"]:
         assert api(f"apps/{page}/list?app_key={key}", admin)["items"] == []
     get(f"/admin/api/apps/bots/list?app_key={key}", 404, token=admin)
+
+    def paged(path, field):
+        separator = "&" if "?" in path else "?"
+        url = path + separator + "limit=1"
+        expected = [item[field] for item in api(path, admin)["items"]]
+        assert len(expected) > 1, path
+        seen = []
+        for _ in range(len(expected)):
+            page = api(url, admin)
+            assert len(page["items"]) == 1
+            seen.append(page["items"][0][field])
+            assert page["has_more"] == bool(page["offset"]) == (len(seen) < len(expected))
+            url = path + separator + "limit=1&offset=" + page["offset"]
+        assert seen == expected and len(set(seen)) == len(seen), path
+
+    paged("apps/list", "app_key")
+    for invalid in ("limit=0", "limit=201", "offset=invalid"):
+        get("/admin/api/apps/list?" + invalid, 400, token=admin)
 
     def words():
         return [w["word"] for w in api("apps/sensitivewords/list?app_key=" + key, admin)["items"]]
@@ -171,9 +192,40 @@ def check_console(port=9000):
     save(1, 0)
     register("api_new", 0)
     save(1, 1)
+    session = api("imapiagent", admin, dict(app_key=key, path="/users/register", method="POST",
+                                           body=json.dumps(dict(user_id="file_writer"))))
+    verify_file_publication(origin, key, session["token"])
+    paged("accounts/list", "account")
+    paged("apps/users/list?app_key=" + key, "user_id")
+    paged(queue + params, "id")
+    print("PASS admin app selection and pagination across accounts, users and admission requests")
     print("PASS server API admission and existing account login")
     print("PASS wallet admission, duplicate requests, approvals, rejection and existing identity")
     print("PASS admin console routes, login, resources, moderation and account permissions")
+
+
+def verify_file_publication(origin, app, token):
+    fid = "parallel-" + secrets.token_hex(8)
+    headers = {"x-kchat-app": app, "Authorization": token, "Content-Type": "application/octet-stream"}
+
+    def write(data):
+        req = urllib.request.Request(origin + "/kchat/files/upload?id=" + fid, data, headers)
+        try:
+            response = urllib.request.urlopen(req, timeout=15)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return (response.status, json.load(response)["code"]), data
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(write, [b"first", b"other", b"first", b"third"]))
+    winners = [body for status, body in results if status == (200, 0)]
+    assert len(winners) == 1, results
+    assert sum(status == (409, 15003) for status, _ in results) == 3, results
+    req = urllib.request.Request(origin + "/kchat/files/" + fid, headers=headers)
+    with urllib.request.urlopen(req, timeout=10) as downloaded:
+        assert downloaded.read() == winners[0]
+    print("PASS concurrent publication, duplicate conflicts and unchanged object bytes")
 
 
 if __name__ == "__main__":

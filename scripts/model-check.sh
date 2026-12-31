@@ -77,6 +77,16 @@ check_counterexample() {
     sed "s/Fault = 0/Fault = $1/" "$model.cfg" >"$work/fault.cfg"
     run_model "$1" "$work/fault.cfg" "${3:-safety}" "$2"
 }
+check_model KChatPushDelivery
+check_counterexample 1 AttemptBound
+check_counterexample 2 EligibleDispatch
+check_counterexample 3 CurrentLease
+check_counterexample 4 Terminates liveness
+check_model KChatFilePublication
+check_counterexample 1 ImmutableObject
+check_counterexample 2 SingleWinner
+check_counterexample 3 ReadyOnly
+check_counterexample 4 Recovery liveness
 check_model KChatHistory
 check_counterexample 1 PersonalHistory
 check_counterexample 2 CurrentView

@@ -2,6 +2,7 @@
 namespace cli_local;
 
 import std;
+import src.domain.outbox;
 import json;
 import src.domain.cli_contract;
 import src.domain.local_commands;
@@ -13,6 +14,7 @@ import src.domain.release_info;
 import src.infrastructure.preferences;
 import src.infrastructure.cli_storage;
 import src.infrastructure.cli_media;
+import src.infrastructure.dictation;
 import src.infrastructure.voice_client;
 import src.infrastructure.translate_client;
 import src.infrastructure.updater;
@@ -60,7 +62,7 @@ fn preference_command(write: bool, root: json::Node?, dir: const u8[:], out: u8[
         }
         if json::member(root, "voiceModel") {
             let model = string_field(root, "voiceModel");
-            if model_index(model) < 0 { return fail(err, "Unknown model. See voice.models"); }
+            if model != "kasr" && model_index(model) < 0 { return fail(err, "Unknown model. See voice.models"); }
             preferences::cpy64(p.voice_model, model);
         }
         if json::member(root, "voiceEngine") {
@@ -114,7 +116,7 @@ fn draft_json(entry: const preferences::DraftEntry&, full: bool, out: u8[>..]&) 
 fn drafts(name: const u8[:], root: json::Node?, dir: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
     var raw: u8[>..] = [];
     var db = preferences::SavedDrafts { .. };
-    if !cli_storage::snapshot(dir, "drafts.json", 65536, raw) || (raw.len > 0 && !preferences::load_drafts(dir, db)) ||
+    if !cli_storage::snapshot(dir, "drafts.json", outbox::MAX_DRAFT_BYTES, raw) || (raw.len > 0 && !preferences::load_drafts(dir, db)) ||
        !cli_storage::complete(raw[..], true, db.drafts.len, db.recent_faces.len, db.saved_faces.len) {
         return fail(err, "Cannot read the local drafts safely");
     }
@@ -182,7 +184,7 @@ fn queue_json(entry: const preferences::OutboxEntry&, full: bool, out: u8[>..]&)
 fn outbox(name: const u8[:], root: json::Node?, dir: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
     var raw: u8[>..] = [];
     var db = preferences::SavedOutbox { .. };
-    if !cli_storage::snapshot(dir, "outbox.json", 131072, raw) || (raw.len > 0 && !preferences::load_outbox(dir, db)) ||
+    if !cli_storage::snapshot(dir, "outbox.json", outbox::MAX_FILE_BYTES, raw) || (raw.len > 0 && !preferences::load_outbox(dir, db)) ||
        !cli_storage::complete(raw[..], false, db.items.len, 0, 0) {
         return fail(err, "Cannot read the local outbox safely");
     }
@@ -220,19 +222,55 @@ fn model_json(models: const u8[:], idx: i32, runtime: bool, out: u8[>..]&) {
     out.push('}');
 }
 
+fn kasr_json(out: u8[>..]&) {
+    out.push('{');
+    json_codec::jb_str(out,"model","kasr",false);
+    json_codec::jb_str(out,"name","KASR Mandarin",true);
+    json_codec::jb_i64(out,"bytes",dictation::WEIGHT_BYTES,true);
+    json_codec::jb_str(out,"sha256","77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd",true);
+    json_codec::jb_bool(out,"installed",dictation::installed(),true);
+    json_codec::jb_bool(out,"runtimeAvailable",true,true);
+    out.push('}');
+}
+
+fn speech_result(model: const u8[:], text: const u8[:], out: u8[>..]&) {
+    out.push('{');
+    json_codec::jb_str(out,"model",model,false);
+    json_codec::jb_str(out,"text",text,true);
+    out.push('}');
+}
+
 fn speech(name: const u8[:], root: json::Node?, dir: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
+    // A saved legacy preference must never cause an implicit external process launch.
+    let selected = string_field(root,"model");
+    if name != "voice.models" && local_commands::use_kasr(json::member(root,"model") != null,selected == "kasr") {
+        if name == "voice.transcribe" {
+            var text: u8[>..] = [];
+            if !cli_media::transcribe_kasr(string_field(root,"path"),string_field(root,"language","auto"),text,err) { return false; }
+            speech_result("kasr",text[..],out);
+            return true;
+        }
+        if name == "voice.install" || name == "voice.uninstall" {
+            return fail(err,"KASR is bundled with KChat. Install or update KChat to restore its resources.");
+        }
+        if name != "voice.status" { return fail(err,"Unknown voice command"); }
+        kasr_json(out);
+        return true;
+    }
     var models: u8[>..] = [];
-    if !cli_media::model_root(dir, models) { return fail(err, "Voice models directory unavailable"); }
+    let available = cli_media::model_root(dir, models);
     var exe: u8[>..] = [];
-    let runtime = voice_client::find_whisper_cli(models[..], exe);
+    let runtime = available && voice_client::find_whisper_cli(models[..], exe);
     if name == "voice.models" {
         out.push('[');
-        for i in voice::MODEL_COUNT { if i > 0 { out.push(','); } model_json(models[..], i, runtime, out); }
+        kasr_json(out);
+        if available {
+            for i in voice::MODEL_COUNT { out.push(','); model_json(models[..], i, runtime, out); }
+        }
         out.push(']'); return true;
     }
-    var prefs = preferences::Desktop { .. };
-    if !json::member(root, "model") { let _ = preferences::load(dir, prefs); }
-    let idx = model_index(string_field(root, "model", prefs.voice_model[..]));
+    if !available { return fail(err, "Voice models directory unavailable"); }
+    let idx = model_index(selected);
     if idx < 0 { return fail(err, "Unknown model. See voice.models"); }
     if !cli_media::model_safe(models[..], idx) { return fail(err, "Unsafe local model path or invalid marker"); }
     if name == "voice.install" {
@@ -242,10 +280,8 @@ fn speech(name: const u8[:], root: json::Node?, dir: const u8[:], out: u8[>..]&,
     } else if name == "voice.transcribe" {
         var text: u8[>..] = [];
         if !cli_media::transcribe(models[..], idx, string_field(root, "path"), string_field(root, "language", "auto"), text, err) { return false; }
-        out.push('{');
-        json_codec::jb_str(out, "model", voice::model_id(idx), false);
-        json_codec::jb_str(out, "text", text[..], true);
-        out.push('}'); return true;
+        speech_result(voice::model_id(idx),text[..],out);
+        return true;
     } else if name != "voice.status" { return fail(err, "Unknown voice command"); }
     model_json(models[..], idx, runtime, out);
     return true;
@@ -325,7 +361,15 @@ fn execute(name: const u8[:], input: const u8[:], session: const preferences::Sa
     let root, problem = json::parse(input, nodes, decoded);
     if problem.len > 0 || !root { return fail(err, "Invalid local command input"); }
     if name == "preferences.get" || name == "preferences.set" { return preference_command(name == "preferences.set", root, dir, out, err); }
-    if starts_with(name, "drafts.") { return drafts(name, root, dir, out, err); }
+    if starts_with(name, "drafts.") {
+        let folder = if session.user_id.len == 0 && session.app_key.len == 0 {
+            preferences::local_draft_dir(dir,session.server_url[..])
+        } else {
+            preferences::account_draft_dir(dir,session.server_url[..],session.org_id[..],session.app_key[..],session.user_id[..])
+        };
+        if folder.len == 0 { return fail(err,"Incomplete draft identity"); }
+        return drafts(name, root, folder[..], out, err);
+    }
     if starts_with(name, "outbox.") { return outbox(name, root, dir, out, err); }
     if starts_with(name, "screen.") { return screen(name, root, out, err); }
     if starts_with(name, "voice.") { return speech(name, root, dir, out, err); }

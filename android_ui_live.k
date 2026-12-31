@@ -7,6 +7,7 @@ import time;
 import tests.live_wallet;
 import server.domain.eth_wallet;
 import src.infrastructure.api_client;
+import src.infrastructure.device_vault;
 import src.infrastructure.attachments;
 import src.infrastructure.updater;
 import src.infrastructure.ws_client;
@@ -16,10 +17,71 @@ import src.domain.json_codec;
 import src.domain.voice;
 import src.domain.thumbnail;
 
-fn safe_length(n: i64) -> bool
-    ensures exact: result == (n >= 1 && n <= 64)
+const PRIMARY: const u8[:] = "http://127.0.0.1:9000";
+const ALTERNATE: const u8[:] = "http://127.0.0.1:19000";
+
+fn valid_fixture(password_len: i64, backup_len: i64) -> bool
+    ensures exact: result == (password_len == 24 && backup_len == 148)
 {
-    return n >= 1 && n <= 64;
+    return password_len == 24 && backup_len == 148;
+}
+
+// Prepare fresh encrypted Android backups in a private per-run directory.
+// The phone and the observer each complete their own wallet sign-in.
+fn wallet_key(dir: const u8[:], origin: const u8[:], setup: bool, key: u8[>..]&) {
+    var password: u8[>..] = [];
+    defer secure_zero(password[..]);
+    assert(read_file(str(dir,"/password"),password) && password.len == 24);
+    var scope: u8[>..] = [];
+    device_vault::scope_id(origin,"100001","android",scope);
+    assert(device_vault::load_key(dir,scope[..],password[..],setup,key));
+    if setup {
+        var file: u8[>..] = [];
+        var backup: u8[>..] = [];
+        assert(device_vault::export_backup(dir,origin,"100001","android",file));
+        assert(device_vault::read_backup(file[..],backup) && valid_fixture(password.len,backup.len));
+        let name = if origin == PRIMARY { "/primary.kcb" } else { "/alternate.kcb" };
+        assert(write_file(str(dir,name),backup[..]));
+    }
+}
+
+fn sign_in_observer(api: const api_client::ApiClient&, dir: const u8[:], origin: const u8[:],
+                    device: const u8[:], auth: api_client::AuthResult&) {
+    var key: u8[>..] = [];
+    defer secure_zero(key[..]);
+    wallet_key(dir,origin,false,key);
+    var addr: u8[>..] = [];
+    var err: u8[>..] = [];
+    assert(eth_wallet::address_from_privkey(key[..],addr));
+    assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],auth,err,device));
+}
+
+fn android_session(sessions: const api_client::SessionItem[:]) -> u8[..64] {
+    var id: u8[..64] = "";
+    var observer = false;
+    for item in sessions {
+        if item.platform[..] == "android" {
+            assert(id.len == 0 && !item.is_current && item.label[..] == "KChat Android");
+            id = item.session_id;
+        } else if item.is_current { observer = true; }
+    }
+    assert(observer && id.len > 0);
+    return id;
+}
+
+fn close_observer(client: const api_client::ApiClient&) {
+    var err: u8[>..] = [];
+    var sessions: api_client::SessionItem[>..] = [];
+    // Allow the phone's asynchronous sign-out to finish.
+    let start = ws_client::mono_ms();
+    while ws_client::mono_ms()-start < 10000 {
+        assert(api_client::list_sessions(client,sessions,err));
+        if sessions.len == 1 { break; }
+        sleep_ms(150);
+    }
+    assert(sessions.len == 1 && sessions[0].is_current && sessions[0].platform[..] != "android");
+    assert(api_client::logout_server(client,err));
+    assert(!api_client::list_sessions(client,sessions,err));
 }
 
 fn wait_for(ws: ws_client::WsClient&, kind: i32, tag: const u8[:], out: ws_client::WsEvent&) -> bool {
@@ -67,29 +129,6 @@ fn check_chat_list(ws: ws_client::WsClient&, peer: const u8[:], group: const u8[
         if row.channel_type == 2 && row.target_id[..] == group { found_group = true; }
     }
     assert(found_group && found_peer == visible);
-}
-
-fn switch_account(api: const api_client::ApiClient&, field: const u8[:], seed: i64, label: const u8[:],
-                  result_auth: api_client::AuthResult&) {
-    var dir: u8[>..] = [];
-    assert(env("KCHAT_SWITCH_DIR",dir) && dir.len > 0);
-    let path = str(dir[..],"/",field);
-    let start = ws_client::mono_ms();
-    while !file_exists(path[..]) && ws_client::mono_ms()-start < 90000 { sleep_ms(200); }
-    var id: u8[>..] = [];
-    assert(read_file(path[..],id) && safe_length(id.len));
-    for c in id { assert((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'); }
-    var html: u8[>..] = [];
-    var err: u8[>..] = [];
-    var challenge: u8[>..] = [];
-    assert(api_client::do_http(api,"GET",str("/kchat/v1/auth/wallet/connect?id=",id[..])[..],"","","",html,err));
-    assert(live_wallet::extract_js_msg(html[..],challenge));
-    var key: u8[>..] = [];
-    var addr: u8[>..] = [];
-    var sig: u8[>..] = [];
-    live_wallet::make_test_privkey(seed,label,key,addr);
-    assert(eth_wallet::sign_personal(key[..],challenge[..],sig));
-    assert(api_client::wallet_verify(api,id[..],addr[..],sig[..],result_auth,err));
 }
 
 fn wait_android_step(name: const u8[:]) {
@@ -141,19 +180,22 @@ fn check_inbox_sync(tablet: ws_client::WsClient&, peer: const u8[:]) {
 }
 
 fn main() {
-    let origin = "http://127.0.0.1:9000";
-    var id: u8[>..] = [];
-    assert(env("KCHAT_LOCAL_CHALLENGE",id) && safe_length(id.len));
-    for c in id { assert((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'); }
+    var dir: u8[>..] = [];
+    assert(env("KCHAT_SWITCH_DIR",dir) && dir.len > 0);
+    var prepare: u8[>..] = [];
+    if env("KCHAT_PREPARE_WALLETS",prepare) && prepare[..] == "1" {
+        for origin in [PRIMARY, ALTERNATE] {
+            var fresh: u8[>..] = [];
+            defer secure_zero(fresh[..]);
+            wallet_key(dir[..],origin,true,fresh);
+        }
+        return;
+    }
+    let origin = PRIMARY;
     let api = api_client::make_client(origin,"kchat","");
-    var html: u8[>..] = [];
     var err: u8[>..] = [];
-    var challenge: u8[>..] = [];
-    assert(api_client::do_http(api,"GET",str("/kchat/v1/auth/wallet/connect?id=",id[..])[..],"","","",html,err));
-    assert(live_wallet::extract_js_msg(html[..],challenge));
     var key: u8[>..] = [];
     var addr: u8[>..] = [];
-    var sig: u8[>..] = [];
     var user = api_client::AuthResult { .. };
     var peer = api_client::AuthResult { .. };
     let now = time::wall_ns();
@@ -161,11 +203,12 @@ fn main() {
     assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],peer,err));
     let peer_api = api_client::make_client(origin,"kchat",peer.authorization[..]);
     assert(api_client::update_profile(peer_api,"Android Peer","",err));
-    key.clear(); addr.clear();
-    live_wallet::make_test_privkey(now,"apk-login",key,addr);
-    assert(eth_wallet::sign_personal(key[..],challenge[..],sig));
-    assert(api_client::wallet_verify(api,id[..],addr[..],sig[..],user,err));
-    let user_api = api_client::make_client(origin,"kchat",user.authorization[..]);
+    secure_zero(key[..]);
+    sign_in_observer(api,dir[..],PRIMARY,"apk-laptop",user);
+    var user_api = api_client::make_client(origin,"kchat",user.authorization[..]);
+    var sessions: api_client::SessionItem[>..] = [];
+    assert(api_client::list_sessions(user_api,sessions,err) && sessions.len == 2);
+    let android_id = android_session(sessions[..]);
     assert(api_client::apply_friend(peer_api,user.user_id[..],err));
     assert(api_client::confirm_friend(user_api,peer.user_id[..],true,err));
     var ws = ws_client::WsClient { .. };
@@ -292,20 +335,12 @@ fn main() {
         reply.source_badge[..] == "DEMO FIXTURE" && reply.recipe.indicator_count == 4 &&
         reply.metric_count == 4 && reply.action_count == 2 && starts_with(reply.summary[..],"EMA 9/21:"));
     write_stdout("android_ui_live: chart recipe, indicators, backtest and source verified\n");
-    // Two independent test installations of the same account, in this disposable workspace.
     var extra = api_client::AuthResult { .. };
-    assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],extra,err,"apk-laptop"));
-    assert(live_wallet::wallet_login_e2e(api,key[..],addr[..],extra,err,"apk-tablet"));
-    var sessions: api_client::SessionItem[>..] = [];
+    sign_in_observer(api,dir[..],PRIMARY,"apk-tablet",extra);
+    assert(extra.user_id[..] == user.user_id[..]);
+    let tablet_api = api_client::make_client(origin,"kchat",extra.authorization[..]);
     assert(api_client::list_sessions(user_api,sessions,err) && sessions.len == 3);
-    var android_id: u8[..64] = "";
-    for item in sessions {
-        if item.is_current {
-            assert(item.platform[..] == "android" && item.label[..] == "KChat Android");
-            android_id = item.session_id;
-        }
-    }
-    assert(android_id.len > 0);
+    assert(android_session(sessions[..]) == android_id);
     write_stdout("android_ui_live: verified Android device identity among three sessions\n");
     var members: api_client::StrItem[>..] = [];
     members.push(api_client::make_str_item(peer.user_id[..]));
@@ -543,18 +578,31 @@ fn main() {
     assert(ws_client::publish(ws,"p_msg",user.user_id[..],message::MSG_TEXT,payload[..],3,"restore-row"));
     assert(wait_for(ws,ws_client::EV_PUBLISH_ACK,"restore-row",ev) && ev.code == 0);
     check_chat_list(tablet,peer.user_id[..],group.group_id[..],true);
+    // Either test installation can be revoked first. Neither can inspect
+    // the phone's session token. Confirm access with the surviving device.
     var single_seen = false;
+    var both_revoked = false;
     let devices_start = ws_client::mono_ms();
     while ws_client::mono_ms()-devices_start < 90000 {
         sleep_ms(150);
-        assert(api_client::list_sessions(user_api,sessions,err));
-        if sessions.len == 2 && !single_seen {
+        let laptop_alive = api_client::list_sessions(user_api,sessions,err);
+        if laptop_alive && sessions.len == 3 { continue; }
+        let tablet_alive = api_client::list_sessions(tablet_api,sessions,err);
+        if !laptop_alive && !tablet_alive { both_revoked = true; break; }
+        if !single_seen && laptop_alive != tablet_alive {
+            if laptop_alive { assert(api_client::list_sessions(user_api,sessions,err)); }
+            assert(sessions.len == 2 && android_session(sessions[..]) == android_id);
             single_seen = true;
             write_stdout("android_ui_live: probe_single_seen\n");
         }
-        if sessions.len == 1 { break; }
     }
-    assert(single_seen && sessions.len == 1 && sessions[0].is_current && sessions[0].session_id[..] == android_id[..]);
+    assert(single_seen && both_revoked);
+    var observer = api_client::AuthResult { .. };
+    sign_in_observer(api,dir[..],PRIMARY,"apk-observer",observer);
+    assert(observer.user_id[..] == user.user_id[..]);
+    user_api = api_client::make_client(origin,"kchat",observer.authorization[..]);
+    assert(api_client::list_sessions(user_api,sessions,err) && sessions.len == 2);
+    assert(android_session(sessions[..]) == android_id);
     write_stdout("android_ui_live: verified single and bulk sign-out with current Android device retained\n");
     var rows: api_client::UserItem[>..] = [];
     let contacts_start = ws_client::mono_ms();
@@ -606,11 +654,13 @@ fn main() {
     assert(api_client::list_friends(user_api,rows,err) && rows.len == 1 && rows[0].user_id[..] == peer.user_id[..]);
     write_stdout("android_ui_live: verified rejection and both friend lists after acceptance\n");
     var alternate = api_client::AuthResult { .. };
-    switch_account(api,"alternateChallenge",now,"apk-alternate",alternate);
+    wait_android_step("alternate_wallet_ready");
+    close_observer(user_api);
+    sign_in_observer(api,dir[..],ALTERNATE,"apk-alternate",alternate);
     assert(alternate.user_id[..] != user.user_id[..]);
-    assert(!api_client::list_sessions(user_api,sessions,err));
     let alt_api = api_client::make_client(origin,"kchat",alternate.authorization[..]);
-    assert(api_client::list_sessions(alt_api,sessions,err) && sessions.len == 1);
+    assert(api_client::list_sessions(alt_api,sessions,err) && sessions.len == 2);
+    assert(android_session(sessions[..]) != android_id);
     assert(api_client::apply_friend(peer_api,alternate.user_id[..],err));
     assert(api_client::confirm_friend(alt_api,peer.user_id[..],true,err));
     var other_ws = ws_client::WsClient { .. };
@@ -624,14 +674,15 @@ fn main() {
     write_stdout("android_ui_live: first session retired and alternate account received its own message\n");
     var restored = api_client::AuthResult { .. };
     assert(api_client::block_user(peer_api,user.user_id[..],err));
-    switch_account(api,"returnChallenge",now,"apk-login",restored);
+    wait_android_step("original_wallet_ready");
+    close_observer(alt_api);
+    sign_in_observer(api,dir[..],PRIMARY,"apk-return",restored);
     assert(restored.user_id[..] == user.user_id[..]);
-    assert(!api_client::list_sessions(alt_api,sessions,err));
     let restored_api = api_client::make_client(origin,"kchat",restored.authorization[..]);
-    assert(api_client::list_sessions(restored_api,sessions,err) && sessions.len == 1 && sessions[0].is_current);
+    assert(api_client::list_sessions(restored_api,sessions,err) && sessions.len == 2);
+    assert(android_session(sessions[..]) != android_id);
+    assert(api_client::logout_server(restored_api,err));
     write_stdout("android_ui_live: verified both revocations and original account login\n");
-    var dir: u8[>..] = [];
-    assert(env("KCHAT_SWITCH_DIR",dir) && dir.len > 0);
     let ready = str(dir[..],"/retryReady");
     let begin = ws_client::mono_ms();
     while !file_exists(ready[..]) && ws_client::mono_ms()-begin < 65000 { sleep_ms(200); }

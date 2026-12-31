@@ -8,9 +8,12 @@
 namespace mobile_theme;
 
 import std;
+import src.domain.push_registration;
 import src.domain.message;
 import src.domain.mobile_nav;
 import src.domain.mobile_motion;
+import src.domain.settings_sync;
+import src.domain.mobile_qr;
 import src.application.mobile_media;
 import src.application.mobile_trade;
 import src.application.mobile_delivery;
@@ -19,6 +22,7 @@ import src.application.mobile_unread;
 import src.application.mobile_mentions;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_profile;
 import src.application.mobile_group_edit;
 import src.application.mobile_members;
 import src.application.mobile_devices;
@@ -35,8 +39,8 @@ const ACT_TEST_SERVER:       i32 = 5;
 const ACT_SAVE_SERVER:       i32 = 6;
 const ACT_RESET_SERVER:      i32 = 7;
 const ACT_WALLET_BACK:       i32 = 9;
-const ACT_WALLET_EXPORT:     i32 = 11;
-const ACT_WALLET_IMPORT:     i32 = 12;
+const ACT_WALLET_EXPORT:     i32 = 14;
+const ACT_WALLET_IMPORT:     i32 = 15;
 const ACT_BACK:              i32 = 8;
 const ACT_TAB_BASE:          i32 = 10; // + 0..2 (Chats, Contacts, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index
@@ -125,6 +129,8 @@ const ACT_COMPACT_DENSITY: i32 = 243;
 const ACT_REDUCE_MOTION: i32 = 244;
 const ACT_MEMBER_CLEAR: i32 = 242;
 const ACT_CHAT_UP: i32 = 245;
+const ACT_OFFLINE_PUSH: i32 = 246;
+const ACT_RETRY_SESSION: i32 = 247;
 const MFLD_MEMBER_SEARCH: i32 = 19;
 const ACT_RENAME_GROUP: i32 = 200;
 const MFLD_GROUP_TITLE: i32 = 14;
@@ -230,7 +236,6 @@ const ACT_OPEN_MEMBER_PROFILE:  i32 = 171; // arg_i = st.group_members index
 const MFLD_NONE:           i32 = 0;
 const MFLD_COMPOSER:       i32 = 1;
 const MFLD_SERVER_URL:     i32 = 2;
-const MFLD_ORG_ID:         i32 = 3;
 const MFLD_SEARCH:         i32 = 4;
 const MFLD_USER_FIND:      i32 = 5;
 const MFLD_GROUP_NAME:     i32 = 6;
@@ -306,6 +311,7 @@ struct ChatMeasure {
 }
 
 root struct MobileUiState {
+    push: push_registration::Registration = push_registration::Registration { .. },
     wallet_open_mode: i32 = 0,
     forward_batch: ordered_forward::Batch = ordered_forward::Batch { .. },
     chat_measures: ChatMeasure[>..] = [],
@@ -431,6 +437,15 @@ root struct MobileUiState {
     portrait: mobile_media::Selection = mobile_media::Selection { .. },
     portrait_bytes: u8[>..] = [],
     media_selection: mobile_media::Selection = mobile_media::Selection { .. },
+    nickname_change: mobile_profile::NicknameChange = mobile_profile::NicknameChange { .. },
+    verified_package: u8[..512] = "",
+    qr_owner: u8[..128] = "",
+    qr_modules: u8[>..] = [],
+    qr_side: i64 = 0,
+    wallet_backup: u8[..148] = "",
+    wallet_import_seq: i64 = 0,
+    recovering: bool = false,
+    recovery_waiting: bool = false,
     wallet_backup_pick: bool = false,
     wallet_backup_req: i32 = 0,
     attachment_ordinal: i64 = 0,
@@ -569,9 +584,7 @@ fn make_palette(dark: bool, accent: i32) -> Palette {
 }
 
 fn effective_dark(st: const chat_state::KChatState&, ui: const MobileUiState&) -> bool {
-    if st.theme_mode == 0 { return ui.sys_dark; }
-    if st.theme_mode == 1 { return true; }
-    return false;
+    return settings_sync::effective_dark(st.theme_mode, ui.sys_dark);
 }
 
 fn is_pressed(ui: const MobileUiState&, act: i32, arg: i32 = 0) -> bool {
@@ -1047,41 +1060,32 @@ fn draw_nav_header(fb: mobile_kmob::FrameBuilder&, p: const Palette&, ui: const 
     return hy + hh;
 }
 
-// Deterministic simple QR matrix drawer for kchat://user/<uid> (21x21 Version-1 visual QR card)
-fn draw_qr_card_matrix(fb: mobile_kmob::FrameBuilder&, x: i32, y: i32, sz: i32, payload: const u8[:], fg: u32, bg: u32) {
-    mobile_kmob::rect(fb, x, y, sz, sz, 8, bg);
-    let n: i32 = 21;
-    let pad_q: i32 = 12;
-    let mod_sz: i32 = (sz - pad_q * 2) / n;
-    let ox = x + (sz - mod_sz * n) / 2;
-    let oy = y + (sz - mod_sz * n) / 2;
-
-    // 3 standard QR finder patterns (7x7 corners)
-    let fpos: i32[6] = [0, 0, 14, 0, 0, 14];
-    for fi in 3 {
-        let fx = ox + fpos[fi * 2] * mod_sz;
-        let fy = oy + fpos[fi * 2 + 1] * mod_sz;
-        mobile_kmob::rect(fb, fx, fy, 7 * mod_sz, 7 * mod_sz, 2, fg);
-        mobile_kmob::rect(fb, fx + mod_sz, fy + mod_sz, 5 * mod_sz, 5 * mod_sz, 1, bg);
-        mobile_kmob::rect(fb, fx + 2 * mod_sz, fy + 2 * mod_sz, 3 * mod_sz, 3 * mod_sz, 1, fg);
+// Cache the symbol across animation frames. The white margin is at least
+// four modules on each side and each black run is one sharp-edged quad.
+fn draw_qr_card_matrix(fb: mobile_kmob::FrameBuilder&, ui: MobileUiState&,
+                       x: i32, y: i32, sz: i32, uid: const u8[:]) -> bool {
+    if ui.qr_owner[..] != uid {
+        ui.qr_side = mobile_qr::encode_card(uid,ui.qr_modules);
+        ui.qr_owner.clear();
+        if ui.qr_side != 0 { ui.qr_owner.append(uid); }
     }
-
-    // Deterministic payload hash data modules
-    var h: u32 = 2166136261;
-    for i in payload.len { h = (h ^ payload[i]) * 16777619; }
+    if ui.qr_side != 33 && ui.qr_side != 45 { return false; }
+    let n = ui.qr_side as! i32;
+    if sz < n + 8 || ui.qr_modules.len != n * n { return false; }
+    let step = sz / (n + 8);
+    let margin = (sz - step * n) / 2;
+    mobile_kmob::rect(fb,x,y,sz,sz,0,0xffffffff);
     for r in n {
-        for c in n {
-            let in_tl = (r < 8 && c < 8);
-            let in_tr = (r < 8 && c >= 13);
-            let in_bl = (r >= 13 && c < 8);
-            if in_tl || in_tr || in_bl { continue; }
-            let k: u32 = ((r as! u32) * 31 + (c as! u32) * 17) ^ h;
-            let mix = (k ^ (k >> 5)) * 2654435761;
-            if ((mix >> 24) & 1) == 1 {
-                mobile_kmob::rect(fb, ox + c * mod_sz, oy + r * mod_sz, mod_sz, mod_sz, 0, fg);
-            }
+        var c: i32 = 0;
+        while c < n {
+            if ui.qr_modules[r * n + c] != 1 { c += 1; continue; }
+            let first = c;
+            while c < n && ui.qr_modules[r * n + c] == 1 { c += 1; }
+            mobile_kmob::rect(fb,x + margin + first * step,y + margin + r * step,
+                (c - first) * step,step,0,0x111318ff);
         }
     }
+    return true;
 }
 
 fn emoji_tray_height(ui: const MobileUiState&) -> i32 {

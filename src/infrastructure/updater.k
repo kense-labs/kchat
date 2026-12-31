@@ -15,6 +15,7 @@ import crypto;
 import hex;
 import http.client;
 import src.infrastructure.http_bridge;
+import src.infrastructure.dictation;
 import src.domain.release_info;
 
 extern ptr fn fn_mobile_dl(fp: u64, up: u64, ul: i32, dp: u64, dl: i32, ap: u64, al: i32, max_b: i32) -> i32;
@@ -34,6 +35,7 @@ struct UpdateApplyResult {
     ok:              bool      = false,
     new_version:     u8[..32]  = "",
     installed_path:  u8[..512] = "",
+    staged_path:     u8[..512] = "",
     is_app_bundle:   bool      = false,
     sha256:          u8[..64]  = "",
     err:             u8[..256] = "",
@@ -371,14 +373,27 @@ fn http_get_stream_bytes<OnProgress>(url: const u8[:], accept: const u8[:], toke
     return true;
 }
 
+fn safe_package_name(name: const u8[:]) -> bool {
+    if name.len == 0 || name.len > 128 || name == "." || name == ".." { return false; }
+    for c in name {
+        if c <= 32 || c >= 127 || c == '/' || c == 92 || c == ':' { return false; }
+    }
+    return true;
+}
+
 fn download_and_verify_progress<OnProgress>(rel: const release_info::ReleaseCheck&, stage_dir: const u8[:],
                                             archive_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
                                             token_override: const u8[:] = "") -> bool {
     archive_path_out.clear();
     sha256_out.clear();
     err.clear();
-    if rel.asset_name.len == 0 {
+    if !safe_package_name(rel.asset_name[..]) ||
+       (!ends_with(rel.asset_name[..], ".zip") && !ends_with(rel.asset_name[..], ".tar.gz")) {
         err.append("release has no matching asset for target");
+        return false;
+    }
+    if rel.checksum_api_url.len == 0 && rel.checksum_browser_url.len == 0 {
+        err.append("desktop update requires SHA256SUMS");
         return false;
     }
     if !os::make_dir_all(stage_dir) {
@@ -388,10 +403,9 @@ fn download_and_verify_progress<OnProgress>(rel: const release_info::ReleaseChec
     var tok: u8[>..] = [];
     resolve_token(token_override, tok);
 
-    // 1. Fetch & parse SHA256SUMS if present in release
+    // 1. Require an exact manifest entry before downloading a desktop archive.
     var expected_sha: u8[>..] = [];
-    let has_chk_url = rel.checksum_api_url.len > 0 || rel.checksum_browser_url.len > 0;
-    if has_chk_url {
+    {
         let chk_use_api = tok.len > 0 && rel.checksum_api_url.len > 0 && is_github_url(rel.checksum_api_url[..]);
         let chk_url = if chk_use_api { rel.checksum_api_url[..] }
             else if rel.checksum_browser_url.len > 0 { rel.checksum_browser_url[..] }
@@ -406,7 +420,7 @@ fn download_and_verify_progress<OnProgress>(rel: const release_info::ReleaseChec
             err.clear(); err.append(e2[..]);
             return false;
         }
-        if !release_info::lookup_sha256sum(chk_body[..], rel.asset_name[..], expected_sha) {
+        if !release_info::lookup_sha256sum(chk_body[..], rel.asset_name[..], expected_sha) || expected_sha.len != 64 {
             err.append("SHA256SUMS missing entry for ");
             err.append(rel.asset_name[..]);
             return false;
@@ -439,7 +453,7 @@ fn download_and_verify_progress<OnProgress>(rel: const release_info::ReleaseChec
 
     // 3. Cryptographic SHA-256 verification (fail-closed)
     compute_sha256_hex(archive_bytes[..], sha256_out);
-    if expected_sha.len == 64 && sha256_out[..] != expected_sha[..] {
+    if sha256_out[..] != expected_sha[..] {
         err.append("SHA-256 mismatch: expected ");
         err.append(expected_sha[0..12]);
         err.append(".. got ");
@@ -466,32 +480,56 @@ fn download_and_verify(rel: const release_info::ReleaseCheck&, stage_dir: const 
     };
 }
 
-// Android APK streaming updater with zero-bandwidth verified cache reuse and fail-closed SHA-256 verification.
-fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: const u8[:],
-                           apk_path_out: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
+fn valid_mobile_file(bytes: i64, declared: i64) -> bool
+    ensures bounded: !result || (bytes >= 64 && bytes <= 67108864)
+    ensures expected_size: !result || declared == 0 || declared == bytes
+    ensures accepted: bytes < 64 || bytes > 67108864 || (declared != 0 && declared != bytes) || result
+{
+    return bytes >= 64 && bytes <= 67108864 && (declared == 0 || declared == bytes);
+}
+
+fn mobile_package_matches(target: const u8[:], name: const u8[:]) -> bool {
+    if !safe_package_name(name) { return false; }
+    let ios = target == "ios-arm64";
+    let android = target == "android-arm64" || target == "android-universal";
+    if !ios && !android { return false; }
+    let fallback = release_info::fallback_archive_suffix(target);
+    return ends_with(name,release_info::expected_archive_suffix(target)) ||
+        (fallback.len > 0 && ends_with(name,fallback));
+}
+
+// Both mobile platforms stage a verified file. Installation is a separate
+// platform action, and iOS only offers the system share sheet.
+fn download_and_verify_mobile(rel: const release_info::ReleaseCheck&, dest_dir: const u8[:],
+                           package_path: u8[>..]&, sha256_out: u8[>..]&, err: u8[>..]&,
                            token_override: const u8[:] = "") -> bool {
-    apk_path_out.clear();
+    package_path.clear();
+    var verified = false;
+    defer { if !verified { package_path.clear(); sha256_out.clear(); } };
     sha256_out.clear();
     err.clear();
-    if rel.asset_name.len == 0 || !release_info::is_android_apk_asset(rel.asset_name[..]) {
-        err.append("release has no Android APK asset");
+    if !mobile_package_matches(rel.target[..],rel.asset_name[..]) {
+        err.append("release has no matching mobile package");
         return false;
     }
-    if !os::make_dir_all(dest_dir) {
+    if rel.checksum_api_url.len == 0 && rel.checksum_browser_url.len == 0 {
+        err.append("mobile update requires SHA256SUMS");
+        return false;
+    }
+    if dest_dir.len == 0 || dest_dir.len > 256 || !os::make_dir_all(dest_dir) {
         err.append("failed to create mobile update directory");
         return false;
     }
-    apk_path_out.append(dest_dir);
-    if dest_dir.len > 0 && dest_dir[dest_dir.len - 1] != '/' { apk_path_out.push('/'); }
-    apk_path_out.append(rel.asset_name[..]);
+    package_path.append(dest_dir);
+    if dest_dir.len > 0 && dest_dir[dest_dir.len - 1] != '/' { package_path.push('/'); }
+    package_path.append(rel.asset_name[..]);
 
     var tok: u8[>..] = [];
     resolve_token(token_override, tok);
 
-    // 1. Fetch & parse SHA256SUMS manifest (fail-closed if present)
+    // Require a matching manifest entry even when a download is cached.
     var expected_sha: u8[>..] = [];
-    let has_chk_url = rel.checksum_api_url.len > 0 || rel.checksum_browser_url.len > 0;
-    if has_chk_url {
+    {
         let chk_use_api = tok.len > 0 && rel.checksum_api_url.len > 0 && is_github_url(rel.checksum_api_url[..]);
         let chk_url = if chk_use_api { rel.checksum_api_url[..] }
             else if rel.checksum_browser_url.len > 0 { rel.checksum_browser_url[..] }
@@ -513,19 +551,20 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         }
     }
 
-    // 2. Zero-bandwidth cache hit: reuse previously downloaded APK if SHA-256 already matches
-    if expected_sha.len == 64 {
+    if expected_sha.len != 64 { err.append("invalid package checksum"); return false; }
+    if valid_mobile_file(stat_size(package_path[..],false),rel.asset_size) {
         var cached: u8[>..] = [];
-        if read_file(apk_path_out[..], cached) && cached.len >= 64 {
+        if read_file(package_path[..],cached) && valid_mobile_file(cached.len,rel.asset_size) {
             compute_sha256_hex(cached[..], sha256_out);
             if sha256_out[..] == expected_sha[..] {
+                verified = true;
                 return true;
             }
             sha256_out.clear();
         }
     }
 
-    // 3. Stream download to disk via Android native HttpURLConnection (TLS 1.3 + progress counter)
+    // Stream to disk through the native host when available.
     let use_api = tok.len > 0 && rel.asset_api_url.len > 0 && is_github_url(rel.asset_api_url[..]);
     let dl_url = if use_api { rel.asset_api_url[..] }
         else if rel.asset_browser_url.len > 0 { rel.asset_browser_url[..] }
@@ -542,7 +581,7 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         let dl_rc = fn_mobile_dl(
             g_mobile_dl_fn,
             ffi::slice_ptr(dl_url), dl_url.len as! i32,
-            ffi::slice_ptr(apk_path_out[..]), apk_path_out.len as! i32,
+            ffi::slice_ptr(package_path[..]), package_path.len as! i32,
             if auth_hdr.len > 0 { ffi::slice_ptr(auth_hdr[..]) } else { 0 }, auth_hdr.len as! i32,
             67108864
         );
@@ -552,12 +591,12 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         }
     } else {
         let dl_accept = if use_api { "application/octet-stream" } else { "" };
-        var apk_mem: u8[>..] = [];
-        let ok_s = http_get_stream_bytes(dl_url, dl_accept, dl_tok, rel.asset_size, 67108864, 90000, apk_mem, err) { dl, tot, bps =>
+        var package_bytes: u8[>..] = [];
+        let ok_s = http_get_stream_bytes(dl_url, dl_accept, dl_tok, rel.asset_size, 67108864, 90000, package_bytes, err) { dl, tot, bps =>
             let _ = dl; let _ = tot; let _ = bps;
         };
         if !ok_s { return false; }
-        if !os::write_file_atomic(apk_path_out[..], apk_mem[..]) {
+        if !os::write_file_atomic(package_path[..], package_bytes[..]) {
             err.append("failed to write mobile package file");
             return false;
         }
@@ -565,14 +604,15 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
 
     // 4. Fail-closed Pure-K SHA-256 verification of the on-disk package
     var disk_bytes: u8[>..] = [];
-    if !read_file(apk_path_out[..], disk_bytes) || disk_bytes.len < 64 {
-        let _ = os::delete_file(apk_path_out[..]);
+    if !valid_mobile_file(stat_size(package_path[..],false),rel.asset_size) ||
+       !read_file(package_path[..],disk_bytes) || !valid_mobile_file(disk_bytes.len,rel.asset_size) {
+        let _ = os::delete_file(package_path[..]);
         err.append("downloaded package is missing or truncated");
         return false;
     }
     compute_sha256_hex(disk_bytes[..], sha256_out);
-    if expected_sha.len == 64 && sha256_out[..] != expected_sha[..] {
-        let _ = os::delete_file(apk_path_out[..]);
+    if sha256_out[..] != expected_sha[..] {
+        let _ = os::delete_file(package_path[..]);
         err.append("package SHA-256 mismatch: expected ");
         err.append(expected_sha[0..12]);
         err.append(".. got ");
@@ -580,6 +620,7 @@ fn download_and_verify_apk(rel: const release_info::ReleaseCheck&, dest_dir: con
         err.append("..");
         return false;
     }
+    verified = true;
     return true;
 }
 
@@ -647,14 +688,17 @@ fn find_extracted_file(root_dir: const u8[:], name: const u8[:], out: u8[>..]&) 
     out.clear();
     var direct: u8[>..] = [];
     direct.append(root_dir); direct.push('/'); direct.append(name);
-    if os::file_exists(direct[..]) {
+    if stat_kind(direct[..], false) == 1 {
         out.append(direct[..]);
         return true;
     }
     // Check macOS .app/Contents/MacOS/<name>
     var app_bin: u8[>..] = [];
     app_bin.append(root_dir); app_bin.append("/KChat.app/Contents/MacOS/"); app_bin.append(name);
-    if os::file_exists(app_bin[..]) {
+    if stat_kind(str(root_dir, "/KChat.app"), false) == 2 &&
+       stat_kind(str(root_dir, "/KChat.app/Contents"), false) == 2 &&
+       stat_kind(str(root_dir, "/KChat.app/Contents/MacOS"), false) == 2 &&
+       stat_kind(app_bin[..], false) == 1 {
         out.append(app_bin[..]);
         return true;
     }
@@ -665,7 +709,7 @@ fn find_extracted_file(root_dir: const u8[:], name: const u8[:], out: u8[>..]&) 
             if e.kind != 2 { continue; }
             var cand: u8[>..] = [];
             cand.append(root_dir); cand.push('/'); cand.append(e.name[..]); cand.push('/'); cand.append(name);
-            if os::file_exists(cand[..]) {
+            if stat_kind(cand[..], false) == 1 {
                 out.append(cand[..]);
                 return true;
             }
@@ -719,18 +763,104 @@ fn replace_single_binary(new_bin: const u8[:], dst_bin: const u8[:], is_win: boo
     return true;
 }
 
+// Validate the model paired with the selected binary, never a file found by
+// searching the archive independently. An extracted .app keeps it in Resources.
+const KASR_SHA256 = "77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd";
+
+fn valid_weight_file(kind: i32, size_bytes: i64) -> bool
+    ensures regular: !result || kind == 1
+    ensures exact_size: !result || size_bytes == 49852403
+    ensures accepted: kind != 1 || size_bytes != 49852403 || result
+{
+    return kind == 1 && size_bytes == dictation::WEIGHT_BYTES;
+}
+
+fn read_weights(folder: const u8[:], bytes: u8[>..]&) -> bool {
+    bytes.clear();
+    if stat_kind(folder, false) != 2 { return false; }
+    let file = str(folder, "/zh.tzf");
+    if !valid_weight_file(stat_kind(file[..], false), stat_size(file[..], false)) ||
+       !read_file(file[..], bytes) || bytes.len != dictation::WEIGHT_BYTES { return false; }
+    var digest: u8[>..] = [];
+    compute_sha256_hex(bytes[..], digest);
+    return digest[..] == KASR_SHA256;
+}
+
+// The new model is published before the binary. Until the executable swap
+// succeeds, retain the old model under a sibling name for rollback.
+fn can_stage_weights(folder: i32, file: i32, backup: i32) -> bool
+    ensures no_overwrite_backup: !result || backup == 0
+    ensures allowed_targets: result == (backup == 0 && ((folder == 0 && file == 0) ||
+                            (folder == 2 && (file == 0 || file == 1))))
+{
+    return backup == 0 && ((folder == 0 && file == 0) ||
+                           (folder == 2 && (file == 0 || file == 1)));
+}
+
+fn replace_standalone(new_client: const u8[:], install_target: const u8[:], is_win: bool,
+                      err: u8[>..]&) -> bool {
+    var source: u8[>..] = [];
+    path_dir(new_client, source);
+    if ends_with(source[..], "/KChat.app/Contents/MacOS") {
+        var contents: u8[>..] = [];
+        path_dir(source[..], contents);
+        source.clear();
+        source.append(contents[..]);
+        source.append("/Resources");
+    }
+    var bytes: u8[>..] = [];
+    if stat_kind(source[..], false) != 2 || !read_weights(str(source[..], "/kasr"), bytes) {
+        err.append("missing or invalid KASR weights (expected kasr/zh.tzf with matching SHA-256)");
+        return false;
+    }
+    var base: u8[>..] = [];
+    path_dir(install_target, base);
+    let folder = str(base[..], "/kasr");
+    let file = str(folder[..], "/zh.tzf");
+    let backup = str(file[..], ".kchat_old");
+    let folder_kind = stat_kind(folder[..], false);
+    let file_kind = stat_kind(file[..], false);
+    if !can_stage_weights(folder_kind, file_kind, stat_kind(backup[..], false)) {
+        err.append("invalid KASR destination or previous rollback pending");
+        return false;
+    }
+    if file_kind == 1 {
+        var existing: u8[>..] = [];
+        if read_weights(folder[..], existing) {
+            return replace_single_binary(new_client, install_target, is_win, err);
+        }
+        if !os::rename_file(file[..], backup[..]) {
+            err.append("failed to back up installed KASR weights");
+            return false;
+        }
+    }
+    let wrote = os::make_dir(folder[..]) && stat_kind(folder[..], false) == 2 &&
+                os::write_file_atomic(file[..], bytes[..]);
+    if wrote && replace_single_binary(new_client, install_target, is_win, err) {
+        if file_kind == 1 { let _ = os::delete_file(backup[..]); }
+        return true;
+    }
+    if !wrote { err.append("failed to install KASR weights"); }
+    if file_kind == 1 {
+        if !os::rename_file(backup[..], file[..]) { err.append("; KASR backup retained as zh.tzf.kchat_old"); }
+    } else if wrote {
+        let _ = os::delete_file(file[..]);
+    }
+    if folder_kind == 0 { let _ = os::delete_dir(folder[..]); }
+    return false;
+}
+
 // Extract verified archive and atomically replace either a macOS `.app` bundle or standalone binary.
 fn install_archive_in_place(archive_path: const u8[:], stage_dir: const u8[:],
                             install_target: const u8[:], is_app_bundle: bool,
                             err: u8[>..]&) -> bool {
     err.clear();
-    if !os::file_exists(archive_path) {
+    if stat_kind(archive_path, false) != 1 {
         err.append("staged archive missing");
         return false;
     }
     var hos: u8[>..] = [];
     let is_win = host_os(hos) && hos[..] == "windows";
-    let is_mac = !is_win && hos[..] == "macos";
 
     var extract_dir: u8[>..] = [];
     extract_dir.append(stage_dir);
@@ -784,7 +914,9 @@ fn install_archive_in_place(archive_path: const u8[:], stage_dir: const u8[:],
         }
         var allow_unsigned: u8[>..] = [];
         let skip_sig = env("KCHAT_ALLOW_UNSIGNED_UPDATE", allow_unsigned) && allow_unsigned[..] == "1";
-        if is_mac && !skip_sig {
+        // Bundle installation always uses the macOS verifier. K runtimes
+        // report different host names for the same platform.
+        if !skip_sig {
             var cs_argv: u8[>..] = [];
             push_arg(cs_argv, "/usr/bin/codesign");
             push_arg(cs_argv, "--verify");
@@ -826,7 +958,7 @@ fn install_archive_in_place(archive_path: const u8[:], stage_dir: const u8[:],
         err.append(client_name);
         return false;
     }
-    if !replace_single_binary(new_client[..], install_target, is_win, err) {
+    if !replace_standalone(new_client[..], install_target, is_win, err) {
         return false;
     }
     var dst_dir: u8[>..] = [];

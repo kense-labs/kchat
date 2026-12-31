@@ -32,7 +32,27 @@ fn main() {
     assert(read_file(backup_path[..],backup_check) && backup_check.len == 148 && backup_check[..4] == "KCB1");
     var imported_dir: u8[>..] = [];
     assert(create_temp_dir("kchat-wallet-import-",imported_dir));
-    assert(device_vault::import_backup(imported_dir[..],"https://example.org","100001","desktop",backup_path[..]));
+    assert(!device_vault::import_backup(imported_dir[..],"https://other.example.org","100001","desktop",backup_path[..],"Ab123456!!"));
+    assert(!device_vault::import_backup(imported_dir[..],"https://example.org","100002","desktop",backup_path[..],"Ab123456!!"));
+    assert(!device_vault::import_backup(imported_dir[..],"https://example.org","100001","android",backup_path[..],"Ab123456!!"));
+    assert(!device_vault::import_backup(imported_dir[..],"https://example.org","100001","desktop",backup_path[..],"wrong-password"));
+    assert(!device_vault::import_backup_bytes(imported_dir[..],"https://example.org","100001","desktop",backup_check[..147],"Ab123456!!"));
+    for index in [0,4,68,99,147] {
+        backup_check[index] ^= 1;
+        assert(!device_vault::import_backup_bytes(imported_dir[..],"https://example.org","100001","desktop",backup_check[..],"Ab123456!!"));
+        backup_check[index] ^= 1;
+    }
+    assert(!device_vault::exists(imported_dir[..],"https://example.org","100001","desktop"));
+    var second: u8[>..] = [];
+    assert(device_vault::export_backup(dir[..],"https://example.org/","100001","desktop",second,dir[..]));
+    assert(second[..] != backup_path[..]);
+    var repeated: u8[>..] = [];
+    assert(device_vault::read_backup(second[..],repeated) && repeated[..] == backup_check[..]);
+    repeated.push(0);
+    assert(write_file_atomic(second[..],repeated[..]));
+    assert(!device_vault::read_backup(second[..],repeated) && repeated.len == 0);
+    assert(device_vault::import_backup(imported_dir[..],"https://example.org","100001","desktop",backup_path[..],"Ab123456!!"));
+    assert(!device_vault::import_backup(imported_dir[..],"https://example.org","100001","desktop",backup_path[..],"Ab123456!!"));
     var imported: u8[>..] = [];
     assert(device_vault::load_key(imported_dir[..],scope[..],"Ab123456!!",false,imported));
     assert(imported[..] == key[..]);
@@ -41,10 +61,7 @@ fn main() {
     assert(write_file_atomic(path,raw[..]));
     assert(!device_vault::load_key(dir[..],scope[..],"Ab123456!!",false,wrong));
     secure_zero(key[..]); secure_zero(restored[..]);
-    let _ = delete_file(path); let _ = delete_dir(folder);
-    let _ = delete_dir(str(dir[..],"/wallets")); let _ = delete_dir(dir[..]);
-    let _ = delete_file(backup_path[..]);
-    let _ = delete_file(str(imported_dir[..],"/wallets/",scope[..],"/key.v1"));
-    let _ = delete_dir(str(imported_dir[..],"/wallets/",scope[..])); let _ = delete_dir(str(imported_dir[..],"/wallets")); let _ = delete_dir(imported_dir[..]);
+    assert(os::remove_dir_all(dir[..]));
+    assert(os::remove_dir_all(imported_dir[..]));
     print("PASS device vault creation, unlock, rejection, tamper and no overwrite\n");
 }

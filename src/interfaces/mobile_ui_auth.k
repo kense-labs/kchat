@@ -28,8 +28,6 @@ fn inset_shadow_rad(rad: i32, inset: i32) -> i32
 {
     return if rad > inset { rad - inset } else { 0 };
 }
-import src.infrastructure.device_vault;
-import src.infrastructure.preferences;
 
 fn draw_intro_tile_icon(fb: mobile_kmob::FrameBuilder&, idx: i32, cx: i32, cy: i32, alpha_u: u32) {
     if idx == 1 {
@@ -292,9 +290,11 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let safe_h = ui.h - ui.safe_top - ui.safe_bottom;
     var cy = ui.safe_top + (safe_h * 29) / 100;
     if cy < ui.safe_top + 92 { cy = ui.safe_top + 92; }
-    let editing = st.device_form && !st.wallet_pending;
+    let restoring = ui.wallet_backup.len > 0;
+    let importing = ui.wallet_import_seq > 0;
+    let editing = st.device_form && !st.wallet_pending && !importing;
     let compact = editing && ui.kb_height > 0;
-    let local_wallet_exists = device_vault::exists(preferences::directory(), trim(st.in_server[..]), trim(st.in_org[..]), "android");
+    let local_wallet_exists = chat_state::has_device_key(st,mobile_host::wallet_platform());
     // Keep the form column readable on phones and prevent oversized controls on wider windows.
     let form_w: i32 = if cw < 296 { cw } else { 296 };
     let form_x: i32 = (ui.w - form_w) / 2;
@@ -325,10 +325,17 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     cy += 38;
 
     }
-    let tag_l = if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
+    let tag_l = if restoring { message::tr(zh,"Enter the backup password","请输入原钱包备份密码") }
+        else if editing && st.device_setup { message::tr(zh,"Set a password for this device","设置本机钱包密码") }
         else if editing { message::tr(zh,"Unlock your device wallet","解锁本机钱包") }
+        else if ui.recovery_waiting { message::tr(zh, "Retrying automatically · Tap to retry now", "正在自动重试 · 点此立即重试") }
+        else if ui.recovering { message::tr(zh, "Restoring your session…", "正在恢复登录…") }
         else { message::tr(zh, "Connecting Humans & Intelligence", "连接人与智能") };
     mobile_kmob::text(fb, mgn, cy, cw, 22, tag_l, 14, 400, mobile_kmob::rgba(0xb8bdd0), mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    if !editing && ui.recovery_waiting {
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_RETRY_SESSION, 0, mgn, cy - 6, cw, 44,
+            mobile_kmob::ROLE_BUTTON, "auth_retry_session", tag_l);
+    }
     cy += if editing { 32 } else { 56 };
     if editing {
         let count: i64 = if st.device_setup { 2 } else { 1 };
@@ -363,8 +370,9 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     let py = cy + pdy;
     let draw_w = pill_w - pdx * 2;
     let draw_h = pill_h - pdy * 2;
-    let cta_lbl = if st.wallet_pending { message::tr(zh,"Signing in…","登录中…") }
-        else if st.wallet_pending { message::tr(zh,"Reopen wallet","重新打开钱包") }
+    let cta_lbl = if importing { message::tr(zh,"Restoring…","正在恢复…") }
+        else if restoring { message::tr(zh,"Restore wallet","恢复钱包") }
+        else if st.wallet_pending { message::tr(zh,"Signing in…","登录中…") }
         else if editing && st.device_setup { message::tr(zh,"Create KChat wallet","创建 KChat 钱包") }
         else if editing { message::tr(zh,"Unlock and sign in","解锁并登录") }
         else if local_wallet_exists { message::tr(zh,"Unlock KChat Wallet","解锁 KChat 钱包") }
@@ -380,19 +388,19 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     mobile_kmob::add_hit(fb, mobile_theme::ACT_LOGIN_WALLET, 0, (ui.w - pill_w) / 2 - 8, cy - 6, pill_w + 16, pill_h + 12, mobile_kmob::ROLE_BUTTON, "auth_kchat_wallet", cta_lbl);
     cy += pill_h + 18;
 
-    if !editing {
+    if !editing && !importing && !st.wallet_pending && !local_wallet_exists {
         let imp = message::tr(zh,"Import KChat wallet backup","导入 KChat 钱包备份");
         mobile_kmob::text(fb,mgn,cy,cw,28,imp,12,500,mobile_kmob::rgba(0x9bc0ff),mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_IMPORT,0,mgn,cy-4,cw,36,mobile_kmob::ROLE_BUTTON,"wallet_import",imp);
         cy += 34;
-    } else if !st.device_setup {
+    } else if editing && !st.device_setup && !restoring {
         let exp = message::tr(zh,"Export encrypted backup","导出加密备份");
         mobile_kmob::text(fb,mgn,cy,cw,28,exp,12,500,mobile_kmob::rgba(0x9bc0ff),mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_EXPORT,0,mgn,cy-4,cw,36,mobile_kmob::ROLE_BUTTON,"wallet_export",exp);
         cy += 34;
     }
 
-    if st.device_form {
+    if st.device_form && !importing {
         let back = message::tr(zh,"Back","返回");
         mobile_kmob::text(fb,mgn,cy,cw,32,back,13,500,mobile_kmob::rgba(0xc0cff6),mobile_kmob::ALIGN_CENTER,true,rtl,true);
         mobile_kmob::add_hit(fb,mobile_theme::ACT_WALLET_BACK,0,mgn,cy-4,cw,40,mobile_kmob::ROLE_BUTTON,"wallet_back",back);
@@ -415,7 +423,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
     // 5. Quiet Minimal Mobile Footer Links (preserves Desktop's iconic single-hero-CTA composition!)
     let fy = ui.h - ui.safe_bottom - 44;
     let demo_l = message::tr(zh, "Offline Preview", "离线预览");
-    let srv_l  = message::tr(zh, "Server API Settings", "服务 API 设置");
+    let srv_l  = message::tr(zh, "Server settings", "服务器设置");
     var dw: i32 = 0; var dh: i32 = 0;
     var sw: i32 = 0; var sh_t: i32 = 0;
     mobile_host::measure_text(demo_l, 13, 500, cw / 2, dw, dh);
@@ -472,7 +480,7 @@ fn render_auth_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
 }
 
 // =========================================================================
-// 3. Service API Settings (Obsidian Inset-Glass Cards from Auth / Adaptive from Me)
+// 3. Server settings
 // =========================================================================
 
 fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
@@ -496,12 +504,12 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     mobile_theme::draw_back_chevron(fb, bx_back, hy + hh / 2, if from_auth { 0xffffffff } else { p.strong }, rtl);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, if rtl { ui.w - 56 } else { 0 }, hy, 56, hh, mobile_kmob::ROLE_BUTTON, "srv_back", "Back");
 
-    mobile_kmob::text(fb, 68, hy, ui.w - 136, hh, message::tr(zh, "Server API Settings", "服务 API 设置"), 17, 600, if from_auth { 0xffffffff } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, 68, hy, ui.w - 136, hh, message::tr(zh, "Server settings", "服务器设置"), 17, 600, if from_auth { 0xffffffff } else { p.strong }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
 
     let save_lbl = message::tr(zh, "Save", "保存");
     let sw: i32 = 62;
     let sx: i32 = if rtl { 16 } else { ui.w - 16 - sw };
-    let dirty_srv = (st.in_server[..] != st.session.server_url[..] && st.session.server_url.len > 0) || ui.focused_field == mobile_theme::MFLD_SERVER_URL || ui.focused_field == mobile_theme::MFLD_ORG_ID;
+    let dirty_srv = (st.in_server[..] != st.session.server_url[..] && st.session.server_url.len > 0) || ui.focused_field == mobile_theme::MFLD_SERVER_URL;
     let save_bg = if !from_auth || dirty_srv { p.primary } else { mobile_kmob::rgba(0xffffff, 26) };
     let save_rim = if !from_auth || dirty_srv { 0 } else { mobile_kmob::rgba(0xffffff, 42) };
     mobile_kmob::rect(fb, sx, hy + 9, sw, 34, 17, save_bg, save_rim, if save_rim != 0 { 1 } else { 0 });
@@ -512,7 +520,7 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     let mgn: i32 = 16;
     let cw = ui.w - mgn * 2;
 
-    // 3. Inset Frosted Glass Card with Real Editable Stacked Input Boxes (Desktop AuthServerPanel style!)
+    // One address field for both mobile platforms.
     let card_bg = if from_auth { mobile_kmob::rgba(0x181b28, 224) } else { p.surface };
     let card_rim = if from_auth { mobile_kmob::rgba(0xffffff, 34) } else { p.divider };
     let inp_bg = if from_auth { mobile_kmob::rgba(0x0b0d14, 232) } else { p.tonal };
@@ -520,13 +528,11 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     let lbl_col = if from_auth { mobile_kmob::rgba(0x9ea5bc) } else { p.muted };
     let val_col = if from_auth { mobile_kmob::rgba(0xf4f5fa) } else { p.strong };
 
-    // Android is a single KChat instance. Workspace routing remains internal.
     let card_h: i32 = 108;
     mobile_kmob::rect(fb, mgn, y, cw, card_h, 18, card_bg, card_rim, 1);
 
-    // Field 1: Service API URL
     let f1 = ui.focused_field == mobile_theme::MFLD_SERVER_URL;
-    mobile_kmob::text(fb, mgn + 16, y + 14, cw - 32, 18, message::tr(zh, "Service API URL", "服务 API 地址"), 12, 500, lbl_col, al, true, rtl, true);
+    mobile_kmob::text(fb, mgn + 16, y + 14, cw - 32, 18, message::tr(zh, "Server address", "服务器地址"), 12, 500, lbl_col, al, true, rtl, true);
     mobile_kmob::rect(fb, mgn + 14, y + 36, cw - 28, 44, 12, inp_bg, if f1 { p.primary } else { inp_rim }, 1);
     var srv_disp: u8[>..] = [];
     srv_disp.append(st.in_server[..]);
@@ -547,11 +553,11 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
         else if st.gateway_online == -1 { mobile_kmob::rgba(0xff7a7a) }
         else { mobile_kmob::rgba(0xfbbf24) };
     let gw_msg = if st.gateway_online == 1 {
-        message::tr(zh, "Gateway Online · Ready to sign in", "网关已连通 · 可正常登录")
+        message::tr(zh, "Server connected", "服务器已连通")
     } else if st.gateway_online == -1 {
-        message::tr(zh, "Gateway Unreachable · Check address", "网关未连通 · 请检查地址")
+        message::tr(zh, "Server unreachable. Check the address.", "服务器未响应，请检查地址")
     } else {
-        message::tr(zh, "Testing gateway connectivity…", "正在检测网关连通性…")
+        message::tr(zh, "Checking connection…", "正在检测连接…")
     };
     mobile_kmob::rect(fb, mgn, y, cw, 44, 14, card_bg, card_rim, 1);
     mobile_kmob::rect(fb, mgn + 16, y + 18, 8, 8, 4, gw_dot);
@@ -559,13 +565,13 @@ fn render_server_cfg(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pale
     y += 58;
 
     // 5. Equal-Height 52dp Capsule Action Pills: Test Connection (frosted glass) + Reset Default (destructive glass)
-    let test_lbl = message::tr(zh, "Test Gateway Connection", "测试网关连通性");
+    let test_lbl = message::tr(zh, "Test connection", "检测连接");
     mobile_kmob::rect(fb, mgn, y, cw, 52, 26, if from_auth { mobile_kmob::rgba(0x20253a, 224) } else { p.primary_bg }, if from_auth { mobile_kmob::rgba(0x7aa7ff, 92) } else { p.primary }, 1);
     mobile_kmob::text(fb, mgn, y, cw, 52, test_lbl, 15, 600, if from_auth { mobile_kmob::rgba(0x9bc0ff) } else { p.primary_fg }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_TEST_SERVER, 0, mgn, y, cw, 52, mobile_kmob::ROLE_BUTTON, "btn_test_srv", test_lbl);
     y += 66;
 
-    let rst_lbl = message::tr(zh, "Reset to Default Gateway", "恢复默认配置");
+    let rst_lbl = message::tr(zh, "Restore default server", "恢复默认服务器");
     mobile_kmob::rect(fb, mgn, y, cw, 52, 26, mobile_kmob::rgba(0xef4444, if from_auth { 24 } else { 18 }), mobile_kmob::rgba(0xff7a7a, if from_auth { 68 } else { 54 }), 1);
     mobile_kmob::text(fb, mgn, y, cw, 52, rst_lbl, 15, 500, if from_auth { mobile_kmob::rgba(0xfca5a5) } else { p.danger }, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     mobile_kmob::add_hit(fb, mobile_theme::ACT_RESET_SERVER, 0, mgn, y, cw, 52, mobile_kmob::ROLE_BUTTON, "btn_reset_srv", rst_lbl);

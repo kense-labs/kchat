@@ -48,6 +48,8 @@ var g_fp_haptic:       u64  = 0;
 var g_fp_clip_set:     u64  = 0;
 var g_fp_pick_media:   u64  = 0;
 var g_fp_rec_start:    u64  = 0;
+var g_fp_decode_wav:   u64  = 0;
+var g_fp_read_asset:   u64  = 0;
 var g_fp_rec_stop:     u64  = 0;
 var g_fp_audio_play:   u64  = 0;
 var g_fp_audio_active: u64 = 0;
@@ -95,6 +97,8 @@ fn ensure_loaded() {
     g_fp_clip_set    = ffi::dlsym(h, "kmobile_host_set_clipboard");
     g_fp_pick_media  = ffi::dlsym(h, "kmobile_host_pick_media");
     g_fp_rec_start   = ffi::dlsym(h, "kmobile_host_audio_record_start");
+    g_fp_decode_wav  = ffi::dlsym(h, "kmobile_host_audio_decode_wav");
+    g_fp_read_asset  = ffi::dlsym(h, "kmobile_host_read_asset");
     g_fp_rec_stop    = ffi::dlsym(h, "kmobile_host_audio_record_stop");
     g_fp_audio_play  = ffi::dlsym(h, "kmobile_host_audio_play");
     g_fp_audio_active = ffi::dlsym(h, "kmobile_host_audio_active");
@@ -139,6 +143,10 @@ fn is_ios_host() -> bool {
     return g_fp_redraw != 0 && g_fp_inst_apk == 0;
 }
 
+fn wallet_platform() -> const u8[:] {
+    return if is_ios_host() { "ios" } else { "android" };
+}
+
 fn redraw_callback_ptr() -> u64 {
     ensure_loaded();
     return g_fp_redraw;
@@ -157,7 +165,7 @@ fn open_url(url: const u8[:]) -> bool {
 
 fn upload_image_encoded(image_id: i32, bytes: const u8[:], max_dim: i32 = 1024) -> bool {
     ensure_loaded();
-    if g_fp_img_enc == 0 || image_id < 1 || bytes.len == 0 || bytes.len > 16777216 { return false; }
+    if g_fp_img_enc == 0 || image_id < 1 || bytes.len == 0 || bytes.len > 52428800 { return false; }
     return fn_img_enc(g_fp_img_enc, image_id, ffi::slice_ptr(bytes), bytes.len as! i32, max_dim) != 0;
 }
 
@@ -215,6 +223,16 @@ fn pick_media(req_id: i32, kind: i32) {
     if g_fp_pick_media != 0 && req_id > 0 { fn_i32_i32_void(g_fp_pick_media, req_id, kind); }
 }
 
+fn audio_decode_ptr() -> u64 {
+    ensure_loaded();
+    return g_fp_decode_wav;
+}
+
+fn asset_reader_ptr() -> u64 {
+    ensure_loaded();
+    return g_fp_read_asset;
+}
+
 fn audio_record_start(path: const u8[:], max_sec: i32) -> bool {
     ensure_loaded();
     if g_fp_rec_start == 0 || path.len == 0 || path.len > 512 { return false; }
@@ -264,7 +282,7 @@ fn http_request(method: const u8[:], url: const u8[:], ctype: const u8[:], body:
     resp_out.clear();
     ensure_loaded();
     if g_fp_http_req == 0 || method.len == 0 || url.len == 0 { return false; }
-    let cap = if max_bytes <= 0 { 262144 } else if max_bytes > 4194304 { 4194304 } else { max_bytes };
+    let cap = if max_bytes <= 0 { 262144 } else if max_bytes > 52428800 { 52428800 } else { max_bytes };
     var buf: u8[>..] = [];
     buf.resize(cap as i64, 0);
     let sp = ffi::alloc(4);
@@ -309,7 +327,7 @@ fn export_photo(bytes: const u8[:], action: i32) -> bool {
 
 fn save_image(bytes: const u8[:]) -> bool {
     ensure_loaded();
-    if g_fp_save_image == 0 || bytes.len == 0 || bytes.len > 16777216 { return false; }
+    if g_fp_save_image == 0 || bytes.len == 0 || bytes.len > 52428800 { return false; }
     return fn_ptr_len_i32(g_fp_save_image, ffi::slice_ptr(bytes), bytes.len as! i32) != 0;
 }
 

@@ -536,9 +536,9 @@ fn rotate_photo(turns: i32) -> i32
 }
 
 fn valid_photo_action(action: i32, size: i64) -> bool
-    ensures allowed: result == ((action == 1 || action == 2 || action == 3) && size > 0 && size <= 16777216)
+    ensures allowed: result == ((action == 1 || action == 2 || action == 3) && size > 0 && size <= 52428800)
 {
-    return action >= 1 && action <= 3 && size > 0 && size <= 16777216;
+    return action >= 1 && action <= 3 && size > 0 && size <= 52428800;
 }
 
 fn can_export_photo(viewer: bool, visible: bool, same: bool, bytes: i64) -> bool

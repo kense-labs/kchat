@@ -9,6 +9,9 @@ if [ ! -f "$HOME/.cache/cargo-xwin/xwin/sdk/include/um/windows.h" ] && [ -f /hom
 fi
 ARCH="${1:?usage: build-windows.sh <arm64|x64>}"
 STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; else printf '%s' "$HOME/kchat-cross"; fi)}"
+# shellcheck source=native-gfx.sh
+source "$(dirname "$0")/native-gfx.sh"
+gfx_require_stage "$STAGE"
 LLVM="${LLVM_BIN:-/usr/lib/llvm-20/bin}"
 XWIN="${XWIN_DIR:-$HOME/.cache/cargo-xwin/xwin}"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
@@ -17,6 +20,9 @@ OUT="$STAGE/win32-$ARCH"
 DIST="$STAGE/dist"
 
 mkdir -p "$STAGE/bin" "$OUT/cmake" "$OUT/bin" "$DIST"
+KCHAT_KASR_MODEL="$(cd "$STAGE" && pwd -P)/assets/kasr/zh.tzf"
+export KCHAT_KASR_MODEL
+bash "$STAGE/scripts/stage-kasr.sh" "$OUT/bin/kasr"
 ln -sf "$LLVM/clang" "$STAGE/bin/clang-cl"
 
 if [ "$ARCH" = "x64" ]; then
@@ -38,9 +44,8 @@ else
   exit 1
 fi
 
-if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -f "$OUT/cmake/k_gfx.lib" ]; then
-  rm -rf "$OUT/cmake"
-  mkdir -p "$OUT/cmake"
+if gfx_build_needed "$OUT/cmake" k_gfx.lib k_audio.lib k_ui.lib SDL/SDL3-static.lib; then
+  gfx_reset_build "$OUT"
   cat > "$OUT/toolchain.cmake" <<EOF
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR ${PROC})
@@ -74,6 +79,7 @@ EOF
     -DFETCHCONTENT_SOURCE_DIR_K_NUKLEAR="$STAGE/native/deps/k_nuklear-src" \
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON
   cmake --build "$OUT/cmake" --target k_gfx k_audio k_ui -j 4
+  gfx_stamp "$OUT/cmake"
 fi
 
 CC_WRAP=()
@@ -97,7 +103,7 @@ if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat-server.exe" ] || [ 
     "$OUT/kchat_server.obj" "/out:$OUT/bin/kchat-server.exe"
 fi
 
-if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat.exe" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat.exe" ]; then
+if ! gfx_stamp_matches "$OUT/bin" || [ ! -s "$OUT/bin/kchat.exe" ] || [ "$STAGE/src/kchat_client.c" -nt "$OUT/bin/kchat.exe" ]; then
   printf '1 ICON "%s"\n' "$STAGE/assets/kchat.ico" > "$OUT/kchat.rc"
   "$LLVM/llvm-rc" /FO "$OUT/kchat.res" "$OUT/kchat.rc"
   ${CC_WRAP[@]+"${CC_WRAP[@]}"} "$LLVM/clang" --target="$TRIPLE" -O1 -w -D_CRT_SECURE_NO_WARNINGS -D_MT \
@@ -118,6 +124,7 @@ if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -s "$OUT/bin/kchat.exe" ] || [ "$STAGE
     version.lib uuid.lib advapi32.lib setupapi.lib shell32.lib ws2_32.lib bcrypt.lib \
     cfgmgr32.lib dxguid.lib comdlg32.lib shlwapi.lib \
     "/out:$OUT/bin/kchat.exe"
+  gfx_stamp "$OUT/bin"
 fi
 
 # The K runtime loads SQLite when the server starts, even for PostgreSQL.
@@ -196,6 +203,9 @@ Section "KChat" SecMain
   File "${OUT}/bin/sqlite3.dll"
   File "${OUT}/bin/kchat-server.exe"
   File "${STAGE}/assets/kchat.ico"
+  SetOutPath "\$INSTDIR\\kasr"
+  File "${OUT}/bin/kasr/zh.tzf"
+  SetOutPath "\$INSTDIR"
 
   WriteRegStr HKCU "Software\\KenseLabs\\KChat" "InstallDir" "\$INSTDIR"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KChat" "DisplayName" "KChat"
@@ -220,6 +230,8 @@ Section "Uninstall"
   Delete "\$INSTDIR\\kchat-server.exe"
   Delete "\$INSTDIR\\sqlite3.dll"
   Delete "\$INSTDIR\\kchat.ico"
+  Delete "\$INSTDIR\\kasr\\zh.tzf"
+  RMDir "\$INSTDIR\\kasr"
   Delete "\$INSTDIR\\Uninstall.exe"
   RMDir "\$INSTDIR"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KChat"
@@ -231,7 +243,8 @@ LC_ALL=C.UTF-8 makensis -V2 "$OUT/installer.nsi"
 
 ZIP_STAGE="$OUT/zip-root"
 rm -rf "$ZIP_STAGE"
-mkdir -p "$ZIP_STAGE/KChat-v${VERSION}-win32-${ARCH}"
+mkdir -p "$ZIP_STAGE/KChat-v${VERSION}-win32-${ARCH}/kasr"
+install -m 0644 "$OUT/bin/kasr/zh.tzf" "$ZIP_STAGE/KChat-v${VERSION}-win32-${ARCH}/kasr/zh.tzf"
 cp -f "$OUT/bin/kchat.exe" "$OUT/bin/kchat-server.exe" "$OUT/bin/sqlite3.dll" "$STAGE/assets/kchat.ico" \
   "$ZIP_STAGE/KChat-v${VERSION}-win32-${ARCH}/"
 (cd "$ZIP_STAGE" && 7z a -tzip -mx=7 "$ZIP_PATH" "KChat-v${VERSION}-win32-${ARCH}" >/dev/null)

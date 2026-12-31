@@ -437,7 +437,7 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         mobile_kmob::text(fb, 16, y, 120, 84, message::tr(zh, "Avatar", "头像"), 16, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
         mobile_theme::draw_avatar(fb, p, st, ui, ui.w - 94, y + 12, 60, st.session.user_id[..], my_name, false);
         mobile_theme::draw_chevron_small(fb, ui.w - 20, y + 42, p.faint, false);
-        if ui.portrait.seq == 0 {
+        if ui.portrait.seq == 0 && ui.nickname_change.seq == 0 {
             mobile_kmob::add_hit(fb, mobile_theme::ACT_PICK_MY_AVATAR, 0, 0, y, ui.w, 84, mobile_kmob::ROLE_BUTTON, "prof_av", "Avatar");
         }
         mobile_kmob::line(fb, 16, y + 83, ui.w, y + 83, 6, p.divider);
@@ -453,10 +453,11 @@ fn render_profile_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_th
         let ndisp = nbuf[..];
         mobile_kmob::text(fb, 110, y, ui.w - 190, 54, ndisp, 15, 400, p.strong, mobile_kmob::ALIGN_RIGHT, true, rtl, true);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, mobile_theme::MFLD_MY_NICK, 90, y, ui.w - 165, 54, mobile_kmob::ROLE_TEXT_INPUT, "prof_nick", ndisp);
-        let sv_l = message::tr(zh, "Save", "保存");
-        mobile_kmob::rect(fb, ui.w - 68, y + 12, 54, 30, 6, p.primary);
+        let saving = ui.nickname_change.seq > 0;
+        let sv_l = if saving { message::tr(zh,"Saving","保存中") } else { message::tr(zh, "Save", "保存") };
+        mobile_kmob::rect(fb, ui.w - 68, y + 12, 54, 30, 6, if saving { p.muted } else { p.primary });
         mobile_kmob::text(fb, ui.w - 68, y + 12, 54, 30, sv_l, 13, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-        mobile_kmob::add_hit(fb, mobile_theme::ACT_SAVE_MY_NICK, 0, ui.w - 72, y + 6, 62, 42, mobile_kmob::ROLE_BUTTON, "prof_save", sv_l);
+        if !saving { mobile_kmob::add_hit(fb, mobile_theme::ACT_SAVE_MY_NICK, 0, ui.w - 72, y + 6, 62, 42, mobile_kmob::ROLE_BUTTON, "prof_save", sv_l); }
         mobile_kmob::line(fb, 16, y + 53, ui.w, y + 53, 6, p.divider);
         y += 54;
 
@@ -940,9 +941,10 @@ fn render_qr_card_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
 
     let qr_sz: i32 = 224;
     let qx = (ui.w - qr_sz) / 2;
-    let payload = str("kchat://user/", st.session.user_id[..]);
-    mobile_theme::draw_qr_card_matrix(fb, qx, cy + 94, qr_sz, payload[..], 0x111318ff, 0xffffffff);
-    mobile_kmob::text(fb, 36, cy + 334, cw - 24, 20, message::tr(zh, "Scan with KChat to add me as a contact", "扫一扫上面的二维码，加我为 KChat 好友"), 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    let shown = mobile_theme::draw_qr_card_matrix(fb,ui,qx,cy + 94,qr_sz,st.session.user_id[..]);
+    let hint = if shown { message::tr(zh,"Scan to open my profile in KChat","扫码在 KChat 中打开我的名片") }
+               else { message::tr(zh,"No QR code. Copy my wallet ID below.","无法生成二维码，请复制下方钱包地址") };
+    mobile_kmob::text(fb,36,cy + (if shown { 334 } else { 196 }),cw - 24,28,hint,12,400,p.muted,mobile_kmob::ALIGN_CENTER,true,rtl,true);
 
     let cp_l = message::tr(zh, "Copy Wallet ID", "复制钱包地址");
     mobile_kmob::rect(fb, 48, cy + 412, ui.w - 96, 46, 10, p.primary);
@@ -1112,14 +1114,15 @@ if sub == 0 {
         let tx_s1: i32 = if rtl { 74 } else { 16 };
         let px_s1: i32 = if rtl { 16 } else { ui.w - 60 };
         mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface);
-        mobile_kmob::text(fb, tx_s1, y, ui.w - 90, 54, message::tr(zh, "Auto-translate voice dictation", "语音输入自动翻译"), 15, 400, p.strong, al, true, rtl, true);
+        mobile_kmob::text(fb, tx_s1, y + 5, ui.w - 90, 24, message::tr(zh, "Auto-translate dictation", "语音输入自动翻译"), 15, 400, p.strong, al, true, rtl, true);
+        mobile_kmob::text(fb, tx_s1, y + 29, ui.w - 90, 20, message::tr(zh, "KASR · Mandarin on device", "KASR · 本机识别普通话"), 12, 400, p.faint, al, true, rtl, true);
         draw_toggle_pill(fb, p, ui, mobile_motion::TOG_VOICE_TR, px_s1, y + 15, st.voice_auto_translate);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_TOGGLE_VOICE_TR, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "vtr_tog", "VoiceTranslate");
     } else if sub == 2 {
         let tx_s2: i32 = if rtl { 74 } else { 16 };
         let px_s2: i32 = if rtl { 16 } else { ui.w - 60 };
         let ch_s2: i32 = if rtl { 20 } else { ui.w - 20 };
-        mobile_kmob::rect(fb, 0, y, ui.w, 54 * 5, 0, p.surface);
+        mobile_kmob::rect(fb, 0, y, ui.w, if ui.push.available { 324 } else { 270 }, 0, p.surface);
         mobile_kmob::text(fb, tx_s2, y, ui.w - 90, 54, message::tr(zh, "Notification Sound", "新消息提示音"), 15, 400, p.strong, al, true, rtl, true);
         draw_toggle_pill(fb, p, ui, mobile_motion::TOG_NOTIFY_SND, px_s2, y + 15, st.notify_sound);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_TOGGLE_NOTIFY_SND, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "nsnd", "Sound");
@@ -1144,6 +1147,22 @@ if sub == 0 {
         mobile_kmob::text(fb, tx_s2, y, ui.w - 90, 54, message::tr(zh, "System Notification Permission", "请求系统通知权限"), 15, 400, p.strong, al, true, rtl, true);
         mobile_theme::draw_chevron_small(fb, ch_s2, y + 27, p.faint, false);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_NOTIFY_PERM, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "nperm", "Perm");
+        if ui.push.available {
+            y += 54;
+            mobile_kmob::line(fb, 16, y, ui.w - 16, y, 6, p.divider);
+            let label = message::tr(zh, "Offline notifications (FCM)", "离线通知（FCM）");
+            let detail = if !ui.push.enabled { message::tr(zh, "Share this device’s push token", "开启后向当前服务注册设备推送令牌") }
+                else if st.notify_dnd { message::tr(zh, "Paused during Do Not Disturb", "免打扰期间已暂停") }
+                else if ui.push.bound { message::tr(zh, "Enabled · message content hidden", "已启用，不显示消息正文") }
+                else if ui.push.status[..] == "denied" { message::tr(zh,"Allow notifications in system settings", "请在系统设置中允许通知") }
+                else if ui.push.status[..] == "unavailable" { message::tr(zh,"Unavailable on this device", "当前设备不支持离线推送") }
+                else if ui.push.status[..] == "error" { message::tr(zh,"Unavailable · retrying", "暂不可用，正在重试") }
+                else { message::tr(zh, "Connecting…", "连接中…") };
+            mobile_kmob::text(fb,tx_s2,y+3,ui.w-90,26,label,15,400,p.strong,al,true,rtl,true);
+            mobile_kmob::text(fb,tx_s2,y+28,ui.w-90,22,detail,11,400,p.faint,al,true,rtl,true);
+            draw_toggle_pill(fb,p,ui,-1,px_s2,y+15,ui.push.enabled);
+            mobile_kmob::add_hit(fb,mobile_theme::ACT_OFFLINE_PUSH,0,0,y,ui.w,54,mobile_kmob::ROLE_BUTTON,"offline_push",label);
+        }
         y += 62;
 
         mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface);
@@ -1153,7 +1172,7 @@ if sub == 0 {
     } else {
         let ch_s3: i32 = if rtl { 20 } else { ui.w - 20 };
         mobile_kmob::rect(fb, 0, y, ui.w, 108, 0, p.surface);
-        mobile_kmob::text(fb, if rtl { 48 } else { 16 }, y, ui.w - 64, 54, message::tr(zh, "Server API Settings", "服务 API 地址与工作区"), 15, 400, p.strong, al, true, rtl, true);
+        mobile_kmob::text(fb, if rtl { 48 } else { 16 }, y, ui.w - 64, 54, message::tr(zh, "Server settings", "服务器设置"), 15, 400, p.strong, al, true, rtl, true);
         mobile_theme::draw_chevron_small(fb, ch_s3, y + 27, p.faint, false);
         mobile_kmob::add_hit(fb, mobile_theme::ACT_OPEN_SERVER_CFG, 0, 0, y, ui.w, 54, mobile_kmob::ROLE_BUTTON, "nsrv", "Server");
         mobile_kmob::line(fb, 16, y + 53, ui.w - 16, y + 53, 6, p.divider);
@@ -1338,7 +1357,8 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         else { message::tr(zh,"Delete message","删除消息") };
     let cancel = message::tr(zh,"Cancel","取消");
     let y = ui.h - ui.safe_bottom - 122;
-    let extra: i32 = if portrait { 136 } else if a == mobile_theme::ACT_CONV_DELETE || a == mobile_theme::ACT_LOGOUT { 80 } else if ui.confirm_name.len > 0 { 44 } else { 0 };
+    let losing_files = a == mobile_theme::ACT_LOGOUT && st.draft_attachments.len > 0;
+    let extra: i32 = if losing_files { 116 } else if portrait { 136 } else if a == mobile_theme::ACT_CONV_DELETE || a == mobile_theme::ACT_LOGOUT { 80 } else if ui.confirm_name.len > 0 { 44 } else { 0 };
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, mobile_kmob::rgba(0x000000, 100));
     mobile_kmob::add_hit(fb, mobile_theme::ACT_DISMISS_CONFIRM, 0, 0, 0, ui.w, ui.h);
     mobile_kmob::rect_asym(fb, 0, y-extra, ui.w, ui.h-y+extra, 16,16,0,0,p.surface);
@@ -1346,6 +1366,11 @@ fn render_confirmation(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::image(fb,(ui.w-112)/2,y-120,112,112,12,mobile_theme::PORTRAIT_PREVIEW);
     } else if a == mobile_theme::ACT_CONV_DELETE || a == mobile_theme::ACT_LOGOUT {
         mobile_kmob::text(fb,16,y-extra+4,ui.w-32,38,ui.confirm_name[..],16,600,p.strong,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+        if losing_files {
+            let warning = message::tr(zh,"Unsent attachments will be discarded","退出后将丢弃所有会话的待发附件");
+            mobile_kmob::text(fb,10,y-75,ui.w-20,35,warning,13,500,p.danger,mobile_kmob::ALIGN_CENTER,true,st.rtl,true);
+            mobile_kmob::add_sem(fb,mobile_kmob::ROLE_LABEL,10,y-75,ui.w-20,35,"logout_attachments",warning);
+        }
         let note = if a == mobile_theme::ACT_LOGOUT {
             if st.demo { message::tr(zh,"Leave offline preview","退出后清除预览数据") }
             else { message::tr(zh,"Log out on this device only","仅退出当前设备，其他设备保持登录") }

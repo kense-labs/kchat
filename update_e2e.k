@@ -15,6 +15,7 @@
 import std;
 import os;
 import time;
+import net;
 import src.domain.release_info;
 import src.domain.voice;
 import src.domain.translator;
@@ -137,6 +138,91 @@ fn run_capture(argv: const u8[:], out: u8[>..]&) -> i32 {
     return rc;
 }
 
+// Serve only the requested release fixture on an ephemeral loopback port.
+// The production background updater performs both HTTP requests.
+fn serve_update_file(listener: i64, path: const u8[:], body: const u8[:]) {
+    let peer = net::accept(listener,5000);
+    assert(peer > 0);
+    defer net::close(peer);
+    assert(net::set_timeout(peer,2000,2000));
+    var req: u8[>..] = [];
+    while find(req[..],"\r\n\r\n") < 0 {
+        assert(net::read(peer,req,2048) > 0 && req.len <= 16384);
+    }
+    assert(starts_with(req[..],str("GET /",path," HTTP/")));
+    let header = str("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ",body.len,"\r\n\r\n");
+    assert(net::write_all(peer,header[..]) && net::write_all(peer,body));
+}
+
+fn wait_for_package(w: async_net::Worker&, reply: async_net::UpdateResp&) {
+    for i in 500 {
+        if async_net::poll_update(w,reply) && reply.kind == async_net::RESP_UPDATE_APPLY {
+            assert(reply.seq == w.update_seq && !w.update_inflight);
+            return;
+        }
+        sleep_ms(10);
+    }
+    assert(false);
+}
+
+fn test_mobile_packages() {
+    var dir: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-mobile-update-",dir));
+    defer { let _ = os::remove_dir_all(dir[..]); }
+    let listener = net::listen_tcp("127.0.0.1",0);
+    assert(listener > 0);
+    defer net::close(listener);
+    let origin = str("http://127.0.0.1:",net::local_port(listener),"/");
+    var w = async_net::Worker { .. };
+    async_net::start(w);
+    defer async_net::stop(w);
+    var reply = async_net::UpdateResp { .. };
+    var bytes: u8[>..] = [];
+    bytes.resize(256,65);
+    var sum: u8[>..] = [];
+    updater::compute_sha256_hex(bytes[..],sum);
+    let targets: const u8[:][3] = ["ios-arm64","ios-arm64","android-arm64"];
+    let names: const u8[:][3] = ["KChat-v0.2.2-ios-iloader.ipa","KChat-v0.2.2-ios.ipa","KChat-v0.2.2-android-arm64.apk"];
+    for i in 3 {
+        let name = names[i];
+        let target = targets[i];
+        let json = str("{\"tag_name\":\"v0.2.2\",\"assets\":[{\"name\":\"SHA256SUMS\",\"browser_download_url\":\"",origin[..],
+                       "SHA256SUMS\"},{\"name\":\"",name,"\",\"size\":256,\"browser_download_url\":\"",origin[..],name,"\"}]}");
+        var rel = release_info::ReleaseCheck { .. };
+        var err: u8[>..] = [];
+        assert(release_info::parse_github_release(json[..],"0.2.1",target,rel,err));
+        assert(rel.has_update && rel.asset_name[..] == name && rel.target[..] == target);
+        let manifest = str(sum[..],"  ",name,"\n");
+        let dest = str(dir[..],"/",name);
+        for attempt in 2 {
+            assert(async_net::request_update_apply(w,rel,dir[..]));
+            serve_update_file(listener,"SHA256SUMS",manifest[..]);
+            if attempt == 0 { serve_update_file(listener,name,bytes[..]); }
+            wait_for_package(w,reply);
+            assert(reply.ok && reply.update_apply.ok && reply.update_apply.staged_path[..] == dest[..]);
+            assert(reply.update_apply.installed_path.len == 0 && reply.update_apply.sha256[..] == sum[..]);
+            var disk: u8[>..] = [];
+            assert(read_file(dest[..],disk) && disk[..] == bytes[..]);
+        }
+        // A stale cache and a new download must both meet the current manifest.
+        assert(async_net::request_update_apply(w,rel,dir[..]));
+        serve_update_file(listener,"SHA256SUMS",str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  ",name,"\n"));
+        serve_update_file(listener,name,bytes[..]);
+        wait_for_package(w,reply);
+        assert(!reply.ok && !reply.update_apply.ok && find(reply.err[..],"mismatch") >= 0);
+        assert(reply.update_apply.staged_path.len == 0 && !file_exists(dest[..]));
+        rel.checksum_browser_url.clear();
+        assert(async_net::request_update_apply(w,rel,dir[..]));
+        wait_for_package(w,reply);
+        assert(!reply.ok && find(reply.err[..],"SHA256SUMS") >= 0);
+        release_info::cpy32(rel.target,if i == 2 { "ios-arm64" } else { "android-arm64" });
+        assert(!async_net::request_update_apply(w,rel,dir[..]));
+    }
+    assert(!updater::mobile_package_matches("ios-arm64","KChat-../sub/invalid-ios.ipa"));
+    assert(!updater::valid_mobile_file(63,63) && !updater::valid_mobile_file(256,257));
+    print("update_e2e: IPA and APK staging, cache, checksum failure and platform checks PASSED\n");
+}
+
 fn test_mock_server_e2e() {
     var mock_url: u8[>..] = [];
     var bad_url: u8[>..] = [];
@@ -209,6 +295,96 @@ fn test_mock_server_e2e() {
     assert(received_notes[..] == rel2.notes[..]);
 
     print("update_e2e: [2/3] mock HTTP release tampered-rollback + async atomic replace E2E PASSED\n");
+}
+
+fn test_weight_install() {
+    assert(updater::valid_weight_file(1, 49852403));
+    assert(!updater::valid_weight_file(3, 49852403) && !updater::valid_weight_file(1, 49852402));
+    assert(updater::can_stage_weights(0, 0, 0) && updater::can_stage_weights(2, 1, 0));
+    assert(!updater::can_stage_weights(3, 1, 0) && !updater::can_stage_weights(2, 3, 0));
+    assert(!updater::can_stage_weights(2, 1, 1));
+    assert(!updater::safe_package_name("KChat-../sub/archive.zip"));
+    assert(!updater::safe_package_name("KChat-..\\sub\\archive.zip"));
+
+    var stage: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-model-", stage));
+    defer { let _ = os::remove_dir_all(stage[..]); }
+    var archive: u8[>..] = [];
+    var hash: u8[>..] = [];
+    var error: u8[>..] = [];
+    var release = release_info::ReleaseCheck { .. };
+    release.asset_name.append("KChat-v0.2.2-linux-x64.tar.gz");
+    assert(!updater::download_and_verify(release, stage[..], archive, hash, error));
+    assert(find(error[..], "SHA256SUMS") >= 0 && archive.len == 0);
+
+    let target = str(stage[..], "/installed/kchat");
+    let weights = str(stage[..], "/installed/kasr/zh.tzf");
+    let backup = str(weights[..], ".kchat_old");
+    let mac = str(stage[..], "/KChat.app/Contents/MacOS");
+    let client = str(mac[..], "/kchat");
+    let resources = str(stage[..], "/KChat.app/Contents/Resources/kasr");
+    let model = str(resources[..], "/zh.tzf");
+    assert(os::make_dir_all(mac[..]) && os::make_dir_all(resources[..]));
+    assert(os::make_dir_all(str(stage[..], "/installed/kasr")));
+    assert(write_file(client[..], "new client") && write_file(target[..], "old client"));
+    assert(write_file(weights[..], "old model"));
+    error.clear();
+    assert(!updater::replace_standalone(client[..], target[..], false, error) && find(error[..], "KASR") >= 0);
+    assert(write_file(model[..], "wrong size"));
+    assert(!updater::replace_standalone(client[..], target[..], false, error));
+    var previous: u8[>..] = [];
+    assert(read_file(target[..], previous) && previous[..] == "old client");
+    previous.clear();
+    assert(read_file(weights[..], previous) && previous[..] == "old model" && !file_exists(backup[..]));
+
+    // The loopback suite supplies real weights. Reject same-size corruption
+    // and redirects, then force the executable swap to fail after staging.
+    var fixture: u8[>..] = [];
+    if !env("KCHAT_TEST_WEIGHTS", fixture) || fixture.len == 0 { return; }
+    var contents: u8[>..] = [];
+    assert(read_file(fixture[..], contents) && contents.len == 49852403);
+    contents[0] = 0;
+    assert(write_file(model[..], contents[..]));
+    error.clear();
+    assert(!updater::replace_standalone(client[..], target[..], false, error) && find(error[..], "SHA-256") >= 0);
+    assert(os::delete_file(model[..]) && symlink(fixture[..], model[..]));
+    assert(!updater::replace_standalone(client[..], target[..], false, error));
+    assert(os::delete_file(model[..]) && os::copy_file(fixture[..], model[..]));
+    let blocked = str(target[..], ".kchat_new");
+    assert(os::make_dir(blocked[..]));
+    error.clear();
+    assert(!updater::replace_standalone(client[..], target[..], false, error));
+    assert(find(error[..], "stage replacement binary") >= 0 && !file_exists(backup[..]));
+    previous.clear();
+    assert(read_file(target[..], previous) && previous[..] == "old client");
+    previous.clear();
+    assert(read_file(weights[..], previous) && previous[..] == "old model");
+    assert(os::delete_dir(blocked[..]));
+    error.clear();
+    assert(updater::replace_standalone(client[..], target[..], false, error));
+    previous.clear();
+    assert(read_file(target[..], previous) && previous[..] == "new client");
+    assert(updater::read_weights(str(stage[..], "/installed/kasr"), contents) && !file_exists(backup[..]));
+    print("PASS standalone KASR checksum, links, rollback and app resource installation\n");
+}
+
+fn test_bundle_install() {
+    var fixtures: u8[>..] = [];
+    if !env("KCHAT_TEST_APP_FIXTURES", fixtures) || fixtures.len == 0 { return; }
+    var stage: u8[>..] = [];
+    assert(os::create_temp_dir("kchat-bundle-", stage));
+    defer { let _ = os::remove_dir_all(stage[..]); };
+    let target = str(stage[..], "/installed/KChat.app");
+    let marker = str(target[..], "/previous");
+    assert(os::make_dir_all(target[..]) && os::write_file(marker[..], "installed"));
+    var error: u8[>..] = [];
+    let unsigned = str(fixtures[..], "/unsigned.tar.gz");
+    assert(!updater::install_archive_in_place(unsigned[..], stage[..], target[..], true, error));
+    assert(find(error[..], "codesign verification failed") >= 0 && os::file_exists(marker[..]));
+    let valid = str(fixtures[..], "/signed.tar.gz");
+    assert(updater::install_archive_in_place(valid[..], stage[..], target[..], true, error));
+    assert(!os::file_exists(marker[..]) && os::file_exists(str(target[..], "/Contents/MacOS/kchat")));
+    print("PASS macOS bundle signature check, original retained on failure and replaced on success\n");
 }
 
 fn test_live_github_release_e2e() {
@@ -294,7 +470,10 @@ fn test_live_github_release_e2e() {
 fn main() {
     test_domain_logic();
     test_desktop_compatibility();
+    test_weight_install();
+    test_mobile_packages();
     test_mock_server_e2e();
+    test_bundle_install();
     test_live_github_release_e2e();
     print("update_e2e: ALL PASS\n");
 }

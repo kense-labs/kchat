@@ -16,7 +16,7 @@
         <string>INSendMessageIntent</string>
     </array>
     <key>NSScreenCaptureUsageDescription</key><string>KChat needs Screen Recording permission to capture and annotate screenshots.</string>
-    <key>NSMicrophoneUsageDescription</key><string>KChat needs Microphone access for voice-to-text dictation.</string>
+    <key>NSMicrophoneUsageDescription</key><string>KChat uses the microphone when you start dictation or record a voice note.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>KChat uses Speech Recognition to transcribe your voice input into text.</string>
 </dict>
 </plist>

@@ -1,6 +1,7 @@
 namespace mobile_media;
 import std;
 import src.application.chat_state;
+import src.application.voice_note;
 
 struct Selection {
     id: i32 = 0,
@@ -73,19 +74,10 @@ fn send_immediately(online: bool, demo: bool, worker: bool) -> bool
 }
 
 fn can_record(st: const chat_state::KChatState&) -> bool {
-    return st.session.active && st.has_active_conv && !st.has_editing && st.pending_edit.len == 0 &&
-        !st.attachment_loading && !st.attachment_sending && st.attachment_name.len == 0 &&
-        !st.async_att_dl_pending && !st.async_att_send_pending && !st.async_att_portrait_pending &&
-        !st.choosing_avatar && !st.choosing_group_avatar && !chat_state::draft_attachment_busy(st) &&
-        chat_state::draft_attachment_count(st) < 9;
+    return voice_note::can_record(st);
 }
 
 // Only the new note enters the ACK queue. Leave the text and other files unsent.
 fn stage_voice(st: chat_state::KChatState&, name: const u8[:], data: const u8[:], online: bool) -> bool {
-    if !can_record(st) || data.len == 0 { return false; }
-    chat_state::clear_attachment(st);
-    chat_state::set128(st.attachment_name,name);
-    st.attachment_bytes.append(data);
-    if !chat_state::queue_attachment(st,send_immediately(online,st.demo,st.async_net_enabled)) { chat_state::clear_attachment(st); return false; }
-    return true;
+    return voice_note::stage(st,name,data,send_immediately(online,st.demo,st.async_net_enabled));
 }

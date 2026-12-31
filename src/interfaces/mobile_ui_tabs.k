@@ -11,6 +11,7 @@ import src.domain.mobile_motion;
 import src.domain.release_info;
 import src.domain.translator;
 import src.application.chat_state;
+import src.application.update_status;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
@@ -76,6 +77,52 @@ fn find_draft_for(st: const chat_state::KChatState&, target: const u8[:], ch: i3
         }
     }
     return -1;
+}
+
+fn preview_width(width: i32, muted: bool) -> i32
+    ensures nonnegative: result >= 0
+    ensures fits_row: result == 0 || result <= width
+    ensures reserve_bell: !muted || width <= 26 || result == width - 26
+    ensures reserve_gap: muted || width <= 8 || result == width - 8
+    ensures narrow: width > 8 && (!muted || width > 26) || result == 0
+{
+    let inset: i32 = if muted { 26 } else { 8 };
+    return if width <= inset { 0 } else { width - inset };
+}
+
+fn preview_tag_width(width: i32, measured: i32) -> i32
+    requires available: width >= 0
+    ensures inside: result >= 0 && result <= width
+    ensures absent: measured > 0 || result == 0
+    ensures separate: measured <= 0 || measured >= width - 2 || result == measured + 2
+    ensures clipped: measured <= 0 || measured < width - 2 || result == width
+{
+    if measured <= 0 { return 0; }
+    return if measured >= width - 2 { width } else { measured + 2 };
+}
+
+fn draw_preview(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&, tx: i32, y: i32,
+                tw: i32, muted: bool, rtl: bool, tag: const u8[:], tag_color: u32, text: const u8[:]) {
+    let width = preview_width(tw, muted);
+    if width == 0 { return; }
+    let x = if rtl { tx + (tw - width) } else { tx };
+    var measured: i32 = 0;
+    var height: i32 = 0;
+    if tag.len > 0 { mobile_host::measure_text(tag, 13, 500, 120, measured, height); }
+    let tag_w = preview_tag_width(width, measured);
+    let body_w = width - tag_w;
+    if tag_w > 0 {
+        mobile_kmob::text(fb, if rtl { x + body_w } else { x }, y, tag_w, 19, tag, 13, 500, tag_color,
+            if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
+    }
+    if body_w > 0 && text.len > 0 {
+        let body_x = if rtl { x } else { x + tag_w };
+        let body_rtl = rtl || message::has_rtl_script(text);
+        mobile_kmob::clip_push(fb, body_x, y, body_w, 19);
+        mobile_kmob::text(fb, body_x, y, body_w, 19, text, 13, 400, p.muted,
+            if body_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, body_rtl, true);
+        mobile_kmob::clip_pop(fb);
+    }
 }
 
 // =========================================================================
@@ -182,6 +229,7 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
     } else {
         var row_idx: i32 = 0;
         var tbuf: u8[>..] = [];
+        var preview_line: u8[>..] = [];
         for i in st.conversations.len {
             let c = st.conversations[i];
             if !conv_matches_filter(st, c, ui.chat_filter, "") { continue; }
@@ -242,7 +290,7 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                         var ub: u8[>..] = [];
                         if c.unread_count > 99 { ub.append("99+"); } else { format(ub, c.unread_count); }
                         let bw: i32 = if ub.len >= 3 { 26 } else if ub.len == 2 { 20 } else { 18 };
-                        let bx = if rtl { av_x - 6 } else { av_x + av_sz - bw / 2 - 2 };
+                        let bx = if rtl { av_x - 6 } else { av_x + av_sz - bw / 2 - 4 };
                         mobile_kmob::rect(fb, bx, av_y - 6, bw, 18, 9, p.danger);
                         mobile_kmob::text(fb, bx, av_y - 6, bw, 18, ub[..], 11, 700, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
                     }
@@ -255,36 +303,29 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                 tbuf.clear();
                 if c.sort_time > 0 { chat_state::format_time_short(c.sort_time, tbuf); }
                 let tm_x = row_x + (if rtl { mgn } else { ui.w - mgn - 56 });
-                if tbuf.len > 0 {
+                if tbuf.len > 0 && tw >= 56 {
                     mobile_kmob::text(fb, tm_x, av_y + 3, 56, 18, tbuf[..], 12, 400, p.faint, if rtl { mobile_kmob::ALIGN_LEFT } else { mobile_kmob::ALIGN_RIGHT }, true, false, true);
                 }
 
                 let title_pt = mobile_theme::scaled_pt(16, st.font_size_level);
-                mobile_kmob::text(fb, if rtl { tx + 58 } else { tx }, av_y + 2, tw - 60, 22, tname, title_pt, 500, p.strong, al, true, rtl, true);
+                if tw > 60 {
+                    mobile_kmob::text(fb, if rtl { tx + 60 } else { tx }, av_y + 2, tw - 60, 22, tname, title_pt, 500, p.strong, al, true, rtl, true);
+                }
 
                 // Preview line with red [草稿] / amber [有人@我] prefix + right mute bell
                 let dr_i = find_draft_for(st, c.target_id[..], c.channel_type);
-                let prev_w = if c.undisturb { tw - 26 } else { tw - 8 };
                 let current_draft = st.has_active_conv && c.channel_type == st.active_ch_type &&
                     c.target_id[..] == st.active_target[..] && st.in_composer.len > 0;
-                if current_draft || dr_i >= 0 {
-                    let dr_tag = message::tr(zh, "[Draft] ", "[草稿] ");
-                    var dw: i32 = 0; var dh: i32 = 0;
-                    mobile_host::measure_text(dr_tag, 13, 500, 80, dw, dh);
-                    mobile_kmob::text(fb, tx, av_y + 29, dw + 4, 19, dr_tag, 13, 500, p.danger, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                    mobile_kmob::text(fb, tx + dw + 2, av_y + 29, prev_w - dw - 2, 19, if current_draft { st.in_composer[..] } else { st.drafts[dr_i].text[..] }, 13, 400, p.muted, al, true, rtl, true);
-                } else if c.mentioned {
-                    let mt_tag = message::tr(zh, "[@You] ", "[有人@我] ");
-                    var mw: i32 = 0; var mh: i32 = 0;
-                    mobile_host::measure_text(mt_tag, 13, 500, 90, mw, mh);
-                    mobile_kmob::text(fb, tx, av_y + 29, mw + 4, 19, mt_tag, 13, 500, p.amber, mobile_kmob::ALIGN_LEFT, true, rtl, true);
-                    let pv = if c.preview.len > 0 { c.preview[..] } else { "" };
-                    mobile_kmob::text(fb, tx + mw + 2, av_y + 29, prev_w - mw - 2, 19, pv, 13, 400, p.muted, al, true, rtl, true);
-                } else {
-                    let prev = if c.preview.len > 0 { c.preview[..] } else { message::tr(zh, "Start chatting", "开始聊天") };
-                    let prev_rtl = rtl || message::has_rtl_script(prev);
-                    mobile_kmob::text(fb, tx, av_y + 29, prev_w, 19, prev, 13, 400, p.muted, if prev_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, prev_rtl, true);
-                }
+                let drafting = current_draft || dr_i >= 0;
+                let tag = if drafting { message::tr(zh, "[Draft] ", "[草稿] ") }
+                    else if c.mentioned { message::tr(zh, "[@You] ", "[有人@我] ") } else { "" };
+                let raw = if current_draft { st.in_composer[..] }
+                    else if dr_i >= 0 { st.drafts[dr_i].text[..] }
+                    else if c.preview.len > 0 || c.mentioned { c.preview[..] }
+                    else { message::tr(zh, "Start chatting", "开始聊天") };
+                message::single_line_preview(raw, preview_line, raw.len);
+                draw_preview(fb, p, tx, av_y + 29, tw, c.undisturb, rtl, trim(tag),
+                    if drafting { p.danger } else { p.amber }, preview_line[..]);
 
                 if c.undisturb {
                     mobile_theme::draw_mute_bell_icon(fb, row_x + (if rtl { mgn + 8 } else { ui.w - mgn - 8 }), av_y + 38, p.faint);
@@ -781,6 +822,9 @@ fn render_settings_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         let bx_b: i32 = if rtl { 34 } else { ui.w - 34 - pw_b };
         mobile_kmob::rect(fb, bx_b, y + 16, pw_b, 22, 11, p.danger);
         mobile_kmob::text(fb, bx_b, y + 16, pw_b, 22, badge_txt[..], 11, 600, 0xffffffff, mobile_kmob::ALIGN_CENTER, true, false, true);
+    } else if st.update_state == update_status::PACKAGE_MISSING {
+        let pending_lbl = str("v", st.update_release.latest_version[..], message::tr(zh," · No package"," · 暂无安装包"));
+        draw_me_row(fb, p, ui, y, 6, p.muted, message::tr(zh, "About KChat", "关于 KChat"), pending_lbl[..], mobile_theme::ACT_ABOUT, 0, rtl, false);
     } else if st.update_state == chat_state::UPD_DOWNLOADING {
         let dl_lbl = str(message::tr(zh, "Updating ", "下载中 "), st.update_progress_pct, "%");
         draw_me_row(fb, p, ui, y, 6, p.strong, message::tr(zh, "About KChat", "关于 KChat"), dl_lbl[..], mobile_theme::ACT_ABOUT, 0, rtl, false);
@@ -940,12 +984,12 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         mobile_kmob::text(fb, 36, cy + 16, cw - 32, 24, rd_head[..], 16, 700, p.green, al, true, rtl, true);
         mobile_kmob::text(fb, 36, cy + 46, cw - 32, 20, st.update_release.asset_name[..], 13, 500, p.strong, al, true, false, true);
         let rd_sub = if is_ios {
-            message::tr(zh, "SHA-256 verified against GitHub Releases. Tap below to share IPA to SideStore, LiveContainer, or Files (iloader).", "已完成 GitHub Releases SHA-256 强校验，点击下方按钮导出 IPA 至 SideStore / LiveContainer / 文件（iloader）。")
+            message::tr(zh, "SHA-256 verified. Share the IPA to Files, then install with iloader.", "SHA-256 校验通过。请将 IPA 导出到“文件”，再使用 iloader 安装。")
         } else {
-            message::tr(zh, "SHA-256 checksum verified against GitHub Releases. Tap below to launch Android installer.", "已完成 GitHub Releases SHA-256 强校验，点击下方按钮立即拉起系统安装器。")
+            message::tr(zh, "SHA-256 verified. Tap below to launch the Android installer.", "SHA-256 校验通过，点击下方按钮启动系统安装器。")
         };
         mobile_kmob::text(fb, 36, cy + 72, cw - 32, 46, rd_sub, 12, 400, p.muted, al, false, rtl, false);
-    } else if ustate == chat_state::UPD_AVAILABLE || st.update_release.has_update {
+    } else if ustate == chat_state::UPD_AVAILABLE {
         var sz_mb: u8[>..] = [];
         format_mb1(st.update_release.asset_size, sz_mb);
         let av_head = str(message::tr(zh, "New version v", "发现新版本 v"), st.update_release.latest_version[..]);
@@ -965,8 +1009,12 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     } else if ustate == chat_state::UPD_CHECKING {
         mobile_kmob::text(fb, 36, cy + 34, cw - 32, 24, message::tr(zh, "Checking GitHub Releases…", "正在连接 GitHub Releases 检查更新…"), 15, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
         mobile_kmob::text(fb, 36, cy + 66, cw - 32, 20, "api.github.com/repos/kense-labs/kchat", 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, false, true);
+    } else if ustate == update_status::PACKAGE_MISSING {
+        let unavailable_head = str(message::tr(zh, "New version v", "发现新版本 v"), st.update_release.latest_version[..]);
+        mobile_kmob::text(fb, 36, cy + 18, cw - 32, 24, unavailable_head[..], 15, 600, p.strong, al, true, rtl, true);
+        mobile_kmob::text(fb, 36, cy + 48, cw - 32, 68, st.update_status_msg[..], 12, 400, p.muted, al, false, rtl, false);
     } else if ustate == chat_state::UPD_ERROR {
-        mobile_kmob::text(fb, 36, cy + 18, cw - 32, 24, message::tr(zh, "Update check failed", "更新检查失败"), 15, 600, p.danger, al, true, rtl, true);
+        mobile_kmob::text(fb, 36, cy + 18, cw - 32, 24, message::tr(zh, "Update failed", "更新失败"), 15, 600, p.danger, al, true, rtl, true);
         let emsg = if st.update_status_msg.len > 0 { st.update_status_msg[..] } else { message::tr(zh, "Please check network connection and retry.", "请检查网络连接后重试。") };
         mobile_kmob::text(fb, 36, cy + 48, cw - 32, 68, emsg, 12, 400, p.muted, al, false, rtl, false);
     } else {
@@ -978,7 +1026,7 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
 
     // Primary CTA Button (check UPD_DOWNLOADING before UPD_AVAILABLE / has_update!)
     let by1 = cy + ch + 16;
-    let show_recheck = (ustate == chat_state::UPD_READY_RESTART || ustate == chat_state::UPD_AVAILABLE || (ustate != chat_state::UPD_DOWNLOADING && st.update_release.has_update));
+    let show_recheck = (ustate == chat_state::UPD_READY_RESTART || ustate == chat_state::UPD_AVAILABLE);
     if ustate == chat_state::UPD_READY_RESTART {
         let lbl = if is_ios {
             str(message::tr(zh, "Share IPA v", "导出 IPA v"), st.update_release.latest_version[..])
@@ -992,7 +1040,7 @@ fn render_update_sheet(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
         let lbl = str(message::tr(zh, "Downloading ", "下载校验中 "), st.update_progress_pct, "%…");
         mobile_kmob::rect(fb, 20, by1, cw, 46, 12, p.tonal);
         mobile_kmob::text(fb, 20, by1, cw, 46, lbl[..], 15, 600, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    } else if ustate == chat_state::UPD_AVAILABLE || st.update_release.has_update {
+    } else if ustate == chat_state::UPD_AVAILABLE {
         let lbl = if is_ios {
             str(message::tr(zh, "Download IPA v", "下载校验 IPA v"), st.update_release.latest_version[..])
         } else {

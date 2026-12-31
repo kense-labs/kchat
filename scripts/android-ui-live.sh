@@ -1,9 +1,11 @@
 #!/bin/bash
-# Requires a disposable signed-out emulator with the matching debug and test APKs.
+# Requires a fresh disposable emulator with the matching debug and test APKs.
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 K="${K:-k}"
 port="${KACT_PORT:-10482}"
+python3 -B scripts/check_e2e_ports.py "$port"
 export PATH="${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools:$PATH"
 # Pin setup, probes and cleanup to the same disposable emulator.
 emulator_serial="${KCHAT_TEST_EMULATOR:-$(adb -e get-serialno)}"
@@ -18,8 +20,8 @@ dir=build/android-ui-live
 mkdir -p "$dir"
 "$K" verify --locked --offline android_ui_live.k --solver builtin --stats >"$dir/verify.log"
 "$K" build --locked --offline android_ui_live.k -O0 -o build/android_ui_live
-make K="$K" build
-test_dir=$(mktemp -d "$dir/run.XXXXXXXX")
+make K="$K" build-server
+test_dir=$(mktemp -d "$PWD/$dir/run.XXXXXXXX")
 log="$dir/ui.log"
 : >"$log"
 : >"$dir/peer.log"
@@ -32,18 +34,41 @@ cleanup() {
         adb -s "$emulator_serial" shell am force-stop com.kense_labs.kchat || true
         wait "$probe_pid" || true
     fi
+    if [[ -n "${wallet_run:-}" ]]; then
+        for name in password primary.kcb alternate.kcb; do
+            adb -s "$emulator_serial" shell run-as com.kense_labs.kchat rm -f "cache/kmob_share_probe_${wallet_run}_$name" || true
+        done
+    fi
+    if [[ -n "${alternate_mapped:-}" ]]; then adb -s "$emulator_serial" reverse --remove tcp:19000 || true; fi
     if [[ -n "${mapped:-}" ]]; then adb -s "$emulator_serial" reverse --remove tcp:9000 || true; fi
-    if kill -0 "$supervisor" 2>/dev/null; then kact down --port "$port" || kill "$supervisor" || true; fi
-    wait "$supervisor" || true
+    if [[ -n "${supervisor:-}" ]]; then
+        if kill -0 "$supervisor" 2>/dev/null; then (cd "$test_dir" && kact down --port "$port") || kill "$supervisor" || true; fi
+        wait "$supervisor" || true
+    fi
     if [[ "${voice:-false}" == true ]]; then adb -s "$emulator_serial" shell pm revoke com.kense_labs.kchat android.permission.RECORD_AUDIO || true; fi
     rm -r "$test_dir"
 }
-KCHAT_STORAGE_BACKEND=local KCHAT_DATABASE_URL="$test_dir/kchat.db" kact up --port "$port" --arg db_path="$test_dir/kchat.db" >"$dir/kact.log" 2>&1 &
-supervisor=$!
 trap cleanup EXIT
+python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_hex(12))' >"$test_dir/password"
+KCHAT_PREPARE_WALLETS=1 KCHAT_SWITCH_DIR="$test_dir" ./build/android_ui_live
+# Recheck after the build so a concurrent stack cannot receive these fixtures.
+python3 -B scripts/check_e2e_ports.py "$port"
+admin_password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+mkdir "$test_dir/build"
+for item in kact.kcl gateway build/kchat-server build/wallet; do
+    ln -s "$PWD/$item" "$test_dir/$item"
+done
+(
+    cd "$test_dir"
+    export KCHAT_ADMIN_INITIAL_PASSWORD="$admin_password" KCHAT_STORAGE_BACKEND=local
+    export KCHAT_STORAGE_DIR="$test_dir/objects" KCHAT_DATABASE_URL="$test_dir/kchat.db"
+    exec kact up --port "$port" --arg db_path="$test_dir/kchat.db"
+) >"$dir/kact.log" 2>&1 &
+supervisor=$!
+unset admin_password
 sleep 2
 kill -0 "$supervisor"
-kact wait --port "$port" --timeout 120
+(cd "$test_dir" && kact wait --port "$port" --timeout 120)
 test -s "$test_dir/kchat.db"
 # Inject failures only in this run’s disposable database.
 sqlite3 -bail -cmd '.timeout 5000' "$test_dir/kchat.db" <<'SQL'
@@ -127,6 +152,15 @@ done
 if adb -s "$emulator_serial" shell pidof com.kense_labs.kchat >/dev/null; then exit 1; fi
 adb -s "$emulator_serial" reverse --no-rebind tcp:9000 tcp:9000
 mapped=1
+# Two Android scopes, one local gateway. Only encrypted backup files and
+# their random test password enter the private cache of this debug package.
+adb -s "$emulator_serial" reverse --no-rebind tcp:19000 tcp:9000
+alternate_mapped=1
+adb -s "$emulator_serial" shell run-as com.kense_labs.kchat mkdir -p cache
+wallet_run=$(python3 -c 'import secrets; print(secrets.token_hex(12))')
+for name in password primary.kcb alternate.kcb; do
+    adb -s "$emulator_serial" shell -T "run-as com.kense_labs.kchat sh -c 'umask 077; set -C; cat >cache/kmob_share_probe_${wallet_run}_$name'" <"$test_dir/$name"
+done
 if [[ "$(adb -s "$emulator_serial" shell getprop ro.build.version.sdk)" -ge 33 ]]; then
     adb -s "$emulator_serial" shell pm grant com.kense_labs.kchat android.permission.POST_NOTIFICATIONS
 fi
@@ -138,16 +172,14 @@ if [[ "${KCHAT_TEST_VIRTUAL_AUDIO:-0}" == 1 ]]; then
     adb -s "$emulator_serial" shell pm grant com.kense_labs.kchat android.permission.RECORD_AUDIO
     voice=true
 fi
-adb -s "$emulator_serial" shell am instrument -w -r -e voice "$voice" -e localLive true com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
+adb -s "$emulator_serial" shell am instrument -w -r -e voice "$voice" -e localLive true -e walletRun "$wallet_run" com.kense_labs.kchat.test/dev.kense.imeprobe.EditorProbe >"$log" 2>&1 &
 probe_pid=$!
 for ((n=0; n<150; n++)); do
-    if grep -q '^INSTRUMENTATION_STATUS: localChallenge=' "$log"; then break; fi
+    if grep -q '^INSTRUMENTATION_STATUS: stage=primary_wallet_ready' "$log"; then break; fi
     if ! kill -0 "$probe_pid" 2>/dev/null; then tail -6 "$log"; exit 1; fi
     sleep 1
 done
-id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
-[[ -n "$id" ]]
-# Pass the two later, single-use challenges through the private run directory.
+grep -q '^INSTRUMENTATION_STATUS: stage=primary_wallet_ready' "$log"
 (
     # Check the receiver's saved row before allowing the Android probe to undo it.
     for state in saved removed; do
@@ -206,12 +238,10 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
             sleep 0.1
         done
     done
-    for field in alternateChallenge returnChallenge; do
+    for stage in alternate_wallet_ready original_wallet_ready; do
         while kill -0 "$probe_pid" 2>/dev/null; do
-            value=$(sed -n "s/^INSTRUMENTATION_STATUS: $field=//p" "$log" | tr -d '\r')
-            if [[ "$value" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
-                printf '%s' "$value" >"$test_dir/next.tmp"
-                mv "$test_dir/next.tmp" "$test_dir/$field"
+            if grep -q "^INSTRUMENTATION_STATUS: stage=$stage" "$log"; then
+                touch "$test_dir/$stage"
                 break
             fi
             sleep 0.5
@@ -226,7 +256,7 @@ id=$(sed -n 's/^INSTRUMENTATION_STATUS: localChallenge=//p' "$log" | tr -d '\r')
     done
 ) &
 relay_pid=$!
-KCHAT_LOCAL_CHALLENGE="$id" KCHAT_SWITCH_DIR="$test_dir" ./build/android_ui_live >"$dir/peer.log" 2>&1
+KCHAT_SWITCH_DIR="$test_dir" ./build/android_ui_live >"$dir/peer.log" 2>&1
 wait "$relay_pid"
 relay_pid=
 wait "$probe_pid"
@@ -272,6 +302,7 @@ grep -q 'INSTRUMENTATION_RESULT: portraits=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: symbols=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: delivery=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT COUNT(*) FROM messages WHERE instr(msg_content,'delivery-failure aa 你好') > 0;")" == "1" ]]
+grep -q 'INSTRUMENTATION_RESULT: native_wallet=passed' "$log"
 grep -q 'INSTRUMENTATION_RESULT: logout=passed' "$log"
 [[ "$(sqlite3 -readonly "$test_dir/kchat.db" "SELECT count(*) FROM conversations WHERE channel_type=2 AND mention_type=0 AND user_id=(SELECT sender_id FROM messages WHERE instr(msg_content,'Newer message 104')>0 LIMIT 1);")" == "1" ]]
 grep -q 'INSTRUMENTATION_RESULT: mention_history=passed' "$log"

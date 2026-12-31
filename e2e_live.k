@@ -211,7 +211,7 @@ fn check_attachment_queue_transitions() {
     assert(st.draft_attachments.len == 0 && st.draft_attachment_data.len == 0 && st.draft_upload_seq == 0);
     assert(st.draft_upload_id == 0 && st.draft_publish_uid.len == 0 && st.outbox.len == 0);
     assert(!chat_state::publish_draft_upload(st, ws, "attachment:stale", "", 0, 0));
-    assert(chat_state::draft_attachment_fits(0, 8388608, 0, 31, 8));
+    assert(chat_state::draft_attachment_fits(0, attachments::LIMIT, 0, 31, 8));
     assert(!chat_state::draft_attachment_fits(0, 1, 0, 9, 9));
     assert(!chat_state::draft_attachment_fits(0, 1, 0, 32, 0));
     assert(!chat_state::draft_attachment_fits(67108863, 1, 1, 8, 1));
@@ -646,6 +646,8 @@ fn main() {
     assert(kchat_ui::handle_action(ui_st, ui_ws, active_field, kchat_ui::ACT_SEND_MSG));
     assert(ui_st.in_composer.len == 0);
 
+    assert(ui_st.outbox.len == 1 && ui_st.outbox[0].client_uid[..] == ui_st.messages[0].client_uid[..]);
+
     // Verify Bob receives the UI-sent message live over WebSocket
     assert(wait_event_kind(ws_b, ws_client::EV_INCOMING_MSG, "", ev));
     assert(find(ev.down_msg.msg_content[..], "Hello via KChat UI E2E!🙂") >= 0);
@@ -658,6 +660,8 @@ fn main() {
     assert(tree.nodes.len > 20);
 
     assert(ui_st.messages.len == 1 && ui_st.messages[0].msg_id.len > 0);
+
+    assert(ui_st.outbox.len == 0);
 
     // 13. Preserve an offline reply. While disconnected, receive more than one full page.
     assert(kchat_ui::handle_action(ui_st, ui_ws, active_field, kchat_ui::ACT_MSG_REPLY_BASE));
@@ -677,12 +681,26 @@ fn main() {
     for _ in 120 { long_text.append("离线消息"); }
     var large: u8[>..] = [];
     message::build_text_payload(long_text[..], false, "", "", false, large);
+    var latencies: i64[>..] = [];
     for i in 51 {
         let cuid = str("offline-", i);
+        let started = time::monotonic_ns();
         assert(ws_client::publish(ws_b, "p_msg", ui_st.session.user_id[..], message::MSG_TEXT, large[..], 3, cuid[..]));
         assert(wait_event_kind(ws_b, ws_client::EV_PUBLISH_ACK, cuid[..], ev));
+        let elapsed = time::monotonic_ns() - started;
         assert(ev.code == 0 && ev.msg_seq == i + 2);
+        var pos = latencies.len;
+        latencies.push(elapsed);
+        while pos > 0 && latencies[pos - 1] > elapsed {
+            latencies[pos] = latencies[pos - 1];
+            pos -= 1;
+        }
+        latencies[pos] = elapsed;
     }
+    // Nearest rank, ceil(51 * 0.95) = 49. Includes the client poll interval.
+    assert(latencies.len == 51);
+    print("publish_ack samples=51 p95_us=", latencies[48] / 1000, " max_us=", latencies[50] / 1000, "\n");
+    assert(latencies[48] <= 100000000);
     assert(kchat_ui::handle_action(ui_st, ui_ws, active_field, kchat_ui::ACT_REFRESH));
     let until = time::monotonic_ns() + 6000000000;
     while time::monotonic_ns() < until {
@@ -704,6 +722,7 @@ fn main() {
     // post-CONNECT bootstrap queries before the next cycle so later requests
     // cannot race an otherwise healthy socket.
     for cycle in 3 {
+        let reconnect_start = time::monotonic_ns();
         ws_client::disconnect(ui_ws);
         if cycle == 1 {
             assert(chat_state::pump_ws(ui_st,ui_ws,0));
@@ -717,6 +736,9 @@ fn main() {
             if ui_st.ws_connected && ui_ws.connected && !ui_st.history_busy && ui_ws.pending_qry.len == 0 { break; }
         }
         assert(ui_st.ws_connected && ui_ws.connected && !ui_st.history_busy && ui_ws.pending_qry.len == 0);
+        let recovery = time::monotonic_ns() - reconnect_start;
+        print("reconnect cycle=", cycle, " elapsed_ms=", recovery / 1000000, "\n");
+        assert(recovery <= 5000000000);
     }
 
     // Search beyond the loaded page without loading or marking intervening messages read.
@@ -1530,6 +1552,8 @@ fn main() {
     var up_f = api_client::UploadedFile { .. };
     assert(api_client::upload_file(b_api, "kchat-secure-payload", up_f, err) && up_f.file_id.len > 0);
     assert(!api_client::do_http(base_api, "GET", str("/kchat/files/", up_f.file_id[..]), "", "", "", unauth_body, err));
+    assert(!api_client::do_http(b_api, "POST", str("/kchat/files/upload?id=", up_f.file_id[..]), "application/octet-stream", "kchat-secure-payload", "", unauth_body, err));
+    assert(!api_client::do_http(a_api, "POST", str("/kchat/files/upload?id=", up_f.file_id[..]), "application/octet-stream", "another-owner", "", unauth_body, err));
     assert(!api_client::do_http(b_api, "POST", str("/kchat/files/upload?id=", up_f.file_id[..]), "application/octet-stream", "tampered", "", unauth_body, err));
     var auth_dl: u8[>..] = [];
     assert(api_client::do_http(b_api, "GET", str("/kchat/files/", up_f.file_id[..]), "", "", "", auth_dl, err) && auth_dl[..] == "kchat-secure-payload");
@@ -1798,8 +1822,10 @@ fn main() {
     assert(preferences::save(e2e_pdir[..], preferences::Desktop { dark: true, zh: true, reduced_motion: false, modified_return: true, accent: 1, lang_manual: true, notify_sound: false, notify_dnd: true, voice_model: "whisper-small-q5" }));
     var p_loaded = preferences::Desktop { .. };
     assert(preferences::load(e2e_pdir[..], p_loaded) && !p_loaded.notify_sound && p_loaded.notify_dnd && p_loaded.accent == 1);
-    chat_state::set_voice_model(cal_st, voice::model_index_by_id(p_loaded.voice_model[..]));
-    assert(cal_st.voice_model_idx == voice::MODEL_SMALL && voice::model_id(cal_st.voice_model_idx) == p_loaded.voice_model[..]);
+    // A legacy CLI model remains readable, but must never change automatic dictation.
+    assert(p_loaded.voice_model[..] == "whisper-small-q5" && voice::model_index_by_id(p_loaded.voice_model[..]) == voice::MODEL_SMALL);
+    chat_state::set_voice_engine(cal_st, p_loaded.voice_engine);
+    assert(voice::resolve_engine(cal_st.voice_engine, true, true) == voice::ENGINE_KASR);
     assert(voice::model_index_by_id("retired-model") == voice::MODEL_TINY);
     var d_exp = preferences::SavedDrafts { .. };
     chat_state::set128(cal_st.active_target, a_auth.user_id[..]);

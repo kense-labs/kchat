@@ -156,6 +156,7 @@ extern fn sdl_create_tray_menu(tray: u64) -> u64 = "SDL_CreateTrayMenu";
 extern fn sdl_insert_tray_entry(menu: u64, pos: i32, label: u64, flags: u32) -> u64 = "SDL_InsertTrayEntryAt";
 extern fn sdl_set_tray_cb(entry: u64, cb: u64, userdata: u64) = "SDL_SetTrayEntryCallback";
 
+const SDL_EVENT_QUIT: u32 = 0x100;
 const SDL_EVENT_WINDOW_CLOSE_REQUESTED: u32 = 0x210;
 const SDL_EVENT_USER:                   u32 = 0x8000;
 const SDL_PIXELFORMAT_RGBA32:           u32 = 0x16762004;
@@ -250,6 +251,12 @@ export raw "kchat_close_event_filter" fn close_event_filter(userdata: u64, event
     let kind = ffi::load_u32(event);
     if (kind == SDL_BUTTON_DOWN || kind == SDL_BUTTON_UP) && userdata != 0 && sdl::main_thread(userdata) != 0 {
         correct_button_position(event, kind == SDL_BUTTON_DOWN);
+    }
+    if kind == SDL_EVENT_QUIT {
+        // Keep the normal event loop alive for the unsent attachment prompt.
+        g_tray_quit_req = true;
+        ffi::store_u32(event, SDL_EVENT_USER);
+        return 1;
     }
     if kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
         g_bg_hide_requested = true;
@@ -361,7 +368,8 @@ fn layout(tree: const kgpui::Tree&, dpi: f32, modal: bool) {
             if n.bounds.w > 0 && r > left_stop { left_stop = r; }
         }
         // Top-right interactive header buttons that must never be swallowed by window drag
-        if id == 224 || id == 192239 || id == 192241 || id == 19226 || id == 19227 || id == 19215 ||
+        if id == 62000 || id == 224 || id == 227 || id == 26042 ||
+           id == 192239 || id == 192241 || id == 19226 || id == 19227 || id == 19215 ||
            id == 190985 || id == 190704 || id == 190705 {
             let l = n.bounds.x / dpi - 12.0;
             if n.bounds.w > 0 && (right_stop <= 0.0 || l < right_stop) { right_stop = l; }
@@ -936,7 +944,7 @@ fn pick_open_directory(path_out: u8[>..]&) -> bool {
 }
 
 // A NUL separates full paths. Platform filenames cannot contain this byte.
-fn pick_open_files(images_only: bool, path_out: u8[>..]&) -> bool {
+fn pick_open_files(images_only: bool, path_out: u8[>..]&, wallet: bool = false) -> bool {
     path_out.clear();
     if macos::load_appkit() {
         let pool = macos::pool_push(macos::system.push);
@@ -945,8 +953,7 @@ fn pick_open_files(images_only: bool, path_out: u8[>..]&) -> bool {
         if panel == 0 { return false; }
         macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseFiles:"), 1);
         macos::notify1(macos::system.msg, panel, macos::selector("setCanChooseDirectories:"), 0);
-        macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), if images_only { 0 } else { 1 });
-        let _ = images_only;
+        macos::notify1(macos::system.msg, panel, macos::selector("setAllowsMultipleSelection:"), if images_only || wallet { 0 } else { 1 });
         if macos::get(panel, "runModal") != 1 { return false; }
         let urls = macos::get(panel, "URLs");
         if urls == 0 { return false; }
@@ -977,7 +984,10 @@ fn pick_open_files(images_only: bool, path_out: u8[>..]&) -> bool {
         }
         // Double-NUL terminated UTF-16 filter pairs
         var flt: u8[>..] = [];
-        if images_only {
+        if wallet {
+            push_utf16_ascii(flt, "KChat Wallet (*.kcb)");
+            push_utf16_ascii(flt, "*.kcb");
+        } else if images_only {
             push_utf16_ascii(flt, "Images (*.png;*.jpg;*.jpeg)");
             push_utf16_ascii(flt, "*.png;*.jpg;*.jpeg");
             push_utf16_ascii(flt, "All Files (*.*)");
@@ -1009,7 +1019,7 @@ fn pick_open_files(images_only: bool, path_out: u8[>..]&) -> bool {
         ffi::store_u32(ofn + 56, file_wchars as! u32);
         // OFN_FILEMUSTEXIST (0x1000) | OFN_PATHMUSTEXIST (0x0800) | OFN_NOCHANGEDIR (0x0008) | OFN_HIDEREADONLY (0x0004)
         // Explorer-style multi-select returns directory, names and a double terminator.
-        ffi::store_u32(ofn + 96, if images_only { 0x0000180c } else { 0x00081a0c });
+        ffi::store_u32(ofn + 96, if images_only || wallet { 0x0000180c } else { 0x00081a0c });
 
         if win_call1_ptr_i32(p_open, ofn) == 0 { return false; }
         var first: u8[>..] = [];
@@ -1069,12 +1079,34 @@ fn read_clipboard_image(out: u8[>..]&) -> bool {
     if hmem == 0 && fmt_jpg != 0 { hmem = win_call1(p_get, fmt_jpg); }
     if hmem == 0 { return false; }
     let sz = win_call1(p_size, hmem) as i64;
-    if sz <= 8 || sz > 8388608 { return false; }
+    if sz <= 8 || sz > 52428800 { return false; }
     let ptr = win_call1(p_lock, hmem);
     if ptr == 0 { return false; }
     let ok = ffi::bytes(ptr, sz, out);
     let _ = win_call1(p_unlock, hmem);
     return ok && out.len > 8 && (starts_with(out[..], "\x89PNG\r\n\x1a\n") || starts_with(out[..], "\xff\xd8\xff"));
+}
+
+// SDL takes integer window points, while caret layout uses fractional pixels.
+// Validate after scaling so even an unrepresentable result fails closed.
+fn ime_extent(points: i32) -> i32
+    ensures positive: result >= 1
+    ensures keep_size: points < 1 || result == points
+    ensures hairline: points > 0 || result == 1
+{
+    return if points > 0 { points } else { 1 };
+}
+
+fn candidate_rect(caret: kgpui::Rect, sx: f32, sy: f32, out: i32[4]&) -> bool {
+    if !(sx > 0 && sy > 0 && caret.w >= 0 && caret.h > 0) { return false; }
+    let points = [caret.x * sx, caret.y * sy, caret.w * sx, caret.h * sy];
+    for i in 4 {
+        let v = points[i];
+        if !(v >= -2147483648.0 && v < 2147483648.0) { return false; }
+        let value = v as! i32;
+        out[i] = if i < 2 { value } else { ime_extent(value) };
+    }
+    return true;
 }
 
 // kgpui's Cocoa input bridge looks up SDL symbols with Darwin's RTLD_DEFAULT.

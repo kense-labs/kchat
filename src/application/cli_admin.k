@@ -64,6 +64,25 @@ fn lookup_path(name: const u8[:], kind: const u8[:]) -> const u8[:] {
     return "";
 }
 
+fn page_args(root: json::Node?, path: u8[>..]&, scoped: bool) -> bool {
+    var separator: u8 = if scoped { '&' } else { '?' };
+    if json::member(root, "limit") {
+        let size = json_codec::j_i64(root, "limit", 0);
+        if size < 1 || size > 200 { return false; }
+        path.push(separator);
+        format(path, "limit=", size);
+        separator = '&';
+    }
+    let offset = cli_social::field(root, "offset");
+    if offset.len > 0 {
+        let id, ok = parse_int(offset);
+        if !ok || id <= 0 { return false; }
+        path.push(separator);
+        format(path, "offset=", id);
+    }
+    return true;
+}
+
 fn lookup_args(name: const u8[:], root: json::Node?, path: u8[>..]&) -> bool {
     if name == "admin.list-history" {
         let from_id = cli_social::field(root, "fromId");
@@ -260,8 +279,8 @@ fn build_request(name: const u8[:], root: json::Node?, path: u8[>..]&, body: u8[
     path.append("/admin/api/");
     if name == "admin.address" { path.append("common/address"); return true; }
     if name == "admin.nodes" { path.append("apps/monitor/performance/nodes"); return true; }
-    if name == "admin.list-accounts" { path.append("accounts/list"); return true; }
-    if name == "admin.list-apps" { path.append("apps/list"); return true; }
+    if name == "admin.list-accounts" { path.append("accounts/list"); return page_args(root,path,false); }
+    if name == "admin.list-apps" { path.append("apps/list"); return page_args(root,path,false); }
     if name == "admin.add-account" || name == "admin.change-password" || name == "admin.delete-account" || name == "admin.disable-account" {
         body.push('{');
         if !account_request(name, root, path, body, err) { return false; }
@@ -288,7 +307,11 @@ fn build_request(name: const u8[:], root: json::Node?, path: u8[>..]&, body: u8[
         path.append(suffix);
         path.append("?app_key=");
         url::percent_encode(key, path);
-        return lookup_args(name, root, path);
+        if !lookup_args(name, root, path) { return false; }
+        if name == "admin.list-users" || name == "admin.list-groups" || name == "admin.list-words" {
+            return page_args(root, path, true);
+        }
+        return true;
     }
     body.push('{');
     cli_social::put(body, "app_key", key);

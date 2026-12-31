@@ -80,11 +80,16 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Reopen KChat Wallet  ›" { return "باز کردن مجدد KChat Wallet"; }
     if en == "Waiting for KChat Wallet signature…" { return "در انتظار امضای KChat Wallet…"; }
     if en == "Copy link" { return "کپی لینک"; }
-    if en == "Service API Settings" { return "تنظیمات سرویس API"; }
-    if en == "Service API URL" { return "آدرس سرویس API"; }
+    if en == "Server settings" { return "تنظیمات سرور"; }
+    if en == "Server address" { return "نشانی سرور"; }
+    if en == "Enter a server address" { return "نشانی سرور را وارد کنید"; }
+    if en == "Server connected" { return "اتصال به سرور برقرار شد"; }
+    if en == "Server unreachable. Check the address." { return "اتصال به سرور ممکن نیست. نشانی را بررسی کنید."; }
+    if en == "Checking connection…" { return "در حال بررسی اتصال…"; }
+    if en == "Test connection" { return "آزمایش اتصال"; }
+    if en == "Restore default server" { return "بازیابی سرور پیش‌فرض"; }
     if en == "Reset default" { return "بازنشانی پیش‌فرض"; }
     if en == "Local" { return "محلی"; }
-    if en == "Workspace ID" { return "شناسه فضای کاری"; }
     if en == "Get Started  ›" { return "شروع کنید"; }
     if en == "Skip  Esc" { return "رد کردن  Esc"; }
 
@@ -229,7 +234,7 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Show message preview" { return "نمایش پیش‌نمایش پیام"; }
     if en == "Blocked users" { return "کاربران مسدودشده"; }
     if en == "Unblock" { return "رفع مسدودی"; }
-    if en == "Gateway & Connection" { return "درگاه و اتصال"; }
+    if en == "Server connection" { return "اتصال به سرور"; }
     if en == "Updates & Feedback" { return "به‌روزرسانی و بازخورد"; }
     if en == "Check Updates" { return "بررسی به‌روزرسانی"; }
     if en == "Update Now" { return "به‌روزرسانی اکنون"; }
@@ -283,8 +288,6 @@ fn lookup(en: const u8[:]) -> const u8[:] {
     if en == "Screen Recording Permission" { return "مجوز ضبط صفحه"; }
     if en == "Open Settings" { return "باز کردن تنظیمات"; }
     // Voice Input
-    if en == "Voice input (Hold Fn or ⌘D)" { return "ورودی صوتی (نگه‌داشتن Fn یا ⌘D)"; }
-    if en == "Voice input (Hold Ctrl+D)" { return "ورودی صوتی (نگه‌داشتن Ctrl+D)"; }
     if en == "Starting…" { return "در حال شروع…"; }
     if en == "Listening…" { return "در حال گوش دادن…"; }
     if en == "Transcribing…" { return "در حال تبدیل به متن…"; }

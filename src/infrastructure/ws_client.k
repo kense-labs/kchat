@@ -14,12 +14,15 @@ import json;
 import src.domain.protocol;
 import src.domain.json_codec;
 import src.domain.message;
+import src.domain.outbox;
+import src.domain.retry;
 
 const EV_CONTACTS:       i32 = 9;
 const EV_GROUP_UPDATE:   i32 = 10;
 const EV_MSG_META:       i32 = 11;
 const EV_TYPING:         i32 = 12;
 const EV_CONV_SYNC:      i32 = 13;
+const EV_TEXT_TIMEOUT:   i32 = 14;
 const EV_CONNECTED:      i32 = 1;
 const EV_DISCONNECTED:  i32 = 2;
 const EV_INCOMING_MSG:  i32 = 3;
@@ -51,6 +54,7 @@ struct WsEvent {
 struct PendingTag {
     index: i32       = 0,
     value: u8[..128] = "",
+    ack_deadline_ms: i64 = 0,
 }
 
 fn ws_set128(dst: u8[..128]&, src: const u8[:]) {
@@ -559,16 +563,38 @@ fn take_pending(list: PendingTag[>..]&, idx: i32, out: u8[>..]&) -> bool {
             out.append(list[i].value[..]);
             // Swap-remove
             let last = list.len - 1;
-            if i != last {
-                list[i].index = list[last].index;
-                list[i].value.clear();
-                list[i].value.append(list[last].value[..]);
-            }
+            if i != last { list[i] = list[last]; }
             list.resize(last, PendingTag { .. });
             return true;
         }
     }
     return false;
+}
+
+// The application consumes timeouts after polling, so a reply available
+// on the deadline wins. Keep query and attachment correlation unchanged.
+fn expire_text_acks(c: WsClient&, now_ms: i64, events: WsEvent[>..]&) {
+    var keep: i64 = 0;
+    for i in c.pending_pub.len {
+        let tag = c.pending_pub[i];
+        if outbox::ack_expired(tag.ack_deadline_ms, now_ms) {
+            events.push(WsEvent { kind: EV_TEXT_TIMEOUT, client_uid: tag.value, .. });
+            continue;
+        }
+        if keep != i { c.pending_pub[keep] = tag; }
+        keep += 1;
+    }
+    if keep < c.pending_pub.len { c.pending_pub.resize(keep, PendingTag { .. }); }
+}
+
+fn retire_text_attempt(c: WsClient&, uid: const u8[:]) {
+    for i in c.pending_pub.len {
+        if c.pending_pub[i].ack_deadline_ms == 0 || c.pending_pub[i].value[..] != uid { continue; }
+        let last = c.pending_pub.len - 1;
+        if i != last { c.pending_pub[i] = c.pending_pub[last]; }
+        c.pending_pub.resize(last, PendingTag { .. });
+        return;
+    }
 }
 
 fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: const u8[:],
@@ -588,6 +614,9 @@ fn publish(c: WsClient&, topic: const u8[:], target_id: const u8[:], msg_type: c
     if !write_ws_frame(c, 2, frame[..]) {
         disconnect(c);
         return false;
+    }
+    if msg_type == message::MSG_TEXT && client_uid.len > 0 {
+        pt.ack_deadline_ms = retry::after_ms(mono_ms(), outbox::ACK_TIMEOUT_MS);
     }
     c.pending_pub.push(pt);
     return true;
@@ -683,10 +712,13 @@ fn dispatch_im_frame(c: WsClient&, raw: const u8[:], events: WsEvent[>..]&) {
             };
             ws_set128(ev.msg_id, ack.msg_id[..]);
             var cuid: u8[>..] = [];
-            if take_pending(c.pending_pub, ack.index, cuid) && cuid.len > 0 {
+            let current = take_pending(c.pending_pub, ack.index, cuid);
+            if !outbox::accept_ack(current, ack.code, ack.msg_id.len > 0, ack.client_msg_id.len > 0) { return; }
+            if current && cuid.len > 0 {
                 ws_set128(ev.client_uid, cuid[..]);
             } else {
                 ws_set128(ev.client_uid, ack.client_msg_id[..]);
+                if !current { retire_text_attempt(c, ev.client_uid[..]); }
             }
             events.push(ev);
         }

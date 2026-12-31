@@ -2,6 +2,7 @@
 namespace cli_storage;
 
 import std;
+import src.domain.outbox;
 import os;
 import json;
 import src.domain.json_codec;
@@ -52,14 +53,14 @@ fn save_drafts(dir: const u8[:], raw: const u8[:], drafts: const preferences::Sa
     var tmp: u8[>..] = [];
     if !os::create_temp_dir("kchat-drafts-", tmp) { return false; }
     defer { let _ = os::remove_dir_all(tmp[..]); };
-    return preferences::save_drafts(tmp[..], drafts) && publish(dir, "drafts.json", 65536, raw, tmp[..]);
+    return preferences::save_drafts(tmp[..], drafts) && publish(dir, "drafts.json", outbox::MAX_DRAFT_BYTES, raw, tmp[..]);
 }
 
 fn save_outbox(dir: const u8[:], raw: const u8[:], queue: const preferences::SavedOutbox&) -> bool {
     var tmp: u8[>..] = [];
     if !os::create_temp_dir("kchat-outbox-", tmp) { return false; }
     defer { let _ = os::remove_dir_all(tmp[..]); };
-    return preferences::save_outbox(tmp[..], queue) && publish(dir, "outbox.json", 131072, raw, tmp[..]);
+    return preferences::save_outbox(tmp[..], queue) && publish(dir, "outbox.json", outbox::MAX_FILE_BYTES, raw, tmp[..]);
 }
 
 fn save_preferences(dir: const u8[:], raw: const u8[:], prefs: const preferences::Desktop&) -> bool {

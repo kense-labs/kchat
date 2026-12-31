@@ -15,6 +15,7 @@ import src.domain.link_preview;
 import src.domain.mobile_nav;
 import src.domain.mobile_input;
 import src.domain.mobile_motion;
+import src.domain.mobile_qr;
 import src.domain.release_info;
 import src.infrastructure.preferences;
 import src.infrastructure.attachments;
@@ -37,12 +38,17 @@ import src.application.mobile_delivery;
 import src.application.trade_analysis;
 import src.application.mobile_document;
 import src.application.mobile_feedback;
+import src.application.mobile_profile;
+import src.application.mobile_push;
+import src.application.settings_delivery;
 import src.application.mobile_group_edit;
 import src.application.mobile_members;
 import src.application.mobile_devices;
 import src.application.mobile_contacts;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
+import src.application.mobile_recovery;
+import src.application.update_status;
 import src.application.ordered_forward;
 import src.infrastructure.draft_writer;
 import src.interfaces.mobile_host;
@@ -74,12 +80,11 @@ var g_frame_buf:    u8[>..]                     = [];
 var g_url_buf:      u8[..256]                   = "";
 
 // Session & prefs persistence mirrors
-var g_last_sess_active: bool                    = false;
-var g_last_sess_tok:    u8[..512]               = "";
-var g_last_sess_nick:   u8[..128]               = "";
-var g_last_sess_avatar: u8[..512]               = "";
+var g_session_store = mobile_recovery::Store { .. };
+var g_recovery = mobile_recovery::Recovery { .. };
 var g_last_badge_cnt:   i64                     = -1;
 var g_notify_seq:       i32                     = 1;
+var g_exit_warning_ms: i64 = 0;
 
 // Staged async_net stream buffers
 var g_staged_friends:   api_client::UserItem[>..]  = [];
@@ -109,8 +114,6 @@ var g_voice_resume_attempt_ms: i64              = 0;
 var g_record_selection = mobile_media::Selection { .. };
 var g_upd_dl_start_ms:  i64                     = 0;
 var g_system_motion_disabled: bool              = false;
-var g_settings_local_epoch: i64                 = 0;
-var g_settings_pull_epoch: i64                  = 0;
 
 // Route & tab transition change detectors (guarantees 100% of 18 screens animate automatically!)
 var g_last_screen:       i32                    = mobile_nav::SCREEN_AUTH;
@@ -216,6 +219,7 @@ fn make_mobile_prefs(st: const chat_state::KChatState&) -> preferences::Desktop 
         notify_dock_badge: st.notify_dock_badge,
         notify_mention_only: st.notify_mention_only,
         intro_seen: st.intro_seen,
+        notify_sound_name: st.notify_sound_name,
         lang: st.lang,
         rtl_mode: st.rtl_mode,
         voice_auto_translate: st.voice_auto_translate,
@@ -223,6 +227,7 @@ fn make_mobile_prefs(st: const chat_state::KChatState&) -> preferences::Desktop 
     };
     p.device_id = st.device_id;
     p.server_url = st.in_server;
+    if st.route_server.len > 0 { p.route_server = st.route_server; p.route_alias = st.in_org; }
     p.zhipu_api_key = st.zhipu_api_key;
     return p;
 }
@@ -231,46 +236,36 @@ fn save_mobile_prefs() {
     if g_st.demo { return; }
     let dir = preferences::directory();
     if dir.len == 0 { return; }
-    let _ = preferences::save(dir[..], make_mobile_prefs(g_st));
+    let saved = preferences::save(dir[..], make_mobile_prefs(g_st));
+    if !sync_alert_mode() || !saved {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Couldn't save all local settings", "部分本机设置未能保存"));
+    }
 }
 
-// Keep the synchronized appearance and notification fields aligned with the
-// desktop client. The request is queued on the background worker so a settings
-// tap never waits on WAN I/O or stalls the render loop.
-fn queue_mobile_settings_sync() {
-    if g_st.demo || !g_st.session.active || !g_net_started { return; }
-    var payload: u8[>..] = [];
-    chat_state::build_settings_payload(g_st, payload);
-    let _ = async_net::request_sync_settings(g_net, g_st.session.server_url[..],
-        g_st.session.app_key[..], g_st.session.authorization[..], payload[..]);
+fn sync_alert_mode() -> bool {
+    return g_st.demo || g_ui.sandbox_dir.len == 0 ||
+        mobile_push::sync_alert(g_ui.sandbox_dir[..], g_st.notify_sound, g_st.notify_dnd, g_st.notify_mention_only);
 }
 
 fn save_mobile_prefs_and_sync() {
-    g_settings_local_epoch += 1;
     save_mobile_prefs();
-    queue_mobile_settings_sync();
+    if !g_st.demo && g_st.session.active { g_st.settings_sync_dirty = true; }
 }
 
-fn save_mobile_session_if_changed() {
+fn save_mobile_session_if_changed(force: bool = false) {
     if g_st.demo { return; }
-    let dir = preferences::directory();
-    if dir.len == 0 { return; }
-    if g_st.session.active && (!g_last_sess_active || g_st.session.authorization[..] != g_last_sess_tok[..] ||
-        g_st.session.nickname[..] != g_last_sess_nick[..] || g_st.session.avatar[..] != g_last_sess_avatar[..]) {
-        var cur = preferences::SavedSession { .. };
-        chat_state::export_session(g_st, cur);
-        let _ = preferences::save_session(dir[..], cur);
-        g_last_sess_active = true;
-        g_last_sess_tok = g_st.session.authorization;
-        g_last_sess_nick = g_st.session.nickname;
-        g_last_sess_avatar = g_st.session.avatar;
-    } else if !g_st.session.active && g_last_sess_active {
-        let _ = preferences::clear_session(dir[..]);
-        g_last_sess_active = false;
-        g_last_sess_tok.clear();
-        g_last_sess_nick.clear();
-        g_last_sess_avatar.clear();
+    if !g_st.session.active && g_session_store.needs_clear && !g_session_store.clearing && mobile_host::is_android_host() {
+        mobile_push::retire(g_ui.push, g_ui.sandbox_dir[..]);
     }
+    let had_error = g_session_store.delay_ms > 0;
+    if !mobile_recovery::flush(g_session_store, g_st, preferences::directory(), ws_client::mono_ms(), force) && !had_error {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Could not save sign-in changes. Retrying…", "登录状态保存失败，正在重试…"));
+    }
+}
+
+fn show_recovery() {
+    g_ui.recovering = g_recovery.active;
+    g_ui.recovery_waiting = g_recovery.active && g_recovery.request == 0 && g_recovery.delay_ms > 0;
 }
 
 fn start_mobile_store() {
@@ -291,7 +286,7 @@ fn ensure_net_started() {
 fn boot_mobile(demo: bool) {
     if g_booted && !demo { return; }
     g_booted = true;
-    g_wsc.nonblocking_tx = mobile_host::is_android_host();
+    g_wsc.nonblocking_tx = mobile_host::is_mobile_host();
     // Wire Android/iOS native TLS 1.3 HTTPS + streaming package download + platform target before any network call
     http_bridge::set_mobile_http(mobile_host::http_request_ptr());
     updater::set_mobile_download_fn(mobile_host::download_file_ptr());
@@ -308,7 +303,6 @@ fn boot_mobile(demo: bool) {
         updater::set_target_override("android-arm64");
     }
     chat_state::set256(g_st.in_server, chat_state::DEFAULT_SERVER_URL);
-    chat_state::set64(g_st.in_org, "100001");
     g_st.theme_mode = 0;
     g_st.dark = g_ui.sys_dark;
     g_st.font_size_level = 1;
@@ -344,6 +338,11 @@ fn boot_mobile(demo: bool) {
         g_st.accent = prefs.accent;
         g_st.font_size_level = mobile_nav::clamp_font_level(prefs.font_size_level);
         g_st.notify_sound = prefs.notify_sound;
+        g_st.notify_sound_name = prefs.notify_sound_name;
+        g_st.notify_dock_badge = prefs.notify_dock_badge;
+        g_st.modified_return = prefs.modified_return;
+        g_st.sidebar_width = prefs.sidebar_width;
+        g_st.composer_height = prefs.composer_height;
         g_st.notify_mention_only = prefs.notify_mention_only;
         g_st.voice_auto_translate = prefs.voice_auto_translate;
         g_st.reduced_motion = prefs.reduced_motion;
@@ -354,11 +353,16 @@ fn boot_mobile(demo: bool) {
         g_st.intro_seen = prefs.intro_seen;
         if prefs.device_id.len > 0 { g_st.device_id = prefs.device_id; }
         if prefs.server_url.len > 0 { chat_state::apply_saved_gateway(g_st, prefs.server_url[..]); }
+        chat_state::remember_route(g_st,prefs.route_server[..],prefs.route_alias[..]);
         chat_state::set_language(g_st, prefs.lang, prefs.lang_manual);
         chat_state::set_rtl_mode(g_st, prefs.rtl_mode);
+        if g_st.theme_mode == 0 { g_st.dark = g_ui.sys_dark; }
     } else {
         chat_state::set_language(g_st, message::LANG_ZH, false);
         chat_state::set_rtl_mode(g_st, message::RTL_AUTO);
+    }
+    if !sync_alert_mode() {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Couldn't apply notification settings", "未能应用通知设置"));
     }
     if g_st.device_id.len == 0 {
         let gen = str("kchat-mobile-", ws_client::now_ms());
@@ -368,30 +372,20 @@ fn boot_mobile(demo: bool) {
     ensure_net_started();
 
     var saved = preferences::SavedSession { .. };
-    var has_sess = dir.len > 0 && preferences::load_session(dir[..], saved);
-    if has_sess {
-        let _ = chat_state::migrate_gateway(dir[..], prefs, saved, true);
-        var auth_rejected = false;
-        if chat_state::restore_session(g_st, g_wsc, saved, auth_rejected) {
-            start_mobile_store();
-            g_last_sess_active = true;
-            g_last_sess_tok = g_st.session.authorization;
-            g_last_sess_nick = g_st.session.nickname;
-            g_last_sess_avatar = g_st.session.avatar;
-            g_st.health_check_pending = false;
-            g_st.gateway_online = 1;
-            mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
-            g_ui.tab = mobile_nav::TAB_CHATS;
-            var init_tab: u8[>..] = [];
-        } else if auth_rejected {
-            let _ = preferences::clear_session(dir[..]);
+    if dir.len > 0 && preferences::load_session(dir[..], saved) {
+        if !chat_state::migrate_gateway(dir[..], prefs, saved, true) {
+            chat_state::set256(g_st.auth_error, message::tr(g_st.zh, "Could not migrate saved login.", "无法迁移已保存的登录状态。"));
+        } else if mobile_recovery::begin(g_recovery, saved, g_net.auth_seq) {
+            chat_state::remember_route(g_st,saved.server_url[..],saved.org_id[..]);
+            mobile_recovery::pump(g_recovery, g_st, g_net, ws_client::mono_ms());
+            show_recovery();
         }
     }
     if !g_st.session.active {
         let now = ws_client::now_ms();
         g_ui.now_ms = now;
         g_ui.auth_started_ms = now;
-        if dir.len > 0 && !g_st.intro_seen && !g_st.reduced_motion {
+        if !g_recovery.active && dir.len > 0 && !g_st.intro_seen && !g_st.reduced_motion {
             g_ui.intro_active = true;
             g_ui.intro_leaving = false;
             g_ui.intro_started_ms = now;
@@ -399,7 +393,7 @@ fn boot_mobile(demo: bool) {
             g_st.intro_seen = true;
             save_mobile_prefs();
         }
-        g_st.health_check_pending = true;
+        g_st.health_check_pending = !g_recovery.active;
         pump_aurora_shaders();
     }
     g_last_screen = if g_st.session.active { mobile_nav::nav_current(g_ui.nav) } else { mobile_nav::SCREEN_AUTH };
@@ -511,8 +505,6 @@ fn commit_non_composer_text(f: i32, txt: const u8[:]) {
     else if f == mobile_theme::MFLD_CONFIRM { append_fixed128(g_st.in_confirm,txt); g_st.auth_error.clear(); }
     else if f == mobile_theme::MFLD_SERVER_URL {
         append_fixed256(g_st.in_server, txt);
-    } else if f == mobile_theme::MFLD_ORG_ID {
-        append_fixed64(g_st.in_org, txt);
     } else if f == mobile_theme::MFLD_SEARCH || f == mobile_theme::MFLD_USER_FIND {
         append_fixed128(g_st.in_search, txt);
     } else if f == mobile_theme::MFLD_MENTION {
@@ -570,7 +562,6 @@ fn backspace_focused() {
     } else if f == mobile_theme::MFLD_WALLET { pop_utf8_fixed128(g_st.in_password); }
     else if f == mobile_theme::MFLD_CONFIRM { pop_utf8_fixed128(g_st.in_confirm); }
     else if f == mobile_theme::MFLD_SERVER_URL { pop_utf8_fixed256(g_st.in_server); }
-    else if f == mobile_theme::MFLD_ORG_ID { pop_utf8_fixed64(g_st.in_org); }
     else if f == mobile_theme::MFLD_SEARCH || f == mobile_theme::MFLD_USER_FIND { pop_utf8_fixed128(g_st.in_search); }
     else if f == mobile_theme::MFLD_MENTION { pop_utf8_fixed128(g_ui.picker.query); g_ui.list_scroll_y = 0; g_ui.scroll_vel = 0; }
     else if f == mobile_theme::MFLD_MEMBER_SEARCH { pop_utf8_fixed2048(g_ui.member_query); g_ui.list_scroll_y = 0; g_ui.scroll_vel = 0; }
@@ -608,7 +599,7 @@ fn open_profile_card(uid: const u8[:], fallback_name: const u8[:]) {
     };
     chat_state::set128(g_ui.profile_name, base_name);
     if uid == g_st.session.user_id[..] {
-        chat_state::set128(g_st.in_nick, g_st.session.nickname[..]);
+        if g_ui.nickname_change.seq == 0 { g_st.in_nick = g_st.session.nickname; }
         g_st.contact_note.clear();
     } else {
         chat_state::set128(g_st.contact_note, chat_state::friend_remark(g_st, uid));
@@ -757,23 +748,21 @@ fn stop_voice_recording_and_finish(zone: i32) {
             else { message::tr(g_st.zh,"Recording failed","录音失败") });
         return;
     }
-    var vbytes: u8[>..] = [];
-    let has_audio = g_ui.voice_rec_path.len > 0 && read_file(g_ui.voice_rec_path[..], vbytes) && vbytes.len > 0;
     if zone == mobile_nav::VOICE_HOLD_ASR {
-        if has_audio && !g_st.demo {
-            let lhint = if g_st.lang == message::LANG_EN { "en" } else if g_st.lang == message::LANG_FA { "fa" } else { "zh" };
-            if mobile_dictation::begin(g_dictation,g_st,g_net.auth_seq,ws_client::mono_ms()) &&
-               async_net::request_voice_asr(g_net,g_st.voice_serial,vbytes[..],lhint,g_st.zhipu_api_key[..],"","") {
-                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Transcribing voice…", "正在语音转文字…"));
-            } else {
-                mobile_dictation::cancel(g_dictation,g_st);
-                chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not start transcription","无法启动语音转文字"));
-            }
+        if mobile_dictation::begin(g_dictation,g_st,g_net.auth_seq,ws_client::mono_ms()) &&
+           async_net::request_recording_asr(g_net,g_st.voice_serial,g_ui.voice_rec_path[..],
+                                           mobile_host::audio_decode_ptr(),mobile_host::asset_reader_ptr()) {
+            // The worker now owns the file, including cleanup on failure or shutdown.
+            g_ui.voice_rec_path.clear();
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Transcribing on device…","正在本机转写…"));
         } else {
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Voice-to-text requires online host", "语音转文字需在在线宿主使用"));
+            mobile_dictation::cancel(g_dictation,g_st);
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Could not start KASR","无法启动 KASR 语音识别"));
         }
         return;
     }
+    var vbytes: u8[>..] = [];
+    let has_audio = g_ui.voice_rec_path.len > 0 && read_file(g_ui.voice_rec_path[..], vbytes) && vbytes.len > 0;
     let muted = chat_state::current_speech_limit(g_st,ws_client::now_ms()) != 0;
     let online = !muted && !g_st.demo && g_wsc.connected && g_st.async_net_enabled;
     if has_audio && mobile_media::stage_voice(g_st,basename_of(g_ui.voice_rec_path[..]),vbytes[..],online) {
@@ -944,14 +933,20 @@ fn start_contact_change(kind: i32, uid: const u8[:], name: const u8[:], confirm:
 fn logout_mobile() {
     let demo = g_st.demo;
     let dir = preferences::directory();
-    if !demo && dir.len > 0 && !preferences::clear_session(dir[..]) {
+    if !demo && !preferences::clear_session(dir[..]) {
         chat_state::notify_toast(g_st,message::tr(g_st.zh,"Cannot clear saved login. Retry.","无法清除登录信息，请重试"));
         return;
     }
     let saved = mobile_drafts::close(g_store,g_writer,g_st,ws_client::mono_ms());
     if g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
     mobile_dictation::cancel(g_dictation,g_st);
+    if !demo && mobile_host::is_android_host() { mobile_push::retire(g_ui.push, g_ui.sandbox_dir[..]); }
     async_net::retire_account(g_net);
+    g_ui.nickname_change = mobile_profile::NicknameChange { .. };
+    g_ui.qr_owner.clear();
+    g_ui.qr_modules.clear();
+    g_ui.qr_side = 0;
+    g_exit_warning_ms = 0;
     let queued = demo || async_net::request_logout(g_net,g_st.session.server_url[..],g_st.session.app_key[..],g_st.session.authorization[..]);
     g_ui.media_selection = mobile_media::Selection { .. };
     clear_portrait_preview();
@@ -1005,10 +1000,7 @@ fn logout_mobile() {
     g_ui.viewer_mid.clear();
     stop_voice_playback();
     chat_state::logout_local(g_st,g_wsc);
-    g_last_sess_active = false;
-    g_last_sess_tok.clear();
-    g_last_sess_nick.clear();
-    g_last_sess_avatar.clear();
+    g_session_store = mobile_recovery::Store { .. };
     mobile_nav::nav_reset(g_ui.nav,mobile_nav::SCREEN_AUTH);
     g_ui.auth_started_ms = ws_client::now_ms();
     g_last_bg_mode = -1;
@@ -1209,8 +1201,17 @@ fn can_leave_chat() -> bool {
     return mobile_nav::chat_up_allowed(mobile_nav::nav_current(g_ui.nav),g_ui.nav.depth,modal,g_ui.multi_select_mode);
 }
 
+fn cancel_mobile_wallet() {
+    focus_field(mobile_theme::MFLD_NONE);
+    g_ui.wallet_backup.clear();
+    chat_state::cancel_wallet_login(g_st);
+    g_st.auth_error.clear();
+}
+
 fn dispatch_action(action: i32, arg_i: i32) {
     g_ui.tap_counter += 1;
+    g_exit_warning_ms = 0;
+    if g_ui.wallet_import_seq > 0 { return; }
     if action == mobile_theme::ACT_NONE { return; }
     if action == mobile_theme::ACT_CHAT_UP {
         if can_leave_chat() && !g_ui.motion.edge_drag_settling { let _ = pop_mobile_screen(); }
@@ -1442,6 +1443,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_FOCUS_FIELD {
+        if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_SERVER_CFG && arg_i != mobile_theme::MFLD_SERVER_URL { return; }
         if group_field(arg_i) && (mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_GROUP_EDIT ||
             g_ui.group_edit.seq != 0 || arg_i != group_input(g_ui.group_edit.kind) ||
             !mobile_group_edit::current(g_ui.group_edit,g_st,g_net.auth_seq) ||
@@ -1453,27 +1455,45 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
 
     // Auth & Server Settings
+    if action == mobile_theme::ACT_RETRY_SESSION {
+        mobile_recovery::retry_now(g_recovery);
+        return;
+    }
+    if g_recovery.active && (action == mobile_theme::ACT_LOGIN_WALLET || action == mobile_theme::ACT_WALLET_IMPORT ||
+        action == mobile_theme::ACT_OPEN_SERVER_CFG || action == mobile_theme::ACT_DEMO_MODE) {
+        g_recovery = mobile_recovery::Recovery { .. };
+        g_ui.deep_link.clear();
+        show_recovery();
+    }
     if action == mobile_theme::ACT_LOGIN_WALLET {
         focus_field(mobile_theme::MFLD_NONE);
-        let _ = chat_state::submit_device(g_st,"android");
+        if g_ui.wallet_backup.len > 0 {
+            if !g_st.device_form || g_st.session.active || g_st.wallet_pending { return; }
+            if async_net::request_wallet_import_bytes(g_net,trim(g_st.in_server[..]),chat_state::login_route(g_st),
+                mobile_host::wallet_platform(),preferences::directory(),g_ui.wallet_backup[..],g_st.in_password[..]) {
+                g_ui.wallet_import_seq = g_net.wallet_import_seq;
+                g_st.auth_error.clear();
+            } else {
+                chat_state::set256(g_st.auth_error,message::tr(g_st.zh,"Enter the backup password and retry.","请输入备份密码后重试。"));
+            }
+            chat_state::clear_wallet_input(g_st);
+        } else { let _ = chat_state::submit_device(g_st,mobile_host::wallet_platform()); }
         mobile_host::haptic(1);
         return;
     }
-    if action == mobile_theme::ACT_WALLET_BACK {
-        chat_state::cancel_wallet_login(g_st);
-        g_st.auth_error.clear();
-        focus_field(mobile_theme::MFLD_NONE); return;
-    }
+    if action == mobile_theme::ACT_WALLET_BACK { cancel_mobile_wallet(); return; }
     if action == mobile_theme::ACT_WALLET_IMPORT {
-        if g_ui.wallet_backup_pick { return; }
+        if g_ui.wallet_backup_pick || g_st.wallet_pending || g_st.device_form || g_st.session.active ||
+           !chat_state::validate_server_field(g_st) { return; }
         g_ui.wallet_backup_req = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
         g_ui.wallet_backup_pick = true;
         mobile_host::pick_media(g_ui.wallet_backup_req, mobile_host::MEDIA_FILE);
         return;
     }
     if action == mobile_theme::ACT_WALLET_EXPORT {
+        if g_st.session.active || !g_st.device_form || g_st.device_setup || g_ui.wallet_backup.len > 0 { return; }
         var backup_path: u8[>..] = [];
-        if device_vault::export_backup(preferences::directory(), trim(g_st.in_server[..]), trim(g_st.in_org[..]), "android", backup_path) &&
+        if device_vault::export_backup(preferences::directory(), trim(g_st.in_server[..]), chat_state::login_route(g_st), mobile_host::wallet_platform(), backup_path) &&
            mobile_host::share_file(backup_path[..], "application/octet-stream") {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Encrypted backup ready", "加密备份已准备好"));
         } else {
@@ -1482,6 +1502,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_OPEN_SERVER_CFG {
+        if !g_st.session.active && g_st.device_form {
+            cancel_mobile_wallet();
+        }
         g_ui.quick_menu_open = false;
         focus_field(mobile_theme::MFLD_NONE);
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_SERVER_CFG);
@@ -1490,7 +1513,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_TEST_SERVER { g_st.gateway_online = 0; g_st.health_check_pending = true; return; }
     if action == mobile_theme::ACT_SAVE_SERVER {
         flush_ime_composing();
-        if chat_state::validate_server_field(g_st) && chat_state::validate_org_field(g_st) {
+        if chat_state::validate_server_field(g_st) {
             save_mobile_prefs();
             g_st.gateway_online = 0;
             g_st.health_check_pending = true;
@@ -1502,13 +1525,14 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
     if action == mobile_theme::ACT_RESET_SERVER {
         chat_state::set256(g_st.in_server, chat_state::DEFAULT_SERVER_URL);
-        chat_state::set64(g_st.in_org, "100001");
         g_st.gateway_online = 0;
         g_st.health_check_pending = true;
         save_mobile_prefs();
         return;
     }
     if action == mobile_theme::ACT_DEMO_MODE {
+        if g_st.session.active || g_st.wallet_pending { return; }
+        cancel_mobile_wallet();
         chat_state::seed_demo_state(g_st);
         g_st.theme_mode = 0;
         g_st.dark = g_ui.sys_dark;
@@ -1525,7 +1549,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
 
     // Bottom Tabs & Conversation Swipe Ops
-    if action >= mobile_theme::ACT_TAB_BASE && action < mobile_theme::ACT_TAB_BASE + 4 {
+    if action >= mobile_theme::ACT_TAB_BASE && action < mobile_theme::ACT_TAB_BASE + 3 {
         g_ui.quick_menu_open = false;
         g_ui.swipe_conv_idx = -1;
         g_ui.swipe_offset = 0;
@@ -1555,6 +1579,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
             if !g_ui.blocked_loading { g_st.async_blocked_pending = true; }
             if !g_contacts_inflight { g_st.async_contacts_pending = true; }
             g_st.async_groups_pending = true;
+        }
         return;
     }
     if action == mobile_theme::ACT_MENTION_ONLY {
@@ -2052,7 +2077,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_UPDATE_DOWNLOAD {
-        if g_st.update_release.has_update && g_st.update_state != chat_state::UPD_DOWNLOADING {
+        if g_st.update_release.has_update && g_st.update_state == chat_state::UPD_AVAILABLE && !g_net.update_inflight {
+            g_ui.verified_package.clear();
             g_st.update_state = chat_state::UPD_DOWNLOADING;
             g_st.update_progress_pct = 3;
             g_st.update_downloaded_bytes = 0;
@@ -2065,16 +2091,16 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_UPDATE_INSTALL {
-        if g_st.update_installed_path.len > 0 {
+        if g_st.update_state == chat_state::UPD_READY_RESTART && g_ui.verified_package.len > 0 && !g_in_bg {
             mobile_host::haptic(1);
             if mobile_host::is_ios_host() {
-                if mobile_host::share_file(g_st.update_installed_path[..], "application/octet-stream") {
-                    chat_state::notify_toast(g_st, message::tr(g_st.zh, "Verified IPA · Share to SideStore / LiveContainer / Files", "IPA 校验通过 · 请分享到 SideStore / LiveContainer / 文件"));
+                if mobile_host::share_file(g_ui.verified_package[..], "application/octet-stream") {
+                    chat_state::notify_toast(g_st, message::tr(g_st.zh, "Save the IPA to Files for iloader", "请将 IPA 存入“文件”，再用 iloader 安装"));
                 } else {
                     chat_state::notify_toast(g_st, message::tr(g_st.zh, "Open GitHub Releases to download IPA for iloader", "请打开 GitHub Releases 下载 IPA 后用 iloader 安装"));
                 }
             } else {
-                let irc = mobile_host::install_apk(g_st.update_installed_path[..]);
+                let irc = mobile_host::install_apk(g_ui.verified_package[..]);
                 if irc == 1 {
                     chat_state::notify_toast(g_st, message::tr(g_st.zh, "Launching Android installer…", "正在启动系统安装器…"));
                 } else if irc == 2 {
@@ -2427,18 +2453,19 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_SAVE_MY_NICK {
+        if g_in_bg || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_PROFILE_CARD ||
+            g_ui.profile_uid[..] != g_st.session.user_id[..] { return; }
         focus_field(mobile_theme::MFLD_NONE);
-        if g_st.in_nick.len > 0 {
-            chat_state::set128(g_st.session.nickname, g_st.in_nick[..]);
-            var err: u8[>..] = [];
-            if !g_st.demo { let _ = api_client::update_profile(chat_state::make_api(g_st), g_st.session.nickname[..], g_st.session.avatar[..], err); }
-            save_mobile_session_if_changed();
-            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Nickname saved", "昵称已更新"));
+        if g_ui.portrait.seq != 0 && !g_ui.portrait.group {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Wait for the avatar upload","请等待头像上传完成"));
+            return;
         }
+        mobile_profile::submit(g_ui.nickname_change,g_st,g_net);
         return;
     }
     if action == mobile_theme::ACT_PICK_MY_AVATAR || action == mobile_theme::ACT_PICK_GROUP_AVATAR {
-        if g_ui.portrait.seq != 0 || g_ui.media_selection.id != 0 { return; }
+        if g_ui.portrait.seq != 0 || g_ui.media_selection.id != 0 ||
+           (action == mobile_theme::ACT_PICK_MY_AVATAR && g_ui.nickname_change.seq != 0) { return; }
         var pick = mobile_media::begin(g_st,g_ui.next_media_req_id,true);
         pick.group = action == mobile_theme::ACT_PICK_GROUP_AVATAR;
         if !pick.group { pick.target = pick.owner; }
@@ -2544,6 +2571,15 @@ fn dispatch_action(action: i32, arg_i: i32) {
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cache cleared", "已清理本地媒体缓存"));
         return;
     }
+    if action == mobile_theme::ACT_OFFLINE_PUSH {
+        if !g_st.session.active || g_st.demo || !mobile_host::is_android_host() { return; }
+        if !mobile_push::toggle(g_ui.push, g_ui.sandbox_dir[..]) {
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot change offline notifications", "无法更改离线通知设置"));
+        } else if g_ui.push.enabled {
+            mobile_host::request_permission(mobile_host::PERM_NOTIFICATIONS);
+        }
+        return;
+    }
     if action == mobile_theme::ACT_NOTIFY_PERM {
         mobile_host::request_permission(mobile_host::PERM_NOTIFICATIONS);
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Requested notification permission", "已请求系统通知权限"));
@@ -2570,7 +2606,6 @@ fn dispatch_action(action: i32, arg_i: i32) {
         g_ui.confirm_action = action;
         return;
     }
-}
 }
 
 fn try_request_mobile_portrait(id: const u8[:], ref: const u8[:]) -> bool {
@@ -2989,6 +3024,9 @@ fn pump_runtime() {
         }
     }
     g_ui.member_generation = g_net.auth_seq;
+    if g_ui.nickname_change.seq > 0 && !mobile_profile::current(g_ui.nickname_change,g_st,g_net.auth_seq) {
+        g_ui.nickname_change = mobile_profile::NicknameChange { .. };
+    }
     if g_ui.member_change.uid.len > 0 && !mobile_members::current(g_ui.member_change,g_st,g_net.auth_seq) {
         if g_ui.confirm_action == mobile_theme::ACT_MEMBER_MENU || member_action(g_ui.confirm_action) { dismiss_mobile_confirmation(); }
         g_ui.member_change = mobile_members::Selection { .. };
@@ -3059,31 +3097,37 @@ fn pump_runtime() {
     let unow = ws_client::mono_ms();
     let upd_idle_or_retry = g_st.update_state != chat_state::UPD_DOWNLOADING &&
         g_st.update_state != chat_state::UPD_READY_RESTART;
-    let auto_due = mobile_host::is_mobile_host() && (
-        (!g_st.update_auto_checked && g_st.update_next_auto_ms > 0 && unow >= g_st.update_next_auto_ms) ||
-        (g_st.update_auto_checked && g_st.update_next_auto_ms > 0 && unow >= g_st.update_next_auto_ms && upd_idle_or_retry)
-    );
-    if g_st.update_check_pending || auto_due {
+    let auto_due = mobile_host::is_mobile_host() && upd_idle_or_retry &&
+        g_st.update_next_auto_ms > 0 && unow >= g_st.update_next_auto_ms;
+    if (g_st.update_check_pending || auto_due) && !g_net.update_inflight {
         let srv_fb = if g_st.session.active && g_st.session.server_url.len > 0 { g_st.session.server_url[..] }
             else if trim(g_st.in_server[..]).len > 0 { trim(g_st.in_server[..]) }
             else { chat_state::DEFAULT_SERVER_URL };
-        if g_st.update_check_pending {
-            g_st.update_check_pending = false;
-            g_st.update_auto_checked = true;
+        g_st.update_check_pending = false;
+        g_st.update_auto_checked = true;
+        if async_net::request_update_check(g_net,release_info::DEFAULT_API_URL,"",srv_fb) {
             g_st.update_next_auto_ms = unow + MOBILE_AUTO_UPDATE_INTERVAL_MS;
-            let _ = async_net::request_update_check(g_net, release_info::DEFAULT_API_URL, "", srv_fb);
-        } else if !g_net.update_inflight {
-            g_st.update_auto_checked = true;
-            g_st.update_next_auto_ms = unow + MOBILE_AUTO_UPDATE_INTERVAL_MS;
-            let _ = async_net::request_update_check(g_net, release_info::DEFAULT_API_URL, "", srv_fb);
+        } else {
+            g_st.update_next_auto_ms = unow + MOBILE_AUTO_UPDATE_RETRY_MS;
+            if g_st.update_state == chat_state::UPD_CHECKING {
+                g_st.update_state = chat_state::UPD_ERROR;
+                chat_state::set256(g_st.update_status_msg,message::tr(g_st.zh,"Could not check for updates. Retry.","无法检查更新，请重试"));
+            }
         }
     }
     if g_st.update_apply_pending {
         g_st.update_apply_pending = false;
         g_upd_dl_start_ms = unow;
         let upd_base = if g_ui.sandbox_dir.len > 0 { g_ui.sandbox_dir[..] } else { "/tmp" };
-        let upd_dir = str(upd_base, "/updates");
-        let _ = async_net::request_update_apply(g_net, g_st.update_release, upd_dir[..]);
+        let upd_dir = str(upd_base,"/updates");
+        let name = g_st.update_release.asset_name[..];
+        let matches = if mobile_host::is_ios_host() { release_info::is_ios_ipa_asset(name) }
+                      else { release_info::is_android_apk_asset(name) };
+        if !matches || !async_net::request_update_apply(g_net,g_st.update_release,upd_dir[..]) {
+            g_st.update_state = chat_state::UPD_ERROR;
+            g_st.update_progress_pct = 0;
+            chat_state::set256(g_st.update_status_msg,message::tr(g_st.zh,"Could not start the update. Retry.","无法启动更新，请重试"));
+        }
     }
     if g_st.update_state == chat_state::UPD_DOWNLOADING {
         var dl_b: i64 = 0; var tot_b: i64 = 0;
@@ -3106,12 +3150,15 @@ fn pump_runtime() {
             if uresp.ok {
                 g_st.update_release = uresp.release;
                 g_st.update_next_auto_ms = unow + MOBILE_AUTO_UPDATE_INTERVAL_MS;
-                if uresp.release.has_update {
-                    g_st.update_state = chat_state::UPD_AVAILABLE;
+                g_st.update_state = update_status::checked_state(uresp.release);
+                if g_st.update_state == chat_state::UPD_AVAILABLE {
                     chat_state::set256(g_st.update_status_msg, str(message::tr(g_st.zh, "New version v", "发现新版本 v"), uresp.release.latest_version[..])[..]);
+                } else if g_st.update_state == update_status::PACKAGE_MISSING {
+                    chat_state::set256(g_st.update_status_msg, message::tr(g_st.zh,
+                        "No compatible package for this device. Check Releases or try again later.",
+                        "此版本暂无适用于当前设备的安装包。请查看 Releases 或稍后重新检查。"));
                 } else {
-                    g_st.update_state = chat_state::UPD_UP_TO_DATE;
-                    chat_state::set256(g_st.update_status_msg, str(message::tr(g_st.zh, "Up to date v", "已是最新版本 v"), uresp.release.latest_version[..])[..]);
+                    chat_state::set256(g_st.update_status_msg, str(message::tr(g_st.zh, "Up to date v", "已是最新版本 v"), uresp.release.current_version[..])[..]);
                 }
             } else {
                 g_st.update_next_auto_ms = unow + MOBILE_AUTO_UPDATE_RETRY_MS;
@@ -3134,21 +3181,24 @@ fn pump_runtime() {
                 chat_state::set256(g_st.update_status_msg, dl_msg);
             }
         } else if uresp.kind == async_net::RESP_UPDATE_APPLY && uresp.seq == g_net.update_seq {
-            if uresp.ok && uresp.update_apply.ok {
+            if g_st.update_state != chat_state::UPD_DOWNLOADING { continue; }
+            if uresp.ok && uresp.update_apply.ok && uresp.update_apply.staged_path.len > 0 &&
+                uresp.update_apply.sha256.len == 64 && uresp.update_apply.new_version[..] == g_st.update_release.latest_version[..] {
                 g_st.update_state = chat_state::UPD_READY_RESTART;
                 g_st.update_progress_pct = 100;
                 if g_st.update_release.asset_size > 0 {
                     g_st.update_downloaded_bytes = g_st.update_release.asset_size;
                     g_st.update_total_bytes = g_st.update_release.asset_size;
                 }
-                chat_state::set512(g_st.update_installed_path, uresp.update_apply.installed_path[..]);
+                g_ui.verified_package = uresp.update_apply.staged_path;
                 if mobile_host::is_ios_host() {
-                    chat_state::set256(g_st.update_status_msg, message::tr(g_st.zh, "SHA-256 verified · Ready for SideStore / iloader", "SHA-256 校验通过 · 可分享到 SideStore / iloader"));
-                    let _ = mobile_host::share_file(g_st.update_installed_path[..], "application/octet-stream");
-                    chat_state::notify_toast(g_st, message::tr(g_st.zh, "Verified IPA · Share to SideStore / LiveContainer / Files", "IPA 校验通过 · 请选择 SideStore / LiveContainer / 文件"));
+                    // iOS cannot install the file. Let the user open the share
+                    // sheet explicitly, even when verification finished in the background.
+                    chat_state::set256(g_st.update_status_msg,message::tr(g_st.zh,"Verified IPA ready to share","IPA 已校验，可导出"));
+                    chat_state::notify_toast(g_st,message::tr(g_st.zh,"Tap Share IPA to save it for iloader","点击导出 IPA，保存后可用 iloader 安装"));
                 } else {
                     chat_state::set256(g_st.update_status_msg, message::tr(g_st.zh, "SHA-256 verified · Ready to install", "SHA-256 校验通过 · 准备安装"));
-                    let irc = mobile_host::install_apk(g_st.update_installed_path[..]);
+                    let irc = mobile_host::install_apk(g_ui.verified_package[..]);
                     if irc == 1 {
                         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Verified · Opening Android installer…", "SHA-256 校验通过，正在拉起系统安装器…"));
                     } else if irc == 2 {
@@ -3211,8 +3261,8 @@ fn pump_runtime() {
     if g_st.auth_start_pending {
         g_st.auth_start_pending = false;
         let wallet_dir = preferences::directory();
-        let sent = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), trim(g_st.in_org[..]),
-            if g_st.device_form { "android" } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..]);
+        let sent = async_net::request_auth_start(g_net, trim(g_st.in_server[..]), chat_state::login_route(g_st),
+            if g_st.device_form { mobile_host::wallet_platform() } else { "" }, g_st.in_password[..], g_st.device_setup, wallet_dir[..]);
         chat_state::clear_wallet_input(g_st);
         if !sent { g_st.wallet_pending = false; chat_state::set256(g_st.auth_error, message::tr(g_st.zh,"Please retry.","请稍后重试。")); }
     }
@@ -3222,7 +3272,7 @@ fn pump_runtime() {
             g_st.wallet_next_poll = now_mono + 900;
             let _ = async_net::request_wallet_poll(
                 g_net, trim(g_st.in_server[..]), g_st.wallet_app_key[..],
-                g_st.wallet_challenge_id[..], g_st.wallet_poll_secret[..], g_st.device_id[..], true
+                g_st.wallet_challenge_id[..], g_st.wallet_poll_secret[..], g_st.device_id[..], mobile_host::wallet_platform()
             );
         }
     }
@@ -3241,11 +3291,9 @@ fn pump_runtime() {
         if g_st.async_groups_pending {
             if async_net::request_groups(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) { g_st.async_groups_pending = false; }
         }
-        if g_st.async_settings_pull_pending {
-            if async_net::request_settings_pull(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) {
-                g_st.async_settings_pull_pending = false;
-                g_settings_pull_epoch = g_settings_local_epoch;
-            }
+        settings_delivery::pump(g_st,g_net,ws_client::mono_ms());
+        if mobile_host::is_android_host() {
+            mobile_push::pump(g_ui.push, g_ui.sandbox_dir[..], g_st, g_net, ws_client::mono_ms());
         }
         if g_st.async_group_sync_target.len > 0 {
             let gid = g_st.async_group_sync_target;
@@ -3258,7 +3306,21 @@ fn pump_runtime() {
     var n_done: i32 = 0;
     while n_done < 96 && async_net::poll(g_net, nresp) {
         n_done += 1;
-        if nresp.kind == async_net::RESP_LOGOUT {
+        if nresp.kind == async_net::RESP_RESTORE_SESSION {
+            let outcome = mobile_recovery::receive(g_recovery, g_session_store, g_st, g_wsc, g_net.auth_seq, nresp, ws_client::mono_ms());
+            show_recovery();
+            if outcome == mobile_recovery::RESTORED {
+                start_mobile_store();
+                g_st.health_check_pending = false;
+                g_st.gateway_online = 1;
+                mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
+                g_ui.tab = mobile_nav::TAB_CHATS;
+                if g_ui.deep_link.len > 0 { apply_mobile_link(); }
+            } else if outcome == mobile_recovery::REJECTED {
+                g_ui.deep_link.clear();
+                chat_state::set256(g_st.auth_error, message::tr(g_st.zh, "Session expired. Please sign in again.", "登录已失效，请重新登录。"));
+            }
+        } else if nresp.kind == async_net::RESP_LOGOUT {
             if !nresp.ok && !g_st.session.active && nresp.seq == g_net.auth_seq {
                 chat_state::notify_toast(g_st,message::tr(g_st.zh,"Signed out locally only","仅已退出本机，服务端未确认"));
             }
@@ -3280,19 +3342,31 @@ fn pump_runtime() {
             }
         } else if nresp.kind == async_net::RESP_FEEDBACK {
             mobile_feedback::receive(g_ui.feedback,g_st,nresp);
-        } else if nresp.kind == async_net::RESP_SETTINGS_PULL {
-            if nresp.ok && g_st.session.active {
-                if g_settings_pull_epoch == g_settings_local_epoch {
-                    chat_state::apply_settings_pull_raw(g_st, nresp.text[..]);
-                    save_mobile_prefs();
-                } else {
-                    queue_mobile_settings_sync();
-                }
+        } else if nresp.kind == async_net::RESP_WALLET_IMPORT && g_ui.wallet_import_seq > 0 && nresp.seq == g_ui.wallet_import_seq {
+            g_ui.wallet_import_seq = 0;
+            if nresp.auth_seq != g_net.auth_seq || g_st.session.active || !g_st.device_form {
+                g_ui.wallet_backup.clear();
+                continue;
             }
+            if nresp.ok {
+                g_ui.wallet_backup.clear();
+                g_st.auth_error.clear();
+                chat_state::notify_toast(g_st,message::tr(g_st.zh,"Backup restored. Unlock to sign in.","备份已恢复，请解锁登录。"));
+            } else {
+                chat_state::set256(g_st.auth_error,message::tr(g_st.zh,"Check the password, backup and server.","导入失败，请核对密码、备份及服务器。"));
+            }
+        } else if nresp.kind == async_net::RESP_PUSH_TOKEN {
+            mobile_push::receive(g_ui.push, g_ui.sandbox_dir[..], g_st, g_net.auth_seq, nresp, ws_client::mono_ms());
+        } else if nresp.kind == async_net::RESP_NICKNAME {
+            if mobile_profile::receive(g_ui.nickname_change,g_st,g_net.auth_seq,nresp) {
+                save_mobile_session_if_changed();
+            }
+        } else if nresp.kind == async_net::RESP_SETTINGS_PULL || nresp.kind == async_net::RESP_SYNC_SETTINGS {
+            if settings_delivery::receive(g_st,g_net,nresp,ws_client::mono_ms()) { save_mobile_prefs(); }
         } else if nresp.kind == async_net::RESP_HEALTH && nresp.seq == g_net.health_seq {
             chat_state::apply_health_result(g_st, nresp.ok);
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
-            chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, "android");
+            chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, mobile_host::wallet_platform());
 
         } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == g_net.auth_seq {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
@@ -3371,6 +3445,12 @@ fn pump_runtime() {
         }
     }
 
+    // On resume, drain queued restore replies before expiring a request that
+    // finished while the frame loop was suspended.
+    if g_recovery.active && !g_in_bg && n_done < 96 {
+        mobile_recovery::pump(g_recovery, g_st, g_net, ws_client::mono_ms());
+        show_recovery();
+    }
     if g_ui.document.mid.len > 0 && (mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_DOCUMENT ||
         !mobile_document::current(g_ui.document,g_st)) {
         mobile_document::close(g_ui.document);
@@ -3440,7 +3520,8 @@ fn pump_runtime() {
     // 4. Drain voice ASR transcripts
     var vr_resp = async_net::VoiceResp { .. };
     while async_net::poll_voice(g_net, vr_resp) {
-        if vr_resp.kind != async_net::RESP_VOICE_ASR || !voice::pending_transcript(vr_resp.serial,g_st.voice_serial,g_st.voice_phase) { continue; }
+        if vr_resp.kind != async_net::RESP_VOICE_ASR || vr_resp.auth_seq != g_net.auth_seq ||
+           !voice::pending_transcript(vr_resp.serial,g_st.voice_serial,g_st.voice_phase) { continue; }
         let visible = !g_in_bg && mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && !g_ui.multi_select_mode;
         if !vr_resp.ok {
             mobile_dictation::cancel(g_dictation,g_st);
@@ -3885,29 +3966,33 @@ export fn kact_mobile_commit_url() -> i32 {
     if g_url_buf.len > 0 {
         chat_state::set256(g_ui.deep_link, g_url_buf[..]);
         g_url_buf.clear();
-        if starts_with(g_ui.deep_link[..], "kchat://user/") && g_st.session.active {
-            let uid = g_ui.deep_link[13..];
-            if uid.len > 0 {
-                open_profile_card(uid, uid);
-            }
-        } else if g_ui.deep_link[..] == "kchat://chats" && (g_st.session.active || g_st.demo) {
-            mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
-            g_ui.tab = mobile_nav::TAB_CHATS;
-            g_ui.list_scroll_y = 0;
-        } else if g_ui.deep_link[..] == "kchat://contacts" && (g_st.session.active || g_st.demo) {
-            mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
-            g_ui.tab = mobile_nav::TAB_CONTACTS;
-            g_ui.list_scroll_y = 0;
-        } else if g_ui.deep_link[..] == "kchat://me" && (g_st.session.active || g_st.demo) {
-            mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
-            g_ui.tab = mobile_nav::TAB_ME;
-            g_ui.list_scroll_y = 0;
-        } else if g_st.wallet_pending {
+        if g_st.wallet_pending {
             g_st.wallet_next_poll = 0;
             pump_runtime();
-        }
+        } else { apply_mobile_link(); }
     }
     return g_ui.deep_link.len as! i32;
+}
+
+fn apply_mobile_link() {
+    if starts_with(g_ui.deep_link[..], mobile_qr::LINK_PREFIX) && g_st.session.active {
+        let uid = g_ui.deep_link[mobile_qr::LINK_PREFIX.len..];
+        if mobile_qr::valid_id(uid) {
+            open_profile_card(uid, uid);
+        }
+    } else if g_ui.deep_link[..] == "kchat://chats" && (g_st.session.active || g_st.demo) {
+        mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
+        g_ui.tab = mobile_nav::TAB_CHATS;
+        g_ui.list_scroll_y = 0;
+    } else if g_ui.deep_link[..] == "kchat://contacts" && (g_st.session.active || g_st.demo) {
+        mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
+        g_ui.tab = mobile_nav::TAB_CONTACTS;
+        g_ui.list_scroll_y = 0;
+    } else if g_ui.deep_link[..] == "kchat://me" && (g_st.session.active || g_st.demo) {
+        mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
+        g_ui.tab = mobile_nav::TAB_ME;
+        g_ui.list_scroll_y = 0;
+    }
 }
 
 fn allow_ime_photo(chat: bool, focused: bool, active: bool, busy: bool, editing: bool, pending: i32, next: i32) -> bool
@@ -4013,7 +4098,7 @@ export fn kmobile_ime_event(kind: i32, utf8_ptr: u64, len: i32) -> i32 {
         if g_ui.focused_field == mobile_theme::MFLD_WALLET && g_st.device_setup { focus_field(mobile_theme::MFLD_CONFIRM); }
         else if g_ui.focused_field == mobile_theme::MFLD_WALLET || g_ui.focused_field == mobile_theme::MFLD_CONFIRM { dispatch_action(mobile_theme::ACT_LOGIN_WALLET,0); }
         else if g_ui.focused_field == mobile_theme::MFLD_COMPOSER { trigger_send_composer(); }
-        else if g_ui.focused_field == mobile_theme::MFLD_SERVER_URL || g_ui.focused_field == mobile_theme::MFLD_ORG_ID { dispatch_action(mobile_theme::ACT_SAVE_SERVER, 0); }
+        else if g_ui.focused_field == mobile_theme::MFLD_SERVER_URL { dispatch_action(mobile_theme::ACT_SAVE_SERVER, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_USER_FIND { dispatch_action(mobile_theme::ACT_SEARCH_SUBMIT, 0); }
         else if g_ui.focused_field == mobile_theme::MFLD_CONTACT_REMARK { dispatch_action(mobile_theme::ACT_SAVE_CONTACT_REMARK, 0); }
         else { focus_field(mobile_theme::MFLD_NONE); }
@@ -4039,6 +4124,7 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
     if ev == 1 {
         let was_bg = g_in_bg;
         g_in_bg = false;
+        if was_bg { mobile_recovery::retry_now(g_recovery); }
         if was_bg && g_st.session.active && !g_st.demo {
             // The first foreground tick must drain any queued CONNECT_ACK
             // before checking the handshake deadline.
@@ -4051,11 +4137,11 @@ export fn kmobile_lifecycle(ev: i32) -> i32 {
     }
     if ev == 2 || ev == 4 { stop_voice_playback(); }
     if (ev == 2 || ev == 4) && g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
-    if ev == 2 { if g_st.device_form && !g_st.auth_start_pending { chat_state::clear_wallet_input(g_st); } g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(); return 1; }
+    if ev == 2 { if g_st.device_form && !g_st.auth_start_pending { chat_state::clear_wallet_input(g_st); } g_in_bg = true; update_mobile_visibility(); let _ = mobile_drafts::pump(g_store, g_writer, g_st, ws_client::mono_ms(), true); save_mobile_prefs(); save_mobile_session_if_changed(true); return 1; }
     if ev == 3 { mobile_nav::lru_clear(g_ui.img_lru); return 1; }
     if ev == 4 {
         let _ = mobile_drafts::close(g_store, g_writer, g_st, ws_client::mono_ms());
-        save_mobile_prefs(); save_mobile_session_if_changed();
+        save_mobile_prefs(); save_mobile_session_if_changed(true);
         if g_net_started { async_net::stop(g_net); g_net_started = false; }
         return 1;
     }
@@ -4074,7 +4160,10 @@ export fn kmobile_back_pressed() -> i32 {
     if g_ui.multi_select_mode { g_ui.multi_select_mode = false; chat_state::exit_multi_select(g_st); return 1; }
     if g_ui.swipe_conv_idx >= 0 { g_ui.swipe_conv_idx = -1; g_ui.swipe_offset = 0; return 1; }
     if g_ui.focused_field != mobile_theme::MFLD_NONE { focus_field(mobile_theme::MFLD_NONE); return 1; }
-    if !g_st.session.active && g_st.device_form { chat_state::cancel_wallet_login(g_st); return 1; }
+    if !g_st.session.active && g_st.device_form {
+        if g_ui.wallet_import_seq == 0 { cancel_mobile_wallet(); }
+        return 1;
+    }
     if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_ui.tab == mobile_nav::TAB_CHATS &&
        g_ui.chat_filter != chat_state::FILTER_ALL {
         mobile_ui_tabs::select_chat_filter(g_ui,chat_state::FILTER_ALL);
@@ -4084,6 +4173,15 @@ export fn kmobile_back_pressed() -> i32 {
         g_st.contacts_tab = chat_state::TAB_FRIENDS;
         g_ui.list_scroll_y = 0;
         return 1;
+    }
+    if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_TABS && g_st.draft_attachments.len > 0 {
+        let now = ws_client::mono_ms();
+        if mobile_session::warn_before_exit(g_st.draft_attachments.len,g_exit_warning_ms,now) {
+            g_exit_warning_ms = now;
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Closing may discard unsent files. Back again to leave.","退出可能丢失待发附件，再按返回键离开"));
+            return 1;
+        }
+        g_exit_warning_ms = 0;
     }
     return pop_mobile_screen();
 }
@@ -4112,6 +4210,9 @@ fn pop_mobile_screen() -> i32 {
         if g_ui.voice_recording { stop_voice_recording_and_finish(mobile_nav::VOICE_HOLD_CANCEL); }
         mobile_dictation::cancel(g_dictation,g_st);
         mobile_ui_chat::remember_position(g_st,g_ui);
+        if chat_state::draft_attachment_count(g_st) > 0 {
+            chat_state::notify_toast(g_st,message::tr(g_st.zh,"Unsent files stay in memory until you quit.","待发附件仅在本次运行期间保留"));
+        }
         g_ui.unread = mobile_unread::Boundary { .. };
         chat_state::stop_mention_seek(g_st,false);
         g_ui.mention_bar_open = false;
@@ -4141,7 +4242,7 @@ export fn kmobile_set_sandbox_dir(utf8_ptr: u64, len: i32) -> i32 {
 
 // Opt into bounded Android imports with temporary paths owned by the host.
 export fn kmobile_media_limit() -> i32
-    ensures limit: result == 8388608
+    ensures limit: result == 52428800
 {
     return attachments::LIMIT as! i32;
 }
@@ -4150,15 +4251,20 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
     if g_ui.wallet_backup_pick && req_id == g_ui.wallet_backup_req {
         g_ui.wallet_backup_pick = false;
         g_ui.wallet_backup_req = 0;
-        if status == 1 {
-            var source: u8[>..] = [];
-            copy_c_utf8(utf8_ptr, len, source);
-            if device_vault::import_backup(preferences::directory(), trim(g_st.in_server[..]), trim(g_st.in_org[..]), "android", source[..]) {
-                g_st.device_form = true;
-                g_st.device_setup = false;
-                chat_state::notify_toast(g_st, message::tr(g_st.zh, "Wallet backup imported", "钱包备份已导入"));
-                return 1;
-            }
+        if status != 1 || g_st.session.active || g_st.wallet_pending || g_st.device_form ||
+           mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_AUTH { return 0; }
+        // Picker paths disappear when this callback returns. Copy only the bounded encrypted record.
+        var source: u8[>..] = [];
+        copy_c_utf8(utf8_ptr,len,source);
+        var backup: u8[>..] = [];
+        if device_vault::read_backup(source[..],backup) && backup.len == 148 {
+            chat_state::clear_wallet_input(g_st);
+            g_ui.wallet_backup.clear();
+            g_ui.wallet_backup.append(backup[..]);
+            g_st.device_form = true;
+            g_st.device_setup = false;
+            g_st.auth_error.clear();
+            return 1;
         }
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Invalid wallet backup", "钱包备份无效或不匹配"));
         return 0;
@@ -4194,7 +4300,7 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
         return 1;
     }
     if status != 1 || !chat_state::stage_file_path(g_st,path[..]) {
-        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Unreadable, empty, name too long or over 8 MiB","无法读取、空文件、名称过长或超过 8 MiB"));
+        chat_state::notify_toast(g_st,message::tr(g_st.zh,"Unreadable, empty, name too long or over 50 MiB","无法读取、空文件、名称过长或超过 50 MiB"));
         return 0;
     }
     if !chat_state::queue_attachment(g_st) { chat_state::clear_attachment(g_st); return 0; }
@@ -4214,6 +4320,12 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
 }
 
 export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
+    // A notification callback must not consume pending media requests.
+    if perm_id == mobile_host::PERM_NOTIFICATIONS {
+        g_ui.push.poll_ms = 0;
+        if granted == 0 { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Notifications not allowed", "未授予通知权限")); }
+        return granted;
+    }
     let pend = g_pending_perm_action;
     let req_id = g_pending_perm_req_id;
     g_pending_perm_action = 0;
@@ -4319,13 +4431,18 @@ fn main() {
     if probe_mode || frame_out.len > 0 || demo_mode {
         if demo_mode || screen_arg[..] == "chats" || screen_arg[..] == "chat" || screen_arg[..] == "contacts" || screen_arg[..] == "settings" {
             boot_mobile(true);
-            if screen_arg[..] == "chat" { let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_CHAT); }
-            else if screen_arg[..] == "contacts" { g_ui.tab = mobile_nav::TAB_CONTACTS; }
-            else if screen_arg[..] == "settings" { g_ui.tab = mobile_nav::TAB_ME; }
+            // Exercise the same event dispatcher as native touch and accessibility.
+            if screen_arg[..] == "chat" {
+                dispatch_action(mobile_theme::ACT_OPEN_CONV, 0);
+                assert(mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_CHAT && g_st.has_active_conv);
+            } else if screen_arg[..] == "contacts" || screen_arg[..] == "settings" {
+                let tab = if screen_arg[..] == "contacts" { mobile_nav::TAB_CONTACTS } else { mobile_nav::TAB_ME };
+                dispatch_action(mobile_theme::ACT_TAB_BASE + tab, tab);
+                assert(g_ui.tab == tab && !g_ui.wallet_backup_pick);
+            }
         } else {
             g_booted = true; g_st.demo = true;
             chat_state::set256(g_st.in_server, chat_state::DEFAULT_SERVER_URL);
-            chat_state::set64(g_st.in_org, "100001");
             g_st.theme_mode = 0; g_st.dark = g_ui.sys_dark;
             chat_state::set_language(g_st, message::LANG_ZH, false);
             mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_AUTH);

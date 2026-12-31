@@ -390,7 +390,7 @@ fn load_upload(path: const u8[:], image: bool, filename: u8[>..]&, bytes: u8[>..
     let folder = if slash < 0 { "." } else { path[..slash] };
     filename.append(path[slash+1..]);
     if !attachments::read_local(folder, filename[..], bytes) {
-        return fail(err, "Expected a readable, nonempty local file up to 8 MiB with a valid filename");
+        return fail(err, "Expected a readable, nonempty local file up to 50 MiB with a valid filename");
     }
     if image && !starts_with(bytes[..], "\x89PNG\r\n\x1a\n") && !starts_with(bytes[..], "\xff\xd8\xff") {
         return fail(err, "Expected a PNG or JPEG image");

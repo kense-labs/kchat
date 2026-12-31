@@ -96,6 +96,7 @@ root struct GroupRecord {
 }
 
 root struct SentMsgResult {
+    replayed:     bool = false,
     ok:           bool = false,
     msg_id:       u8[>..] = [],
     msg_seq:      i64 = 0,

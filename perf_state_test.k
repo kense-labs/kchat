@@ -1,7 +1,9 @@
-// Offline regression and latency probe. Build with k build perf_state_test.k -O3.
+// Offline regression and latency probe. Reproduce the UI CI compiler flags with
+// k build --locked --offline --debug -O2 --cc "$PWD/scripts/ci/ui-test-cc.sh" perf_state_test.k -o build/state_latency
 // Input preparation and validation are outside the measured sections.
 import std;
 import time;
+import tests.application.latency;
 import src.application.chat_state;
 import src.infrastructure.api_client;
 import src.infrastructure.ws_client;
@@ -10,11 +12,82 @@ import src.domain.link_preview;
 import src.domain.voice;
 import src.domain.translator;
 
+fn check_percentiles() {
+    let sizes: i64[5] = [20,39,40,41,600];
+    let expected: i64[5] = [19,38,38,39,570];
+    for i in sizes.len {
+        var decreasing: i64[>..] = [];
+        for j in sizes[i] { decreasing.push(sizes[i]-j); }
+        assert(latency::p95_ns(decreasing) == expected[i]);
+    }
+}
+
+fn check_sort_parity() {
+    var st = chat_state::KChatState { .. };
+    var expected: chat_state::ConversationItem[>..] = [];
+    for size in [0,1,2,3,7,16,17,32,63,127,512,1000] {
+        for pattern in 4 {
+            st.conversations.clear();
+            expected.clear();
+            for i in size {
+                let ts = if pattern == 0 { i } else if pattern == 1 { -i } else if pattern == 2 { 0 } else { (i*131 + 99) % 41 };
+                var c = chat_state::ConversationItem {
+                    sort_time: ts, read_seq: i*9, is_top: pattern == 3 && i%11 == 0, mentioned: i%3 == 0, ..
+                };
+                chat_state::set128(c.target_id,str("id-",i));
+                chat_state::set256(c.preview,str("聊天内容 ",i));
+                st.conversations.push(c);
+                expected.push(c);
+            }
+            stable_sort(expected[..]) { a,b =>
+                chat_state::conversation_before(a.is_top,a.sort_time,b.is_top,b.sort_time)
+            };
+            chat_state::sort_conversations(st);
+            assert(st.conversations.len == size);
+            for i in size {
+                let a = st.conversations[i];
+                let b = expected[i];
+                assert(a.target_id[..] == b.target_id[..] && a.preview[..] == b.preview[..]);
+                assert(a.mentioned == b.mentioned && a.read_seq == b.read_seq && a.sort_time == b.sort_time && a.is_top == b.is_top);
+            }
+        }
+    }
+}
+
+fn check_search_parity() {
+    var a: u8[1] = [0];
+    var b: u8[1] = [0];
+    for i in 256 {
+        for j in 256 {
+            a[0] = i as! u8;
+            b[0] = j as! u8;
+            let matched = chat_state::matches_ci(a[..],b[..]);
+            to_lower(a[..]); to_lower(b[..]);
+            assert(matched == (a[0] == b[0]));
+        }
+    }
+    var long_term: u8[>..] = [];
+    long_term.resize(129,65);
+    long_term.append("aB");
+    let long_value = str("中文",long_term[..],"cd");
+    let values: const u8[:][6] = ["","AaAAAab","编号aB😀A","Ä中[Z]","t\0c",long_value[..]];
+    let queries: const u8[:][10] = ["","aAab","编号AB","😀a","ä中","[z]","\0C","ABcd","bcde",long_term[..]];
+    for value in values {
+        for query in queries {
+            var full: u8[>..] = []; full.append(value); to_lower(full[..]);
+            var term: u8[>..] = []; term.append(query); to_lower(term[..]);
+            assert(chat_state::matches_ci(value,query) == (query.len == 0 || find(full[..],term[..]) >= 0));
+        }
+    }
+}
+
 fn measure_conversations() {
     var st = chat_state::KChatState { .. };
     var unordered: i64 = 0;
     var sorted: i64 = 0;
-    for round in 12 {
+    var mixed_samples: i64[>..] = [];
+    var sorted_samples: i64[>..] = [];
+    for round in 41 {
         st.conversations.clear();
         for i in 1000 {
             let ts = (i * 89 + round) % 173;
@@ -25,7 +98,10 @@ fn measure_conversations() {
         let start = time::monotonic_ns();
         chat_state::sort_conversations(st);
         let stop = time::monotonic_ns();
-        unordered += stop - start;
+        if round != 0 {
+            unordered += stop - start;
+            mixed_samples.push(stop - start);
+        }
         for i in 1..st.conversations.len {
             let a = st.conversations[i-1];
             let b = st.conversations[i];
@@ -35,12 +111,58 @@ fn measure_conversations() {
                 if a.sort_time == b.sort_time { assert(a.unread_count < b.unread_count); }
             }
         }
-        let ordered_start = time::monotonic_ns();
-        for pass in 50 { chat_state::sort_conversations(st); }
-        sorted += time::monotonic_ns() - ordered_start;
+        for pass in 15 {
+            let ordered_start = time::monotonic_ns();
+            chat_state::sort_conversations(st);
+            let elapsed = time::monotonic_ns() - ordered_start;
+            if round != 0 { sorted += elapsed; sorted_samples.push(elapsed); }
+        }
         assert(st.conversations.len == 1000 && st.conversations[0].is_top);
     }
-    print("1000 conversations ns/sort mixed=", unordered / 12, " sorted=", sorted / 600, "\n");
+    print("1000 conversations ns/sort mixed=",unordered / mixed_samples.len,
+        " sorted=",sorted / sorted_samples.len," p95_mixed=",latency::p95_ns(mixed_samples),
+        " p95_sorted=",latency::p95_ns(sorted_samples)," samples=",mixed_samples.len,"/",sorted_samples.len,"\n");
+}
+
+fn measure_local_search() {
+    var st = chat_state::KChatState { .. };
+    st.session.active = true;
+    st.has_active_conv = true;
+    st.active_target = "room";
+    st.active_ch_type = 2;
+    for i in 1000 {
+        var m = chat_state::ChatMessage { .. };
+        chat_state::set128(m.msg_id,str("message-",i));
+        m.channel_type = 2;
+        m.conv_target = st.active_target;
+        m.sender_name = "sender";
+        m.msg_type = "kchat:text";
+        m.text.append("聊天记录中的普通内容。Status update and summary. ");
+        if i % 5 == 0 { m.text.append("Project 进度"); }
+        if i % 7 == 0 { m.text.append(" https://example.test/article"); }
+        if i % 2 == 0 { m.text.append("A longer paragraph about today's tasks, timing and remaining issues in the current conversation."); }
+        st.messages.push(m);
+    }
+    let queries: const u8[:][4] = ["PROJECT","进度","absent",""];
+    let counts: i64[4] = [200,200,0,143];
+    for kind in 4 {
+        st.find_tab = if kind == 3 { 3 } else { 0 };
+        var samples: i64[>..] = [];
+        var total: i64 = 0;
+        for run in 41 {
+            var found: i64 = 0;
+            let start = time::monotonic_ns();
+            for i in st.messages.len {
+                if chat_state::history_match(st,st.messages[i],queries[kind]) { found += 1; }
+            }
+            let elapsed = time::monotonic_ns() - start;
+            assert(found == counts[kind]);
+            if run != 0 { samples.push(elapsed); total += elapsed; }
+        }
+        print("1000 messages local search query=",if kind == 3 { "links" } else { queries[kind] },
+              " matches=",counts[kind]," mean_ns=",total/samples.len," p95_ns=",latency::p95_ns(samples),
+              " samples=",samples.len,"\n");
+    }
 }
 
 fn measure_files() {
@@ -164,7 +286,7 @@ fn check_presence_batches() {
 fn check_composer_during_sort() {
     var st = chat_state::KChatState { .. };
     st.in_composer = "测试草稿";
-    chat_state::set_voice_model(st, voice::model_index_by_id("whisper-base"));
+    chat_state::set_voice_engine(st, voice::ENGINE_SYSTEM);
     assert(chat_state::open_draft_translation(st));
     assert(st.draft_tr_target == translator::TARGET_EN);
     var key: u8[>..] = [];
@@ -179,12 +301,16 @@ fn check_composer_during_sort() {
     st.conversations.push(chat_state::ConversationItem { sort_time: 6, .. });
     chat_state::sort_conversations(st);
     assert(st.conversations[0].sort_time == 6 && st.in_composer[..] == "测试草稿");
-    assert(st.voice_model_idx == voice::MODEL_BASE && st.link_previews[0].title[..] == "测试");
+    assert(st.voice_engine == voice::ENGINE_SYSTEM && st.link_previews[0].title[..] == "测试");
     assert(translator::parse_draft_seq(key[..]) == st.draft_tr_seq);
 }
 
 fn main() {
+    check_percentiles();
+    check_sort_parity();
+    check_search_parity();
     measure_conversations();
+    measure_local_search();
     measure_files();
     check_overlapping_files();
     check_presence_batches();

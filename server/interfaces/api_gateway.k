@@ -175,7 +175,7 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
             return;
         }
         committed = true;
-        ext_repo::record_stat(db, app_key, "userreg", 0, 1);
+        if !member && utype == 0 { ext_repo::record_stat(db, app_key, "userreg", 0, 1); }
         var data: u8[>..] = [];
         data.push('{');
         json_codec::jb_str(data, "user_id", uid[..], false);
@@ -447,15 +447,8 @@ fn dispatch(db: const kboot_orm::Db&, ws_port: i32, req: const kboot_http::Reque
                     msg_content[..], 3, "", req_mid[..], "", recips, sres);
                 if ok {
                     ext_repo::record_stat(db, app_key, "msg", ch_type, 1);
-                    var wh_pay: u8[>..] = [];
-                    wh_pay.push('{');
-                    json_codec::jb_str(wh_pay, "msg_id", sres.msg_id[..], false);
-                    json_codec::jb_str(wh_pay, "sender_id", sender_id[..], true);
-                    json_codec::jb_str(wh_pay, "target_id", tid, true);
-                    json_codec::jb_i64(wh_pay, "channel_type", ch_type, true);
-                    json_codec::jb_str(wh_pay, "msg_type", msg_type[..], true);
-                    wh_pay.push('}');
-                    ext_repo::deliver_event_webhook(db, app_key, "msg_send", wh_pay[..]);
+                    ext_repo::record_connect_log(db,app_key,sender_id[..],"","business","message_sent",sub,tid,0,"","api");
+                    ext_repo::enqueue_webhook(db, app_key, sres.msg_id[..], sender_id[..], tid, ch_type, msg_type[..]);
                     notify_ws_push(ws_port, app_key, sender_id[..], tid, ch_type, sres.msg_id[..], recips[..]);
                     if !first { ret.push(','); }
                     first = false;

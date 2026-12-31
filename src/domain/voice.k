@@ -16,7 +16,7 @@ const PHASE_FINALIZING: i32 = 3;
 const ENGINE_AUTO:   i32 = 0;
 const ENGINE_SYSTEM: i32 = 1;
 const ENGINE_ZHIPU:  i32 = 2;
-const ENGINE_LOCAL:  i32 = 3; // Runtime backend only, selected by Auto.
+const ENGINE_KASR:  i32 = 3; // Local backend for the default preference (wire value 0).
 
 // Pinned multilingual speech models (Aster-style manifest: exact byte size + SHA-256 verification).
 // Supports 99 languages including Chinese (zh), English (en), and Persian (fa).
@@ -236,32 +236,41 @@ fn is_active_phase(phase: i32) -> bool
     return phase == PHASE_STARTING || phase == PHASE_LISTENING || phase == PHASE_FINALIZING;
 }
 
-// AUTO is also the unavailable sentinel. Only explicit cloud selection permits HTTP.
-fn resolve_engine(pref: i32, cloud: bool, system: bool, local_ready: bool) -> i32
-    ensures bounded: result >= ENGINE_AUTO && result <= ENGINE_LOCAL
+// KASR is packaged with the app. Loading and integrity checks run only on
+// the voice worker. A missing resource never grants consent for cloud speech.
+fn resolve_engine(pref: i32, cloud: bool, system: bool) -> i32
+    ensures bounded: result >= ENGINE_AUTO && result <= ENGINE_KASR
     ensures cloud_consent: (result == ENGINE_ZHIPU) == (pref == ENGINE_ZHIPU && cloud)
-    ensures offline: (result == ENGINE_LOCAL) == (pref == ENGINE_AUTO && local_ready)
-    ensures native: (result == ENGINE_SYSTEM) == (system && (pref == ENGINE_SYSTEM || (pref == ENGINE_AUTO && !local_ready)))
-    ensures missing: result != ENGINE_AUTO || (!(pref == ENGINE_ZHIPU && cloud) && !(pref == ENGINE_AUTO && local_ready) && !(system && (pref == ENGINE_SYSTEM || pref == ENGINE_AUTO)))
+    ensures offline: (result == ENGINE_KASR) == (pref == ENGINE_AUTO)
+    ensures native: (result == ENGINE_SYSTEM) == (system && pref == ENGINE_SYSTEM)
+    ensures missing: (result == ENGINE_AUTO) == (pref != ENGINE_AUTO && !(pref == ENGINE_ZHIPU && cloud) && !(system && pref == ENGINE_SYSTEM))
 {
+    if pref == ENGINE_AUTO { return ENGINE_KASR; }
     if pref == ENGINE_ZHIPU && cloud { return ENGINE_ZHIPU; }
-    if pref == ENGINE_AUTO && local_ready { return ENGINE_LOCAL; }
-    if system && (pref == ENGINE_AUTO || pref == ENGINE_SYSTEM) { return ENGINE_SYSTEM; }
+    if pref == ENGINE_SYSTEM && system { return ENGINE_SYSTEM; }
     return ENGINE_AUTO;
+}
+
+fn accepts_worker_input(engine: i32, size_bytes: i64, serial: i64) -> bool
+    ensures bounded: result == (serial > 0 && size_bytes > 44 && size_bytes <= MAX_PCM_BYTES + 44 &&
+        (engine == ENGINE_KASR || engine == ENGINE_ZHIPU))
+{
+    return serial > 0 && size_bytes > 44 && size_bytes <= MAX_PCM_BYTES + 44 &&
+        (engine == ENGINE_KASR || engine == ENGINE_ZHIPU);
 }
 
 // Platform status codes: granted 1, undetermined 0, restricted -1, unavailable 2.
 // A non-macOS capture device is opened by SDL without a macOS permission API.
 fn may_record(backend: i32, mac: bool, mic: i32, speech: i32) -> bool
-    ensures usable: !result || backend == ENGINE_SYSTEM || backend == ENGINE_LOCAL || backend == ENGINE_ZHIPU
+    ensures usable: !result || backend == ENGINE_SYSTEM || backend == ENGINE_KASR || backend == ENGINE_ZHIPU
     ensures mic_consent: !result || mic == 1 || (!mac && mic == 2)
     ensures speech_consent: !result || backend != ENGINE_SYSTEM || (mac && speech == 1)
     ensures ready: result == ((mic == 1 || (!mac && mic == 2)) &&
-        (backend == ENGINE_LOCAL || backend == ENGINE_ZHIPU || (backend == ENGINE_SYSTEM && mac && speech == 1)))
+        (backend == ENGINE_KASR || backend == ENGINE_ZHIPU || (backend == ENGINE_SYSTEM && mac && speech == 1)))
 {
     if mic != 1 && (mac || mic != 2) { return false; }
     if backend == ENGINE_SYSTEM { return mac && speech == 1; }
-    return backend == ENGINE_LOCAL || backend == ENGINE_ZHIPU;
+    return backend == ENGINE_KASR || backend == ENGINE_ZHIPU;
 }
 
 // Rolling KCode-style audio level meter (60 ms steps, 0.62 exponential release decay).

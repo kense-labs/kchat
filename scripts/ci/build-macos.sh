@@ -29,23 +29,29 @@ cd "$ROOT"
 
 OUT_BIN_DIR="$ROOT/build/macos-$ARCH/bin"
 mkdir -p "$OUT_BIN_DIR"
+if [ "$ARCH" = x64 ]; then
+  export KCHAT_KASR_MODEL="$STAGE/assets/kasr/zh.tzf"
+fi
+bash scripts/ci/stage-kasr.sh "$OUT_BIN_DIR/kasr"
 
 if [ "$ARCH" = "arm64" ]; then
-  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$ROOT/build/kchat" ] || find "$ROOT/main.k" "$ROOT/src" "$ROOT/k.kcl" "$ROOT/k.lock" "$ROOT/assets/Info.plist" "$ROOT/assets/kchat-flat-128.png" "$ROOT/assets/fonts" -type f -newer "$ROOT/build/kchat" 2>/dev/null | grep -q .; then
-    "$K_BIN" build --locked --offline main.k -O2 -o "$ROOT/build/kchat" || "$K_BIN" build --locked main.k -O2 -o "$ROOT/build/kchat"
-  fi
-  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$ROOT/build/kchat-server" ] || find "$ROOT/server_main.k" "$ROOT/server" "$ROOT/k.kcl" "$ROOT/k.lock" -type f -newer "$ROOT/build/kchat-server" 2>/dev/null | grep -q .; then
-    "$K_BIN" build --locked --offline server_main.k -O2 -o "$ROOT/build/kchat-server" || "$K_BIN" build --locked server_main.k -O2 -o "$ROOT/build/kchat-server"
-  fi
-  cp -f "$ROOT/build/kchat" "$OUT_BIN_DIR/kchat"
-  cp -f "$ROOT/build/kchat-server" "$OUT_BIN_DIR/kchat-server"
-  file "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server" | grep -q "arm64"
+  # A newer development executable may have been built with debug checks.
+  # Let the compiler check its own cache for the requested release flags.
+  bash scripts/ci/build-client-offline.sh --release "$K_BIN"
+  "$K_BIN" build --locked --offline server_main.k -O2 -o "$OUT_BIN_DIR/kchat-server"
+  for binary in "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server"; do
+    file "$binary" | grep -q "arm64"
+  done
   echo "[macos-arm64] running Metal GPU smoke test ..."
   "$OUT_BIN_DIR/kchat" --smoke
 elif [ "$ARCH" = "x64" ]; then
+  # shellcheck source=native-gfx.sh
+  source "$ROOT/scripts/ci/native-gfx.sh"
+  gfx_require_stage "$STAGE"
   XOUT="$STAGE/darwin-x64"
   mkdir -p "$XOUT/cmake" "$XOUT/bin"
-  if [ ! -f "$XOUT/cmake/libk_gfx.a" ]; then
+  if gfx_build_needed "$XOUT/cmake" libk_gfx.a libk_audio.a libk_ui.a SDL/libSDL3.a; then
+    gfx_reset_build "$XOUT"
     cmake -S "$STAGE/native/k-gfx" -B "$XOUT/cmake" -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_OSX_ARCHITECTURES=x86_64 \
@@ -55,6 +61,7 @@ elif [ "$ARCH" = "x64" ]; then
       -DFETCHCONTENT_SOURCE_DIR_K_NUKLEAR="$STAGE/native/deps/k_nuklear-src" \
       -DFETCHCONTENT_FULLY_DISCONNECTED=ON
     cmake --build "$XOUT/cmake" --target k_gfx k_audio k_ui -j 8
+    gfx_stamp "$XOUT/cmake"
   fi
   CC_WRAP=()
   if command -v ccache >/dev/null 2>&1; then
@@ -67,7 +74,7 @@ elif [ "$ARCH" = "x64" ]; then
       "$STAGE/src/kchat_server.c" -o "$XOUT/bin/kchat-server" -lm -pthread &
     PID_SRV=$!
   fi
-  if [ "${FORCE_REBUILD:-0}" = "1" ] || [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
+  if ! gfx_stamp_matches "$XOUT/bin" || [ ! -x "$XOUT/bin/kchat" ] || [ "$STAGE/src/kchat_client.c" -nt "$XOUT/bin/kchat" ]; then
     RT_C="$XOUT/k_runtime.c"
     "$K_BIN" --emit-runtime "$RT_C"
     if [ -f "$RT_C" ]; then
@@ -99,9 +106,13 @@ elif [ "$ARCH" = "x64" ]; then
     fi
   fi
   [ -n "$PID_SRV" ] && wait "$PID_SRV"
-  [ -n "$PID_CLI" ] && wait "$PID_CLI"
+  if [ -n "$PID_CLI" ]; then
+    wait "$PID_CLI"
+    gfx_stamp "$XOUT/bin"
+  fi
   cp -f "$XOUT/bin/kchat" "$OUT_BIN_DIR/kchat"
   cp -f "$XOUT/bin/kchat-server" "$OUT_BIN_DIR/kchat-server"
+  bash scripts/ci/stage-kasr.sh "$XOUT/bin/kasr"
   file "$OUT_BIN_DIR/kchat" "$OUT_BIN_DIR/kchat-server" | grep -q "x86_64"
   echo "[macos-x64] running Metal GPU smoke test under Rosetta 2 ..."
   arch -x86_64 "$OUT_BIN_DIR/kchat" --smoke
@@ -118,6 +129,7 @@ cp -f "$OUT_BIN_DIR/kchat-server" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-ser
 cp -f "$ROOT/assets/KChat.icns" "$APP_STAGE/KChat.app/Contents/Resources/KChat.icns"
 cp -f "$ROOT/assets/Info.plist" "$APP_STAGE/KChat.app/Contents/Info.plist"
 cp -R "$ROOT/assets/zh-Hans.lproj" "$APP_STAGE/KChat.app/Contents/Resources/"
+KCHAT_KASR_MODEL="$OUT_BIN_DIR/kasr/zh.tzf" bash scripts/ci/stage-kasr.sh "$APP_STAGE/KChat.app/Contents/Resources/kasr"
 chmod +x "$APP_STAGE/KChat.app/Contents/MacOS/kchat" "$APP_STAGE/KChat.app/Contents/MacOS/kchat-server"
 
 notary_submit() {

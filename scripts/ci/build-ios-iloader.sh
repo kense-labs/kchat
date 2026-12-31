@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+bash "$ROOT/scripts/ci/stage-kasr.sh" "$ROOT/build/kasr"
+export KMOBILE_BUNDLE_FILE="$ROOT/build/kasr/zh.tzf"
 cd "$ROOT"
 
 K_BIN="${K_BIN:-/Volumes/GXF-Q-8T/kense/klang/build/k}"
@@ -32,6 +34,7 @@ BUILD_OUT="$("$KMOBILE_BIN" build --dir "$ROOT" --target ios-device --release --
 echo "$BUILD_OUT"
 
 BUILT_IPA="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d.get("ok"), d; print(d["artifact"])' "$BUILD_OUT")"
+python3 -B "$ROOT/scripts/ci/check-kasr.py" "$BUILT_IPA"
 cp -f "$BUILT_IPA" "$IPA_OUT"
 
 SHA256="$(shasum -a 256 "$IPA_OUT" | awk '{print $1}')"

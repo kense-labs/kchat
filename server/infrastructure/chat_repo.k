@@ -16,6 +16,9 @@ import server.domain.token;
 import server.infrastructure.id_gen;
 import server.infrastructure.db_dialect;
 import server.infrastructure.kfs_store;
+import server.domain.push_delivery;
+import server.infrastructure.fcm;
+import server.infrastructure.push_outbox;
 
 fn col_str(stmt: u64, col: i32, out: u8[>..]&) {
     out.clear();
@@ -730,42 +733,32 @@ fn del_group_member(db: const kboot_orm::Db&, app_key: const u8[:], group_id: co
     }
 }
 
+fn remove_group_rows(db: const kboot_orm::Db&, app: const u8[:], group: const u8[:]) -> bool {
+    let sql = [
+        "DELETE FROM group_members WHERE app_key=? AND group_id=?",
+        "DELETE FROM groups WHERE app_key=? AND group_id=? RETURNING group_id",
+        "UPDATE conversations SET is_delete=1,unread_count=0,unread_tag=0,updated_time=? WHERE app_key=? AND target_id=? AND channel_type=2",
+        "DELETE FROM top_msgs WHERE app_key=? AND conver_id=? AND channel_type=2",
+    ];
+    for i in 4 {
+        let st,e = kboot_orm::db_prepare(db,sql[i]);
+        if !e.is_ok() { return false; }
+        defer kboot_orm::sqlite_finalize(st);
+        let offset: i32 = if i == 2 { 1 } else { 0 };
+        if i == 2 && kboot_orm::sqlite_bind_int(st,1,kboot_ddd::now_ms()) != kboot_orm::SQLITE_OK { return false; }
+        if kboot_orm::sqlite_bind_text(st,offset+1,app) != kboot_orm::SQLITE_OK ||
+           kboot_orm::sqlite_bind_text(st,offset+2,group) != kboot_orm::SQLITE_OK { return false; }
+        if i == 1 && kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+        if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE { return false; }
+    }
+    return true;
+}
+
 fn dissolve_group(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:]) {
-    let now = kboot_ddd::now_ms();
     if !kboot_orm::db_begin(db).is_ok() { return; }
-    var committed = false;
-    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
-    let st1, e1 = kboot_orm::db_prepare(db, "DELETE FROM group_members WHERE app_key = ? AND group_id = ?");
-    if e1.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st1, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st1, 2, group_id);
-        let _ = kboot_orm::sqlite_step(st1);
-        kboot_orm::sqlite_finalize(st1);
+    if !remove_group_rows(db,app_key,group_id) || !kboot_orm::db_commit(db).is_ok() {
+        let _ = kboot_orm::db_rollback(db);
     }
-    let st2, e2 = kboot_orm::db_prepare(db, "DELETE FROM groups WHERE app_key = ? AND group_id = ?");
-    if e2.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st2, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st2, 2, group_id);
-        let _ = kboot_orm::sqlite_step(st2);
-        kboot_orm::sqlite_finalize(st2);
-    }
-    let st3, e3 = kboot_orm::db_prepare(db,
-        "UPDATE conversations SET is_delete=1,unread_count=0,unread_tag=0,updated_time=? WHERE app_key=? AND target_id=? AND channel_type=2");
-    if e3.is_ok() {
-        let _ = kboot_orm::sqlite_bind_int(st3, 1, now);
-        let _ = kboot_orm::sqlite_bind_text(st3, 2, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st3, 3, group_id);
-        let _ = kboot_orm::sqlite_step(st3);
-        kboot_orm::sqlite_finalize(st3);
-    }
-    let st4, e4 = kboot_orm::db_prepare(db, "DELETE FROM top_msgs WHERE app_key=? AND conver_id=? AND channel_type=2");
-    if e4.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st4, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st4, 2, group_id);
-        let _ = kboot_orm::sqlite_step(st4);
-        kboot_orm::sqlite_finalize(st4);
-    }
-    committed = kboot_orm::db_commit(db).is_ok();
 }
 
 fn encode_group_pb_by_id(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:], out: u8[>..]&) {
@@ -874,6 +867,7 @@ fn send_message(db: const kboot_orm::Db&, app_key: const u8[:], sender_id: const
                 req_msg_id: const u8[:], sub_channel: const u8[:],
                 recipients_out: u8[>..]&, res: types::SentMsgResult&, inc_unread: bool = true) -> bool {
     res.ok = false;
+    res.replayed = false;
     let now = kboot_ddd::now_ms();
     types::make_conver_id(sender_id, target_id, channel_type, res.conver_id);
     if !kboot_orm::db_begin(db).is_ok() { return false; }
@@ -898,6 +892,7 @@ fn send_message(db: const kboot_orm::Db&, app_key: const u8[:], sender_id: const
             kboot_orm::sqlite_finalize(std);
             if dup {
                 recipients_out.clear();
+                res.replayed = true;
                 committed = kboot_orm::db_commit(db).is_ok();
                 res.ok = committed;
                 return committed;
@@ -966,13 +961,13 @@ fn send_message(db: const kboot_orm::Db&, app_key: const u8[:], sender_id: const
 
     // Update sender conversation (no unread increment; for groups, only if sender is still a member)
     if channel_type == 1 || (channel_type == 2 && is_member(db, app_key, target_id, sender_id)) {
-        upsert_conversation(db, app_key, sender_id, target_id, channel_type, sub_channel, res.msg_id[..], seq, now, false);
+        if !record_conversation(db, app_key, sender_id, target_id, channel_type, sub_channel, res.msg_id[..], seq, now, false) { return false; }
     }
 
     // Update recipient conversation(s) (unread += 1 unless inc_unread is false, e.g. kchat:sys)
     if channel_type == 1 || channel_type == 4 {
         if target_id != sender_id {
-            upsert_conversation(db, app_key, target_id, sender_id, channel_type, sub_channel, res.msg_id[..], seq, now, inc_unread, 0);
+            if !record_conversation(db, app_key, target_id, sender_id, channel_type, sub_channel, res.msg_id[..], seq, now, inc_unread, 0) { return false; }
         }
     } else if channel_type == 2 {
         let mention_all = inc_unread && (find(msg_content, "\"mention_all\":true") >= 0);
@@ -999,12 +994,15 @@ fn send_message(db: const kboot_orm::Db&, app_key: const u8[:], sender_id: const
                         mp = mend + 1;
                     }
                 }
-                upsert_conversation(db, app_key, ruid, target_id, 2, sub_channel, res.msg_id[..], seq, now, inc_unread, mtype_flag);
+                if !record_conversation(db, app_key, ruid, target_id, 2, sub_channel, res.msg_id[..], seq, now, inc_unread, mtype_flag) { return false; }
             }
             if nl < 0 { break; }
             pos = end + 1;
         }
     }
+
+    if push_delivery::should_enqueue(fcm::enabled(),inc_unread,channel_type,msg_type == types::MSG_SYS) &&
+       !push_outbox::enqueue(db,app_key,res.msg_id[..],now) { return false; }
 
     committed = kboot_orm::db_commit(db).is_ok();
     if !committed { return false; }
@@ -1274,10 +1272,15 @@ fn hide_message(db: const kboot_orm::Db&, app: const u8[:], uid: const u8[:], mi
 
 // File locations are derived from the authenticated tenant and original
 // sender, never from a client-provided path or a remote URL.
-fn attachment_path(app: const u8[:], sender: const u8[:], key: const u8[:], path: u8[>..]&) -> bool {
+fn valid_attachment(app: const u8[:], sender: const u8[:], key: const u8[:]) -> bool {
     if key.len != 32 || app.len == 0 || sender.len == 0 { return false; }
     for b in key { if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return false; } }
-    path.append("data/attachments/");
+    return true;
+}
+
+fn attachment_path(app: const u8[:], sender: const u8[:], key: const u8[:], path: u8[>..]&) -> bool {
+    if !valid_attachment(app, sender, key) || !kfs_store::local_directory("attachments", path) { return false; }
+    path.push('/');
     hex::encode(path, app);
     path.push('/');
     hex::encode(path, sender);
@@ -1288,7 +1291,7 @@ fn attachment_path(app: const u8[:], sender: const u8[:], key: const u8[:], path
 
 fn store_attachment(app: const u8[:], sender: const u8[:], bytes: const u8[:], key: u8[>..]&) -> bool {
     var nonce: u8[16] = [0; 16];
-    if bytes.len == 0 || bytes.len > 8388608 || !random_bytes(nonce[..]) { return false; }
+    if !kfs_store::valid_object_size(bytes.len) || !random_bytes(nonce[..]) { return false; }
     hex::encode(key, nonce[..]);
     if kfs_store::using_kfs() {
         return kfs_store::put_attachment(app, sender, key[..], bytes);
@@ -1308,8 +1311,9 @@ fn read_thumbnail(path: const u8[:], portrait: bool, out: u8[>..]&) -> bool {
 }
 
 fn read_thumbnail_attachment(app: const u8[:], sender: const u8[:], key: const u8[:], portrait: bool, out: u8[>..]&) -> bool {
+    out.clear();
+    if !valid_attachment(app, sender, key) { return false; }
     if kfs_store::using_kfs() {
-        out.clear();
         if !kfs_store::get_attachment(app, sender, key, out) || out.len > thumbnail::MAX_BYTES { out.clear(); return false; }
         let w,h = thumbnail::dimensions(out[..]);
         if w == 0 || (portrait && (w != h || w > 144)) { out.clear(); return false; }
@@ -1387,10 +1391,10 @@ fn load_latest_msg_down_pb(db: const kboot_orm::Db&, app_key: const u8[:], viewe
         var path: u8[>..] = [];
         if preview && mtype[..] != "kchat:img" { return false; }
         if !json_codec::body_str(mcontent[..], if preview { "thumbnail" } else { "url" }, ref) || !starts_with(ref[..], "attachment:") ||
-           !attachment_path(app_key, sid[..], ref[11..], path) { return false; }
+           !valid_attachment(app_key, sid[..], ref[11..]) { return false; }
         if preview { return read_thumbnail_attachment(app_key, sid[..], ref[11..], false, out); }
         if kfs_store::using_kfs() { return kfs_store::get_attachment(app_key, sid[..], ref[11..], out); }
-        return read_file(path[..], out);
+        return attachment_path(app_key, sid[..], ref[11..], path) && read_file(path[..], out);
     }
     let mtime = kboot_orm::sqlite_col_int(st, 7);
     let flags = kboot_orm::sqlite_col_int(st, 8) as! i32;
@@ -1405,12 +1409,12 @@ fn load_latest_msg_down_pb(db: const kboot_orm::Db&, app_key: const u8[:], viewe
 
 fn recall_message(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:]) -> bool {
     let st, err = kboot_orm::db_prepare(db,
-        "UPDATE messages SET is_recall = 1, msg_type = 'kchat:recallinfo', msg_content = '{\"recall\":true}' WHERE app_key = ? AND msg_id = ?");
+        "UPDATE messages SET is_recall = 1, msg_type = 'kchat:recallinfo', msg_content = '{\"recall\":true}' WHERE app_key = ? AND msg_id = ? RETURNING msg_id");
     if !err.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
-    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
 fn modify_message(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],

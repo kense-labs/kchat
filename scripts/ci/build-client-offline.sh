@@ -7,17 +7,24 @@ set -euo pipefail
 # The canonical sources are kept in the K build cache. They are never copied
 # into this repository or a vendor directory.
 
-if [[ $# == 0 ]]; then set -- k; fi
-compiler=("$@")
 ROOT_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 OUTPUT="$ROOT_DIR/build/kchat"
 LOG="$ROOT_DIR/build/.kchat-offline-build.log"
+build_flags=(--debug -O0)
+if [[ "${1:-}" == --release ]]; then
+    shift
+    OUTPUT="$ROOT_DIR/build/macos-arm64/bin/kchat"
+    LOG="$ROOT_DIR/build/.kchat-arm64-build.log"
+    build_flags=(-O2)
+fi
+if [[ $# == 0 ]]; then set -- k; fi
+compiler=("$@")
 NATIVE_ROOT=${KLANG_NATIVE_ROOT:-"$HOME/.klang/build/native"}
 
-mkdir -p "$ROOT_DIR/build"
+mkdir -p "$(dirname "$OUTPUT")"
 
 run_build() {
-    env "${compiler[@]}" build --locked --offline --debug main.k -O0 -o "$OUTPUT" 2>&1 | tee "$LOG"
+    env "${compiler[@]}" build --locked --offline "${build_flags[@]}" main.k -o "$OUTPUT" 2>&1 | tee "$LOG"
 }
 
 if run_build; then

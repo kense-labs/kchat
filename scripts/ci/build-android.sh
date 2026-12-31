@@ -8,6 +8,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+bash "$ROOT/scripts/ci/stage-kasr.sh" "$ROOT/build/kasr"
+export KMOBILE_BUNDLE_FILE="$ROOT/build/kasr/zh.tzf"
 VERSION="${VERSION:-0.2.29}"
 K_BIN="${K_BIN:-$(if [ -x "$ROOT/../klang/build/k" ]; then echo "$ROOT/../klang/build/k"; else command -v k; fi)}"
 KMOBILE_BIN="${KMOBILE_BIN:-$ROOT/../kmobile/build/kmobile}"
@@ -16,7 +18,7 @@ BUILD_TOOLS_DIR="${ANDROID_BUILD_TOOLS:-$(ls -d "$ANDROID_SDK"/build-tools/* 2>/
 JDK21_HOME="${JDK21_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
 
 export PATH="$(dirname "$K_BIN"):/opt/homebrew/bin:$HOME/.local/bin:$PATH"
-export K_BIN
+export K_BIN K_OFFLINE=1
 
 cd "$ROOT"
 
@@ -108,6 +110,8 @@ env -u JAVA_HOME "$KMOBILE_BIN" build --dir "$ROOT" --target android-apk-release
   --keystore "$KEYSTORE_PATH" --key-alias "$KEY_ALIAS"
 ARM64_APK="$ROOT/dist/KChat-v${VERSION}-android-arm64.apk"
 cp -f "$ROOT/build/mobile/android/app/build/outputs/apk/release/app-release.apk" "$ARM64_APK"
+
+python3 -B "$ROOT/scripts/ci/check-kasr.py" "$UNIV_APK" "$REL_AAB" "$ARM64_APK"
 
 # 6. Fail-closed verification: aapt2 manifest metadata + apksigner + jarsigner + SHA256
 verify_apk() {

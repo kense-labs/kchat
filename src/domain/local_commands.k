@@ -17,11 +17,11 @@ fn register(ops: cli_contract::Operation[>..]&) {
     cli_contract::add(ops, "screen.status", "Check screen capture access without requesting or capturing", "", false, false);
     cli_contract::add(ops, "screen.request", "Ask macOS for screen recording access without taking a screenshot", "", true, false);
     cli_contract::add(ops, "screen.capture", "Save a new local PNG using interactive selection or an explicit region (x, y, width, height)", "output:string,mode?:string,x?:integer,y?:integer,width?:integer,height?:integer", true, false);
-    cli_contract::add(ops, "voice.models", "List supported speech models and installation status", "", false, false);
-    cli_contract::add(ops, "voice.status", "Check local Whisper runtime and selected model", "model?:string", false, false);
-    cli_contract::add(ops, "voice.install", "Download a pinned speech model and verify its SHA-256", "model:string", true, false);
-    cli_contract::add(ops, "voice.uninstall", "Remove one local speech model", "model:string", true, false);
-    cli_contract::add(ops, "voice.transcribe", "Transcribe a local WAV using Whisper offline", "path:string,model?:string,language?:string", false, false);
+    cli_contract::add(ops, "voice.models", "List bundled KASR first, then optional legacy speech models", "", false, false);
+    cli_contract::add(ops, "voice.status", "Check bundled KASR or an explicitly selected model", "model?:string", false, false);
+    cli_contract::add(ops, "voice.install", "Download and verify an optional Whisper model", "model:string", true, false);
+    cli_contract::add(ops, "voice.uninstall", "Remove one optional Whisper model", "model:string", true, false);
+    cli_contract::add(ops, "voice.transcribe", "Offline KASR Mandarin by default. Supply a 16 kHz mono PCM16 WAV up to 60 seconds.", "path:string,model?:string,language?:string", false, false);
     cli_contract::add(ops, "translation.translate", "Translate via Zhipu or MyMemory (auto, zh, en, fa). Optional desktop draftKey correlates an asynchronous preview", "text:string,language?:string,draftKey?:string", true, false);
     cli_contract::add(ops, "updates.check", "Check the current platform release without downloading or installing", "", false, false);
 }
@@ -47,6 +47,14 @@ fn appearance_valid(accent: i64, font_size: i64) -> bool
     ensures valid_size: !result || (font_size >= 0 && font_size <= 2)
 {
     return accent >= 0 && accent <= 5 && font_size >= 0 && font_size <= 2;
+}
+
+fn use_kasr(has_model: bool, requests_kasr: bool) -> bool
+    ensures default_model: has_model || result
+    ensures explicit_model: !has_model || result == requests_kasr
+    ensures legacy_opt_in: result || (has_model && !requests_kasr)
+{
+    return !has_model || requests_kasr;
 }
 
 fn simple_path(path: const u8[:]) -> bool {
