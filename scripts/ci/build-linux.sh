@@ -13,7 +13,7 @@ STAGE="${KCHAT_STAGE:-$(if [ -d /kchat-cross ]; then printf '%s' /kchat-cross; e
 source "$(dirname "$0")/native-gfx.sh"
 gfx_require_stage "$STAGE"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.29}"
+VERSION="${VERSION:-0.2.30}"
 OUT="$STAGE/linux-$ARCH"
 DIST="$STAGE/dist"
 mkdir -p "$OUT/cmake" "$OUT/bin" "$DIST"
