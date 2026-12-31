@@ -6545,6 +6545,15 @@ fn composer_caret_cluster(st: const chat_state::KChatState&) -> i64 {
     return index + p_clusters;
 }
 
+const UPDATE_POPOVER_ID: i64 = 29501;
+
+fn background_caret_visible(focused: bool, blink_on: bool, update_visible: bool) -> bool
+    ensures covered: !update_visible || !result
+    ensures restored: update_visible || (result == (focused && blink_on))
+{
+    return focused && blink_on && !update_visible;
+}
+
 // Use measured grapheme positions for both the caret and IME candidate area.
 fn input_caret_and_clip(ui: const kgpui::Elements&, tree: const kgpui::Tree&, st: const chat_state::KChatState&,
                         field: i32, dpi: f32, index: i64, out_caret: kgpui::Rect&, out_clip: kgpui::Rect&) -> bool {
@@ -9280,7 +9289,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                 if st.update_popover_open && st.modal == chat_state::MODAL_NONE &&
                    (st.update_state == chat_state::UPD_AVAILABLE || st.update_state == chat_state::UPD_DOWNLOADING ||
                     st.update_state == chat_state::UPD_READY_RESTART || st.update_state == chat_state::UPD_ERROR) {
-                       let upa = motion::sample_popover_open(29501);
+                       let upa = motion::sample_popover_open(UPDATE_POPOVER_ID);
                        let pop_w: f32 = 316.0;
                        let pop_surf = if p.dark { theme::hex(0x1b1c22) } else { p.card };
                        let pop_ctrl = if p.dark { theme::hex(0x23252d) } else { theme::hex(0xf0f2f6) };
@@ -9290,7 +9299,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                        let is_err = st.update_state == chat_state::UPD_ERROR;
                        let dot_col = if is_ready { p.green_ink } else if is_err { p.danger } else { p.primary };
                        let _ = shell.child(root, kgpui::div(29500).absolute().inset(0.0).on_click(ACT_DISMISS_UPDATE), "", "DismissUpdatePopover");
-                       let _ = shell.container(root, elevate_popover(kgpui::div(29501).absolute()
+                       let _ = shell.container(root, elevate_popover(kgpui::div(UPDATE_POPOVER_ID).absolute()
                            .left(dp(RAIL_W + 10.0 - 6.0 * (1.0 - upa), dpi)).bottom(dp(56.0, dpi))
                            .w(dp(pop_w, dpi)).column(dp(10, dpi)).padding(dp(14, dpi), dp(14, dpi))
                            .rounded(dp(12, dpi)).bg(kgpui::rgba(pop_surf))

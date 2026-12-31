@@ -3470,6 +3470,29 @@ fn main() {
         assert(bounds_of(utree, 1043).w == 24 && bounds_of(utree, 1044).w > 10);
         assert(bounds_of(utree, 29510).w > 200 && bounds_of(utree, 29511).w > 100);
 
+        // The GPU caret blinks after the tree paints. Hiding the download
+        // panel must restore the focused composer while the transfer continues.
+        var update_scene = kgpui::Scene { .. };
+        var update_ws = ws_client::WsClient { .. };
+        var update_field = kchat_ui::FLD_COMPOSER;
+        for step in 3 {
+            if step == 1 { assert(kchat_ui::handle_action(ust, update_ws, update_field, kchat_ui::ACT_DISMISS_UPDATE)); }
+            if step == 2 { assert(kchat_ui::handle_action(ust, update_ws, update_field, kchat_ui::ACT_TOGGLE_UPDATE_POPOVER)); }
+            assert(ust.update_state == chat_state::UPD_DOWNLOADING && update_field == kchat_ui::FLD_COMPOSER);
+            assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, update_field, 1.0));
+            var update_visible = false;
+            assert(uui.paint_elements_with(utree, ustate, update_scene, 1.0) { sc, idx, node =>
+                let _ = sc;
+                let _ = idx;
+                if node.id == kchat_ui::UPDATE_POPOVER_ID { update_visible = true; }
+                true
+            });
+            assert(update_visible == (step != 1));
+            assert(kchat_ui::background_caret_visible(true, true, update_visible) == (step == 1));
+            assert(!kchat_ui::background_caret_visible(false, true, update_visible));
+            assert(!kchat_ui::background_caret_visible(true, false, update_visible));
+        }
+
         // Ready-to-restart state: emerald restart icon (106) above Settings + Restart CTA in popover
         ust.update_state = chat_state::UPD_READY_RESTART;
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ust, kchat_ui::FLD_NONE, 1.0));

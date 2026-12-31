@@ -3782,9 +3782,11 @@ fn main() {
                 }
             }
             var modal_split: i64 = -1;
+            var update_visible = false;
             let shadow_scale: f32 = if ui_dpi > 1.0 { 1.0 / ui_dpi } else { 1.0 };
             assert(elements.paint_elements_with(tree, host.state, scene, shadow_scale) { sc, idx, node =>
                 let _ = idx;
+                if node.id == kchat_ui::UPDATE_POPOVER_ID { update_visible = true; }
                 if voice::is_active_phase(st.voice_phase) && (node.id == voice_meter::INDICATOR ||
                    (node.id >= voice_meter::FIRST_BAR && node.id < voice_meter::FIRST_BAR + voice_meter::BAR_COUNT)) {
                     voice_meter::paint(sc, node.id, node.bounds, node.mask, st.voice_levels[..], st.voice_phase,
@@ -3947,7 +3949,8 @@ fn main() {
                 else if st.faces_open { active_field == kchat_ui::FLD_FACE_SEARCH }
                 else { !st.quick_open && !st.screenshot_menu_open && st.message_menu.len == 0 && st.menu_target.len == 0 };
             let show_input_caret = active_field != kchat_ui::FLD_NONE && active_field != kchat_ui::FLD_COMPOSER && has_caret && caret_clip.h > 0 && caret_unoccluded;
-            if (show_composer_caret || (show_input_caret && !in_modal_field)) && st.window_focused && kchat_ui::ui_motion.caret_on {
+            if (show_composer_caret || (show_input_caret && !in_modal_field)) &&
+               kchat_ui::background_caret_visible(st.window_focused, kchat_ui::ui_motion.caret_on, update_visible) {
                 let draw_clip = if show_composer_caret { field_clip } else { caret_clip };
                 scene.draw(draw_clip, caret, theme::accent_color(st.accent, st.dark), kgpui::Paint.Fill { 0 });
             }
@@ -3967,7 +3970,7 @@ fn main() {
                 if n.id == 580 + st.settings_page { settings_clip = n.bounds; }
                 if n.id == 230 { messages_clip = n.bounds; }
                 if n.id == 212 { list_clip = n.bounds; }
-                if n.id == 24001 || n.id == 24803 || n.id == 29001 || n.id == 29100 || n.id == 29501 || n.id == 29601 || n.id == 71000 { popup = n.bounds; }
+                if n.id == 24001 || n.id == 24803 || n.id == 29001 || n.id == 29100 || n.id == kchat_ui::UPDATE_POPOVER_ID || n.id == 29601 || n.id == 71000 { popup = n.bounds; }
                 if n.id == 27924 { pill = n.bounds; }
             }
             if details.w > 0 && details.x > messages_clip.x { messages_clip.w = details.x - messages_clip.x; }

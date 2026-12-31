@@ -131,6 +131,8 @@ check_contract main updater::can_stage_weights allowed_targets
 check_contract main voice_meter::sample_index inside
 check_contract main voice_meter::sample_index newest
 check_contract main kchat_ui::caption_height windows_row
+check_contract main kchat_ui::background_caret_visible covered
+check_contract main kchat_ui::background_caret_visible restored
 check_contract main kchat_ui::compact_voice_tools narrow_recording
 check_contract main kchat_ui::voice_wave_width lower_bound
 check_contract main kchat_ui::voice_wave_width upper_bound
