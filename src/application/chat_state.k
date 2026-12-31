@@ -2117,7 +2117,7 @@ fn apply_qr_create_result(st: KChatState&, ok: bool, ticket_id: const u8[:], pol
     let code_n = if code.len > 16 { 16 } else { code.len };
     if code_n > 0 { st.qr_verify_code.append(code[..code_n]); }
     st.qr_pending = st.qr_side > 0;
-    st.qr_expires_ms = ws_client::mono_ms() + 120000;
+    st.qr_expires_ms = ws_client::mono_ms() + qr_login_payload::TTL_MS;
     st.qr_last_poll_ms = 0;
     st.qr_poll_seq += 1;
     st.qr_ui_state.clear();
@@ -2166,6 +2166,20 @@ fn apply_qr_poll_result(st: KChatState&, wsc: ws_client::WsClient&, seq: i64, ti
         return true;
     }
     return false;
+}
+
+fn show_qr_login_tab(st: KChatState&) -> bool {
+    if st.session.active { return false; }
+    st.qr_login_tab = true;
+    if !st.qr_pending && !st.qr_create_pending { return start_qr_login(st); }
+    return true;
+}
+
+fn show_wallet_login_tab(st: KChatState&) {
+    if st.session.active { return; }
+    cancel_qr_login(st, true);
+    st.qr_login_tab = false;
+    st.qr_ui_state.clear();
 }
 
 fn tick_qr_login(st: KChatState&) {

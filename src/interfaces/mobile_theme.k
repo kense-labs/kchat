@@ -27,6 +27,7 @@ import src.application.mobile_group_edit;
 import src.application.mobile_members;
 import src.application.mobile_devices;
 import src.application.mobile_contacts;
+import src.application.mobile_qr_login;
 import src.application.ordered_forward;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
@@ -455,15 +456,7 @@ root struct MobileUiState {
     wallet_backup_req: i32 = 0,
     qr_album_pick: bool = false,
     qr_album_req: i32 = 0,
-    qr_decode_seq: i64 = 0,
-    qr_scan_seq: i64 = 0,
-    qr_authorizing: bool = false,
-    qr_ticket: u8[..32] = "",
-    qr_device: u8[..64] = "",
-    qr_origin: u8[..256] = "",
-    qr_verify: u8[..8] = "",
-    qr_expires_time: i64 = 0,
-    qr_status: u8[..128] = "",
+    qr_login: mobile_qr_login::Flow = mobile_qr_login::Flow { .. },
     attachment_ordinal: i64 = 0,
     motion:             mobile_motion::MotionState = mobile_motion::MotionState { .. },
     intro_active:       bool                 = false,

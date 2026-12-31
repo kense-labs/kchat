@@ -971,8 +971,8 @@ fn render_qr_scan_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
         message::tr(zh, "Album scan is available. Upgrade the host for live camera.", "相册扫码可用，升级宿主支持实时取景")
     };
     mobile_kmob::text(fb, 24, by + box / 2 - 16, ui.w - 48, 32, hint, 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    if ui.qr_status.len > 0 {
-        mobile_kmob::text(fb, 24, by + box + 12, ui.w - 48, 24, ui.qr_status[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    if ui.qr_login.status.len > 0 {
+        mobile_kmob::text(fb, 24, by + box + 12, ui.w - 48, 24, ui.qr_login.status[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     }
     let album = message::tr(zh, "Choose a QR image from album", "从相册选择二维码图片");
     mobile_kmob::rect(fb, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, 10, p.primary);
@@ -987,10 +987,10 @@ fn render_qr_confirm_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
     let y0 = mobile_theme::draw_nav_header(fb, p, ui, message::tr(zh, "Confirm login", "确认登录"), rtl);
     mobile_kmob::text(fb, 24, y0 + 24, ui.w - 48, 32, message::tr(zh, "Sign in to KChat Desktop?", "登录桌面版 KChat？"), 20, 700, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    mobile_kmob::text(fb, 24, y0 + 68, ui.w - 48, 22, ui.qr_device[..], 15, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    mobile_kmob::text(fb, 24, y0 + 94, ui.w - 48, 20, ui.qr_origin[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, false, true);
-    mobile_kmob::text(fb, 24, y0 + 132, ui.w - 48, 44, ui.qr_verify[..], 28, 700, p.primary, mobile_kmob::ALIGN_CENTER, true, false, true);
-    var left = ui.qr_expires_time - ui.now_ms;
+    mobile_kmob::text(fb, 24, y0 + 68, ui.w - 48, 22, ui.qr_login.device[..], 15, 500, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::text(fb, 24, y0 + 94, ui.w - 48, 20, ui.qr_login.origin[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, false, true);
+    mobile_kmob::text(fb, 24, y0 + 132, ui.w - 48, 44, ui.qr_login.verify[..], 28, 700, p.primary, mobile_kmob::ALIGN_CENTER, true, false, true);
+    var left = ui.qr_login.expires_time - ui.now_ms;
     if left < 0 { left = 0; }
     var clock: u8[>..] = [];
     clock.append(message::tr(zh, "Expires in ", "剩余 "));
@@ -1002,7 +1002,7 @@ fn render_qr_confirm_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_them
     let no_l = message::tr(zh, "Cancel", "取消");
     mobile_kmob::rect(fb, 32, y0 + 276, ui.w - 64, 48, 10, p.primary);
     mobile_kmob::text(fb, 32, y0 + 276, ui.w - 64, 48, ok_l, 16, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    if !ui.qr_authorizing {
+    if !ui.qr_login.authorizing {
         mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_CONFIRM_LOGIN, 0, 32, y0 + 276, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_ok", ok_l);
     }
     mobile_kmob::rect(fb, 32, y0 + 336, ui.w - 64, 48, 10, p.tonal);

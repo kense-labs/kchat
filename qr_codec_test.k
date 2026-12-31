@@ -3,6 +3,7 @@ import src.domain.mobile_qr;
 import src.domain.qr_decode;
 import src.domain.qr_login_payload;
 import src.domain.image_decode;
+import src.domain.qr_album;
 
 fn fill_payload(n: i64, out: u8[>..]&) {
     out.clear();
@@ -269,6 +270,9 @@ fn test_album_png() {
     assert(image_decode::decode_album(png[..], decoded, dw, dh) && dw == w && dh == h);
     var text: u8[>..] = [];
     assert(qr_decode::decode_qr_rgba(decoded[..], dw, dh, text) && text[..] == payload[..]);
+    var album_text: u8[>..] = [];
+    assert(qr_album::recognize(png[..], album_text) && album_text[..] == payload[..]);
+    assert(!qr_album::acceptable_size(0) && qr_album::acceptable_size(1));
     var junk: u8[>..] = [];
     junk.append([0x89, 'P', 'N', 'G']);
     assert(!image_decode::decode_album(junk[..], decoded, dw, dh));

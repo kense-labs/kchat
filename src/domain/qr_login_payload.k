@@ -7,6 +7,7 @@ import std;
 const LINK_PREFIX: const u8[:] = "kchat://qr-login/";
 const TICKET_LEN: i64 = 24;
 const PAYLOAD_MAX: i64 = 154;
+const TTL_MS: i64 = 120000;
 
 fn alnum_byte(c: u8) -> bool
     ensures letters: result == ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))

@@ -81,3 +81,29 @@ fn export_desktop(st: chat_state::KChatState&, destination: const u8[:], path: u
     let org = if st.session.active { st.session.org_id[..] } else { chat_state::login_route(st) };
     return device_vault::export_backup(dir[..],server,org,"desktop",path,destination);
 }
+
+fn export_mobile(st: const chat_state::KChatState&, platform: const u8[:], path: u8[>..]&) -> bool {
+    path.clear();
+    if st.session.active || !st.device_form || st.device_setup { return false; }
+    return device_vault::export_backup(preferences::directory(), trim(st.in_server[..]),
+        chat_state::login_route(st), platform, path, "");
+}
+
+fn read_picked_backup(source: const u8[:], backup: u8[>..]&) -> bool {
+    backup.clear();
+    return device_vault::read_backup(source, backup) && backup.len == 148;
+}
+
+fn start_mobile_restore(st: chat_state::KChatState&, worker: async_net::Worker&,
+                        platform: const u8[:], backup: const u8[:]) -> bool {
+    if backup.len != 148 || !st.device_form || st.session.active || st.wallet_pending { return false; }
+    if !async_net::request_wallet_import_bytes(worker, trim(st.in_server[..]), chat_state::login_route(st),
+            platform, preferences::directory(), backup, st.in_password[..]) {
+        chat_state::set256(st.auth_error, message::tr(st.zh, "Enter the backup password and retry.", "请输入备份密码后重试。"));
+        chat_state::clear_wallet_input(st);
+        return false;
+    }
+    st.auth_error.clear();
+    chat_state::clear_wallet_input(st);
+    return true;
+}

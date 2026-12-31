@@ -25,8 +25,7 @@ import src.infrastructure.dictation;
 import ffi;
 import kasr;
 import src.infrastructure.updater;
-import src.domain.image_decode;
-import src.domain.qr_decode;
+import src.domain.qr_album;
 
 // Request kinds
 const REQ_SHUTDOWN:      i32 = 0;
@@ -573,14 +572,9 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
         } else if req.kind == REQ_QR_ALBUM_DECODE {
             var resp = NetResp { kind: RESP_QR_ALBUM_DECODE, seq: req.seq, done: true, .. };
             var bytes: u8[>..] = [];
-            var rgba: u8[>..] = [];
             var text: u8[>..] = [];
-            var w: i64 = 0;
-            var h: i64 = 0;
             let path = req.payload[..];
-            if path.len > 0 && read_file(path, bytes) && bytes.len > 0 && bytes.len <= 20971520 &&
-               image_decode::decode_album(bytes[..], rgba, w, h) &&
-               qr_decode::decode_qr_rgba(rgba[..], w, h, text) {
+            if path.len > 0 && read_file(path, bytes) && qr_album::recognize(bytes[..], text) {
                 resp.ok = true;
                 cpy512(resp.text, text[..]);
             } else {
@@ -1346,7 +1340,7 @@ fn request_qr_poll(w: Worker&, server_url: const u8[:], app_key: const u8[:],
 }
 
 fn request_qr_album_decode(w: Worker&, bytes: const u8[:]) -> bool {
-    if !w.started || w.att_tmp_dir.len == 0 || bytes.len == 0 || bytes.len > 20971520 { return false; }
+    if !w.started || w.att_tmp_dir.len == 0 || !qr_album::acceptable_size(bytes.len) { return false; }
     w.qr_seq += 1;
     let dpath = str(w.att_tmp_dir[..], "/qr-", w.qr_seq, ".bin");
     if !write_file(dpath, bytes) { return false; }

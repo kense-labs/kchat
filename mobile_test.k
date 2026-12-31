@@ -3,6 +3,7 @@
 import std;
 import tests.application.push_registration;
 import tests.application.mobile_recovery;
+import tests.application.mobile_qr_login;
 import src.application.update_status;
 import channel;
 import net;
@@ -3436,6 +3437,7 @@ fn main() {
     push_registration_test::run();
     mobile_recovery_test::run();
     test_mobile_qr();
+    mobile_qr_login_test::check_origin();
     test_mobile_nickname();
     test_mobile_wallet_scope();
     test_inline_editor();

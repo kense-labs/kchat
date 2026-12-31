@@ -7,7 +7,7 @@ report=$(mktemp -d build/proofs.XXXXXXXX)
 echo "Native proof reports in $report"
 "$compiler" --version | tee "$report/version"
 for entry in src/domain/push_registration.k server/domain/admin_page.k src/domain/outbox.k src/domain/retry.k src/domain/settings_sync.k src/domain/device_wallet.k \
-             src/domain/mobile_motion.k src/domain/mobile_qr.k server_main.k main.k cli_main.k mobile_main.k \
+    src/domain/mobile_motion.k src/domain/mobile_qr.k src/domain/qr_login_payload.k server/domain/wallet_login.k server/domain/qr_login.k server_main.k main.k cli_main.k mobile_main.k \
              storage_test.k outbox_test.k plugin_test.k push_test.k observability_test.k device_wallet_test.k \
              e2e_live.k soak_live.k soak_test.k lan_live.k plugin_live.k push_live.k mobile_test.k mobile_alert_test.k ui_test.k update_e2e.k \
              android_ui_live.k android_live.k perf_state_test.k cli_admin_test.k cli_local_test.k dictation_test.k; do
@@ -68,6 +68,21 @@ check_contract main update_status::checked_status honest
 check_contract mobile_main mobile_profile::accepts no_stale
 check_contract mobile_main mobile_qr::side_for reject
 check_contract mobile_main mobile_qr::complete layout
+check_contract qr_login_payload qr_login_payload::payload_len_ok bounded
+check_contract qr_login_payload qr_login_payload::payload_len_ok reject
+check_contract mobile_main qr_album::acceptable_size exact
+check_contract mobile_main mobile_qr_login::origin_gate reject_foreign
+check_contract mobile_main mobile_qr_login::origin_gate empty_ok
+check_contract mobile_main mobile_qr_login::origin_gate matched_ok
+check_contract wallet_login wallet_login::secret_present empty_rejected
+check_contract wallet_login wallet_login::secret_present matched_required
+check_contract wallet_login wallet_login::may_claim exact
+check_contract wallet_login wallet_login::may_consume exact
+check_contract wallet_login wallet_login::signature_ready bounded
+check_contract qr_login qr_login::may_authorize exact
+check_contract qr_login qr_login::may_claim exact
+check_contract qr_login qr_login::payload_size_ok bounded
+check_contract qr_login qr_login::expired exact
 check_contract main voice_note::may_capture mac_authorized
 check_contract main voice_note::valid_pcm exact
 check_contract mobile_motion mobile_motion::lerp_i32 at_zero

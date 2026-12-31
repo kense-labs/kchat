@@ -1278,14 +1278,11 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         return true;
     }
     if action == ACT_QR_TAB && !st.session.active {
-        st.qr_login_tab = true;
-        if !st.qr_pending && !st.qr_create_pending { let _ = chat_state::start_qr_login(st); }
+        let _ = chat_state::show_qr_login_tab(st);
         return true;
     }
     if action == ACT_WALLET_TAB && !st.session.active {
-        chat_state::cancel_qr_login(st, true);
-        st.qr_login_tab = false;
-        st.qr_ui_state.clear();
+        chat_state::show_wallet_login_tab(st);
         return true;
     }
     if action == ACT_QR_REFRESH && !st.session.active {

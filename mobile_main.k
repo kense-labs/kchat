@@ -16,7 +16,7 @@ import src.domain.mobile_nav;
 import src.domain.mobile_input;
 import src.domain.mobile_motion;
 import src.domain.mobile_qr;
-import src.domain.qr_login_payload;
+import src.domain.qr_album;
 import src.domain.release_info;
 import src.infrastructure.preferences;
 import src.infrastructure.attachments;
@@ -25,7 +25,7 @@ import src.infrastructure.updater;
 import src.infrastructure.api_client;
 import src.infrastructure.ws_client;
 import src.infrastructure.async_net;
-import src.infrastructure.device_vault;
+import src.application.wallet_backup;
 import src.application.mobile_media;
 import src.application.draft_transfer;
 import src.application.chat_state;
@@ -45,6 +45,7 @@ import src.application.settings_delivery;
 import src.application.mobile_group_edit;
 import src.application.mobile_members;
 import src.application.mobile_devices;
+import src.application.mobile_qr_login;
 import src.application.mobile_contacts;
 import src.application.mobile_drafts;
 import src.application.mobile_session;
@@ -1470,15 +1471,9 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_LOGIN_WALLET {
         focus_field(mobile_theme::MFLD_NONE);
         if g_ui.wallet_backup.len > 0 {
-            if !g_st.device_form || g_st.session.active || g_st.wallet_pending { return; }
-            if async_net::request_wallet_import_bytes(g_net,trim(g_st.in_server[..]),chat_state::login_route(g_st),
-                mobile_host::wallet_platform(),preferences::directory(),g_ui.wallet_backup[..],g_st.in_password[..]) {
+            if wallet_backup::start_mobile_restore(g_st, g_net, mobile_host::wallet_platform(), g_ui.wallet_backup[..]) {
                 g_ui.wallet_import_seq = g_net.wallet_import_seq;
-                g_st.auth_error.clear();
-            } else {
-                chat_state::set256(g_st.auth_error,message::tr(g_st.zh,"Enter the backup password and retry.","请输入备份密码后重试。"));
             }
-            chat_state::clear_wallet_input(g_st);
         } else { let _ = chat_state::submit_device(g_st,mobile_host::wallet_platform()); }
         mobile_host::haptic(1);
         return;
@@ -1495,7 +1490,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_WALLET_EXPORT {
         if g_st.session.active || !g_st.device_form || g_st.device_setup || g_ui.wallet_backup.len > 0 { return; }
         var backup_path: u8[>..] = [];
-        if device_vault::export_backup(preferences::directory(), trim(g_st.in_server[..]), chat_state::login_route(g_st), mobile_host::wallet_platform(), backup_path) &&
+        if wallet_backup::export_mobile(g_st, mobile_host::wallet_platform(), backup_path) &&
            mobile_host::share_file(backup_path[..], "application/octet-stream") {
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Encrypted backup ready", "加密备份已准备好"));
         } else {
@@ -2251,7 +2246,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_OPEN_QR_SCAN {
         g_ui.quick_menu_open = false;
         if !g_st.session.active { return; }
-        g_ui.qr_status.clear();
+        g_ui.qr_login.status.clear();
         let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_QR_SCAN);
         if mobile_host::qr_scan_supported() {
             g_pending_perm_action = 4;
@@ -2269,11 +2264,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_QR_CONFIRM_LOGIN {
-        if g_ui.qr_authorizing || g_ui.qr_ticket.len == 0 || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_CONFIRM { return; }
-        if async_net::request_qr_phone(g_net, async_net::REQ_QR_AUTHORIZE, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_ui.qr_ticket[..]) {
-            g_ui.qr_authorizing = true;
-            g_ui.qr_scan_seq = g_net.qr_seq;
-        }
+        if mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_CONFIRM { return; }
+        let _ = mobile_qr_login::start_authorize(g_ui.qr_login, g_net, g_st);
         return;
     }
     if action == mobile_theme::ACT_QR_CANCEL_LOGIN {
@@ -3406,17 +3398,17 @@ fn pump_runtime() {
         } else if nresp.kind == async_net::RESP_AUTH_START && nresp.seq == g_net.auth_seq {
             chat_state::apply_device_result(g_st, nresp.ok, nresp.arg1[..], nresp.arg2[..], nresp.status[..], nresp.text[..], nresp.err[..], nresp.auth.address[..], nresp.flag_a, mobile_host::wallet_platform());
 
-        } else if nresp.kind == async_net::RESP_QR_ALBUM_DECODE && nresp.seq == g_ui.qr_decode_seq {
+        } else if nresp.kind == async_net::RESP_QR_ALBUM_DECODE && nresp.seq == g_ui.qr_login.decode_seq {
             handle_qr_album_text(nresp.ok, nresp.text[..]);
-        } else if nresp.kind == async_net::RESP_QR_SCAN && nresp.seq == g_ui.qr_scan_seq {
+        } else if nresp.kind == async_net::RESP_QR_SCAN && nresp.seq == g_ui.qr_login.scan_seq {
             handle_qr_scan_result(nresp);
-        } else if nresp.kind == async_net::RESP_QR_AUTHORIZE && nresp.seq == g_ui.qr_scan_seq {
-            g_ui.qr_authorizing = false;
+        } else if nresp.kind == async_net::RESP_QR_AUTHORIZE && nresp.seq == g_ui.qr_login.scan_seq {
+            g_ui.qr_login.authorizing = false;
             if nresp.ok {
                 leave_qr_login(false);
                 chat_state::notify_toast(g_st, message::tr(g_st.zh, "Desktop signed in", "已登录桌面版"));
             } else {
-                chat_state::notify_toast(g_st, qr_error_text(nresp.err[..]));
+                chat_state::notify_toast(g_st, mobile_qr_login::error_text(g_st.zh, nresp.err[..]));
             }
         } else if nresp.kind == async_net::RESP_WALLET_POLL && nresp.seq == g_net.auth_seq {
             if chat_state::apply_wallet_poll_result(g_st, g_wsc, nresp.ok, nresp.status[..], nresp.auth, nresp.arg2[..]) {
@@ -4304,7 +4296,7 @@ fn read_album_bytes(path: const u8[:], out: u8[>..]&) -> bool {
     if path.len == 0 || path.len > 1024 { return false; }
     if stat_kind(path, false) != 1 { return false; }
     let size = stat_size(path, false);
-    if size <= 0 || size > 20971520 { return false; }
+    if !qr_album::acceptable_size(size) { return false; }
     return read_file(path, out) && out.len == size;
 }
 
@@ -4317,18 +4309,11 @@ fn leave_qr_scan() {
 }
 
 fn clear_qr_confirm() {
-    g_ui.qr_authorizing = false;
-    g_ui.qr_ticket.clear();
-    g_ui.qr_device.clear();
-    g_ui.qr_origin.clear();
-    g_ui.qr_verify.clear();
-    g_ui.qr_expires_time = 0;
+    mobile_qr_login::clear_confirm(g_ui.qr_login);
 }
 
 fn leave_qr_login(cancel_remote: bool) {
-    if cancel_remote && g_ui.qr_ticket.len > 0 && g_st.session.active {
-        let _ = async_net::request_qr_phone(g_net, async_net::REQ_QR_CANCEL, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_ui.qr_ticket[..]);
-    }
+    if cancel_remote { mobile_qr_login::cancel_remote(g_ui.qr_login, g_net, g_st); }
     leave_qr_scan();
     clear_qr_confirm();
     for _ in 4 {
@@ -4342,27 +4327,20 @@ fn cancel_qr_login() {
     leave_qr_login(true);
 }
 
-fn qr_error_text(err: const u8[:]) -> const u8[:] {
-    if find(err, "expired") >= 0 || find(err, "not found") >= 0 {
-        return message::tr(g_st.zh, "QR code expired", "二维码已过期");
+fn toast_qr_verdict(verdict: i32, err: const u8[:]) {
+    if verdict == mobile_qr_login::REJECT_PAYLOAD {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Not a desktop login QR code", "不是桌面登录二维码"));
+        return;
     }
-    if find(err, "another account") >= 0 {
-        return message::tr(g_st.zh, "QR code was scanned by another account", "二维码已被其他账号扫描");
+    if verdict == mobile_qr_login::REJECT_ORIGIN {
+        chat_state::notify_toast(g_st, message::tr(g_st.zh, "This QR code belongs to another server", "该二维码属于另一台服务器，与当前登录服务器不一致"));
+        return;
     }
-    if find(err, "no longer") >= 0 || find(err, "cannot be") >= 0 || find(err, "not allowed") >= 0 {
-        return message::tr(g_st.zh, "QR code was already used", "二维码已被使用");
-    }
-    return message::tr(g_st.zh, "Desktop login failed", "桌面登录失败");
-}
-
-fn begin_qr_scan(ticket: const u8[:]) {
-    if !async_net::request_qr_phone(g_net, async_net::REQ_QR_SCAN, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], ticket) {
+    if verdict == mobile_qr_login::REJECT_OFFLINE {
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot reach the server", "无法连接服务器"));
         return;
     }
-    g_ui.qr_scan_seq = g_net.qr_seq;
-    g_ui.qr_ticket.clear();
-    g_ui.qr_ticket.append(ticket);
+    chat_state::notify_toast(g_st, mobile_qr_login::error_text(g_st.zh, err));
 }
 
 fn handle_qr_album_text(ok: bool, text: const u8[:]) {
@@ -4371,35 +4349,16 @@ fn handle_qr_album_text(ok: bool, text: const u8[:]) {
         chat_state::notify_toast(g_st, message::tr(g_st.zh, "No QR code found in that image", "未在图片中识别到二维码"));
         return;
     }
-    var ticket: u8[>..] = [];
-    var origin: u8[>..] = [];
-    if !qr_login_payload::parse_payload(text, ticket, origin) {
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "Not a desktop login QR code", "不是桌面登录二维码"));
-        return;
-    }
-    if origin.len > 0 && !qr_login_payload::same_origin(origin[..], g_st.session.server_url[..]) {
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "This QR code belongs to another server", "该二维码属于另一台服务器，与当前登录服务器不一致"));
-        return;
-    }
-    begin_qr_scan(ticket[..]);
+    let verdict = mobile_qr_login::start_scan(g_ui.qr_login, g_net, g_st, text);
+    if verdict != mobile_qr_login::ACCEPT { toast_qr_verdict(verdict, ""); }
 }
 
 fn handle_qr_scan_result(nresp: const async_net::NetResp&) {
-    if !nresp.ok {
-        chat_state::notify_toast(g_st, qr_error_text(nresp.err[..]));
+    let verdict = mobile_qr_login::apply_scan(g_ui.qr_login, g_net, g_st, nresp);
+    if verdict != mobile_qr_login::ACCEPT {
+        toast_qr_verdict(verdict, nresp.err[..]);
         return;
     }
-    if nresp.arg2.len > 0 && !qr_login_payload::same_origin(nresp.arg2[..], g_st.session.server_url[..]) {
-        let _ = async_net::request_qr_phone(g_net, async_net::REQ_QR_CANCEL, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], nresp.arg1[..]);
-        chat_state::notify_toast(g_st, message::tr(g_st.zh, "This QR code belongs to another server", "该二维码属于另一台服务器，与当前登录服务器不一致"));
-        return;
-    }
-    g_ui.qr_device.clear(); g_ui.qr_device.append(nresp.source_name[..]);
-    g_ui.qr_origin.clear(); g_ui.qr_origin.append(nresp.arg2[..]);
-    g_ui.qr_expires_time = nresp.num_a;
-    var code: u8[>..] = [];
-    qr_login_payload::verify_code(g_ui.qr_ticket[..], code);
-    g_ui.qr_verify.clear(); g_ui.qr_verify.append(code[..]);
     leave_qr_scan();
     let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_QR_CONFIRM);
 }
@@ -4422,9 +4381,8 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
             chat_state::notify_toast(g_st, message::tr(g_st.zh, "Cannot start QR recognition", "无法开始识别二维码"));
             return 0;
         }
-        g_ui.qr_decode_seq = g_net.qr_seq;
-        g_ui.qr_status.clear();
-        g_ui.qr_status.append(message::tr(g_st.zh, "Recognizing…", "正在识别…"));
+        g_ui.qr_login.decode_seq = g_net.qr_seq;
+        mobile_qr_login::set_status(g_ui.qr_login, message::tr(g_st.zh, "Recognizing…", "正在识别…"));
         return 1;
     }
     if g_ui.wallet_backup_pick && req_id == g_ui.wallet_backup_req {
@@ -4436,7 +4394,7 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
         var source: u8[>..] = [];
         copy_c_utf8(utf8_ptr,len,source);
         var backup: u8[>..] = [];
-        if device_vault::read_backup(source[..],backup) && backup.len == 148 {
+        if wallet_backup::read_picked_backup(source[..], backup) {
             chat_state::clear_wallet_input(g_st);
             g_ui.wallet_backup.clear();
             g_ui.wallet_backup.append(backup[..]);
@@ -4519,8 +4477,7 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
         if perm_id == mobile_host::PERM_MICROPHONE { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Microphone permission denied", "未授予麦克风权限")); }
         else if perm_id == mobile_host::PERM_CAMERA { chat_state::notify_toast(g_st, message::tr(g_st.zh, "Camera permission denied", "未授予相机权限")); }
         if pend == 4 {
-            g_ui.qr_status.clear();
-            g_ui.qr_status.append(message::tr(g_st.zh, "Camera permission denied. Use album scan.", "相机权限未授予，请使用相册识别"));
+            mobile_qr_login::set_status(g_ui.qr_login, message::tr(g_st.zh, "Camera permission denied. Use album scan.", "相机权限未授予，请使用相册识别"));
         }
         return 0;
     }
