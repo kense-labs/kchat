@@ -801,9 +801,23 @@
     });
   }
 
+  let activeConvNeedsClear = false;
+
+  function isViewingActiveConv() {
+    return Boolean(navTab === 'chats' && activeConv && !document.hidden && (window.innerWidth > 768 || mobileInChat));
+  }
+
   async function refreshConversations() {
     const data = await api('/kchat/v1/web/conversations');
     const items = Array.isArray(data?.items) ? data.items : [];
+    if (isViewingActiveConv()) {
+      for (const c of items) {
+        if (c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type && c.unread_count > 0) {
+          activeConvNeedsClear = true;
+          c.unread_count = 0;
+        }
+      }
+    }
     const sig = items.map((c) => `${c.target_id}:${c.channel_type}:${c.sort_time}:${c.unread_count}:${c.is_top}:${c.is_muted}:${c.latest_msg_content}`).join('|');
     conversations = items;
     if (sig !== lastConvSig) {
@@ -818,7 +832,11 @@
     const reqConv = activeConv;
     const reqKey = convKey(reqConv);
     const liveConv = conversations.find((c) => c.target_id === reqConv.target_id && c.channel_type === reqConv.channel_type);
-    const shouldClear = (clearUnread || (liveConv && liveConv.unread_count > 0)) && !document.hidden;
+    const shouldClear = (clearUnread || activeConvNeedsClear || (liveConv && liveConv.unread_count > 0)) && !document.hidden;
+    if (shouldClear) {
+      activeConvNeedsClear = false;
+      if (liveConv) liveConv.unread_count = 0;
+    }
     const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(reqConv.target_id)}&channel_type=${reqConv.channel_type}&limit=60${shouldClear ? '&clear_unread=1' : ''}`;
     const data = await api(url);
     const serverItems = Array.isArray(data?.items) ? data.items.slice().reverse() : [];
@@ -929,7 +947,9 @@
       }
       if (!activeConv && conversations.length) {
         activeConv = conversations[0];
-        await refreshMessages(true);
+        const autoClear = window.innerWidth > 768;
+        if (autoClear) activeConv.unread_count = 0;
+        await refreshMessages(true, autoClear);
       }
       render();
       startPolling();
@@ -2616,7 +2636,7 @@
                       : filtered
                           .map((c) => {
                             const disp = resolveConvName(c);
-                            const badge = c.unread_count > 0 ? `<span class="rail-badge" style="top:-4px;right:-4px">${c.unread_count}</span>` : '';
+                            const badge = c.unread_count > 0 ? `<span class="rail-badge">${c.unread_count > 99 ? '99+' : c.unread_count}</span>` : '';
                             const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
                             const pinMark = c.is_top ? '<span class="conv-pin-tag" title="置顶"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3l5 5-4 4 1 6-5-3-5 5-1-1 5-5-3-5 6 1z"/></svg></span>' : '';
                             return `

@@ -818,7 +818,13 @@ html, body, #app {
   justify-content: center;
   flex-shrink: 0;
   position: relative;
-  overflow: hidden;
+}
+
+.avatar > .rail-badge {
+  top: -6px;
+  right: -6px;
+  z-index: 2;
+  box-shadow: 0 0 0 1.5px var(--sidebar-bg);
 }
 
 .conv-meta {
@@ -2401,6 +2407,7 @@ html, body, #app {
   height: 100%;
   object-fit: cover;
   display: block;
+  border-radius: inherit;
 }
 
 .chat-search-bar {
