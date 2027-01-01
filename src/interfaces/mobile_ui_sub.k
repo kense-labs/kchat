@@ -961,23 +961,26 @@ fn render_qr_scan_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::
     let rtl = st.rtl;
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
     let y0 = mobile_theme::draw_nav_header(fb, p, ui, message::tr(zh, "Scan", "扫一扫"), rtl);
-    let box = if ui.w < ui.h { ui.w - 72 } else { ui.h - 220 };
+    let box = if ui.w < ui.h { ui.w - 96 } else { ui.h - 260 };
     let bx = (ui.w - box) / 2;
-    let by = y0 + 28;
+    let by = y0 + 24;
     mobile_kmob::rect(fb, bx, by, box, box, 16, p.surface, p.divider, 1);
-    let hint = if mobile_host::qr_scan_supported() {
-        message::tr(zh, "Point the camera at the desktop QR code", "将相机对准桌面二维码")
-    } else {
-        message::tr(zh, "Album scan is available. Upgrade the host for live camera.", "相册扫码可用，升级宿主支持实时取景")
-    };
+    let cam_l = message::tr(zh, "Scan with camera", "打开相机扫码");
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_CAMERA, 0, bx, by, box, box, mobile_kmob::ROLE_BUTTON, "qr_viewfinder", cam_l);
+    let hint = message::tr(zh, "Point the camera at the QR code to scan", "将相机对准二维码拍照识别");
     mobile_kmob::text(fb, 24, by + box / 2 - 16, ui.w - 48, 32, hint, 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     if ui.qr_login.status.len > 0 {
         mobile_kmob::text(fb, 24, by + box + 12, ui.w - 48, 24, ui.qr_login.status[..], 13, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     }
     let album = message::tr(zh, "Choose a QR image from album", "从相册选择二维码图片");
-    mobile_kmob::rect(fb, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, 10, p.primary);
-    mobile_kmob::text(fb, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, album, 15, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_ALBUM, 0, 32, ui.h - ui.safe_bottom - 78, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_album", album);
+    let cam_y = ui.h - ui.safe_bottom - 134;
+    let alb_y = ui.h - ui.safe_bottom - 76;
+    mobile_kmob::rect(fb, 32, cam_y, ui.w - 64, 48, 10, p.primary);
+    mobile_kmob::text(fb, 32, cam_y, ui.w - 64, 48, cam_l, 15, 600, p.primary_on, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_CAMERA, 0, 32, cam_y, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_camera", cam_l);
+    mobile_kmob::rect(fb, 32, alb_y, ui.w - 64, 48, 10, p.tonal);
+    mobile_kmob::text(fb, 32, alb_y, ui.w - 64, 48, album, 15, 600, p.primary_fg, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_QR_ALBUM, 0, 32, alb_y, ui.w - 64, 48, mobile_kmob::ROLE_BUTTON, "qr_album", album);
 }
 
 fn render_qr_confirm_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,

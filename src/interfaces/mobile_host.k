@@ -129,7 +129,7 @@ fn download_file_ptr() -> u64 {
 }
 
 fn qr_scan_supported() -> bool {
-    return false;
+    return is_mobile_host();
 }
 
 fn qr_scan_start() {

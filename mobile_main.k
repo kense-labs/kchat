@@ -2380,6 +2380,17 @@ fn dispatch_action(action: i32, arg_i: i32) {
         }
         return;
     }
+    if action == mobile_theme::ACT_QR_CAMERA {
+        if !g_st.session.active || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_SCAN { return; }
+        if g_ui.qr_album_pick || g_ui.media_selection.id != 0 { return; }
+        if mobile_host::is_mobile_host() {
+            g_pending_perm_action = 4;
+            mobile_host::request_permission(mobile_host::PERM_CAMERA);
+        } else {
+            start_qr_camera_capture();
+        }
+        return;
+    }
     if action == mobile_theme::ACT_QR_ALBUM {
         if !g_st.session.active || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_SCAN { return; }
         if g_ui.qr_album_pick || g_ui.media_selection.id != 0 { return; }
@@ -4624,6 +4635,15 @@ export fn kmobile_media_result(req_id: i32, status: i32, utf8_ptr: u64, len: i32
     return 1;
 }
 
+fn start_qr_camera_capture() {
+    if !g_st.session.active || mobile_nav::nav_current(g_ui.nav) != mobile_nav::SCREEN_QR_SCAN { return; }
+    if g_ui.qr_album_pick || g_ui.media_selection.id != 0 { return; }
+    let req_id = g_ui.next_media_req_id; g_ui.next_media_req_id += 1;
+    g_ui.qr_album_pick = true;
+    g_ui.qr_album_req = req_id;
+    mobile_host::pick_media(req_id, mobile_host::MEDIA_CAMERA);
+}
+
 export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     // A notification callback must not consume pending media requests.
     if perm_id == mobile_host::PERM_NOTIFICATIONS {
@@ -4652,7 +4672,7 @@ export fn kmobile_permission_result(perm_id: i32, granted: i32) -> i32 {
     if perm_id == mobile_host::PERM_CAMERA && pend == 1 && req_id > 0 {
         mobile_host::pick_media(req_id, mobile_host::MEDIA_CAMERA);
     } else if perm_id == mobile_host::PERM_CAMERA && pend == 4 {
-        if mobile_nav::nav_current(g_ui.nav) == mobile_nav::SCREEN_QR_SCAN { mobile_host::qr_scan_start(); }
+        start_qr_camera_capture();
     } else if perm_id == mobile_host::PERM_MICROPHONE && pend == 3 {
         // Keep the original press alive across the native permission dialog.
         // Android and iOS both suspend the touch stream while the dialog is
