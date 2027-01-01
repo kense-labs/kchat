@@ -9,8 +9,10 @@ import {
   randomBytes,
   zeroize,
 } from '../extension/src/core/vault';
+import { renderQrSvg } from '../extension/src/ui/qr';
 
 (window as unknown as Record<string, unknown>).KChatCrypto = {
+  renderQrSvg,
   generatePrivKeyHex(): string {
     const b = randomBytes(32);
     try {

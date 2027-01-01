@@ -57,6 +57,7 @@ interface QrSpec {
 const SPECS: QrSpec[] = [
   { version: 3, size: 29, dataCodewords: 55, eccCodewords: 15, alignPos: 22 },
   { version: 4, size: 33, dataCodewords: 80, eccCodewords: 20, alignPos: 26 },
+  { version: 5, size: 37, dataCodewords: 108, eccCodewords: 26, alignPos: 30 },
 ];
 
 // Format info for ECC Level L (01) and mask 0 (000) -> 15-bit BCH(15,5) XOR 0x5412 = 0x77c4
@@ -64,9 +65,9 @@ const FORMAT_BITS_L_MASK0 = 0x77c4;
 
 export function generateQrMatrix(text: string): boolean[][] {
   const bytes = new TextEncoder().encode(text);
-  const spec = bytes.length <= 53 ? SPECS[0] : SPECS[1];
+  const spec = bytes.length <= 53 ? SPECS[0] : bytes.length <= 78 ? SPECS[1] : SPECS[2];
   if (bytes.length > spec.dataCodewords - 2) {
-    throw new Error('QR payload exceeds 78 bytes');
+    throw new Error('QR payload exceeds 106 bytes');
   }
 
   // 1. Build bit stream: mode (0100) + len (8 bits) + data + terminator + padding
