@@ -13,8 +13,10 @@ import server.domain.types;
 import server.domain.json_codec;
 import server.domain.token;
 import server.interfaces.wallet_console;
+import server.interfaces.web_console;
 import server.infrastructure.id_gen;
 import server.infrastructure.chat_repo;
+import server.infrastructure.message_page;
 import server.infrastructure.api_repo;
 import server.infrastructure.directory_cache;
 import server.infrastructure.ext_repo;
@@ -1464,6 +1466,82 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
+    if starts_with(sub, "/web/") {
+        if sub == "/web/conversations" && req.method[..] == "GET" {
+            var out: u8[>..] = [];
+            message_page::query_conversations_json(db, appkey, me, 50, out);
+            http_envelope::ok_json(resp, out[..]);
+            return;
+        }
+        if sub == "/web/messages" && req.method[..] == "GET" {
+            var tid: u8[>..] = [];
+            var cts: u8[>..] = [];
+            var lims: u8[>..] = [];
+            let _ = kboot_http::req_query(req, "target_id", tid);
+            let _ = kboot_http::req_query(req, "channel_type", cts);
+            let _ = kboot_http::req_query(req, "limit", lims);
+            let ch = json_codec::parse_i64_or(cts[..], 1) as! i32;
+            let lim = json_codec::parse_i64_or(lims[..], 50) as! i32;
+            if tid.len == 0 || (ch != 1 && ch != 2) {
+                http_envelope::err_json(resp, 400, 10007, "target_id required");
+                return;
+            }
+            if ch == 2 && !chat_repo::is_member(db, appkey, tid[..], me) {
+                http_envelope::err_json(resp, 403, 13001, "not group member");
+                return;
+            }
+            var out: u8[>..] = [];
+            message_page::query_messages_json(db, appkey, me, tid[..], ch, lim, out);
+            http_envelope::ok_json(resp, out[..]);
+            return;
+        }
+        if sub == "/web/messages/send" && req.method[..] == "POST" {
+            var tid: u8[>..] = [];
+            var text: u8[>..] = [];
+            json_codec::body_str_def(body, "target_id", "", tid);
+            json_codec::body_str_def(body, "content", "", text);
+            let ch = json_codec::body_i64(body, "channel_type", 1) as! i32;
+            let clean = trim(text[..]);
+            if tid.len == 0 || clean.len == 0 || clean.len > 3500 || (ch != 1 && ch != 2) {
+                http_envelope::err_json(resp, 400, 10007, "invalid message payload");
+                return;
+            }
+            if ch == 2 && !chat_repo::is_member(db, appkey, tid[..], me) {
+                http_envelope::err_json(resp, 403, 13001, "not group member");
+                return;
+            }
+            if ch == 1 && chat_repo::is_user_blocked(db, appkey, tid[..], me) {
+                http_envelope::err_json(resp, 403, 12005, "blocked");
+                return;
+            }
+            var payload: u8[>..] = [];
+            payload.push('{');
+            json_codec::jb_str(payload, "content", clean, false);
+            payload.push('}');
+            var cuid: u8[>..] = [];
+            cuid.append("web_");
+            id_gen::rand_alnum(12, cuid);
+            var recips: u8[>..] = [];
+            var sres = types::SentMsgResult { .. };
+            if !chat_repo::send_message(db, appkey, me, tid[..], ch, types::MSG_TEXT,
+                                        payload[..], 1, cuid[..], "", "", recips, sres) {
+                http_envelope::err_json(resp, 500, 18000, "send failed");
+                return;
+            }
+            let _ = messaging_service::deliver_push(hub, db, appkey, sres.msg_id[..], recips[..]);
+            var out: u8[>..] = [];
+            out.push('{');
+            json_codec::jb_str(out, "msg_id", sres.msg_id[..], false);
+            json_codec::jb_i64(out, "msg_seq", sres.msg_seq, true);
+            json_codec::jb_i64(out, "msg_time", sres.msg_time, true);
+            out.push('}');
+            http_envelope::ok_json(resp, out[..]);
+            return;
+        }
+        http_envelope::err_json(resp, 404, 10000, "unknown web route");
+        return;
+    }
+
     if sub == "/plugins/bind" {
         var pid: u8[>..] = []; var cid: u8[>..] = [];
         let _ = json_codec::body_str(body, "plugin_id", pid);
@@ -1624,6 +1702,9 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
     }
     if starts_with(p, "/kchat/v1/") {
         dispatch_client_api(hub, db, req, resp);
+        return;
+    }
+    if web_console::try_serve(req, resp) {
         return;
     }
     http_envelope::err_json(resp, 404, 10000, "not found");

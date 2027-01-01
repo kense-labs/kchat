@@ -149,7 +149,10 @@ fn lucky_share(remaining: i64, left: i64, entropy: u64) -> i64
     if left == 1 { return remaining; }
     let upper = double_mean_upper(remaining, left);
     if upper <= 1 { return 1; }
-    return 1 + ((entropy % (upper as u64)) as i64);
+    let max_safe = remaining - (left - 1);
+    let pick = 1 + ((entropy % (upper as u64)) as i64);
+    if pick < 1 { return 1; }
+    return if pick > max_safe { max_safe } else { pick };
 }
 
 fn equal_share(remaining: i64, left: i64) -> i64

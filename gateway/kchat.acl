@@ -48,6 +48,13 @@ routers "kchat-plugin-broker" {
   priority = 60
 }
 
+routers "kchat-web" {
+  rule = "PathPrefix(`/`)"
+  service = "kchat-connect"
+  entrypoints = ["kchat"]
+  priority = 10
+}
+
 services "kchat-connect" {
   load_balancer {
     servers = [{ url = "http://127.0.0.1:9003" }]

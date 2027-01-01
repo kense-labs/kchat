@@ -1,0 +1,1030 @@
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'kchat_web_session_v1';
+  const THEME_KEY = 'kchat_web_theme_v1';
+  const appEl = document.getElementById('app');
+
+  const COINS = [
+    { code: 'USDT', net: 'TRC-20 / ERC-20', color: '#26A17B', glyph: '₮', decimals: 6 },
+    { code: 'USDC', net: 'ERC-20 / Base', color: '#2775CA', glyph: '$', decimals: 6 },
+    { code: 'TRX', net: 'TRON', color: '#EF0027', glyph: '◈', decimals: 6 },
+    { code: 'ETH', net: 'Ethereum', color: '#627EEA', glyph: '◆', decimals: 8 },
+    { code: 'BTC', net: 'Bitcoin', color: '#F7931A', glyph: '₿', decimals: 8 },
+    { code: 'SOL', net: 'Solana', color: '#9945FF', glyph: '◎', decimals: 9 },
+  ];
+
+  const AVATAR_COLORS = ['#07C160', '#2775CA', '#8B5CF6', '#D97706', '#E11D48', '#0D9488'];
+
+  let session = loadSession();
+  let theme = localStorage.getItem(THEME_KEY) || 'light';
+  let navTab = 'chats'; // chats | contacts | wallet
+  let filterTab = 'all'; // all | unread | groups
+  let searchQuery = '';
+  let conversations = [];
+  let activeConv = null; // { target_id, channel_type, name }
+  let messages = [];
+  let friends = [];
+  let groups = [];
+  let friendApps = [];
+  let walletData = null;
+  let walletRefreshing = false;
+  let modal = null; // null | 'add_friend' | 'create_group' | 'pay'
+  let payMode = 'redpacket'; // redpacket | transfer
+  let toastMsg = '';
+  let toastTimer = null;
+  let pollTimer = null;
+  let loginStatus = '';
+  let loginStatusOk = false;
+  let loginBusy = false;
+  let orgNo = '100001';
+  let extProvider = null;
+  let extName = 'KChat Wallet';
+
+  // Detect KChat Wallet (EIP-6963) or injected window.ethereum
+  window.addEventListener('eip6963:announceProvider', (ev) => {
+    const d = ev?.detail;
+    if (!d?.provider) return;
+    if (d.info?.rdns === 'io.kense.kchat.wallet' || !extProvider) {
+      extProvider = d.provider;
+      extName = d.info?.name || 'KChat Wallet';
+      if (!session) render();
+    }
+  });
+  window.dispatchEvent(new Event('eip6963:requestProvider'));
+  if (!extProvider && (window.kchatWallet || window.ethereum)) {
+    extProvider = window.kchatWallet || window.ethereum;
+  }
+
+  function loadSession() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed?.authorization && parsed?.appKey ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveSession(s) {
+    session = s;
+    if (s) localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    else localStorage.removeItem(STORAGE_KEY);
+  }
+
+  function applyTheme() {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem(THEME_KEY, theme);
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  }
+
+  function avatarColor(id) {
+    let h = 0;
+    const s = String(id || 'k');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
+  }
+
+  function initials(name) {
+    const clean = String(name || '?').trim();
+    return clean.slice(0, 1).toUpperCase();
+  }
+
+  function formatTime(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const now = new Date();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    if (d.toDateString() === now.toDateString()) return `${hh}:${mm}`;
+    return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+
+  function showToast(msg) {
+    toastMsg = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    renderToastOnly();
+    toastTimer = setTimeout(() => {
+      toastMsg = '';
+      renderToastOnly();
+    }, 2000);
+  }
+
+  function renderToastOnly() {
+    let el = document.getElementById('kchat-toast');
+    if (!toastMsg) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'kchat-toast';
+      el.className = 'toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = toastMsg;
+  }
+
+  async function api(path, opts = {}) {
+    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    if (session?.appKey) headers['x-kchat-app'] = session.appKey;
+    if (session?.authorization) headers['Authorization'] = session.authorization;
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      cache: 'no-store',
+    });
+    const json = await res.json().catch(() => ({ code: -1, msg: `HTTP ${res.status}` }));
+    if (res.status === 401 || json.code === 18004) {
+      stopPolling();
+      saveSession(null);
+      render();
+      throw new Error('登录已过期，请重新登录');
+    }
+    if (json.code !== 0) throw new Error(json.msg || '请求失败');
+    return json.data;
+  }
+
+  async function resolveAppKey(no) {
+    const res = await fetch(`/kchat/v1/serverinfos?no=${encodeURIComponent(no)}`, { cache: 'no-store' });
+    const json = await res.json();
+    const plain = json?.data?.server_info_plain;
+    if (!plain) throw new Error(`未找到组织号 ${no}`);
+    const info = JSON.parse(plain);
+    if (!info.app_key) throw new Error('无效的组织配置');
+    return info.app_key;
+  }
+
+  async function loginWithExtension() {
+    if (!extProvider) {
+      loginStatus = '未检测到 KChat Wallet 浏览器插件，请先安装或使用下方浏览器钱包登录。';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    loginBusy = true;
+    loginStatus = '正在连接钱包并请求签名…';
+    loginStatusOk = true;
+    render();
+    try {
+      const appKey = await resolveAppKey(orgNo.trim() || '100001');
+      const chRes = await fetch('/kchat/v1/auth/wallet/challenge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+        body: '{}',
+      });
+      const chJson = await chRes.json();
+      if (chJson.code !== 0) throw new Error(chJson.msg || '创建登录挑战失败');
+      const ch = chJson.data;
+
+      const accounts = await extProvider.request({ method: 'eth_requestAccounts' });
+      const address = String(accounts?.[0] || '').toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(address)) throw new Error('未获取到有效钱包地址');
+
+      const signature = await extProvider.request({ method: 'personal_sign', params: [ch.message, address] });
+
+      const vRes = await fetch('/kchat/v1/auth/wallet/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+        body: JSON.stringify({ challenge_id: ch.challenge_id, address, signature }),
+      });
+      const vJson = await vRes.json();
+      if (vJson.code === 18103) {
+        loginStatus = '入群/注册申请已提交，等待管理员审核通过后即可登录。';
+        loginStatusOk = true;
+        return;
+      }
+      if (vJson.code !== 0) throw new Error(vJson.msg || '签名验证失败');
+
+      const pRes = await fetch('/kchat/v1/auth/wallet/poll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+        body: JSON.stringify({
+          challenge_id: ch.challenge_id,
+          poll_secret: ch.poll_secret,
+          device_id: 'web-' + Math.random().toString(36).slice(2, 10),
+          label: 'KChat Web',
+          platform: 'web',
+        }),
+      });
+      const pJson = await pRes.json();
+      if (pJson.code !== 0 || !pJson.data?.authorization) throw new Error(pJson.msg || '获取会话失败');
+
+      saveSession({
+        appKey,
+        authorization: pJson.data.authorization,
+        userId: pJson.data.user_id,
+        nickname: pJson.data.nickname || address.slice(0, 8),
+        walletAddress: address,
+      });
+      loginStatus = '';
+      await bootstrapAuthed();
+    } catch (e) {
+      loginStatus = e.message || '登录失败';
+      loginStatusOk = false;
+    } finally {
+      loginBusy = false;
+      render();
+    }
+  }
+
+  async function loginWithWebWalletConsole() {
+    loginBusy = true;
+    loginStatus = '已打开 KChat 钱包认证窗口，请在弹窗中完成签名…';
+    loginStatusOk = true;
+    render();
+    try {
+      const appKey = await resolveAppKey(orgNo.trim() || '100001');
+      const chRes = await fetch('/kchat/v1/auth/wallet/challenge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+        body: '{}',
+      });
+      const chJson = await chRes.json();
+      if (chJson.code !== 0) throw new Error(chJson.msg || '创建登录挑战失败');
+      const ch = chJson.data;
+      const popup = window.open(ch.connect_url || `/kchat/v1/auth/wallet/connect?id=${encodeURIComponent(ch.challenge_id)}`, 'kchat_wallet_auth', 'width=430,height=660');
+
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const pRes = await fetch('/kchat/v1/auth/wallet/poll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+          body: JSON.stringify({
+            challenge_id: ch.challenge_id,
+            poll_secret: ch.poll_secret,
+            device_id: 'web-' + Math.random().toString(36).slice(2, 10),
+            label: 'KChat Web',
+            platform: 'web',
+          }),
+        });
+        const pJson = await pRes.json();
+        if (pJson.code === 0 && pJson.data?.status === 'authorized' && pJson.data?.authorization) {
+          if (popup && !popup.closed) popup.close();
+          saveSession({
+            appKey,
+            authorization: pJson.data.authorization,
+            userId: pJson.data.user_id,
+            nickname: pJson.data.nickname || pJson.data.user_id,
+          });
+          loginStatus = '';
+          await bootstrapAuthed();
+          return;
+        }
+        if (pJson.data?.status === 'expired' || pJson.code === 18021) {
+          throw new Error('登录请求已超时，请重试');
+        }
+      }
+      throw new Error('登录超时，请重试');
+    } catch (e) {
+      loginStatus = e.message || '登录失败';
+      loginStatusOk = false;
+    } finally {
+      loginBusy = false;
+      render();
+    }
+  }
+
+  function parseMsgPreview(type, contentStr) {
+    if (!contentStr) return '';
+    try {
+      const obj = JSON.parse(contentStr);
+      if (type === 'kchat:text') return obj.content || '';
+      if (type === 'kchat:img') return '[图片]';
+      if (type === 'kchat:file') return `[文件] ${obj.name || ''}`;
+      if (type === 'kchat:red_packet') return `[红包] ${obj.greeting || '恭喜发财，大吉大利'}`;
+      if (type === 'kchat:transfer') return `[转账] ${obj.amount || ''} ${obj.asset || ''}`;
+      if (obj.content) return obj.content;
+    } catch {
+      return contentStr;
+    }
+    return `[${type || '消息'}]`;
+  }
+
+  async function refreshConversations() {
+    const data = await api('/kchat/v1/web/conversations');
+    conversations = Array.isArray(data?.items) ? data.items : [];
+  }
+
+  async function refreshMessages(scrollBottom = false) {
+    if (!activeConv) return;
+    const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(activeConv.target_id)}&channel_type=${activeConv.channel_type}&limit=60`;
+    const data = await api(url);
+    const items = Array.isArray(data?.items) ? data.items.slice().reverse() : [];
+    const prevLast = messages[messages.length - 1]?.msg_id;
+    messages = items;
+    const newLast = messages[messages.length - 1]?.msg_id;
+    if (scrollBottom || newLast !== prevLast) {
+      render();
+      requestAnimationFrame(() => {
+        const box = document.getElementById('msg-scroll');
+        if (box) box.scrollTop = box.scrollHeight;
+      });
+    }
+  }
+
+  async function refreshContacts() {
+    const [fData, gData, aData] = await Promise.all([
+      api('/kchat/v1/friends/list').catch(() => ({ items: [] })),
+      api('/kchat/v1/groups/mygroups').catch(() => ({ items: [] })),
+      api('/kchat/v1/friends/applications').catch(() => ({ items: [] })),
+    ]);
+    friends = Array.isArray(fData?.items) ? fData.items : [];
+    groups = Array.isArray(gData?.items) ? gData.items : [];
+    friendApps = Array.isArray(aData?.items) ? aData.items : [];
+  }
+
+  async function refreshWallet() {
+    walletRefreshing = true;
+    render();
+    try {
+      walletData = await api('/kchat/v1/pay/wallet');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      walletRefreshing = false;
+      render();
+    }
+  }
+
+  async function bootstrapAuthed() {
+    try {
+      const me = await api('/kchat/v1/users/info');
+      if (me?.nickname) {
+        session.nickname = me.nickname;
+        saveSession(session);
+      }
+      await refreshConversations();
+      if (!activeConv && conversations.length) {
+        activeConv = conversations[0];
+        await refreshMessages(true);
+      }
+      render();
+      startPolling();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollTimer = setInterval(async () => {
+      if (!session || document.hidden) return;
+      try {
+        await refreshConversations();
+        if (navTab === 'chats' && activeConv) {
+          await refreshMessages(false);
+        } else {
+          render();
+        }
+      } catch {
+        // handled in api()
+      }
+    }, 3000);
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  async function sendTextMessage(text) {
+    const clean = text.trim();
+    if (!clean || !activeConv) return;
+    await api('/kchat/v1/web/messages/send', {
+      method: 'POST',
+      body: {
+        target_id: activeConv.target_id,
+        channel_type: activeConv.channel_type,
+        content: clean,
+      },
+    });
+    await Promise.all([refreshMessages(true), refreshConversations()]);
+    render();
+  }
+
+  function renderLogin() {
+    return `
+      <div class="login-shell">
+        <div class="login-card">
+          <img class="login-logo" src="/kchat/v1/auth/wallet/kchat.png" alt="KChat" />
+          <h1>KChat Web</h1>
+          <div class="login-sub">安全、极简的加密即时通讯与多链钱包</div>
+          <input id="in-org" class="login-input" value="${esc(orgNo)}" placeholder="组织号（默认 100001）" />
+          ${
+            extProvider
+              ? `<button id="btn-ext-login" class="login-btn primary" ${loginBusy ? 'disabled' : ''}>使用 ${esc(extName)} 插件一键登录</button>`
+              : ''
+          }
+          <button id="btn-web-wallet-login" class="login-btn ${extProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+            使用浏览器 KChat 钱包登录
+          </button>
+          <div class="login-status ${loginStatusOk ? 'ok' : ''}">${esc(loginStatus)}</div>
+          <div class="login-footer">
+            下载桌面端 / Android / 浏览器插件：<a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer">GitHub Releases</a>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderMessageBubble(m) {
+    let bodyHtml = '';
+    if (m.msg_type === 'kchat:red_packet') {
+      let obj = {};
+      try { obj = JSON.parse(m.msg_content); } catch {}
+      bodyHtml = `
+        <div class="pay-card redpacket" data-claim-rp="${esc(obj.packet_id || '')}">
+          <div class="pay-card-body">
+            <div style="font-size:24px">🧧</div>
+            <div>
+              <div style="font-weight:700;font-size:14px">${esc(obj.greeting || '恭喜发财，大吉大利')}</div>
+              <div style="font-size:11px;opacity:0.9;margin-top:2px">点击领取 ${esc(obj.asset || 'USDT')} 红包</div>
+            </div>
+          </div>
+          <div class="pay-card-foot">KChat 加密红包</div>
+        </div>`;
+    } else if (m.msg_type === 'kchat:transfer') {
+      let obj = {};
+      try { obj = JSON.parse(m.msg_content); } catch {}
+      bodyHtml = `
+        <div class="pay-card transfer" data-accept-tx="${esc(obj.transfer_id || '')}">
+          <div class="pay-card-body">
+            <div style="font-size:24px">💰</div>
+            <div>
+              <div style="font-weight:700;font-size:15px">${esc(obj.amount || '')} ${esc(obj.asset || 'USDT')}</div>
+              <div style="font-size:11px;opacity:0.9;margin-top:2px">${esc(obj.memo || '点击确认收款')}</div>
+            </div>
+          </div>
+          <div class="pay-card-foot">KChat 加密转账</div>
+        </div>`;
+    } else {
+      bodyHtml = `<div class="bubble">${esc(parseMsgPreview(m.msg_type, m.msg_content))}</div>`;
+    }
+    return `
+      <div class="msg-row ${m.is_own ? 'own' : ''}">
+        <div class="avatar" style="width:34px;height:34px;font-size:13px;background:${avatarColor(m.sender_id)}">${esc(initials(m.sender_name || m.sender_id))}</div>
+        <div class="msg-col">
+          ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(m.sender_name || m.sender_id)}</div>` : ''}
+          ${bodyHtml}
+          <div class="msg-sender">${formatTime(m.msg_time)}</div>
+        </div>
+      </div>`;
+  }
+
+  function renderChatsStage() {
+    if (!activeConv) {
+      return `
+        <div class="empty-state">
+          <img src="/kchat/v1/auth/wallet/kchat.png" width="52" height="52" style="opacity:0.5;border-radius:12px" />
+          <div>选择一个会话开始聊天</div>
+        </div>`;
+    }
+    return `
+      <div class="stage-header">
+        <div>
+          <div class="stage-title">${esc(activeConv.name || activeConv.target_id)}</div>
+          <div class="stage-sub">${activeConv.channel_type === 2 ? '群聊' : '单聊'}</div>
+        </div>
+        <button id="btn-back-list" class="btn btn-secondary" style="display:none">返回</button>
+      </div>
+      <div id="msg-scroll" class="messages-scroll">
+        ${messages.length ? messages.map(renderMessageBubble).join('') : '<div class="empty-state"><div>暂无消息，发一句打个招呼吧</div></div>'}
+      </div>
+      <div class="composer">
+        <div class="composer-tools">
+          <button id="btn-open-pay" class="tool-btn">🧧 红包 / 转账</button>
+        </div>
+        <div class="composer-row">
+          <textarea id="msg-input" class="composer-input" placeholder="输入消息，按 Enter 发送，Shift+Enter 换行…"></textarea>
+          <button id="btn-send" class="btn btn-primary">发送</button>
+        </div>
+      </div>`;
+  }
+
+  function renderContactsStage() {
+    return `
+      <div class="stage-header">
+        <div class="stage-title">通讯录与群组</div>
+        <div style="display:flex;gap:8px">
+          <button id="btn-open-add-friend" class="btn btn-secondary">+ 添加好友</button>
+          <button id="btn-open-create-group" class="btn btn-primary">+ 发起群聊</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        ${
+          friendApps.length
+            ? `<div class="card-box">
+                <div style="font-weight:700;margin-bottom:10px">新的好友请求 (${friendApps.length})</div>
+                ${friendApps
+                  .map(
+                    (a) => `
+                  <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+                    <div><strong>${esc(a.nickname || a.sponsor_id)}</strong></div>
+                    <button class="btn btn-primary" data-accept-friend="${esc(a.sponsor_id)}">同意</button>
+                  </div>`,
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
+        <div class="card-box">
+          <div style="font-weight:700;margin-bottom:10px">我的好友 (${friends.length})</div>
+          ${
+            friends.length === 0
+              ? '<div class="stage-sub">暂无好友</div>'
+              : friends
+                  .map(
+                    (f) => `
+                <div class="conv-item" data-start-chat="${esc(f.user_id)}" data-chat-type="1" data-chat-name="${esc(f.display_name || f.nickname || f.user_id)}">
+                  <div class="avatar" style="background:${avatarColor(f.user_id)}">${esc(initials(f.display_name || f.nickname || f.user_id))}</div>
+                  <div class="conv-meta"><div class="conv-name">${esc(f.display_name || f.nickname || f.user_id)}</div><div class="conv-preview">${esc(f.user_id)}</div></div>
+                </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+        <div class="card-box">
+          <div style="font-weight:700;margin-bottom:10px">我的群聊 (${groups.length})</div>
+          ${
+            groups.length === 0
+              ? '<div class="stage-sub">暂无群聊</div>'
+              : groups
+                  .map(
+                    (g) => `
+                <div class="conv-item" data-start-chat="${esc(g.group_id)}" data-chat-type="2" data-chat-name="${esc(g.group_name || g.group_id)}">
+                  <div class="avatar" style="background:${avatarColor(g.group_id)}">${esc(initials(g.group_name || 'G'))}</div>
+                  <div class="conv-meta"><div class="conv-name">${esc(g.group_name || g.group_id)}</div><div class="conv-preview">${esc(g.group_id)}</div></div>
+                </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+      </div>`;
+  }
+
+  function renderWalletStage() {
+    const balances = walletData?.balances || [];
+    const balMap = {};
+    for (const b of balances) balMap[b.asset] = b;
+    const totalUsd = walletData?.total_usd_formatted || '$0.00';
+    const ledger = walletData?.ledger || [];
+    return `
+      <div class="stage-header">
+        <div>
+          <div class="stage-title">我的钱包</div>
+          <div class="stage-sub">总估值 ≈ ${esc(totalUsd)}</div>
+        </div>
+        <button id="btn-refresh-wallet" class="btn btn-secondary ${walletRefreshing ? 'spin' : ''}" style="display:inline-flex;align-items:center;gap:6px">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          ${walletRefreshing ? '刷新中…' : '刷新余额'}
+        </button>
+      </div>
+      <div class="panel-body">
+        <div class="wallet-grid">
+          ${COINS.map((c) => {
+            const b = balMap[c.code];
+            const amt = b?.available_formatted ?? (c.decimals <= 6 ? '0.00' : '0.0000');
+            const usd = b?.usd_formatted ?? '$0.00';
+            return `
+              <div class="coin-card">
+                <div class="coin-card-top">
+                  <div class="coin-pill"><span class="coin-dot" style="background:${c.color}">${c.glyph}</span>${c.code}</div>
+                  <span class="stage-sub">${c.net}</span>
+                </div>
+                <div class="coin-amount">${esc(amt)}</div>
+                <div class="coin-usd">≈ ${esc(usd)}</div>
+              </div>`;
+          }).join('')}
+        </div>
+        <div class="card-box">
+          <div style="font-weight:700;margin-bottom:10px">最近账单明细 (${ledger.length})</div>
+          ${
+            ledger.length === 0
+              ? '<div class="stage-sub">暂无收支记录，可在聊天窗口发起加密红包或转账。</div>'
+              : ledger
+                  .slice(0, 20)
+                  .map(
+                    (r) => `
+                <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+                  <div><div style="font-weight:600">${esc(r.kind || r.reason || '交易')}</div><div class="stage-sub">${formatTime(r.created_time)}</div></div>
+                  <div style="font-weight:700">${esc(r.amount_formatted || r.amount_minor)} ${esc(r.asset || '')}</div>
+                </div>`,
+                  )
+                  .join('')
+          }
+        </div>
+      </div>`;
+  }
+
+  function renderModal() {
+    if (!modal) return '';
+    if (modal === 'add_friend') {
+      return `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal">
+            <h3>添加好友</h3>
+            <div class="field"><label>好友 User ID / 昵称关键词</label><input id="af-input" placeholder="输入用户 ID" /></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end">
+              <button id="modal-close" class="btn btn-secondary">取消</button>
+              <button id="af-submit" class="btn btn-primary">发送申请</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    if (modal === 'create_group') {
+      return `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal">
+            <h3>发起群聊</h3>
+            <div class="field"><label>群名称</label><input id="cg-name" placeholder="例如：Kense Core" /></div>
+            <div class="field"><label>成员 User ID（逗号分隔，可选）</label><input id="cg-members" placeholder="uid1,uid2" /></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end">
+              <button id="modal-close" class="btn btn-secondary">取消</button>
+              <button id="cg-submit" class="btn btn-primary">创建群聊</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    if (modal === 'pay') {
+      return `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal">
+            <h3>${payMode === 'redpacket' ? '发加密红包' : '发起加密转账'}</h3>
+            <div style="display:flex;gap:8px;margin-bottom:12px">
+              <button id="pm-rp" class="btn ${payMode === 'redpacket' ? 'btn-red' : 'btn-secondary'}" style="flex:1">发红包</button>
+              <button id="pm-tx" class="btn ${payMode === 'transfer' ? 'btn-gold' : 'btn-secondary'}" style="flex:1">发转账</button>
+            </div>
+            <div class="field">
+              <label>币种</label>
+              <select id="pay-asset">
+                <option value="USDT">USDT</option>
+                <option value="USDC">USDC</option>
+                <option value="TRX">TRX</option>
+                <option value="ETH">ETH</option>
+              </select>
+            </div>
+            <div class="field"><label>金额</label><input id="pay-amt" type="number" step="0.01" placeholder="10.00" /></div>
+            <div class="field"><label>${payMode === 'redpacket' ? '祝福语' : '转账说明'}</label><input id="pay-memo" placeholder="${payMode === 'redpacket' ? '恭喜发财，大吉大利' : '添加备注…'}" /></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+              <button id="modal-close" class="btn btn-secondary">取消</button>
+              <button id="pay-submit" class="btn ${payMode === 'redpacket' ? 'btn-red' : 'btn-gold'}">${payMode === 'redpacket' ? '塞钱进红包' : '确认转账'}</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    return '';
+  }
+
+  function renderApp() {
+    const totalUnread = conversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
+    const filtered = conversations.filter((c) => {
+      if (filterTab === 'unread' && !(c.unread_count > 0)) return false;
+      if (filterTab === 'groups' && c.channel_type !== 2) return false;
+      if (searchQuery && !(c.name || c.target_id).toLowerCase().includes(searchQuery.toLowerCase())) return false;
+      return true;
+    });
+
+    return `
+      <div class="shell">
+        <aside class="rail">
+          <div class="rail-avatar" title="${esc(session.nickname)} (${esc(session.userId)})">${esc(initials(session.nickname))}</div>
+          <button class="rail-btn ${navTab === 'chats' ? 'active' : ''}" data-nav="chats" title="聊天">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            ${totalUnread > 0 ? `<span class="rail-badge">${totalUnread > 99 ? '99+' : totalUnread}</span>` : ''}
+          </button>
+          <button class="rail-btn ${navTab === 'contacts' ? 'active' : ''}" data-nav="contacts" title="通讯录">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </button>
+          <button class="rail-btn ${navTab === 'wallet' ? 'active' : ''}" data-nav="wallet" title="钱包">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          </button>
+          <div class="rail-spacer"></div>
+          <button id="btn-theme" class="rail-btn" title="切换浅色/深色">
+            ${theme === 'dark' ? '☀️' : '🌙'}
+          </button>
+          <button id="btn-logout" class="rail-btn" title="退出登录">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </aside>
+
+        ${
+          navTab === 'chats'
+            ? `<section class="sidebar">
+                <div class="sidebar-top">
+                  <input id="conv-search" class="search-input" value="${esc(searchQuery)}" placeholder="搜索会话…" />
+                  <button id="btn-quick-group" class="plus-btn" title="发起群聊">+</button>
+                </div>
+                <div class="filter-tabs">
+                  <button class="filter-tab ${filterTab === 'all' ? 'active' : ''}" data-filter="all">全部</button>
+                  <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">未读</button>
+                  <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">群聊</button>
+                </div>
+                <div class="list-scroll">
+                  ${
+                    filtered.length === 0
+                      ? '<div class="empty-state" style="padding:32px"><div>暂无会话</div></div>'
+                      : filtered
+                          .map(
+                            (c) => `
+                        <div class="conv-item ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
+                             data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(c.name || c.target_id)}">
+                          <div class="avatar" style="background:${avatarColor(c.target_id)}">
+                            ${esc(initials(c.name || c.target_id))}
+                            ${c.unread_count > 0 ? `<span class="rail-badge" style="top:-5px;right:-5px">${c.unread_count}</span>` : ''}
+                          </div>
+                          <div class="conv-meta">
+                            <div class="conv-top">
+                              <div class="conv-name">${esc(c.name || c.target_id)}</div>
+                              <div class="conv-time">${formatTime(c.sort_time)}</div>
+                            </div>
+                            <div class="conv-preview">${esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content))}</div>
+                          </div>
+                        </div>`,
+                          )
+                          .join('')
+                  }
+                </div>
+              </section>`
+            : ''
+        }
+
+        <main class="stage">
+          ${navTab === 'chats' ? renderChatsStage() : navTab === 'contacts' ? renderContactsStage() : renderWalletStage()}
+        </main>
+      </div>
+      ${renderModal()}`;
+  }
+
+  function render() {
+    applyTheme();
+    appEl.innerHTML = session ? renderApp() : renderLogin();
+    bindEvents();
+    renderToastOnly();
+  }
+
+  function bindEvents() {
+    if (!session) {
+      const orgInput = document.getElementById('in-org');
+      if (orgInput) orgInput.oninput = () => { orgNo = orgInput.value; };
+      const btnExt = document.getElementById('btn-ext-login');
+      if (btnExt) btnExt.onclick = loginWithExtension;
+      const btnWeb = document.getElementById('btn-web-wallet-login');
+      if (btnWeb) btnWeb.onclick = loginWithWebWalletConsole;
+      return;
+    }
+
+    document.querySelectorAll('[data-nav]').forEach((el) => {
+      el.onclick = async () => {
+        navTab = el.dataset.nav;
+        render();
+        if (navTab === 'contacts') {
+          await refreshContacts();
+          render();
+        } else if (navTab === 'wallet') {
+          await refreshWallet();
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-filter]').forEach((el) => {
+      el.onclick = () => {
+        filterTab = el.dataset.filter;
+        render();
+      };
+    });
+
+    const searchEl = document.getElementById('conv-search');
+    if (searchEl) {
+      searchEl.oninput = () => {
+        searchQuery = searchEl.value;
+        render();
+      };
+    }
+
+    document.querySelectorAll('[data-conv-id]').forEach((el) => {
+      el.onclick = async () => {
+        activeConv = {
+          target_id: el.dataset.convId,
+          channel_type: Number(el.dataset.convType) || 1,
+          name: el.dataset.convName,
+        };
+        messages = [];
+        render();
+        await refreshMessages(true);
+      };
+    });
+
+    document.querySelectorAll('[data-start-chat]').forEach((el) => {
+      el.onclick = async () => {
+        activeConv = {
+          target_id: el.dataset.startChat,
+          channel_type: Number(el.dataset.chatType) || 1,
+          name: el.dataset.chatName,
+        };
+        navTab = 'chats';
+        messages = [];
+        render();
+        await refreshMessages(true);
+      };
+    });
+
+    document.querySelectorAll('[data-accept-friend]').forEach((el) => {
+      el.onclick = async () => {
+        try {
+          await api('/kchat/v1/friends/confirm', { method: 'POST', body: { sponsor_id: el.dataset.acceptFriend, is_agree: true } });
+          showToast('已同意好友申请');
+          await refreshContacts();
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-claim-rp]').forEach((el) => {
+      el.onclick = async () => {
+        const pid = el.dataset.claimRp;
+        if (!pid) return;
+        try {
+          await api(`/kchat/v1/pay/red-packets/${encodeURIComponent(pid)}/claim`, { method: 'POST', body: {} });
+          showToast('红包领取成功！');
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-accept-tx]').forEach((el) => {
+      el.onclick = async () => {
+        const tid = el.dataset.acceptTx;
+        if (!tid) return;
+        try {
+          await api(`/kchat/v1/pay/transfers/${encodeURIComponent(tid)}/accept`, { method: 'POST', body: {} });
+          showToast('已确认收款！');
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    });
+
+    const msgInput = document.getElementById('msg-input');
+    const btnSend = document.getElementById('btn-send');
+    if (msgInput && btnSend) {
+      const doSend = async () => {
+        const val = msgInput.value;
+        if (!val.trim()) return;
+        msgInput.value = '';
+        try {
+          await sendTextMessage(val);
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+      btnSend.onclick = doSend;
+      msgInput.onkeydown = (ev) => {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          doSend();
+        }
+      };
+    }
+
+    const btnTheme = document.getElementById('btn-theme');
+    if (btnTheme) {
+      btnTheme.onclick = () => {
+        theme = theme === 'dark' ? 'light' : 'dark';
+        render();
+      };
+    }
+
+    const btnLogout = document.getElementById('btn-logout');
+    if (btnLogout) {
+      btnLogout.onclick = async () => {
+        await api('/kchat/v1/auth/logout', { method: 'POST', body: {} }).catch(() => {});
+        stopPolling();
+        saveSession(null);
+        conversations = [];
+        messages = [];
+        activeConv = null;
+        render();
+      };
+    }
+
+    const btnRefWallet = document.getElementById('btn-refresh-wallet');
+    if (btnRefWallet) btnRefWallet.onclick = refreshWallet;
+
+    const btnQuickGroup = document.getElementById('btn-quick-group');
+    if (btnQuickGroup) btnQuickGroup.onclick = () => { modal = 'create_group'; render(); };
+    const btnAddFriend = document.getElementById('btn-open-add-friend');
+    if (btnAddFriend) btnAddFriend.onclick = () => { modal = 'add_friend'; render(); };
+    const btnCreateGroup = document.getElementById('btn-open-create-group');
+    if (btnCreateGroup) btnCreateGroup.onclick = () => { modal = 'create_group'; render(); };
+    const btnOpenPay = document.getElementById('btn-open-pay');
+    if (btnOpenPay) btnOpenPay.onclick = () => { modal = 'pay'; render(); };
+
+    const modalClose = document.getElementById('modal-close');
+    const modalBg = document.getElementById('modal-bg');
+    if (modalClose) modalClose.onclick = () => { modal = null; render(); };
+    if (modalBg) modalBg.onclick = (e) => { if (e.target === modalBg) { modal = null; render(); } };
+
+    const afSubmit = document.getElementById('af-submit');
+    if (afSubmit) {
+      afSubmit.onclick = async () => {
+        const fid = document.getElementById('af-input').value.trim();
+        if (!fid) return;
+        try {
+          await api('/kchat/v1/friends/apply', { method: 'POST', body: { friend_id: fid } });
+          modal = null;
+          showToast('好友申请已发送');
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    }
+
+    const cgSubmit = document.getElementById('cg-submit');
+    if (cgSubmit) {
+      cgSubmit.onclick = async () => {
+        const gname = document.getElementById('cg-name').value.trim();
+        const mems = document.getElementById('cg-members').value.split(',').map((s) => s.trim()).filter(Boolean);
+        if (!gname) return;
+        try {
+          await api('/kchat/v1/groups/add', { method: 'POST', body: { group_name: gname, member_ids: mems } });
+          modal = null;
+          showToast('群聊创建成功');
+          await Promise.all([refreshConversations(), refreshContacts()]);
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    }
+
+    const pmRp = document.getElementById('pm-rp');
+    const pmTx = document.getElementById('pm-tx');
+    if (pmRp) pmRp.onclick = () => { payMode = 'redpacket'; render(); };
+    if (pmTx) pmTx.onclick = () => { payMode = 'transfer'; render(); };
+
+    const paySubmit = document.getElementById('pay-submit');
+    if (paySubmit) {
+      paySubmit.onclick = async () => {
+        if (!activeConv) return;
+        const asset = document.getElementById('pay-asset').value;
+        const amt = parseFloat(document.getElementById('pay-amt').value || '0');
+        const memo = document.getElementById('pay-memo').value.trim();
+        if (!amt || amt <= 0) {
+          showToast('请输入有效金额');
+          return;
+        }
+        const scale = asset === 'ETH' ? 1e8 : 1e6;
+        const minor = Math.round(amt * scale);
+        const clientTxId = 'web-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        try {
+          if (payMode === 'redpacket') {
+            await api('/kchat/v1/pay/red-packets', {
+              method: 'POST',
+              body: {
+                target_id: activeConv.target_id,
+                channel_type: activeConv.channel_type,
+                asset,
+                total_minor: minor,
+                total_count: 1,
+                greeting: memo || '恭喜发财，大吉大利',
+                client_tx_id: clientTxId,
+              },
+            });
+          } else {
+            await api('/kchat/v1/pay/transfers', {
+              method: 'POST',
+              body: {
+                recipient_id: activeConv.target_id,
+                asset,
+                amount_minor: minor,
+                memo,
+                client_tx_id: clientTxId,
+              },
+            });
+          }
+          modal = null;
+          showToast(payMode === 'redpacket' ? '红包已发出！' : '转账已发起！');
+          await refreshMessages(true);
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    }
+  }
+
+  render();
+  if (session) bootstrapAuthed();
+})();

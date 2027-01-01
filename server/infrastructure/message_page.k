@@ -5,7 +5,9 @@ namespace message_page;
 
 import std;
 import kboot_orm;
+import server.domain.json_codec;
 import server.domain.protocol;
+import server.domain.types;
 import server.infrastructure.chat_repo;
 
 // The first 14 positions are shared with previews. Unlike history, previews
@@ -195,4 +197,103 @@ fn render_conversations(st: u64, viewer: const u8[:], limit: i64, out: u8[>..]&)
         count += 1;
     }
     protocol::put_bool(out,2,count < limit);
+}
+
+fn query_conversations_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                            count: i32, out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    let lim = conversation_limit(count);
+    let sql = conversations("c.is_delete=0 ORDER BY c.is_top DESC,c.sort_time DESC LIMIT ?");
+    let st, err = kboot_orm::db_prepare(db, sql[..]);
+    if !err.is_ok() {
+        out.append("]}");
+        return;
+    }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 3, lim);
+    var first = true;
+    var target: u8[>..] = [];
+    var name: u8[>..] = [];
+    var mtype: u8[>..] = [];
+    var mcontent: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        if !first { out.push(','); }
+        first = false;
+        chat_repo::col_str(st, 27, target);
+        let ch = kboot_orm::sqlite_col_int(st, 28) as! i32;
+        if ch == 2 { chat_repo::col_str(st, 44, name); }
+        else { chat_repo::col_str(st, 40, name); }
+        chat_repo::col_str(st, 3, mtype);
+        chat_repo::col_str(st, 6, mcontent);
+        out.push('{');
+        json_codec::jb_str(out, "target_id", target[..], false);
+        json_codec::jb_i64(out, "channel_type", ch, true);
+        json_codec::jb_str(out, "name", name[..], true);
+        json_codec::jb_i64(out, "sort_time", kboot_orm::sqlite_col_int(st, 29), true);
+        json_codec::jb_i64(out, "unread_count", kboot_orm::sqlite_col_int(st, 30), true);
+        json_codec::jb_bool(out, "is_top", kboot_orm::sqlite_col_int(st, 33) != 0, true);
+        json_codec::jb_str(out, "latest_msg_type", mtype[..], true);
+        json_codec::jb_str(out, "latest_msg_content", mcontent[..], true);
+        out.push('}');
+    }
+    out.append("]}");
+}
+
+fn query_messages_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                       target_id: const u8[:], ch_type: i32, count: i32, out: u8[>..]&) {
+    out.clear();
+    out.append("{\"items\":[");
+    let lim = page_limit(count);
+    var conver_id: u8[>..] = [];
+    types::make_conver_id(user_id, target_id, ch_type, conver_id);
+    let visible = " AND m.is_delete=0 AND m.msg_seq > COALESCE((SELECT through_seq FROM history_clears h WHERE h.app_key=m.app_key AND h.user_id=? AND h.conver_id=m.conver_id AND h.channel_type=m.channel_type),0) AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=? AND h.msg_id=m.msg_id)";
+    let scope = str("m.conver_id=? AND m.channel_type=?", visible);
+    let sql = query(scope[..], " ORDER BY m.msg_seq DESC", false, ch_type != 2);
+    let st, err = kboot_orm::db_prepare(db, sql[..]);
+    if !err.is_ok() {
+        out.append("]}");
+        return;
+    }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, conver_id[..]);
+    let _ = kboot_orm::sqlite_bind_int(st, 5, ch_type);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, user_id);
+    let _ = kboot_orm::sqlite_bind_int(st, 8, lim);
+    var first = true;
+    var sid: u8[>..] = [];
+    var tid: u8[>..] = [];
+    var mtype: u8[>..] = [];
+    var mid: u8[>..] = [];
+    var mcontent: u8[>..] = [];
+    var sname: u8[>..] = [];
+    while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        if !first { out.push(','); }
+        first = false;
+        chat_repo::col_str(st, 0, sid);
+        chat_repo::col_str(st, 1, tid);
+        chat_repo::col_str(st, 3, mtype);
+        chat_repo::col_str(st, 4, mid);
+        chat_repo::col_str(st, 6, mcontent);
+        chat_repo::col_str(st, 14, sname);
+        out.push('{');
+        json_codec::jb_str(out, "msg_id", mid[..], false);
+        json_codec::jb_i64(out, "msg_seq", kboot_orm::sqlite_col_int(st, 5), true);
+        json_codec::jb_str(out, "sender_id", sid[..], true);
+        json_codec::jb_str(out, "sender_name", sname[..], true);
+        json_codec::jb_str(out, "target_id", tid[..], true);
+        json_codec::jb_i64(out, "channel_type", kboot_orm::sqlite_col_int(st, 2), true);
+        json_codec::jb_str(out, "msg_type", mtype[..], true);
+        json_codec::jb_str(out, "msg_content", mcontent[..], true);
+        json_codec::jb_i64(out, "msg_time", kboot_orm::sqlite_col_int(st, 7), true);
+        json_codec::jb_bool(out, "is_own", sid[..] == user_id, true);
+        out.push('}');
+    }
+    out.append("]}");
 }

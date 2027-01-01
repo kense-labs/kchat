@@ -54,7 +54,7 @@ build/wallet/ethers.js: scripts/prepare_wallet.py
 build-server: build/kchat-server build/wallet/ethers.js
 	@mkdir -p data
 
-build/kchat-server: server_main.k assets/kchat-flat-128.png assets/auth-bg.png k.kcl k.lock Makefile $(shell find server src/domain -name '*.k')
+build/kchat-server: server_main.k assets/kchat-flat-128.png assets/auth-bg.png web/index.html web/app.css web/app.js k.kcl k.lock Makefile $(shell find server src/domain -name '*.k')
 	@mkdir -p build
 	$(K) build --locked --offline server_main.k -O2 -o build/kchat-server
 
