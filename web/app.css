@@ -2647,6 +2647,149 @@ html, body, #app {
   border-color: var(--red);
 }
 
+.search-clear-btn {
+  position: absolute;
+  inset-inline-end: 6px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-active);
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.search-clear-btn:hover {
+  background: var(--line-strong);
+  color: var(--text);
+}
+
+.conv-item.pinned {
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.conv-item.pinned.active {
+  background: var(--surface-active);
+}
+
+.conv-pin-tag {
+  display: inline-flex;
+  color: var(--text-sub);
+  opacity: 0.65;
+  margin-inline-end: 3px;
+  flex-shrink: 0;
+}
+
+/* Clickable URLs & Code inside Bubbles (matching theme::link & render_code_block) */
+.bubble a {
+  color: #245bc4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+[data-theme="dark"] .bubble a {
+  color: #9bc0ff;
+}
+
+.msg-row.own .bubble a {
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .msg-row.own .bubble a {
+  color: #1d4ed8;
+}
+
+.bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.bubble pre {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.07);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.msg-row.own .bubble pre {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Context Menu (Right-click on Conversation / Message) */
+.ctx-menu {
+  position: fixed;
+  min-width: 154px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: kuiPopover var(--dur-snappy) var(--ease-spring) both;
+}
+
+.drawer-edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.drawer-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-sub);
+}
+
+.drawer-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.drawer-link-btn:hover {
+  text-decoration: underline;
+}
+
+.composer-char-count {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-sub);
+  margin-inline-end: 6px;
+}
+
+.composer-char-count.over {
+  color: var(--red);
+}
+
+.btn-save-muted {
+  background: var(--sidebar-bg);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+  cursor: default;
+}
+
 /* Desktop Top-Right Floating Toast (from ui.k:8185-8194) */
 .toast {
   position: fixed;

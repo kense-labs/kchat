@@ -79,6 +79,10 @@
   let replyTarget = null; // { sender, text }
   let openPayCard = null; // { kind: 'redpacket'|'transfer', id, title, subtitle, amount, asset, sender }
   let profilePopoverOpen = false;
+  let ctxMenu = null; // { kind: 'conv'|'msg', x, y, ... }
+  let editingGroupName = false;
+  let editingGroupNick = false;
+  let confirmLeaveGroup = false;
   const blockedSet = new Set();
   const groupMembersCache = new Map(); // group_id -> Array<{user_id, nickname, display_name, avatar}> | 'loading'
   const groupPickIds = new Set();
@@ -355,6 +359,52 @@
     if (!ms) return '';
     const d = new Date(ms);
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatDividerTime(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const now = new Date();
+    const clk = formatClock(ms);
+    if (d.toDateString() === now.toDateString()) return clk;
+    const diffDays = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    if (diffDays === 1) return `${tr('昨天', 'Yesterday', 'دیروز')} ${clk}`;
+    if (diffDays > 1 && diffDays < 7) return `${lang === 'en' ? WEEKDAYS_EN[d.getDay()] : WEEKDAYS_ZH[d.getDay()]} ${clk}`;
+    return `${d.getMonth() + 1}/${d.getDate()} ${clk}`;
+  }
+
+  function highlightText(raw, q) {
+    const safe = esc(raw);
+    if (!q) return safe;
+    const rx = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    return safe.replace(rx, '<mark class="chat-search-mark">$1</mark>');
+  }
+
+  function formatBubbleHtml(raw, searchQ) {
+    const str = String(raw ?? '');
+    // Fenced code blocks ```...```
+    const parts = str.split(/```(?:[a-zA-Z0-9_+-]*\n)?([\s\S]*?)```/g);
+    return parts.map((part, idx) => {
+      if (idx % 2 === 1) return `<pre>${esc(part.trim())}</pre>`;
+      let out = esc(part);
+      // Inline `code`
+      out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      // Clickable https:// or http:// links (matching Desktop theme::link)
+      out = out.replace(/(https?:\/\/[^\s<>"']+)/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>');
+      if (searchQ) {
+        const rx = new RegExp(`(${searchQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+        out = out.replace(/>([^<]+)</g, (m, txt) => `>${txt.replace(rx, '<mark class="chat-search-mark">$1</mark>')}<`);
+        if (!out.includes('<')) out = out.replace(rx, '<mark class="chat-search-mark">$1</mark>');
+      }
+      return out;
+    }).join('');
+  }
+
+  function formatMinorValue(minor, asset) {
+    const c = COINS.find((x) => x.code === asset) || COINS[0];
+    const dec = c.decimals || 6;
+    const val = Number(minor || 0) / Math.pow(10, dec);
+    return val.toFixed(dec <= 6 ? 2 : 4);
   }
 
   function showToast(msg) {
@@ -1151,7 +1201,7 @@
   function renderMessageBubble(m, idx, arr) {
     const prev = idx > 0 ? arr[idx - 1] : null;
     const showTimeDivider = !prev || (m.msg_time && prev.msg_time && m.msg_time - prev.msg_time >= 5 * 60 * 1000);
-    const dividerHtml = showTimeDivider ? `<div class="time-divider">${formatClock(m.msg_time)}</div>` : '';
+    const dividerHtml = showTimeDivider ? `<div class="time-divider">${formatDividerTime(m.msg_time)}</div>` : '';
     let bodyHtml = '';
     if (m.msg_type === 'kchat:red_packet') {
       let obj = {};
@@ -1183,12 +1233,8 @@
         </div>`;
     } else {
       const rawTxt = parseMsgPreview(m.msg_type, m.msg_content);
-      let renderedTxt = esc(rawTxt);
-      if (chatSearchOpen && chatSearchQuery.trim()) {
-        const q = chatSearchQuery.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        renderedTxt = renderedTxt.replace(new RegExp(`(${q})`, 'gi'), '<mark class="chat-search-mark">$1</mark>');
-      }
-      bodyHtml = `<div class="bubble" dir="auto">${renderedTxt}</div>`;
+      const q = chatSearchOpen ? chatSearchQuery.trim() : '';
+      bodyHtml = `<div class="bubble" dir="auto">${formatBubbleHtml(rawTxt, q)}</div>`;
     }
     const senderDisplay = m.is_own ? (session.nickname || m.sender_name || m.sender_id) : (friendMap.get(m.sender_id)?.display_name || m.sender_name || m.sender_id);
     const avHtml = renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;');
@@ -1199,7 +1245,7 @@
     if (m.msg_id) seenMsgIds.add(m.msg_id);
     return `
       ${dividerHtml}
-      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''}">
+      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''}" data-ctx-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" data-ctx-sender="${esc(senderDisplay)}">
         ${avHtml}
         <div class="msg-col">
           ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(senderDisplay)}</div>` : ''}
@@ -1280,6 +1326,43 @@
               <button id="drawer-toggle-pin" class="kui-switch ${isPinned ? 'on' : ''}" aria-pressed="${isPinned}"></button>
             </div>
             <div class="drawer-sep"></div>
+            ${
+              activeConv.channel_type === 2
+                ? `<div class="drawer-edit-box">
+                    <div class="drawer-edit-head">
+                      <span>${tr('群聊名称', 'Group name')}</span>
+                      ${
+                        editingGroupName
+                          ? `<span><button id="btn-gn-cancel" class="drawer-link-btn" style="color:var(--text-sub)">${tr('取消', 'Cancel')}</button><button id="btn-gn-save" class="drawer-link-btn">${tr('保存', 'Save')}</button></span>`
+                          : `<button id="btn-gn-edit" class="drawer-link-btn">${tr('编辑', 'Edit')}</button>`
+                      }
+                    </div>
+                    ${
+                      editingGroupName
+                        ? `<input id="gn-input" class="search-input" style="padding-left:10px" value="${esc(title)}" />`
+                        : `<div style="font-size:13px;font-weight:500">${esc(title)}</div>`
+                    }
+                  </div>
+                  <div class="drawer-edit-box">
+                    <div class="drawer-edit-head">
+                      <span>${tr('我在本群的昵称', 'My group nickname')}</span>
+                      ${
+                        editingGroupNick
+                          ? `<span><button id="btn-gnick-cancel" class="drawer-link-btn" style="color:var(--text-sub)">${tr('取消', 'Cancel')}</button><button id="btn-gnick-save" class="drawer-link-btn">${tr('保存', 'Save')}</button></span>`
+                          : `<button id="btn-gnick-edit" class="drawer-link-btn">${tr('编辑', 'Edit')}</button>`
+                      }
+                    </div>
+                    ${(() => {
+                      const myM = Array.isArray(drawerMembers) ? drawerMembers.find((x) => x.user_id === session.userId) : null;
+                      const curGn = myM?.display_name || session.nickname || '';
+                      return editingGroupNick
+                        ? `<input id="gnick-input" class="search-input" style="padding-left:10px" value="${esc(curGn)}" />`
+                        : `<div style="font-size:13px">${esc(curGn)}</div>`;
+                    })()}
+                  </div>
+                  <div class="drawer-sep"></div>`
+                : ''
+            }
             <button class="drawer-row-btn" id="drawer-open-pay">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
               <span style="flex:1;text-align:left">${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</span>
@@ -1290,12 +1373,20 @@
               <span style="flex:1;text-align:left">${tr('复制会话 ID', 'Copy ID')}</span>
               <span style="color:var(--text-sub);font-family:ui-monospace,monospace;font-size:11px">${esc(activeConv.target_id.slice(0, 8))}</span>
             </button>
+            ${
+              activeConv.channel_type === 2
+                ? `<div class="drawer-sep"></div>
+                   <button id="drawer-leave-group" class="btn btn-danger" style="width:100%;height:34px">
+                     ${confirmLeaveGroup ? tr('确认退出群聊', 'Confirm leave group') : tr('退出群聊', 'Leave group')}
+                   </button>`
+                : ''
+            }
           </div>
         </aside>`
       : '';
     return `
       <div class="stage-header">
-        <div>
+        <div id="btn-header-title" style="cursor:pointer">
           <div class="stage-title">${esc(title)}</div>
           <div class="stage-sub">${subText}</div>
         </div>
@@ -1418,6 +1509,7 @@
                   </button>
                 </div>
                 <div class="composer-right">
+                  <span id="composer-char-count" class="composer-char-count" style="display:none"></span>
                   <button id="btn-send" class="send-btn">${tr('发送', 'Send')}</button>
                 </div>
               </div>
@@ -1469,7 +1561,7 @@
             </div>
             <div style="display:flex;gap:6px;align-items:center">
               <input id="set-nick-in" class="search-input" style="width:168px;padding-left:10px" value="${esc(session.nickname || '')}" placeholder="${tr('输入昵称', 'Nickname')}" />
-              <button id="btn-save-nick" class="btn btn-primary" style="height:30px;padding:0 12px">${tr('保存', 'Save')}</button>
+              <button id="btn-save-nick" class="btn btn-save-muted" style="height:30px;padding:0 12px" disabled>${tr('保存', 'Save')}</button>
             </div>
           </div>
           <div class="settings-row">
@@ -1744,6 +1836,7 @@
       const g = groups.find((x) => x.group_id === selectedContact.id);
       if (g) {
         const gname = g.group_name || g.group_id;
+        const gMembers = ensureGroupMembers(g.group_id) || [];
         rightHtml = `
           <div class="dir-detail-center">
             <div class="profile-card">
@@ -1751,12 +1844,31 @@
                 ${renderAvatarHtml(g.group_id, gname, g.group_portrait || '', true, 'width:54px;height:54px;border-radius:10px;')}
                 <div style="flex:1;min-width:0">
                   <div style="font-size:17px;font-weight:700">${esc(gname)}</div>
-                  <div class="stage-sub" style="margin-top:3px">${g.member_count ? `${g.member_count} ${tr('位成员', 'members')}` : esc(g.group_id)}</div>
+                  <div class="stage-sub" style="margin-top:3px">${g.member_count || gMembers.length ? `${g.member_count || gMembers.length} ${tr('位成员', 'members')}` : esc(g.group_id)}</div>
                 </div>
               </div>
+              ${
+                gMembers.length > 0
+                  ? `<div style="height:1px;background:var(--border);margin-bottom:12px"></div>
+                     <div class="member-grid" style="margin-bottom:12px">
+                       ${gMembers.slice(0, 12).map((m) => {
+                         const fRec = friendMap.get(m.user_id);
+                         const mn = (m.user_id === session?.userId ? session.nickname : '') || fRec?.display_name || m.display_name || m.nickname || m.user_id;
+                         return `
+                           <div class="member-tile" data-start-chat="${esc(m.user_id)}" data-chat-type="1" data-chat-name="${esc(mn)}" title="${esc(mn)}">
+                             ${renderAvatarHtml(m.user_id, mn, m.avatar || m.user_portrait || fRec?.avatar || '', false, 'width:34px;height:34px;border-radius:6px;')}
+                             <span class="member-tile-name">${esc(mn)}</span>
+                           </div>`;
+                       }).join('')}
+                     </div>`
+                  : ''
+              }
               <div style="height:1px;background:var(--border)"></div>
               <div class="profile-actions">
-                <button class="btn btn-primary" data-start-chat="${esc(g.group_id)}" data-chat-type="2" data-chat-name="${esc(gname)}">${tr('进入群聊', 'Open group chat')}</button>
+                <button class="btn btn-primary" data-start-chat="${esc(g.group_id)}" data-chat-type="2" data-chat-name="${esc(gname)}">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  <span>${tr('进入群聊', 'Open group chat')}</span>
+                </button>
               </div>
             </div>
           </div>`;
@@ -1778,6 +1890,7 @@
             <div class="search-wrap">
               <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
               <input id="dir-search" class="search-input" value="${esc(contactsSearch)}" placeholder="${tr('搜索', 'Search')}" />
+              ${contactsSearch ? '<button id="dir-search-clear" class="search-clear-btn">×</button>' : ''}
             </div>
             <button id="btn-quick-group" class="plus-btn" title="${tr('添加', 'Add')}">+</button>
           </div>
@@ -1801,7 +1914,7 @@
                     return `
                       <div class="conv-item ${active ? 'active' : ''}" data-pick-friend="${esc(f.user_id)}">
                         ${renderAvatarHtml(f.user_id, disp, f.avatar || f.user_portrait || '', false, 'width:36px;height:36px;')}
-                        <div class="conv-meta"><div class="conv-name">${esc(disp)}</div></div>
+                        <div class="conv-meta"><div class="conv-name">${highlightText(disp, q)}</div></div>
                       </div>`;
                   }).join('') || `<div class="stage-sub" style="padding:14px 16px">${tr('暂无联系人', 'No contacts')}</div>`
                 : ''
@@ -1820,7 +1933,7 @@
                         ${renderAvatarHtml(g.group_id, gname, g.group_portrait || '', true, 'width:36px;height:36px;')}
                         <div class="conv-meta">
                           <div class="conv-top">
-                            <div class="conv-name">${esc(gname)}</div>
+                            <div class="conv-name">${highlightText(gname, q)}</div>
                             ${g.member_count ? `<div class="conv-time">(${g.member_count})</div>` : ''}
                           </div>
                         </div>
@@ -1932,12 +2045,13 @@
                     const delta = Number(r.delta_available ?? r.delta_minor ?? r.amount_minor ?? 0);
                     const pos = delta > 0;
                     const deltaStr = r.delta_text || r.amount_formatted || String(delta);
+                    const balAfter = r.balance_after != null ? `${tr('变动后余额：', 'Balance after: ')}${formatMinorValue(r.balance_after, r.asset)} ${r.asset || ''}` : '';
                     return `
                       <div class="ledger-row">
                         <span class="coin-dot" style="width:24px;height:24px;font-size:11.5px;background:${coin.color}">${coin.glyph}</span>
                         <div style="flex:1;min-width:0">
                           <div style="font-weight:500;font-size:13px">${esc(ledgerKindLabel(r.kind))}</div>
-                          <div class="stage-sub">${formatTime(r.created_time)}</div>
+                          <div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(balAfter)}${balAfter ? ' · ' : ''}${formatTime(r.created_time)}</div>
                         </div>
                         <div style="font-weight:600;font-family:ui-monospace,monospace;color:${pos ? '#07c160' : 'var(--text)'}">
                           ${pos && !String(deltaStr).startsWith('+') ? '+' : ''}${esc(deltaStr)} ${esc(r.asset || '')}
@@ -1952,6 +2066,23 @@
 
   function renderModal() {
     let html = '';
+    if (ctxMenu) {
+      const left = Math.min(ctxMenu.x, window.innerWidth - 170);
+      const top = Math.min(ctxMenu.y, window.innerHeight - 140);
+      html += `<div class="quick-menu-backdrop" id="ctx-bg"></div><div class="ctx-menu" style="left:${left}px;top:${top}px">`;
+      if (ctxMenu.kind === 'conv') {
+        html += `
+          <button class="quick-menu-item" id="ctx-pin">${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</button>
+          <button class="quick-menu-item" id="ctx-mute">${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</button>
+          <div class="quick-menu-sep"></div>
+          <button class="quick-menu-item" id="ctx-open">${tr('打开会话', 'Open chat')}</button>`;
+      } else {
+        html += `
+          <button class="quick-menu-item" id="ctx-copy">${tr('复制', 'Copy')}</button>
+          <button class="quick-menu-item" id="ctx-reply">${tr('引用回复', 'Reply')}</button>`;
+      }
+      html += '</div>';
+    }
     if (profilePopoverOpen) {
       const myAv = ensurePortrait(session.userId, session.avatar, false);
       const wAddr = walletData?.wallet_address || session.walletAddress || '';
@@ -2179,6 +2310,7 @@
                   <div class="search-wrap">
                     <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
                     <input id="conv-search" class="search-input" value="${esc(searchQuery)}" placeholder="${tr('搜索', 'Search')}" />
+                    ${searchQuery ? '<button id="conv-search-clear" class="search-clear-btn">×</button>' : ''}
                   </div>
                   <button id="btn-quick-group" class="plus-btn" title="${tr('发起群聊', 'New group')}">+</button>
                 </div>
@@ -2197,13 +2329,14 @@
                             const disp = resolveConvName(c);
                             const badge = c.unread_count > 0 ? `<span class="rail-badge" style="top:-4px;right:-4px">${c.unread_count}</span>` : '';
                             const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
+                            const pinMark = c.is_top ? '<span class="conv-pin-tag" title="置顶"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3l5 5-4 4 1 6-5-3-5 5-1-1 5-5-3-5 6 1z"/></svg></span>' : '';
                             return `
-                        <div class="conv-item ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
-                             data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(disp)}">
+                        <div class="conv-item ${c.is_top ? 'pinned' : ''} ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
+                             data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(disp)}" data-conv-top="${c.is_top ? '1' : '0'}" data-conv-muted="${c.is_muted ? '1' : '0'}">
                           ${avHtml}
                           <div class="conv-meta">
                             <div class="conv-top">
-                              <div class="conv-name">${esc(disp)}</div>
+                              <div class="conv-name">${pinMark}${esc(disp)}</div>
                               <div class="conv-time">${formatTime(c.sort_time)}</div>
                             </div>
                             <div class="conv-bottom">
@@ -2722,7 +2855,14 @@
     const btnSend = document.getElementById('btn-send');
     if (msgInput && btnSend) {
       const syncSendState = () => {
+        const len = msgInput.value.length;
         btnSend.classList.toggle('ready', msgInput.value.trim().length > 0);
+        const cc = document.getElementById('composer-char-count');
+        if (cc) {
+          cc.style.display = len > 1600 ? 'inline' : 'none';
+          cc.textContent = `${len}/3500`;
+          cc.classList.toggle('over', len >= 3400);
+        }
       };
       msgInput.oninput = syncSendState;
       syncSendState();
@@ -2855,6 +2995,162 @@
         render();
       };
     }
+    const convSearchClear = document.getElementById('conv-search-clear');
+    if (convSearchClear) convSearchClear.onclick = () => { searchQuery = ''; render(); document.getElementById('conv-search')?.focus(); };
+    const dirSearchClear = document.getElementById('dir-search-clear');
+    if (dirSearchClear) dirSearchClear.onclick = () => { contactsSearch = ''; render(); document.getElementById('dir-search')?.focus(); };
+
+    const btnHdrTitle = document.getElementById('btn-header-title');
+    if (btnHdrTitle) btnHdrTitle.onclick = () => { inspectorOpen = !inspectorOpen; render(); };
+
+    document.querySelectorAll('[data-conv-id]').forEach((el) => {
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ctxMenu = {
+          kind: 'conv',
+          x: ev.clientX,
+          y: ev.clientY,
+          target_id: el.dataset.convId,
+          channel_type: Number(el.dataset.convType) || 1,
+          name: el.dataset.convName,
+          is_top: el.dataset.convTop === '1',
+          is_muted: el.dataset.convMuted === '1',
+        };
+        quickMenuOpen = false;
+        profilePopoverOpen = false;
+        render();
+      };
+    });
+    document.querySelectorAll('[data-ctx-msg]').forEach((el) => {
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ctxMenu = {
+          kind: 'msg',
+          x: ev.clientX,
+          y: ev.clientY,
+          text: el.dataset.ctxMsg || '',
+          sender: el.dataset.ctxSender || '',
+        };
+        quickMenuOpen = false;
+        profilePopoverOpen = false;
+        render();
+      };
+    });
+    const ctxBg = document.getElementById('ctx-bg');
+    if (ctxBg) ctxBg.onclick = () => { ctxMenu = null; render(); };
+    const ctxPin = document.getElementById('ctx-pin');
+    if (ctxPin && ctxMenu?.kind === 'conv') {
+      ctxPin.onclick = async () => {
+        const m = ctxMenu; ctxMenu = null;
+        try {
+          await api('/kchat/v1/web/conversations/prefs', { method: 'POST', body: { target_id: m.target_id, channel_type: m.channel_type, is_top: m.is_top ? 0 : 1 } });
+          await refreshConversations();
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+    const ctxMute = document.getElementById('ctx-mute');
+    if (ctxMute && ctxMenu?.kind === 'conv') {
+      ctxMute.onclick = async () => {
+        const m = ctxMenu; ctxMenu = null;
+        try {
+          await api('/kchat/v1/web/conversations/prefs', { method: 'POST', body: { target_id: m.target_id, channel_type: m.channel_type, is_muted: m.is_muted ? 0 : 1 } });
+          await refreshConversations();
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+    const ctxOpen = document.getElementById('ctx-open');
+    if (ctxOpen && ctxMenu?.kind === 'conv') {
+      ctxOpen.onclick = async () => {
+        const m = ctxMenu; ctxMenu = null;
+        activeConv = { target_id: m.target_id, channel_type: m.channel_type, name: m.name };
+        messages = [];
+        render();
+        await refreshMessages(true);
+      };
+    }
+    const ctxCopy = document.getElementById('ctx-copy');
+    if (ctxCopy && ctxMenu?.kind === 'msg') {
+      ctxCopy.onclick = () => {
+        navigator.clipboard?.writeText(ctxMenu.text).then(() => showToast(tr('已复制', 'Copied'))).catch(() => {});
+        ctxMenu = null;
+        render();
+      };
+    }
+    const ctxReply = document.getElementById('ctx-reply');
+    if (ctxReply && ctxMenu?.kind === 'msg') {
+      ctxReply.onclick = () => {
+        replyTarget = { sender: ctxMenu.sender, text: ctxMenu.text };
+        ctxMenu = null;
+        render();
+        document.getElementById('msg-input')?.focus();
+      };
+    }
+
+    const btnGnEdit = document.getElementById('btn-gn-edit');
+    if (btnGnEdit) btnGnEdit.onclick = () => { editingGroupName = true; render(); document.getElementById('gn-input')?.focus(); };
+    const btnGnCancel = document.getElementById('btn-gn-cancel');
+    if (btnGnCancel) btnGnCancel.onclick = () => { editingGroupName = false; render(); };
+    const btnGnSave = document.getElementById('btn-gn-save');
+    if (btnGnSave && activeConv) {
+      btnGnSave.onclick = async () => {
+        const nm = document.getElementById('gn-input')?.value.trim();
+        if (!nm) return;
+        try {
+          await api('/kchat/v1/groups/update', { method: 'POST', body: { group_id: activeConv.target_id, group_name: nm } });
+          editingGroupName = false;
+          activeConv.name = nm;
+          await Promise.all([refreshConversations(), refreshContacts()]);
+          showToast(tr('群名称已更新', 'Group renamed'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+    const btnGnickEdit = document.getElementById('btn-gnick-edit');
+    if (btnGnickEdit) btnGnickEdit.onclick = () => { editingGroupNick = true; render(); document.getElementById('gnick-input')?.focus(); };
+    const btnGnickCancel = document.getElementById('btn-gnick-cancel');
+    if (btnGnickCancel) btnGnickCancel.onclick = () => { editingGroupNick = false; render(); };
+    const btnGnickSave = document.getElementById('btn-gnick-save');
+    if (btnGnickSave && activeConv) {
+      btnGnickSave.onclick = async () => {
+        const dn = document.getElementById('gnick-input')?.value.trim() || '';
+        try {
+          await api('/kchat/v1/groups/members/setdisplayname', { method: 'POST', body: { group_id: activeConv.target_id, member_id: session.userId, display_name: dn } });
+          editingGroupNick = false;
+          groupMembersCache.delete(activeConv.target_id);
+          showToast(tr('群昵称已更新', 'Group nickname saved'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+    const btnLeaveGrp = document.getElementById('drawer-leave-group');
+    if (btnLeaveGrp && activeConv) {
+      btnLeaveGrp.onclick = async () => {
+        if (!confirmLeaveGroup) { confirmLeaveGroup = true; render(); return; }
+        try {
+          await api('/kchat/v1/groups/quit', { method: 'POST', body: { group_id: activeConv.target_id } });
+          confirmLeaveGroup = false;
+          inspectorOpen = false;
+          activeConv = null;
+          messages = [];
+          await Promise.all([refreshConversations(), refreshContacts()]);
+          showToast(tr('已退出群聊', 'Left group'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+
+    const setNickIn = document.getElementById('set-nick-in');
+    const btnSaveNickRef = document.getElementById('btn-save-nick');
+    if (setNickIn && btnSaveNickRef) {
+      setNickIn.oninput = () => {
+        const dirty = setNickIn.value.trim().length > 0 && setNickIn.value.trim() !== (session.nickname || '').trim();
+        btnSaveNickRef.disabled = !dirty;
+        btnSaveNickRef.className = dirty ? 'btn btn-primary' : 'btn btn-save-muted';
+      };
+    }
+
     const btnCloseDrawer = document.getElementById('btn-close-drawer');
     if (btnCloseDrawer) btnCloseDrawer.onclick = () => { inspectorOpen = false; render(); };
     const drAddGroup = document.getElementById('drawer-add-group');
@@ -3255,13 +3551,15 @@
 
   window.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Escape') return;
-    if (emojiOpen || quickMenuOpen || profilePopoverOpen || modal || chatSearchOpen) {
+    if (emojiOpen || quickMenuOpen || profilePopoverOpen || ctxMenu || modal || chatSearchOpen || inspectorOpen) {
       emojiOpen = false;
       quickMenuOpen = false;
       profilePopoverOpen = false;
+      ctxMenu = null;
       modal = null;
       chatSearchOpen = false;
       chatSearchQuery = '';
+      inspectorOpen = false;
       render();
     }
   });
