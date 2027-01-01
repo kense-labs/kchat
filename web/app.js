@@ -279,6 +279,14 @@
   let pendingUnreadCount = 0;
   const settledPayMap = {}; // id -> label
   const prevUnreadByConv = new Map();
+  let draftTrOpen = false;
+  let draftTrLang = 'en'; // en | zh-CN | fa
+  let draftTrResult = '';
+  let draftTrBusy = false;
+  let reactDetailMid = '';
+  let readDetailMsg = null;
+  let playingVoiceId = '';
+  let activeVoiceAudio = null;
   let activeSessions = null;
   let sessionsLoading = false;
   let notifSound = localStorage.getItem('kchat_web_sound') !== '0';
@@ -1713,6 +1721,7 @@
               <div class="login-field-wrap">
                 <span class="login-field-icon">${LOCK_SVG}</span>
                 <input id="in-kcb-pw" class="login-input" type="password" placeholder="${tr('原钱包密码', 'Original wallet password', 'رمز اصلی کیف پول')}" />
+                <button type="button" class="pw-eye-btn" data-toggle-pw="in-kcb-pw" title="${tr('显示/隐藏密码', 'Show/Hide')}">👁</button>
               </div>
               <button id="btn-kcb-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
                 <span>${loginBusy ? tr('正在解密登录…', 'Restoring…', 'در حال بازیابی…') : tr('恢复并登录', 'Restore and sign in', 'بازیابی و ورود')}</span><span class="login-btn-arrow">›</span>
@@ -1733,10 +1742,12 @@
               <div class="login-field-wrap">
                 <span class="login-field-icon">${KEY_SVG}</span>
                 <input id="in-priv-hex" class="login-input" type="password" placeholder="${tr('64 位十六进制私钥 (0x...)', '64-char hex private key', 'کلید خصوصی ۶۴ رقمی (0x...)')}" />
+                <button type="button" class="pw-eye-btn" data-toggle-pw="in-priv-hex" title="${tr('显示/隐藏私钥', 'Show/Hide')}">👁</button>
               </div>
               <div class="login-field-wrap">
                 <span class="login-field-icon">${LOCK_SVG}</span>
                 <input id="in-priv-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
+                <button type="button" class="pw-eye-btn" data-toggle-pw="in-priv-pw" title="${tr('显示/隐藏密码', 'Show/Hide')}">👁</button>
               </div>
               <button id="btn-priv-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
                 <span>${loginBusy ? tr('正在加密登录…', 'Importing…', 'در حال وارد کردن…') : tr('导入并登录', 'Import and sign in', 'وارد کردن و ورود')}</span><span class="login-btn-arrow">›</span>
@@ -1753,10 +1764,12 @@
               <div class="login-field-wrap">
                 <span class="login-field-icon">${LOCK_SVG}</span>
                 <input id="in-new-pw1" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
+                <button type="button" class="pw-eye-btn" data-toggle-pw="in-new-pw1" title="${tr('显示/隐藏密码', 'Show/Hide')}">👁</button>
               </div>
               <div class="login-field-wrap">
                 <span class="login-field-icon">${LOCK_SVG}</span>
                 <input id="in-new-pw2" class="login-input" type="password" placeholder="${tr('确认密码', 'Confirm password', 'تأیید رمز عبور')}" />
+                <button type="button" class="pw-eye-btn" data-toggle-pw="in-new-pw2" title="${tr('显示/隐藏密码', 'Show/Hide')}">👁</button>
               </div>
               <button id="btn-create-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
                 <span>${loginBusy ? tr('正在创建并登录…', 'Creating…', 'در حال ایجاد…') : tr('创建并登录', 'Create and sign in', 'ایجاد و ورود')}</span><span class="login-btn-arrow">›</span>
@@ -1827,7 +1840,17 @@
       if (isVideo && safeUrl) {
         bodyHtml = `<div class="msg-file-card" style="padding:6px;flex-direction:column;align-items:flex-start"><video class="msg-video-player" controls playsinline preload="metadata" src="${esc(safeUrl)}"></video><div class="stage-sub" style="font-size:11px;margin-top:4px">${esc(fname)} ${fsize}</div></div>`;
       } else if (isAudio && safeUrl) {
-        bodyHtml = `<div class="msg-file-card audio"><audio controls preload="none" src="${esc(safeUrl)}" style="max-width:220px;height:34px"></audio><div class="stage-sub" style="font-size:11px;margin-top:4px">${esc(fname)} ${fsize}</div></div>`;
+        const isVoiceNote = /^voice-/i.test(fname);
+        if (isVoiceNote) {
+          const isPlaying = playingVoiceId === (m.msg_id || safeUrl);
+          bodyHtml = `<button type="button" class="voice-bubble ${isPlaying ? 'playing' : ''}" data-play-voice="${esc(safeUrl)}" data-voice-id="${esc(m.msg_id || safeUrl)}">
+            <span class="voice-wave ${isPlaying ? 'playing' : ''}"><i></i><i></i><i></i></span>
+            <span style="font-size:13px;font-weight:500">${isPlaying ? tr('播放中…', 'Playing…') : tr('语音消息', 'Voice note')}</span>
+            <span class="stage-sub" style="font-size:11px;margin-inline-start:4px">${esc(fsize)}</span>
+          </button>`;
+        } else {
+          bodyHtml = `<div class="msg-file-card audio"><audio controls preload="none" src="${esc(safeUrl)}" style="max-width:220px;height:34px"></audio><div class="stage-sub" style="font-size:11px;margin-top:4px">${esc(fname)} ${fsize}</div></div>`;
+        }
       } else {
         const ext = (fname.split('.').pop() || 'FILE').slice(0, 5).toUpperCase();
         bodyHtml = `
@@ -1897,7 +1920,7 @@
       try { isEdited = Boolean(JSON.parse(m.msg_content)?.edited); } catch {}
     }
     const grpReadText = activeConv?.channel_type === 2 && m.member_count > 1 && m.read_count > 0
-      ? `${tr('已读', 'Read')} ${m.read_count}/${Math.max(1, m.member_count - 1)}`
+      ? `<button type="button" class="msg-trans-hide" style="font-size:11px;padding:0" data-read-detail="${esc(m.msg_id || '')}">${tr('已读', 'Read')} ${m.read_count}/${Math.max(1, m.member_count - 1)} ›</button>`
       : (m.is_read ? tr('✓ 已读', '✓ Read') : tr('✓ 已送达', '✓ Sent'));
     const receiptHtml = m.is_own
       ? (m._failed
@@ -2140,7 +2163,12 @@
       : '';
     return `
       <div class="stage-header">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+        ${
+          multiSelectMode && window.innerWidth <= 768
+            ? `<button id="btn-ms-hdr-cancel" class="btn btn-secondary" style="height:32px;padding:0 10px">${tr('取消', 'Cancel')}</button>
+               <div class="stage-title" style="flex:1;text-align:center">${tr('已选择', 'Selected')} ${multiSelected.size} ${tr('条', '')}</div>
+               <span style="width:48px"></span>`
+            : `<div style="display:flex;align-items:center;gap:6px;min-width:0">
           <button id="btn-mobile-chat-back" class="mobile-back-btn" title="${tr('返回', 'Back')}">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
@@ -2157,7 +2185,8 @@
           <button class="icon-btn ${inspectorOpen ? 'active' : ''}" id="btn-header-more" title="${tr('会话详情', 'Chat info')}">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
           </button>
-        </div>
+        </div>`
+        }
       </div>
       <div class="chat-body-split">
         <div class="chat-main-col">
@@ -2292,6 +2321,34 @@
                 : ''
             }
             ${
+              draftTrOpen
+                ? `<div class="draft-tr-bar">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <span style="font-size:12px;font-weight:600">${tr('发前翻译', 'Draft Translate')}</span>
+                        <div class="seg-group">
+                          <button class="seg-btn ${draftTrLang === 'en' ? 'active' : ''}" style="height:22px;padding:0 7px;font-size:11px" data-dtr-lang="en">EN</button>
+                          <button class="seg-btn ${draftTrLang === 'zh-CN' ? 'active' : ''}" style="height:22px;padding:0 7px;font-size:11px" data-dtr-lang="zh-CN">中文</button>
+                          <button class="seg-btn ${draftTrLang === 'fa' ? 'active' : ''}" style="height:22px;padding:0 7px;font-size:11px" data-dtr-lang="fa">فارسی</button>
+                        </div>
+                        <button id="btn-dtr-run" class="btn btn-secondary" style="height:22px;padding:0 8px;font-size:11px">${draftTrBusy ? tr('翻译中…', 'Translating…') : tr('翻译', 'Translate')}</button>
+                      </div>
+                      <button id="btn-dtr-close" class="pay-close-x">×</button>
+                    </div>
+                    ${
+                      draftTrResult
+                        ? `<div style="font-size:13px;margin-top:6px;line-height:1.45;color:var(--text)" dir="auto">${esc(draftTrResult)}</div>
+                           <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+                             <button id="btn-dtr-replace" class="btn btn-secondary" style="height:24px;padding:0 9px;font-size:11.5px">${tr('替换输入框', 'Replace')}</button>
+                             <button id="btn-dtr-bilingual" class="btn btn-secondary" style="height:24px;padding:0 9px;font-size:11.5px">${tr('双语发送', 'Send Bilingual')}</button>
+                             <button id="btn-dtr-send" class="btn btn-primary" style="height:24px;padding:0 9px;font-size:11.5px">${tr('发送译文', 'Send Translated')}</button>
+                           </div>`
+                        : `<div class="stage-sub" style="margin-top:4px">${tr('在输入框写好内容后点击「翻译」即可预览译文', 'Type in composer then click Translate')}</div>`
+                    }
+                  </div>`
+                : ''
+            }
+            ${
               mentionQuery !== null && activeConv?.channel_type === 2
                 ? (() => {
                     const mq = mentionQuery.toLowerCase();
@@ -2356,7 +2413,7 @@
                             <button class="m-plus-tile" id="mp-tx"><span class="m-plus-tile-ic" style="color:#d97706"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></span><span>${tr('转账', 'Transfer')}</span></button>
                             <button class="m-plus-tile" id="mp-search"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span><span>${tr('查找记录', 'Search')}</span></button>
                             <button class="m-plus-tile" id="mp-favs"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span><span>${tr('我的收藏', 'Saved')}</span></button>
-                            <button class="m-plus-tile" id="mp-info"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span><span>${tr('会话详情', 'Chat Info')}</span></button>
+                            <button class="m-plus-tile" id="mp-dtr"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg></span><span>${tr('发前翻译', 'Translate')}</span></button>
                           </div>`
                         : ''
                     }`
@@ -2376,6 +2433,9 @@
                   </button>
                   <button id="btn-open-pay" class="composer-icon-btn" title="${tr('发加密红包 / 转账', 'Red Packet / Transfer')}">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+                  </button>
+                  <button id="btn-tool-draft-tr" class="composer-icon-btn ${draftTrOpen ? 'active' : ''}" title="${tr('发送前翻译草稿', 'Translate draft')}">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg>
                   </button>
                 </div>
                 <div class="composer-right">
@@ -3795,6 +3855,40 @@
             </div>
           </div>
         </div>`;
+    } else if (modal === 'react_detail' && reactDetailMid) {
+      const rec = Object.entries(msgReactions[reactDetailMid] || {});
+      html += `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal" style="max-width:340px">
+            <div class="pay-modal-hdr">
+              <h3 style="margin:0">${tr('表情回应详情', 'Reactions')}</h3>
+              <button id="modal-close" class="pay-close-x">×</button>
+            </div>
+            <div style="margin-top:10px">
+              ${rec.map(([em, cnt]) => `<div class="settings-row"><span style="font-size:20px">${em}</span><span style="font-weight:500">${esc(session?.nickname || tr('我', 'Me'))}</span><span class="coin-net-tag">${cnt}</span></div>`).join('')}
+            </div>
+          </div>
+        </div>`;
+    } else if (modal === 'read_detail' && readDetailMsg && activeConv?.channel_type === 2) {
+      const gms = groupMembersCache.get(activeConv.target_id) || [];
+      const totalOthers = Math.max(1, (readDetailMsg.member_count || gms.length) - 1);
+      const rc = Number(readDetailMsg.read_count || 0);
+      html += `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal" style="max-width:380px">
+            <div class="pay-modal-hdr">
+              <h3 style="margin:0">${tr('消息已读详情', 'Read Receipts')}</h3>
+              <button id="modal-close" class="pay-close-x">×</button>
+            </div>
+            <div class="stage-sub" style="margin:10px 0">${tr('已读', 'Read')} ${rc} / ${totalOthers} · ${tr('未读', 'Unread')} ${Math.max(0, totalOthers - rc)}</div>
+            <div style="max-height:240px;overflow-y:auto">
+              ${gms.filter((m) => m.user_id !== session.userId).map((m) => {
+                const mn = friendMap.get(m.user_id)?.display_name || m.display_name || m.nickname || m.user_id;
+                return `<div class="settings-row"><div style="display:flex;align-items:center;gap:8px">${renderAvatarHtml(m.user_id, mn, m.avatar || '', false, 'width:28px;height:28px;border-radius:6px;')}<span>${esc(mn)}</span></div></div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>`;
     } else if (modal === 'confirm_logout') {
       html += `
         <div class="m-sheet-backdrop" id="modal-bg">
@@ -5205,8 +5299,43 @@
       if (mpSearch) mpSearch.onclick = () => { mobPlusOpen = false; chatSearchOpen = true; render(); document.getElementById('chat-msg-search')?.focus(); };
       const mpFavs = document.getElementById('mp-favs');
       if (mpFavs) mpFavs.onclick = () => { mobPlusOpen = false; modal = 'favorites'; render(); };
-      const mpInfo = document.getElementById('mp-info');
-      if (mpInfo) mpInfo.onclick = () => { mobPlusOpen = false; inspectorOpen = true; render(); };
+      const mpDtr = document.getElementById('mp-dtr');
+      if (mpDtr) mpDtr.onclick = () => { mobPlusOpen = false; draftTrOpen = true; render(); };
+      const btnDraftTr = document.getElementById('btn-tool-draft-tr');
+      if (btnDraftTr) btnDraftTr.onclick = () => { draftTrOpen = !draftTrOpen; render(); };
+      const btnDtrClose = document.getElementById('btn-dtr-close');
+      if (btnDtrClose) btnDtrClose.onclick = () => { draftTrOpen = false; render(); };
+      document.querySelectorAll('[data-dtr-lang]').forEach((el) => {
+        el.onclick = () => { draftTrLang = el.dataset.dtrLang || 'en'; render(); };
+      });
+      const btnDtrRun = document.getElementById('btn-dtr-run');
+      if (btnDtrRun) {
+        btnDtrRun.onclick = async () => {
+          const raw = (document.getElementById('msg-input')?.value || '').trim();
+          if (!raw) { showToast(tr('请先输入内容', 'Type a message first')); return; }
+          draftTrBusy = true;
+          render();
+          try {
+            const hasCjk = /[\u4e00-\u9fff]/.test(raw);
+            const src = hasCjk ? 'zh-CN' : 'en';
+            const tgt = draftTrLang === src ? (src === 'en' ? 'zh-CN' : 'en') : draftTrLang;
+            const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(raw.slice(0, 500))}&langpair=${encodeURIComponent(`${src}|${tgt}`)}`);
+            const json = await res.json();
+            draftTrResult = json?.responseData?.translatedText || '';
+            if (!draftTrResult) throw new Error(tr('翻译失败', 'Translation failed'));
+          } catch (e) { showToast(e.message || tr('翻译失败', 'Translation failed')); }
+          draftTrBusy = false;
+          render();
+        };
+      }
+      const btnDtrReplace = document.getElementById('btn-dtr-replace');
+      if (btnDtrReplace) btnDtrReplace.onclick = () => { const mi = document.getElementById('msg-input'); if (mi && draftTrResult) { mi.value = draftTrResult; mi.dispatchEvent(new Event('input')); } draftTrOpen = false; render(); };
+      const btnDtrBilingual = document.getElementById('btn-dtr-bilingual');
+      if (btnDtrBilingual) btnDtrBilingual.onclick = () => { const mi = document.getElementById('msg-input'); const orig = (mi?.value || '').trim(); if (!draftTrResult) return; if (mi) mi.value = ''; draftTrOpen = false; const combined = orig ? `${orig}\n${draftTrResult}` : draftTrResult; draftTrResult = ''; sendMessage(combined).catch((e) => showToast(e.message)); };
+      const btnDtrSend = document.getElementById('btn-dtr-send');
+      if (btnDtrSend) btnDtrSend.onclick = () => { const mi = document.getElementById('msg-input'); if (!draftTrResult) return; if (mi) mi.value = ''; const t = draftTrResult; draftTrOpen = false; draftTrResult = ''; sendMessage(t).catch((e) => showToast(e.message)); };
+      const btnMsHdrCancel = document.getElementById('btn-ms-hdr-cancel');
+      if (btnMsHdrCancel) btnMsHdrCancel.onclick = () => { multiSelectMode = false; multiSelected.clear(); render(); };
       if (window.innerWidth <= 768 && btnSend && btnMobPlus) {
         const syncMobSend = () => {
           const has = msgInput.value.trim().length > 0;
@@ -5475,10 +5604,43 @@
       el.onclick = (ev) => {
         ev.stopPropagation();
         const mid = el.dataset.reactDetail || '';
-        const rec = mid && msgReactions[mid] ? Object.entries(msgReactions[mid]) : [];
-        if (!rec.length) return;
-        const summary = rec.map(([em, c]) => `${em} ${session?.nickname || tr('我', 'Me')} (${c})`).join(' · ');
-        showToast(summary);
+        if (!mid || !msgReactions[mid]) return;
+        reactDetailMid = mid;
+        modal = 'react_detail';
+        render();
+      };
+    });
+    document.querySelectorAll('[data-read-detail]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const mid = el.dataset.readDetail || '';
+        const m = messages.find((x) => x.msg_id === mid);
+        if (!m) return;
+        readDetailMsg = m;
+        modal = 'read_detail';
+        render();
+      };
+    });
+    document.querySelectorAll('[data-play-voice]').forEach((el) => {
+      el.onclick = () => {
+        const url = el.dataset.playVoice;
+        const vid = el.dataset.voiceId || url;
+        if (activeVoiceAudio) {
+          try { activeVoiceAudio.pause(); } catch {}
+          activeVoiceAudio = null;
+        }
+        if (playingVoiceId === vid) {
+          playingVoiceId = '';
+          render();
+          return;
+        }
+        playingVoiceId = vid;
+        render();
+        const au = new Audio(url);
+        activeVoiceAudio = au;
+        au.onended = () => { playingVoiceId = ''; activeVoiceAudio = null; scheduleRender(); };
+        au.onerror = () => { playingVoiceId = ''; activeVoiceAudio = null; showToast(tr('语音播放失败', 'Playback failed')); scheduleRender(); };
+        au.play().catch(() => { playingVoiceId = ''; activeVoiceAudio = null; scheduleRender(); });
       };
     });
     document.querySelectorAll('[data-toggle-sel]').forEach((el) => {
