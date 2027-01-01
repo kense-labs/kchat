@@ -1,0 +1,31 @@
+{
+  "name": "kchat-wallet-extension",
+  "version": "0.2.34",
+  "private": true,
+  "description": "KChat Wallet — Multi-chain MV3 browser wallet extension (EIP-1193, EIP-6963, KChat .kcb interop, EVM & TRON)",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:chrome": "node scripts/build.mjs --target chrome",
+    "build:firefox": "node scripts/build.mjs --target firefox",
+    "build:all": "node scripts/build.mjs --target chrome && node scripts/build.mjs --target firefox",
+    "package": "npm run build:all && node scripts/package.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e/run-e2e.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^1.2.1",
+    "@noble/curves": "^1.8.1",
+    "@noble/hashes": "^1.7.1",
+    "@scure/base": "^1.2.4",
+    "@scure/bip32": "^1.6.2",
+    "@scure/bip39": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.308",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
