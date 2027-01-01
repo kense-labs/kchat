@@ -1589,7 +1589,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.34\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.35\"}");
         return;
     }
     if p == "/metrics" {

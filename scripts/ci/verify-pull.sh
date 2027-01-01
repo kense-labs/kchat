@@ -5,7 +5,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 TARGET="${1:?usage: verify-pull.sh <linux-arm64|linux-x64|win32-arm64|win32-x64>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/k.kcl" | head -n 1)"
-VERSION="${VERSION:-0.2.34}"
+VERSION="${VERSION:-0.2.35}"
 REMOTE_HOST="${KCHAT_LINUX_RUNNER:-krun-arm64}"
 if [ -z "${KACT_BIN:-}" ]; then
   if [ -x "$ROOT/../kact/build/kact" ]; then

@@ -4,8 +4,8 @@ app {
     name = "KChat"
     bundle_id = "com.kense_labs.kchat"
     entry = "mobile_main.k"
-    version_name = "0.2.34"
-    version_code = 234
+    version_name = "0.2.35"
+    version_code = 235
     icon = "assets/kchat-flat.png"
     url_scheme = "kchat"
 }
