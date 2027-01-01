@@ -95,6 +95,80 @@
   let msgReactions = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_reactions_v1') || '{}'); } catch { return {}; } })();
   let msgFavs = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_favs_v1') || '{}'); } catch { return {}; } })();
   let msgPins = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_pins_v1') || '{}'); } catch { return {}; } })();
+  let convDrafts = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_drafts_v1') || '{}'); } catch { return {}; } })();
+  let netOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  window.addEventListener('online', () => { netOffline = false; scheduleRender(); });
+  window.addEventListener('offline', () => { netOffline = true; scheduleRender(); });
+  let fontScale = localStorage.getItem('kchat_web_font_scale') || 'default'; // small | default | large
+  let compactDensity = localStorage.getItem('kchat_web_compact') === '1';
+  let mobileEditingNick = false;
+
+  function applyDisplayPrefs() {
+    document.documentElement.dataset.fontScale = fontScale;
+    document.documentElement.dataset.density = compactDensity ? 'compact' : 'default';
+  }
+  applyDisplayPrefs();
+
+  let lightboxUrl = '';
+  let mergeViewer = null; // { title, items }
+  let confirmClearHistory = false;
+  let uploadingFile = false;
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes || 0);
+    if (!n) return '';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  async function uploadAndSendFile(file) {
+    if (!file || !activeConv || uploadingFile) return;
+    if (file.size > 20 * 1024 * 1024) {
+      showToast(tr('文件不能超过 20MB', 'File must be under 20MB'));
+      return;
+    }
+    uploadingFile = true;
+    showToast(tr('正在上传…', 'Uploading…'));
+    try {
+      const cred = await api('/kchat/v1/file_cred');
+      const upUrl = cred?.upload_url;
+      const dlUrl = cred?.download_url;
+      if (!upUrl || !dlUrl) throw new Error(tr('获取上传凭证失败', 'Failed to get upload URL'));
+      const buf = await file.arrayBuffer();
+      const upRes = await fetch(upUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: session.authorization,
+          'x-kchat-app': session.appKey,
+          'Content-Type': file.type || 'application/octet-stream',
+        },
+        body: buf,
+      });
+      if (!upRes.ok) throw new Error(tr('文件上传失败', 'Upload failed'));
+      const isImg = /^image\//i.test(file.type || '') || /\.(png|jpe?g|gif|webp)$/i.test(file.name || '');
+      const msgType = isImg ? 'kchat:img' : 'kchat:file';
+      const msgContent = isImg
+        ? JSON.stringify({ url: dlUrl, name: file.name || 'image.png', size: file.size })
+        : JSON.stringify({ url: dlUrl, name: file.name || 'file', size: file.size, type: file.type || '' });
+      await api('/kchat/v1/web/messages/send', {
+        method: 'POST',
+        body: {
+          target_id: activeConv.target_id,
+          channel_type: activeConv.channel_type,
+          msg_type: msgType,
+          msg_content: msgContent,
+        },
+      });
+      await Promise.all([refreshMessages(true), refreshConversations()]);
+      render();
+    } catch (e) {
+      showToast(e.message || tr('发送失败', 'Send failed'));
+    } finally {
+      uploadingFile = false;
+    }
+  }
+
   let multiSelectMode = false;
   const multiSelected = new Set();
 
@@ -1043,8 +1117,12 @@
         if (navTab === 'chats' && activeConv && inFlightSends === 0) {
           msgChanged = await refreshMessages(false, false);
         }
-        if ((convChanged || onlineChanged) && !msgChanged && (navTab === 'chats' || navTab === 'contacts')) {
-          scheduleRender();
+        if ((convChanged || onlineChanged) && !msgChanged) {
+          if (navTab === 'chats' && document.getElementById('conv-list-scroll') && !onlineChanged) {
+            updateConvListOnly();
+          } else if (navTab === 'chats' || navTab === 'contacts') {
+            scheduleRender();
+          }
         }
       } catch {
         // handled in api()
@@ -1312,6 +1390,7 @@
 
   function renderLangMenu() {
     const cur = LANG_OPTS.find((o) => o.code === lang) || LANG_OPTS[0];
+    const isMob = window.innerWidth <= 768;
     return `
       <div class="login-lang-wrap" id="lang-wrap" dir="ltr">
         <button id="btn-lang-trigger" class="login-lang-trigger ${showLangMenu ? 'open' : ''}" type="button">
@@ -1320,7 +1399,7 @@
           <span class="login-lang-caret">${showLangMenu ? '▴' : '▾'}</span>
         </button>
         ${
-          showLangMenu
+          showLangMenu && !isMob
             ? `<div class="login-lang-menu" role="menu">
                 ${LANG_OPTS.map(
                   (o) => `
@@ -1332,7 +1411,24 @@
               </div>`
             : ''
         }
-      </div>`;
+      </div>
+      ${
+        showLangMenu && isMob
+          ? `<div class="m-sheet-backdrop" id="lang-sheet-bg">
+              <div class="m-sheet dark" onclick="event.stopPropagation()">
+                <div class="m-sheet-handle"></div>
+                ${LANG_OPTS.map(
+                  (o) => `
+                  <button class="m-sheet-row" data-set-lang="${o.code}" type="button">
+                    <span>${o.label}</span>
+                    ${o.code === lang ? '<span style="color:var(--primary);font-weight:700">✓</span>' : ''}
+                  </button>`,
+                ).join('')}
+                <button class="m-sheet-cancel" id="lang-sheet-cancel" type="button">${tr('取消', 'Cancel', 'لغو')}</button>
+              </div>
+            </div>`
+          : ''
+      }`;
   }
 
   function renderLogin() {
@@ -1521,8 +1617,52 @@
     const prev = idx > 0 ? arr[idx - 1] : null;
     const showTimeDivider = !prev || (m.msg_time && prev.msg_time && m.msg_time - prev.msg_time >= 5 * 60 * 1000);
     const dividerHtml = showTimeDivider ? `<div class="time-divider">${formatDividerTime(m.msg_time)}</div>` : '';
+    if (m.msg_type === 'kchat:sys' || m.msg_type === 'kchat:recall') {
+      const sysTxt = parseMsgPreview(m.msg_type, m.msg_content) || tr('系统消息', 'System message');
+      return `${dividerHtml}<div class="sys-pill">${esc(sysTxt)}</div>`;
+    }
     let bodyHtml = '';
-    if (m.msg_type === 'kchat:red_packet') {
+    if (m.msg_type === 'kchat:img') {
+      let obj = {};
+      try { obj = JSON.parse(m.msg_content); } catch {}
+      const rawUrl = obj.url || obj.thumbnail || '';
+      const safeUrl = rawUrl.startsWith('/') || rawUrl.startsWith('http://') || rawUrl.startsWith('https://') ? rawUrl : '';
+      bodyHtml = safeUrl
+        ? `<div class="msg-img-wrap" data-lightbox="${esc(safeUrl)}"><img class="msg-img-thumb" src="${esc(safeUrl)}" alt="${esc(obj.name || 'image')}" loading="lazy" /></div>`
+        : `<div class="bubble">[${tr('图片', 'Image')}]</div>`;
+    } else if (m.msg_type === 'kchat:file') {
+      let obj = {};
+      try { obj = JSON.parse(m.msg_content); } catch {}
+      const fname = obj.name || tr('文件', 'File');
+      const fsize = formatFileSize(obj.size);
+      const rawUrl = obj.url || '';
+      const safeUrl = rawUrl.startsWith('/') || rawUrl.startsWith('http://') || rawUrl.startsWith('https://') ? rawUrl : '';
+      const isAudio = /\.(wav|mp3|m4a|ogg|webm|aac)$/i.test(fname);
+      if (isAudio && safeUrl) {
+        bodyHtml = `<div class="msg-file-card audio"><audio controls preload="none" src="${esc(safeUrl)}" style="max-width:220px;height:34px"></audio><div class="stage-sub" style="font-size:11px;margin-top:4px">${esc(fname)} ${fsize}</div></div>`;
+      } else {
+        const ext = (fname.split('.').pop() || 'FILE').slice(0, 5).toUpperCase();
+        bodyHtml = `
+          <a class="msg-file-card" ${safeUrl ? `href="${esc(safeUrl)}" target="_blank" rel="noreferrer" download="${esc(fname)}"` : ''}>
+            <div class="msg-file-badge">${esc(ext)}</div>
+            <div style="flex:1;min-width:0">
+              <div class="msg-file-name">${esc(fname)}</div>
+              <div class="stage-sub" style="font-size:11px">${esc(fsize || tr('点击下载', 'Download'))}</div>
+            </div>
+          </a>`;
+      }
+    } else if (m.msg_type === 'kchat:merge') {
+      let obj = {};
+      try { obj = JSON.parse(m.msg_content); } catch {}
+      const mtitle = obj.title || tr('聊天记录', 'Chat History');
+      const mlines = Array.isArray(obj.preview_list) ? obj.preview_list : (Array.isArray(obj.items) ? obj.items.map((x) => `${x.sender_name || ''}: ${x.content || ''}`) : []);
+      bodyHtml = `
+        <div class="msg-merge-card" data-open-merge="${esc(m.msg_content || '')}">
+          <div class="msg-merge-title">${esc(mtitle)}</div>
+          <div class="msg-merge-lines">${mlines.slice(0, 3).map((l) => `<div>${esc(String(l))}</div>`).join('') || `<div>${tr('点击查看合并转发记录', 'View forwarded messages')}</div>`}</div>
+          <div class="msg-merge-foot">${tr('聊天记录', 'Chat history')}</div>
+        </div>`;
+    } else if (m.msg_type === 'kchat:red_packet') {
       let obj = {};
       try { obj = JSON.parse(m.msg_content); } catch {}
       bodyHtml = `
@@ -1739,6 +1879,10 @@
               <span style="flex:1;text-align:left">${tr('复制会话 ID', 'Copy ID')}</span>
               <span style="color:var(--text-sub);font-family:ui-monospace,monospace;font-size:11px">${esc(activeConv.target_id.slice(0, 8))}</span>
             </button>
+            <button class="drawer-row-btn" id="drawer-clear-history" style="color:var(--red)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+              <span style="flex:1;text-align:left">${confirmClearHistory ? tr('再次点击确认清空聊天记录', 'Confirm clear history') : tr('清空聊天记录', 'Clear chat history')}</span>
+            </button>
             ${
               activeConv.channel_type === 2
                 ? `<div class="drawer-sep"></div>
@@ -1895,6 +2039,10 @@
                   <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
                   </button>
+                  <button id="btn-tool-attach" class="composer-icon-btn" title="${tr('发送图片 / 文件', 'Send image / file')}">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                  </button>
+                  <input type="file" id="in-file-upload" style="display:none" />
                   <button id="btn-open-pay" class="composer-icon-btn" title="${tr('发加密红包 / 转账', 'Red Packet / Transfer')}">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
                   </button>
@@ -1927,7 +2075,17 @@
             ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname || session.userId))}
           </div>
           <div style="flex:1;min-width:0">
-            <div style="font-size:18px;font-weight:700">${esc(session.nickname || session.userId)}</div>
+            ${
+              mobileEditingNick
+                ? `<div style="display:flex;gap:6px;align-items:center">
+                     <input id="m-nick-in" class="search-input" style="padding-left:10px;height:34px" value="${esc(session.nickname || '')}" />
+                     <button id="m-nick-save" class="btn btn-primary" style="height:34px;padding:0 12px">${tr('保存', 'Save')}</button>
+                   </div>`
+                : `<div style="display:flex;align-items:center;gap:8px">
+                     <div style="font-size:18px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(session.nickname || session.userId)}</div>
+                     <button id="m-edit-nick" class="msg-trans-hide" style="font-size:12px">${tr('编辑', 'Edit')}</button>
+                   </div>`
+            }
             <div class="stage-sub" style="font-family:ui-monospace,monospace;margin-top:3px" data-copy-text="${esc(wAddr || session.userId)}">${tr('钱包号：', 'Wallet: ')}${esc(shortWallet)}</div>
             <div style="margin-top:6px"><span class="wallet-live-pill" style="background:var(--bg)"><span class="presence-dot online" style="margin-inline-end:5px"></span>${tr('在线', 'Online')}</span></div>
           </div>
@@ -1939,6 +2097,13 @@
               <span>${tr('我的钱包', 'Wallet')}</span>
             </span>
             <span class="stage-sub" style="font-family:ui-monospace,monospace">${esc(usdtStr)} USDT ›</span>
+          </button>
+          <button class="m-me-row" id="m-open-favs">
+            <span class="m-me-row-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+              <span>${tr('我的收藏', 'Saved messages')}</span>
+            </span>
+            <span class="stage-sub">${Object.keys(msgFavs).length} ›</span>
           </button>
         </div>
         <div class="m-me-band">
@@ -2069,6 +2234,24 @@
                 </button>`).join('')}
             </div>
           </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('消息字号', 'Message text size')}</div>
+              <div class="stage-sub">${tr('调整聊天消息气泡文字大小', 'Adjust chat bubble font scale')}</div>
+            </div>
+            <div class="seg-group">
+              <button class="seg-btn ${fontScale === 'small' ? 'active' : ''}" data-font-scale="small">${tr('小', 'Small')}</button>
+              <button class="seg-btn ${fontScale === 'default' ? 'active' : ''}" data-font-scale="default">${tr('默认', 'Default')}</button>
+              <button class="seg-btn ${fontScale === 'large' ? 'active' : ''}" data-font-scale="large">${tr('大', 'Large')}</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('紧凑密度', 'Compact density')}</div>
+              <div class="stage-sub">${tr('减小列表与消息间距，一屏展示更多内容', 'Tighter rows and message spacing')}</div>
+            </div>
+            <button id="btn-toggle-compact" class="kui-switch ${compactDensity ? 'on' : ''}"></button>
+          </div>
         </div>`;
     } else if (settingsPage === 3) {
       bodyHtml = `
@@ -2176,7 +2359,10 @@
                             <div class="stage-sub">${esc(a.sponsor_id)}</div>
                           </div>
                         </div>
-                        <button class="btn btn-primary" data-accept-friend="${esc(a.sponsor_id)}">${tr('同意', 'Accept')}</button>
+                        <div style="display:flex;gap:8px">
+                          <button class="btn btn-secondary" data-decline-friend="${esc(a.sponsor_id)}">${tr('拒绝', 'Decline')}</button>
+                          <button class="btn btn-primary" data-accept-friend="${esc(a.sponsor_id)}">${tr('同意', 'Accept')}</button>
+                        </div>
                       </div>`).join('')}
                   </div>`
             }
@@ -2347,7 +2533,7 @@
               <input id="dir-search" class="search-input" value="${esc(contactsSearch)}" placeholder="${tr('搜索', 'Search')}" />
               ${contactsSearch ? '<button id="dir-search-clear" class="search-clear-btn">×</button>' : ''}
             </div>
-            <button id="btn-quick-group" class="plus-btn" title="${tr('添加', 'Add')}">+</button>
+            <button id="btn-quick-group" class="plus-btn m-hide" title="${tr('添加', 'Add')}">+</button>
           </div>
           <div class="dir-new-friends ${contactsTab === 'requests' ? 'active' : ''}" data-ctab="requests">
             <div class="dir-nf-icon">
@@ -2447,6 +2633,13 @@
     const shortAddr = wAddr.length > 12 ? `${wAddr.slice(0, 6)}…${wAddr.slice(-4)}` : wAddr;
     const coinMap = Object.fromEntries(COINS.map((c) => [c.code, c]));
     return `
+      <div class="mobile-top-hdr">
+        <span></span>
+        <span class="mobile-top-title">${tr('我的钱包', 'Wallet')}</span>
+        <button id="m-btn-refresh-wallet" class="icon-btn ${walletRefreshing ? 'spin' : ''}" title="${tr('刷新余额', 'Refresh')}">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+      </div>
       <div class="wallet-canvas">
         <div class="wallet-inner">
           <div class="wallet-header">
@@ -2546,37 +2739,80 @@
       const IC_PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1h1V4H7v2h1a1 1 0 0 1 1 1z"/></svg>';
       const IC_MUTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
       const IC_CHAT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
-      html += `<div class="quick-menu-backdrop" id="ctx-bg"></div><div class="ctx-menu" style="left:${left}px;top:${top}px">`;
-      if (ctxMenu.kind === 'conv') {
+      const isMob = window.innerWidth <= 768;
+      if (isMob && ctxMenu.kind === 'conv') {
         html += `
-          <button class="quick-menu-item" id="ctx-pin"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</span></button>
-          <button class="quick-menu-item" id="ctx-mute"><span style="display:inline-flex;opacity:0.78">${IC_MUTE}</span><span>${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</span></button>
-          <div class="quick-menu-sep"></div>
-          <button class="quick-menu-item" id="ctx-open"><span style="display:inline-flex;opacity:0.78">${IC_CHAT}</span><span>${tr('打开会话', 'Open chat')}</span></button>`;
-      } else {
+          <div class="m-sheet-backdrop" id="ctx-bg">
+            <div class="m-sheet" onclick="event.stopPropagation()">
+              <div class="m-sheet-handle"></div>
+              <button class="m-sheet-row" id="ctx-pin"><span>${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</span><span>${IC_PIN}</span></button>
+              <button class="m-sheet-row" id="ctx-mute"><span>${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</span><span>${IC_MUTE}</span></button>
+              <button class="m-sheet-row" id="ctx-open"><span>${tr('打开会话', 'Open chat')}</span><span>${IC_CHAT}</span></button>
+              <button class="m-sheet-cancel" id="ctx-cancel">${tr('取消', 'Cancel')}</button>
+            </div>
+          </div>`;
+      } else if (isMob && ctxMenu.kind === 'msg') {
         const isTranslated = Boolean(ctxMenu.mid && msgTranslations.has(ctxMenu.mid));
         const isFav = Boolean(ctxMenu.mid && msgFavs[ctxMenu.mid]);
         const isPinned = Boolean(ctxMenu.mid && activeConv && msgPins[convKey(activeConv)]?.mid === ctxMenu.mid);
         const curReacts = ctxMenu.mid && msgReactions[ctxMenu.mid] ? msgReactions[ctxMenu.mid] : {};
         html += `
-          ${ctxMenu.time ? `<div class="ctx-time-hdr">${esc(ctxMenu.time)}</div>` : ''}
-          <div class="ctx-react-bar">
-            ${['👍', '❤️', '😂', '🎉'].map((em) => `<button class="ctx-react-btn ${curReacts[em] ? 'reacted' : ''}" data-ctx-react="${em}">${em}</button>`).join('')}
-            <button class="ctx-react-btn plus" id="ctx-react-more" title="${tr('更多表情', 'More emoji')}">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            </button>
-          </div>
-          <div class="quick-menu-sep"></div>
-          <button class="quick-menu-item" id="ctx-copy"><span style="display:inline-flex;opacity:0.78">${IC_COPY}</span><span>${tr('复制', 'Copy')}</span></button>
-          <button class="quick-menu-item" id="ctx-trans"><span style="display:inline-flex;opacity:0.78">${IC_TRANS}</span><span>${isTranslated ? tr('收起译文', 'Hide translation') : tr('翻译', 'Translate')}</span></button>
-          <button class="quick-menu-item" id="ctx-reply"><span style="display:inline-flex;opacity:0.78">${IC_QUOTE}</span><span>${tr('引用', 'Quote')}</span></button>
-          <button class="quick-menu-item" id="ctx-fwd"><span style="display:inline-flex;opacity:0.78">${IC_FWD}</span><span>${tr('转发', 'Forward')}</span></button>
-          <button class="quick-menu-item" id="ctx-multi"><span style="display:inline-flex;opacity:0.78">${IC_MULTI}</span><span>${tr('多选', 'Select')}</span></button>
-          <button class="quick-menu-item" id="ctx-fav"><span style="display:inline-flex;opacity:0.78">${IC_FAV}</span><span>${isFav ? tr('取消收藏', 'Unfavorite') : tr('收藏', 'Favorite')}</span></button>
-          <button class="quick-menu-item" id="ctx-pin-msg"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${isPinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin')}</span></button>
-          ${ctxMenu.mid ? `<div class="quick-menu-sep"></div><button class="quick-menu-item danger" id="ctx-del"><span style="display:inline-flex">${IC_DEL}</span><span>${tr('删除', 'Delete')}</span></button>` : ''}`;
+          <div class="m-sheet-backdrop" id="ctx-bg">
+            <div class="m-sheet" onclick="event.stopPropagation()">
+              <div class="m-sheet-handle"></div>
+              <div class="ctx-react-bar" style="padding:2px 4px 8px">
+                ${['👍', '❤️', '😂', '🎉', '🔥', '👏'].map((em) => `<button class="ctx-react-btn ${curReacts[em] ? 'reacted' : ''}" data-ctx-react="${em}" style="height:36px;font-size:20px">${em}</button>`).join('')}
+                <button class="ctx-react-btn plus" id="ctx-react-more" style="width:36px;height:36px" title="${tr('更多表情', 'More emoji')}">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+              </div>
+              <div class="quick-menu-sep"></div>
+              <div class="m-sheet-grid">
+                <button class="m-sheet-tile" id="ctx-copy"><span class="m-sheet-tile-ic">${IC_COPY}</span><span>${tr('复制', 'Copy')}</span></button>
+                <button class="m-sheet-tile" id="ctx-trans"><span class="m-sheet-tile-ic">${IC_TRANS}</span><span>${isTranslated ? tr('收起译文', 'Hide') : tr('翻译', 'Translate')}</span></button>
+                <button class="m-sheet-tile" id="ctx-reply"><span class="m-sheet-tile-ic">${IC_QUOTE}</span><span>${tr('引用', 'Quote')}</span></button>
+                <button class="m-sheet-tile" id="ctx-fwd"><span class="m-sheet-tile-ic">${IC_FWD}</span><span>${tr('转发', 'Forward')}</span></button>
+                <button class="m-sheet-tile" id="ctx-multi"><span class="m-sheet-tile-ic">${IC_MULTI}</span><span>${tr('多选', 'Select')}</span></button>
+                <button class="m-sheet-tile" id="ctx-fav"><span class="m-sheet-tile-ic">${IC_FAV}</span><span>${isFav ? tr('取消收藏', 'Unsave') : tr('收藏', 'Save')}</span></button>
+                <button class="m-sheet-tile" id="ctx-pin-msg"><span class="m-sheet-tile-ic">${IC_PIN}</span><span>${isPinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin')}</span></button>
+                ${ctxMenu.mid ? `<button class="m-sheet-tile danger" id="ctx-del"><span class="m-sheet-tile-ic">${IC_DEL}</span><span>${tr('删除', 'Delete')}</span></button>` : ''}
+              </div>
+              <button class="m-sheet-cancel" id="ctx-cancel">${tr('取消', 'Cancel')}</button>
+            </div>
+          </div>`;
+      } else {
+        html += `<div class="quick-menu-backdrop" id="ctx-bg"></div><div class="ctx-menu" style="left:${left}px;top:${top}px">`;
+        if (ctxMenu.kind === 'conv') {
+          html += `
+            <button class="quick-menu-item" id="ctx-pin"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</span></button>
+            <button class="quick-menu-item" id="ctx-mute"><span style="display:inline-flex;opacity:0.78">${IC_MUTE}</span><span>${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</span></button>
+            <div class="quick-menu-sep"></div>
+            <button class="quick-menu-item" id="ctx-open"><span style="display:inline-flex;opacity:0.78">${IC_CHAT}</span><span>${tr('打开会话', 'Open chat')}</span></button>`;
+        } else {
+          const isTranslated = Boolean(ctxMenu.mid && msgTranslations.has(ctxMenu.mid));
+          const isFav = Boolean(ctxMenu.mid && msgFavs[ctxMenu.mid]);
+          const isPinned = Boolean(ctxMenu.mid && activeConv && msgPins[convKey(activeConv)]?.mid === ctxMenu.mid);
+          const curReacts = ctxMenu.mid && msgReactions[ctxMenu.mid] ? msgReactions[ctxMenu.mid] : {};
+          html += `
+            ${ctxMenu.time ? `<div class="ctx-time-hdr">${esc(ctxMenu.time)}</div>` : ''}
+            <div class="ctx-react-bar">
+              ${['👍', '❤️', '😂', '🎉'].map((em) => `<button class="ctx-react-btn ${curReacts[em] ? 'reacted' : ''}" data-ctx-react="${em}">${em}</button>`).join('')}
+              <button class="ctx-react-btn plus" id="ctx-react-more" title="${tr('更多表情', 'More emoji')}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+            </div>
+            <div class="quick-menu-sep"></div>
+            <button class="quick-menu-item" id="ctx-copy"><span style="display:inline-flex;opacity:0.78">${IC_COPY}</span><span>${tr('复制', 'Copy')}</span></button>
+            <button class="quick-menu-item" id="ctx-trans"><span style="display:inline-flex;opacity:0.78">${IC_TRANS}</span><span>${isTranslated ? tr('收起译文', 'Hide translation') : tr('翻译', 'Translate')}</span></button>
+            <button class="quick-menu-item" id="ctx-reply"><span style="display:inline-flex;opacity:0.78">${IC_QUOTE}</span><span>${tr('引用', 'Quote')}</span></button>
+            <button class="quick-menu-item" id="ctx-fwd"><span style="display:inline-flex;opacity:0.78">${IC_FWD}</span><span>${tr('转发', 'Forward')}</span></button>
+            <button class="quick-menu-item" id="ctx-multi"><span style="display:inline-flex;opacity:0.78">${IC_MULTI}</span><span>${tr('多选', 'Select')}</span></button>
+            <button class="quick-menu-item" id="ctx-fav"><span style="display:inline-flex;opacity:0.78">${IC_FAV}</span><span>${isFav ? tr('取消收藏', 'Unfavorite') : tr('收藏', 'Favorite')}</span></button>
+            <button class="quick-menu-item" id="ctx-pin-msg"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${isPinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin')}</span></button>
+            ${ctxMenu.mid ? `<div class="quick-menu-sep"></div><button class="quick-menu-item danger" id="ctx-del"><span style="display:inline-flex">${IC_DEL}</span><span>${tr('删除', 'Delete')}</span></button>` : ''}`;
+        }
+        html += '</div>';
       }
-      html += '</div>';
     }
     if (profilePopoverOpen) {
       const myAv = ensurePortrait(session.userId, session.avatar, false);
@@ -2610,16 +2846,73 @@
       const QM_GROUP_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
       const QM_ADD_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>';
       const QM_WALLET_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>';
+      const QM_FAV_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
       html += `
         <div class="quick-menu-backdrop" id="qm-bg"></div>
         <div class="quick-menu">
           <button class="quick-menu-item" id="qm-group"><span style="display:inline-flex;opacity:0.78">${QM_GROUP_SVG}</span><span>${tr('发起群聊', 'New group')}</span></button>
           <button class="quick-menu-item" id="qm-friend"><span style="display:inline-flex;opacity:0.78">${QM_ADD_SVG}</span><span>${tr('添加朋友', 'Add contact')}</span></button>
           <div class="quick-menu-sep"></div>
+          <button class="quick-menu-item" id="qm-favs"><span style="display:inline-flex;opacity:0.78">${QM_FAV_SVG}</span><span>${tr('我的收藏', 'Saved messages')}</span></button>
           <button class="quick-menu-item" id="qm-wallet"><span style="display:inline-flex;opacity:0.78">${QM_WALLET_SVG}</span><span>${tr('我的钱包', 'Wallet')}</span></button>
         </div>`;
     }
+    if (lightboxUrl) {
+      html += `
+        <div class="lightbox-backdrop" id="lightbox-bg">
+          <img class="lightbox-img" src="${esc(lightboxUrl)}" alt="preview" onclick="event.stopPropagation()" />
+          <div class="lightbox-bar" onclick="event.stopPropagation()">
+            <a class="btn btn-secondary" href="${esc(lightboxUrl)}" download target="_blank" rel="noreferrer">${tr('下载原图', 'Download')}</a>
+            <button class="btn btn-secondary" id="btn-lightbox-close">${tr('关闭', 'Close')}</button>
+          </div>
+        </div>`;
+    }
+    if (mergeViewer) {
+      html += `
+        <div class="modal-backdrop" id="merge-bg">
+          <div class="modal" style="max-width:460px">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+              <h3 style="margin:0">${esc(mergeViewer.title || tr('聊天记录', 'Chat History'))}</h3>
+              <button class="pay-close-x" id="btn-merge-close">×</button>
+            </div>
+            <div style="max-height:380px;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
+              ${(mergeViewer.lines || []).map((l) => `<div style="padding:8px 10px;border-radius:8px;background:var(--bg);font-size:13px;line-height:1.45">${esc(String(l))}</div>`).join('')}
+            </div>
+          </div>
+        </div>`;
+    }
     if (!modal) return html;
+    if (modal === 'favorites') {
+      const favList = Object.entries(msgFavs);
+      html += `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal" style="max-width:440px">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+              <h3 style="margin:0">${tr('我的收藏', 'Saved Messages')} (${favList.length})</h3>
+              <button class="pay-close-x" id="btn-modal-close">×</button>
+            </div>
+            <div style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
+              ${
+                favList.length === 0
+                  ? `<div class="stage-sub" style="text-align:center;padding:32px 0">${tr('暂无收藏消息 · 右键或长按消息可点击「收藏」', 'No saved messages yet')}</div>`
+                  : favList.map(([fid, f]) => `
+                    <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
+                      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+                        <strong style="font-size:12.5px">${esc(f.sender || '')}</strong>
+                        <span class="stage-sub" style="font-size:11px">${esc(f.time || '')}</span>
+                      </div>
+                      <div style="font-size:13.5px;line-height:1.45;word-break:break-word">${esc(f.text || '')}</div>
+                      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px">
+                        <button class="msg-trans-hide" data-copy-text="${esc(f.text || '')}">${tr('复制', 'Copy')}</button>
+                        <button class="msg-trans-hide" style="color:var(--red)" data-rm-fav="${esc(fid)}">${tr('移除', 'Remove')}</button>
+                      </div>
+                    </div>`).join('')
+              }
+            </div>
+          </div>
+        </div>`;
+      return html;
+    }
     if (modal === 'add_friend') {
       html += `
         <div class="modal-backdrop" id="modal-bg">
@@ -2792,15 +3085,19 @@
       }
       return true;
     });
-    if (filtered.length === 0) {
-      return `<div class="empty-state" style="padding:32px"><div>${q ? tr('未找到匹配会话', 'No matching chats') : tr('暂无会话', 'No chats')}</div></div>`;
-    }
-    return filtered
+    let out = filtered
       .map((c) => {
         const disp = resolveConvName(c);
-        const badge = c.unread_count > 0 ? `<span class="rail-badge">${c.unread_count > 99 ? '99+' : c.unread_count}</span>` : '';
+        const isOnlinePeer = c.channel_type === 1 && onlineSet.has(c.target_id);
+        const badge = c.unread_count > 0
+          ? (c.is_muted ? '<span class="conv-muted-dot"></span>' : `<span class="rail-badge">${c.unread_count > 99 ? '99+' : c.unread_count}</span>`)
+          : (isOnlinePeer ? '<span class="conv-online-dot"></span>' : '');
         const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
         const pinMark = c.is_top ? '<span class="conv-pin-tag" title="置顶"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3l5 5-4 4 1 6-5-3-5 5-1-1 5-5-3-5 6 1z"/></svg></span>' : '';
+        const draftTxt = convDrafts[convKey(c)];
+        const previewHtml = draftTxt
+          ? `<span style="color:var(--red);font-weight:500">${tr('[草稿]', '[Draft]')} </span>${esc(draftTxt)}`
+          : esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content));
         return `
           <div class="conv-item ${c.is_top ? 'pinned' : ''} ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
                data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(disp)}" data-conv-top="${c.is_top ? '1' : '0'}" data-conv-muted="${c.is_muted ? '1' : '0'}">
@@ -2811,13 +3108,36 @@
                 <div class="conv-time">${formatTime(c.sort_time)}</div>
               </div>
               <div class="conv-bottom">
-                <div class="conv-preview">${esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content))}</div>
+                <div class="conv-preview">${previewHtml}</div>
                 ${c.is_muted ? `<span class="conv-mute">${MUTE_SVG_GLOBAL}</span>` : ''}
               </div>
             </div>
           </div>`;
       })
       .join('');
+    if (q) {
+      const fHits = friends.filter((f) => {
+        const n = `${f.display_name || ''} ${f.nickname || ''} ${f.user_id || ''}`.toLowerCase();
+        return n.includes(q) && !filtered.some((c) => c.channel_type === 1 && c.target_id === f.user_id);
+      });
+      if (fHits.length) {
+        out += `<div class="search-sec-hdr">${tr('联系人', 'Contacts')}</div>` + fHits.slice(0, 6).map((f) => {
+          const fn = f.display_name || f.nickname || f.user_id;
+          return `<div class="conv-item" data-start-chat="${esc(f.user_id)}" data-chat-type="1" data-chat-name="${esc(fn)}">${renderAvatarHtml(f.user_id, fn, f.avatar || f.user_portrait, false)}<div class="conv-meta"><div class="conv-name">${esc(fn)}</div><div class="conv-preview">${esc(f.user_id)}</div></div></div>`;
+        }).join('');
+      }
+      const gHits = groups.filter((g) => {
+        const n = `${g.group_name || ''} ${g.group_id || ''}`.toLowerCase();
+        return n.includes(q) && !filtered.some((c) => c.channel_type === 2 && c.target_id === g.group_id);
+      });
+      if (gHits.length) {
+        out += `<div class="search-sec-hdr">${tr('群聊', 'Groups')}</div>` + gHits.slice(0, 6).map((g) => {
+          const gn = g.group_name || g.group_id;
+          return `<div class="conv-item" data-start-chat="${esc(g.group_id)}" data-chat-type="2" data-chat-name="${esc(gn)}">${renderAvatarHtml(g.group_id, gn, g.group_portrait || '', true)}<div class="conv-meta"><div class="conv-name">${esc(gn)}</div><div class="conv-preview">${g.member_count || ''} ${tr('人', 'members')}</div></div></div>`;
+        }).join('');
+      }
+    }
+    return out || `<div class="empty-state" style="padding:32px"><div>${q ? tr('未找到匹配会话', 'No matching chats') : tr('暂无会话', 'No chats')}</div></div>`;
   }
 
   function renderApp() {
@@ -2844,7 +3164,8 @@
             ${totalUnread > 0 ? `<span class="rail-badge">${totalUnread > 99 ? '99+' : totalUnread}</span>` : ''}
           </button>
           <button class="rail-btn ${navTab === 'contacts' ? 'active' : ''}" data-nav="contacts" title="${tr('通讯录', 'Contacts')}">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="${navTab === 'contacts' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            ${friendApps.length > 0 ? `<span class="rail-badge">${friendApps.length > 99 ? '99+' : friendApps.length}</span>` : ''}
           </button>
           <button class="rail-btn ${navTab === 'wallet' ? 'active' : ''}" data-nav="wallet" title="${tr('钱包', 'Wallet')}">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>
@@ -2874,13 +3195,17 @@
                     <input id="conv-search" class="search-input" value="${esc(searchQuery)}" placeholder="${tr('搜索', 'Search')}" />
                     <button id="conv-search-clear" class="search-clear-btn" style="display:${searchQuery ? 'flex' : 'none'}">×</button>
                   </div>
-                  <button id="btn-quick-group" class="plus-btn" title="${tr('发起群聊', 'New group')}">+</button>
+                  <button id="btn-quick-group" class="plus-btn m-hide" title="${tr('发起群聊', 'New group')}">+</button>
                 </div>
+                ${netOffline ? `<div class="offline-banner"><span>${tr('网络连接已断开', 'Network offline')}</span><button id="btn-net-retry" class="msg-trans-hide" style="color:inherit;font-weight:600">${tr('重试', 'Retry')}</button></div>` : ''}
                 <div class="filter-tabs">
                   <button class="filter-tab ${filterTab === 'all' ? 'active' : ''}" data-filter="all">${tr('全部', 'All')}</button>
                   <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">${tr('未读', 'Unread')}${totalUnread > 0 ? `<span class="filter-tab-count">${totalUnread}</span>` : ''}</button>
                   <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">${tr('群聊', 'Groups')}</button>
                   <button class="filter-tab ${filterTab === 'pinned' ? 'active' : ''}" data-filter="pinned">${tr('置顶', 'Pinned')}</button>
+                  <button id="btn-open-favs" class="filter-fav-btn" title="${tr('我的收藏', 'Saved messages')}">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                  </button>
                 </div>
                 <div class="list-scroll" id="conv-list-scroll">
                   ${renderConvListHtml()}
@@ -2909,24 +3234,24 @@
                     <svg width="21" height="21" viewBox="0 0 24 24" fill="${navTab === 'chats' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
                     ${totalUnread > 0 ? `<span class="m-tab-badge">${totalUnread > 99 ? '99+' : totalUnread}</span>` : ''}
                   </span>
-                  <span>${tr('聊天', 'Chats')}</span>
+                  <span>${tr('消息', 'Chats')}</span>
                 </button>
                 <button class="m-tab-btn ${navTab === 'contacts' ? 'active' : ''}" data-nav="contacts">
                   <span class="m-tab-icon-wrap">
-                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
-                    ${friendApps.length > 0 ? `<span class="m-tab-badge">${friendApps.length}</span>` : ''}
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="${navTab === 'contacts' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    ${friendApps.length > 0 ? `<span class="m-tab-badge">${friendApps.length > 99 ? '99+' : friendApps.length}</span>` : ''}
                   </span>
                   <span>${tr('通讯录', 'Contacts')}</span>
                 </button>
                 <button class="m-tab-btn ${navTab === 'wallet' ? 'active' : ''}" data-nav="wallet">
                   <span class="m-tab-icon-wrap">
-                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="${navTab === 'wallet' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>
                   </span>
                   <span>${tr('钱包', 'Wallet')}</span>
                 </button>
                 <button class="m-tab-btn ${navTab === 'settings' ? 'active' : ''}" data-nav="settings">
                   <span class="m-tab-icon-wrap">
-                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="${navTab === 'settings' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
                   </span>
                   <span>${tr('我', 'Me')}</span>
                 </button>
@@ -3182,6 +3507,50 @@
         profilePopoverOpen = false;
         render();
       };
+      // Mobile long-press on conversation row opens Android bottom action sheet
+      let clpTimer = null;
+      el.ontouchstart = (ev) => {
+        if (ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        clpTimer = setTimeout(() => {
+          clpTimer = null;
+          ctxMenu = {
+            kind: 'conv',
+            x: t.clientX,
+            y: t.clientY,
+            target_id: el.dataset.convId,
+            channel_type: Number(el.dataset.convType) || 1,
+            name: el.dataset.convName,
+            is_top: el.dataset.convTop === '1',
+            is_muted: el.dataset.convMuted === '1',
+          };
+          quickMenuOpen = false;
+          render();
+        }, 420);
+      };
+      const cancelClp = () => { if (clpTimer) { clearTimeout(clpTimer); clpTimer = null; } };
+      el.ontouchend = cancelClp;
+      el.ontouchmove = cancelClp;
+      el.ontouchcancel = cancelClp;
+    });
+    root.querySelectorAll('[data-start-chat]').forEach((el) => {
+      el.onclick = () => {
+        activeConv = {
+          target_id: el.dataset.startChat,
+          channel_type: Number(el.dataset.chatType) || 1,
+          name: el.dataset.chatName,
+        };
+        navTab = 'chats';
+        mobileInChat = true;
+        const cached = msgCache.get(convKey(activeConv));
+        messages = cached ? cached.slice() : [];
+        render();
+        if (messages.length) {
+          const box = document.getElementById('msg-scroll');
+          if (box) box.scrollTop = box.scrollHeight;
+        }
+        refreshMessages(!cached, true);
+      };
     });
   }
 
@@ -3195,13 +3564,34 @@
     if (clr) clr.style.display = searchQuery ? 'flex' : 'none';
   }
 
+  // Mobile virtual keyboard viewport adaptation (100dvh + visualViewport)
+  if (window.visualViewport) {
+    const syncVv = () => {
+      const vv = window.visualViewport;
+      document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+      const kbOpen = window.innerHeight - vv.height > 120;
+      document.body.classList.toggle('kb-open', kbOpen);
+      if (kbOpen) {
+        const box = document.getElementById('msg-scroll');
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+    };
+    window.visualViewport.addEventListener('resize', syncVv);
+    syncVv();
+  }
+
+  let prevRailTopY = 68;
   function render() {
     if (imeComposing) {
       pendingRenderAfterIme = true;
       return;
     }
-    const prevScroll = document.getElementById('msg-scroll')?.scrollTop;
-    const prevListScroll = document.querySelector('.list-scroll')?.scrollTop;
+    const scrollSelectors = ['#msg-scroll', '.list-scroll', '.wallet-canvas', '.mobile-me-page', '.drawer-body', '.emoji-scroll', '.settings-content'];
+    const savedScrolls = {};
+    for (const sel of scrollSelectors) {
+      const el = document.querySelector(sel);
+      if (el) savedScrolls[sel] = el.scrollTop;
+    }
     const prevInput = document.getElementById('msg-input');
     const draftVal = prevInput ? prevInput.value : null;
     const activeEl = document.activeElement;
@@ -3210,18 +3600,28 @@
     const activeSelEnd = activeId && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
     applyTheme();
     appEl.innerHTML = session ? renderApp() : renderLogin();
-    if (prevScroll != null) {
-      const box = document.getElementById('msg-scroll');
-      if (box) box.scrollTop = prevScroll;
-    }
-    if (prevListScroll != null) {
-      const lbox = document.querySelector('.list-scroll');
-      if (lbox) lbox.scrollTop = prevListScroll;
+    for (const sel of scrollSelectors) {
+      if (savedScrolls[sel] != null) {
+        const el = document.querySelector(sel);
+        if (el) el.scrollTop = savedScrolls[sel];
+      }
     }
     if (draftVal) {
       const inp = document.getElementById('msg-input');
       if (inp) inp.value = draftVal;
     }
+    // Glide desktop rail indicator smoothly from previous tab Y
+    const railInd = document.querySelector('.rail-indicator');
+    const nextTopY = navTab === 'chats' ? 68 : navTab === 'contacts' ? 114 : navTab === 'wallet' ? 160 : -1;
+    if (railInd && nextTopY >= 0 && prevRailTopY !== nextTopY) {
+      railInd.style.transition = 'none';
+      railInd.style.transform = `translateY(${prevRailTopY}px)`;
+      requestAnimationFrame(() => {
+        railInd.style.transition = '';
+        railInd.style.transform = `translateY(${nextTopY}px)`;
+      });
+    }
+    if (nextTopY >= 0) prevRailTopY = nextTopY;
     bindEvents();
     if (activeId) {
       const nextEl = document.getElementById(activeId);
@@ -3250,6 +3650,10 @@
           render();
         };
       }
+      const langSheetBg = document.getElementById('lang-sheet-bg');
+      const langSheetCancel = document.getElementById('lang-sheet-cancel');
+      if (langSheetBg) langSheetBg.onclick = () => { showLangMenu = false; render(); };
+      if (langSheetCancel) langSheetCancel.onclick = () => { showLangMenu = false; render(); };
       document.querySelectorAll('[data-set-lang]').forEach((el) => {
         el.onclick = (ev) => {
           ev.stopPropagation();
@@ -3500,6 +3904,54 @@
       };
     }
 
+    document.querySelectorAll('[data-decline-friend]').forEach((el) => {
+      el.onclick = async () => {
+        try {
+          await api('/kchat/v1/friends/confirm', { method: 'POST', body: { sponsor_id: el.dataset.declineFriend, is_agree: false } });
+          showToast(tr('已拒绝好友申请', 'Friend request declined'));
+          await refreshContacts();
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    const mRefreshWallet = document.getElementById('m-btn-refresh-wallet');
+    if (mRefreshWallet) mRefreshWallet.onclick = () => refreshWallet();
+    const mOpenFavs = document.getElementById('m-open-favs');
+    if (mOpenFavs) mOpenFavs.onclick = () => { modal = 'favorites'; render(); };
+    const mEditNick = document.getElementById('m-edit-nick');
+    if (mEditNick) mEditNick.onclick = () => { mobileEditingNick = true; render(); document.getElementById('m-nick-in')?.focus(); };
+    const mNickSave = document.getElementById('m-nick-save');
+    if (mNickSave) {
+      mNickSave.onclick = async () => {
+        const v = (document.getElementById('m-nick-in')?.value || '').trim();
+        if (!v) return;
+        try {
+          await api('/kchat/v1/users/update', { method: 'POST', body: { nickname: v } });
+          session.nickname = v;
+          saveSession(session);
+          mobileEditingNick = false;
+          showToast(tr('昵称已更新', 'Nickname updated'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+    document.querySelectorAll('[data-font-scale]').forEach((el) => {
+      el.onclick = () => {
+        fontScale = el.dataset.fontScale || 'default';
+        localStorage.setItem('kchat_web_font_scale', fontScale);
+        applyDisplayPrefs();
+        render();
+      };
+    });
+    const btnCompact = document.getElementById('btn-toggle-compact');
+    if (btnCompact) {
+      btnCompact.onclick = () => {
+        compactDensity = !compactDensity;
+        localStorage.setItem('kchat_web_compact', compactDensity ? '1' : '0');
+        applyDisplayPrefs();
+        render();
+      };
+    }
     document.querySelectorAll('[data-accept-friend]').forEach((el) => {
       el.onclick = async () => {
         try {
@@ -3606,6 +4058,13 @@
       const syncSendState = () => {
         const len = msgInput.value.length;
         btnSend.classList.toggle('ready', msgInput.value.trim().length > 0);
+        if (activeConv) {
+          const ck = convKey(activeConv);
+          const v = msgInput.value.trim();
+          if (v) convDrafts[ck] = v.slice(0, 120);
+          else delete convDrafts[ck];
+          try { localStorage.setItem('kchat_web_drafts_v1', JSON.stringify(convDrafts)); } catch {}
+        }
         const cc = document.getElementById('composer-char-count');
         if (cc) {
           cc.style.display = len > 1600 ? 'inline' : 'none';
@@ -3614,7 +4073,27 @@
         }
       };
       msgInput.oninput = syncSendState;
+      msgInput.onpaste = (ev) => {
+        const items = ev.clipboardData?.items;
+        if (!items) return;
+        for (const it of items) {
+          if (it.kind === 'file') {
+            const f = it.getAsFile();
+            if (f) { ev.preventDefault(); uploadAndSendFile(f); return; }
+          }
+        }
+      };
       syncSendState();
+      const btnAttach = document.getElementById('btn-tool-attach');
+      const inFile = document.getElementById('in-file-upload');
+      if (btnAttach && inFile) {
+        btnAttach.onclick = () => inFile.click();
+        inFile.onchange = () => {
+          const f = inFile.files?.[0];
+          inFile.value = '';
+          if (f) uploadAndSendFile(f);
+        };
+      }
       const doSend = async () => {
         const val = msgInput.value;
         if (!val.trim()) return;
@@ -3963,8 +4442,58 @@
       el.ontouchmove = cancelLp;
       el.ontouchcancel = cancelLp;
     });
+    document.querySelectorAll('[data-lightbox]').forEach((el) => {
+      el.onclick = () => { lightboxUrl = el.dataset.lightbox || ''; render(); };
+    });
+    const lbBg = document.getElementById('lightbox-bg');
+    const lbClose = document.getElementById('btn-lightbox-close');
+    if (lbBg) lbBg.onclick = () => { lightboxUrl = ''; render(); };
+    if (lbClose) lbClose.onclick = () => { lightboxUrl = ''; render(); };
+    document.querySelectorAll('[data-open-merge]').forEach((el) => {
+      el.onclick = () => {
+        try {
+          const obj = JSON.parse(el.dataset.openMerge || '{}');
+          const lines = Array.isArray(obj.preview_list) ? obj.preview_list : (Array.isArray(obj.items) ? obj.items.map((x) => `${x.sender_name || ''}: ${x.content || ''}`) : []);
+          mergeViewer = { title: obj.title || tr('聊天记录', 'Chat History'), lines };
+          render();
+        } catch {}
+      };
+    });
+    const mergeBg = document.getElementById('merge-bg');
+    const mergeClose = document.getElementById('btn-merge-close');
+    if (mergeBg) mergeBg.onclick = () => { mergeViewer = null; render(); };
+    if (mergeClose) mergeClose.onclick = () => { mergeViewer = null; render(); };
+    const drawerClear = document.getElementById('drawer-clear-history');
+    if (drawerClear && activeConv) {
+      drawerClear.onclick = async () => {
+        if (!confirmClearHistory) { confirmClearHistory = true; render(); return; }
+        confirmClearHistory = false;
+        try {
+          await api('/kchat/v1/web/conversations/clear', { method: 'POST', body: { target_id: activeConv.target_id, channel_type: activeConv.channel_type } });
+          messages = [];
+          msgCache.set(convKey(activeConv), []);
+          showToast(tr('已清空聊天记录', 'Chat history cleared'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
     const ctxBg = document.getElementById('ctx-bg');
     if (ctxBg) ctxBg.onclick = () => { ctxMenu = null; render(); };
+    const ctxCancel = document.getElementById('ctx-cancel');
+    if (ctxCancel) ctxCancel.onclick = () => { ctxMenu = null; render(); };
+    const btnOpenFavs = document.getElementById('btn-open-favs');
+    if (btnOpenFavs) btnOpenFavs.onclick = () => { modal = 'favorites'; render(); };
+    const qmFavs = document.getElementById('qm-favs');
+    if (qmFavs) qmFavs.onclick = () => { quickMenuOpen = false; modal = 'favorites'; render(); };
+    const btnNetRetry = document.getElementById('btn-net-retry');
+    if (btnNetRetry) btnNetRetry.onclick = () => { netOffline = !navigator.onLine; refreshConversations().then(() => render()).catch(() => {}); };
+    document.querySelectorAll('[data-rm-fav]').forEach((el) => {
+      el.onclick = () => {
+        delete msgFavs[el.dataset.rmFav];
+        saveMsgMetaLocal();
+        render();
+      };
+    });
     const ctxPin = document.getElementById('ctx-pin');
     if (ctxPin && ctxMenu?.kind === 'conv') {
       ctxPin.onclick = async () => {

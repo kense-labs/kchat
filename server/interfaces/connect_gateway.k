@@ -1552,11 +1552,18 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         if sub == "/web/messages/send" && req.method[..] == "POST" {
             var tid: u8[>..] = [];
             var text: u8[>..] = [];
+            var mtype_in: u8[>..] = [];
+            var raw_c: u8[>..] = [];
             json_codec::body_str_def(body, "target_id", "", tid);
             json_codec::body_str_def(body, "content", "", text);
+            json_codec::body_str_def(body, "msg_type", "kchat:text", mtype_in);
+            json_codec::body_str_def(body, "msg_content", "", raw_c);
             let ch = json_codec::body_i64(body, "channel_type", 1) as! i32;
+            let is_media = mtype_in[..] == types::MSG_IMG || mtype_in[..] == types::MSG_FILE;
             let clean = trim(text[..]);
-            if tid.len == 0 || clean.len == 0 || clean.len > 3500 || (ch != 1 && ch != 2) {
+            if tid.len == 0 || (ch != 1 && ch != 2) ||
+               (!is_media && (clean.len == 0 || clean.len > 3500)) ||
+               (is_media && (raw_c.len == 0 || raw_c.len > 3500)) {
                 http_envelope::err_json(resp, 400, 10007, "invalid message payload");
                 return;
             }
@@ -1569,15 +1576,20 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 return;
             }
             var payload: u8[>..] = [];
-            payload.push('{');
-            json_codec::jb_str(payload, "content", clean, false);
-            payload.push('}');
+            if is_media {
+                payload.append(raw_c[..]);
+            } else {
+                payload.push('{');
+                json_codec::jb_str(payload, "content", clean, false);
+                payload.push('}');
+            }
+            let send_type = if is_media { mtype_in[..] } else { types::MSG_TEXT };
             var cuid: u8[>..] = [];
             cuid.append("web_");
             id_gen::rand_alnum(12, cuid);
             var recips: u8[>..] = [];
             var sres = types::SentMsgResult { .. };
-            if !chat_repo::send_message(db, appkey, me, tid[..], ch, types::MSG_TEXT,
+            if !chat_repo::send_message(db, appkey, me, tid[..], ch, send_type,
                                         payload[..], 1, cuid[..], "", "", recips, sres) {
                 http_envelope::err_json(resp, 500, 18000, "send failed");
                 return;
@@ -1590,6 +1602,22 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             json_codec::jb_i64(out, "msg_time", sres.msg_time, true);
             out.push('}');
             http_envelope::ok_json(resp, out[..]);
+            return;
+        }
+        if sub == "/web/conversations/clear" && req.method[..] == "POST" {
+            var tid: u8[>..] = [];
+            json_codec::body_str_def(body, "target_id", "", tid);
+            let ch = json_codec::body_i64(body, "channel_type", 1) as! i32;
+            if tid.len == 0 || (ch != 1 && ch != 2) {
+                http_envelope::err_json(resp, 400, 10007, "target_id required");
+                return;
+            }
+            if !chat_repo::clear_history(db, appkey, me, tid[..], ch, now) {
+                http_envelope::err_json(resp, 500, 18000, "clear failed");
+                return;
+            }
+            ws_hub::push_conv_sync(hub, appkey, me, "", tid[..], ch, "clear_history", 0);
+            http_envelope::ok_null(resp);
             return;
         }
         if sub == "/web/messages/delete" && req.method[..] == "POST" {
