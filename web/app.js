@@ -17,6 +17,14 @@
   ];
   const tr = (zh, en, fa) => (lang === 'fa' ? (fa || en) : lang === 'en' ? en : zh);
   const GLOBE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+  const WALLET_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M16 12h2"/><path d="M2 10h20"/></svg>';
+  const QR_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h7"/></svg>';
+  const FILE_KEY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="10.5" cy="15.5" r="2"/><path d="M12.5 15.5h4M15.5 15.5v1.5"/></svg>';
+  const FOLDER_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+  const LOCK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  const KEY_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+  const PLUS_CIRCLE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>';
+  const MONITOR_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 
   const COINS = [
     { code: 'USDT', net: 'TRC-20 / ERC-20', color: '#26A17B', glyph: '₮', decimals: 6 },
@@ -770,8 +778,8 @@
           <div class="login-sub">${esc(loginSubtitle())}</div>
 
           <div class="login-tabs">
-            <button class="login-tab ${loginTopTab === 'wallet' ? 'active' : ''}" data-ltab="wallet">${tr('本机钱包', 'This device', 'کیف پول دستگاه')}</button>
-            <button class="login-tab ${loginTopTab === 'qr' ? 'active' : ''}" data-ltab="qr">${tr('扫码登录', 'QR sign-in', 'ورود با کد QR')}</button>
+            <button class="login-tab ${loginTopTab === 'wallet' ? 'active' : ''}" data-ltab="wallet">${WALLET_SVG}<span>${tr('本机钱包', 'This device', 'کیف پول دستگاه')}</span></button>
+            <button class="login-tab ${loginTopTab === 'qr' ? 'active' : ''}" data-ltab="qr">${QR_SVG}<span>${tr('扫码登录', 'QR sign-in', 'ورود با کد QR')}</span></button>
           </div>
 
           ${
@@ -812,14 +820,14 @@
                 </div>
               </div>
               <button id="btn-desktop-login" class="login-btn primary" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在桌面端授权…', 'Authorizing…', 'در حال تأیید…') : tr('通过桌面端一键授权登录 ›', 'Sign in via KChat Desktop ›', 'ورود سریع با نسخه دسکتاپ ›')}
+                ${MONITOR_SVG}<span>${loginBusy ? tr('正在桌面端授权…', 'Authorizing…', 'در حال تأیید…') : tr('通过桌面端一键授权登录', 'Sign in via KChat Desktop', 'ورود سریع با نسخه دسکتاپ')}</span><span class="login-btn-arrow">›</span>
               </button>`
                 : ''
             }
 
             ${
               kchatExtProvider
-                ? `<button id="btn-ext-login" class="login-btn ${desktopUser ? '' : 'primary'}" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>${tr('使用 KChat Wallet 插件登录 ›', 'Sign in with KChat Wallet ›', 'ورود با افزونه KChat Wallet ›')}</button>`
+                ? `<button id="btn-ext-login" class="login-btn ${desktopUser ? '' : 'primary'}" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>${WALLET_SVG}<span>${tr('使用 KChat Wallet 插件登录', 'Sign in with KChat Wallet', 'ورود با افزونه KChat Wallet')}</span><span class="login-btn-arrow">›</span></button>`
                 : ''
             }
 
@@ -827,13 +835,16 @@
               loginMode === 'unlock' && localWallet
                 ? `
               <div class="login-addr-pill" dir="ltr">${esc(localWallet.address.slice(0, 10))}…${esc(localWallet.address.slice(-8))}</div>
-              <input id="in-unlock-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码（桌面端授权密码）', 'Wallet password', 'رمز کیف پول')}" autofocus />
-              <button id="btn-unlock-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在解锁登录…', 'Unlocking…', 'در حال باز کردن…') : tr('解锁并登录 ›', 'Unlock and sign in ›', 'باز کردن و ورود ›')}
+              <div class="login-field-wrap">
+                <span class="login-field-icon">${LOCK_SVG}</span>
+                <input id="in-unlock-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码（桌面端授权密码）', 'Wallet password', 'رمز کیف پول')}" autofocus />
+              </div>
+              <button id="btn-unlock-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+                <span>${loginBusy ? tr('正在解锁登录…', 'Unlocking…', 'در حال باز کردن…') : tr('解锁并登录', 'Unlock and sign in', 'باز کردن و ورود')}</span><span class="login-btn-arrow">›</span>
               </button>
               <div class="login-links">
                 <div class="login-link-row">
-                  <button class="login-link-btn" data-lmode="import_kcb">${tr('恢复已有密钥', 'Restore wallet', 'بازیابی کیف پول')}</button>
+                  <button class="login-link-btn" data-lmode="import_kcb">${FILE_KEY_SVG}<span>${tr('恢复已有密钥', 'Restore wallet', 'بازیابی کیف پول')}</span></button>
                   <button id="btn-forget-local" class="login-link-btn">${tr('清除本机密钥', 'Forget device key', 'حذف کلید دستگاه')}</button>
                 </div>
               </div>`
@@ -846,18 +857,22 @@
               <input id="in-kcb-file" type="file" accept=".kcb,application/octet-stream" style="display:none" />
               <div class="login-file-row">
                 <div id="kcb-file-display" class="login-file-display ${selectedKcbFile ? 'selected' : ''}">
-                  ${esc(selectedKcbFile ? selectedKcbFile.name : tr('选择桌面端 .kcb 加密备份文件', 'Select .kcb backup file', 'انتخاب فایل پشتیبان .kcb'))}
+                  <span style="color:#8b8f9e;display:inline-flex;flex-shrink:0">${FILE_KEY_SVG}</span>
+                  <span class="login-file-text">${esc(selectedKcbFile ? selectedKcbFile.name : tr('选择桌面端 .kcb 加密备份文件', 'Select .kcb backup file', 'انتخاب فایل پشتیبان .kcb'))}</span>
                 </div>
-                <button id="btn-kcb-browse" class="login-file-btn" type="button">${tr('选择', 'Browse', 'انتخاب')}</button>
+                <button id="btn-kcb-browse" class="login-file-btn" type="button">${FOLDER_SVG}<span>${tr('选择', 'Browse', 'انتخاب')}</span></button>
               </div>
-              <input id="in-kcb-pw" class="login-input" type="password" placeholder="${tr('原钱包密码', 'Original wallet password', 'رمز اصلی کیف پول')}" />
-              <button id="btn-kcb-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在解密登录…', 'Restoring…', 'در حال بازیابی…') : tr('恢复并登录 ›', 'Restore and sign in ›', 'بازیابی و ورود ›')}
+              <div class="login-field-wrap">
+                <span class="login-field-icon">${LOCK_SVG}</span>
+                <input id="in-kcb-pw" class="login-input" type="password" placeholder="${tr('原钱包密码', 'Original wallet password', 'رمز اصلی کیف پول')}" />
+              </div>
+              <button id="btn-kcb-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+                <span>${loginBusy ? tr('正在解密登录…', 'Restoring…', 'در حال بازیابی…') : tr('恢复并登录', 'Restore and sign in', 'بازیابی و ورود')}</span><span class="login-btn-arrow">›</span>
               </button>
               <div class="login-links">
                 <div class="login-link-row">
-                  <button class="login-link-btn" data-lmode="import_key">${tr('导入 64 位私钥', 'Import private key', 'وارد کردن کلید خصوصی')}</button>
-                  <button class="login-link-btn" data-lmode="create">${tr('创建新本机钱包', 'Create new wallet', 'ایجاد کیف پول جدید')}</button>
+                  <button class="login-link-btn" data-lmode="import_key">${KEY_SVG}<span>${tr('导入 64 位私钥', 'Import private key', 'وارد کردن کلید خصوصی')}</span></button>
+                  <button class="login-link-btn" data-lmode="create">${PLUS_CIRCLE_SVG}<span>${tr('创建新本机钱包', 'Create new wallet', 'ایجاد کیف پول جدید')}</span></button>
                 </div>
                 ${localWallet ? `<button class="login-link-btn" data-lmode="unlock">${tr('返回本机密钥解锁', 'Back to device unlock', 'بازگشت به قفل دستگاه')}</button>` : ''}
               </div>`
@@ -867,13 +882,19 @@
             ${
               loginMode === 'import_key'
                 ? `
-              <input id="in-priv-hex" class="login-input" type="password" placeholder="${tr('64 位十六进制私钥 (0x...)', '64-char hex private key', 'کلید خصوصی ۶۴ رقمی (0x...)')}" />
-              <input id="in-priv-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
-              <button id="btn-priv-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在加密登录…', 'Importing…', 'در حال وارد کردن…') : tr('导入并登录 ›', 'Import and sign in ›', 'وارد کردن و ورود ›')}
+              <div class="login-field-wrap">
+                <span class="login-field-icon">${KEY_SVG}</span>
+                <input id="in-priv-hex" class="login-input" type="password" placeholder="${tr('64 位十六进制私钥 (0x...)', '64-char hex private key', 'کلید خصوصی ۶۴ رقمی (0x...)')}" />
+              </div>
+              <div class="login-field-wrap">
+                <span class="login-field-icon">${LOCK_SVG}</span>
+                <input id="in-priv-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
+              </div>
+              <button id="btn-priv-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+                <span>${loginBusy ? tr('正在加密登录…', 'Importing…', 'در حال وارد کردن…') : tr('导入并登录', 'Import and sign in', 'وارد کردن و ورود')}</span><span class="login-btn-arrow">›</span>
               </button>
               <div class="login-links">
-                <button class="login-link-btn" data-lmode="import_kcb">${tr('返回恢复 .kcb 备份', 'Back to .kcb restore', 'بازگشت به بازیابی .kcb')}</button>
+                <button class="login-link-btn" data-lmode="import_kcb">${FILE_KEY_SVG}<span>${tr('返回恢复 .kcb 备份', 'Back to .kcb restore', 'بازگشت به بازیابی .kcb')}</span></button>
               </div>`
                 : ''
             }
@@ -881,13 +902,19 @@
             ${
               loginMode === 'create'
                 ? `
-              <input id="in-new-pw1" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
-              <input id="in-new-pw2" class="login-input" type="password" placeholder="${tr('确认密码', 'Confirm password', 'تأیید رمز عبور')}" />
-              <button id="btn-create-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在创建并登录…', 'Creating…', 'در حال ایجاد…') : tr('创建并登录 ›', 'Create and sign in ›', 'ایجاد و ورود ›')}
+              <div class="login-field-wrap">
+                <span class="login-field-icon">${LOCK_SVG}</span>
+                <input id="in-new-pw1" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
+              </div>
+              <div class="login-field-wrap">
+                <span class="login-field-icon">${LOCK_SVG}</span>
+                <input id="in-new-pw2" class="login-input" type="password" placeholder="${tr('确认密码', 'Confirm password', 'تأیید رمز عبور')}" />
+              </div>
+              <button id="btn-create-login" class="login-btn ${kchatExtProvider || desktopUser ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+                <span>${loginBusy ? tr('正在创建并登录…', 'Creating…', 'در حال ایجاد…') : tr('创建并登录', 'Create and sign in', 'ایجاد و ورود')}</span><span class="login-btn-arrow">›</span>
               </button>
               <div class="login-links">
-                <button class="login-link-btn" data-lmode="import_kcb">${tr('恢复已有 .kcb 备份', 'Restore from .kcb backup', 'بازیابی از فایل .kcb')}</button>
+                <button class="login-link-btn" data-lmode="import_kcb">${FILE_KEY_SVG}<span>${tr('恢复已有 .kcb 备份', 'Restore from .kcb backup', 'بازیابی از فایل .kcb')}</span></button>
               </div>`
                 : ''
             }`
