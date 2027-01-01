@@ -1846,13 +1846,16 @@
         </div>`;
     }
     if (quickMenuOpen) {
+      const QM_GROUP_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+      const QM_ADD_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>';
+      const QM_WALLET_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>';
       html += `
         <div class="quick-menu-backdrop" id="qm-bg"></div>
         <div class="quick-menu">
-          <button class="quick-menu-item" id="qm-group">${tr('发起群聊', 'New group')}</button>
-          <button class="quick-menu-item" id="qm-friend">${tr('添加朋友', 'Add contact')}</button>
+          <button class="quick-menu-item" id="qm-group"><span style="display:inline-flex;opacity:0.78">${QM_GROUP_SVG}</span><span>${tr('发起群聊', 'New group')}</span></button>
+          <button class="quick-menu-item" id="qm-friend"><span style="display:inline-flex;opacity:0.78">${QM_ADD_SVG}</span><span>${tr('添加朋友', 'Add contact')}</span></button>
           <div class="quick-menu-sep"></div>
-          <button class="quick-menu-item" id="qm-wallet">${tr('我的钱包', 'Wallet')}</button>
+          <button class="quick-menu-item" id="qm-wallet"><span style="display:inline-flex;opacity:0.78">${QM_WALLET_SVG}</span><span>${tr('我的钱包', 'Wallet')}</span></button>
         </div>`;
     }
     if (!modal) return html;

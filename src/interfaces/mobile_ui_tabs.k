@@ -392,9 +392,10 @@ fn render_chats_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
             for qi in 5 {
                 let ry = py + (qi as! i32) * 50;
                 let qic_x = if rtl { px + pw - 26 } else { px + 24 };
-                if qi == 0 || qi == 3 { mobile_theme::draw_qr_icon(fb, qic_x, ry + 25, 0xffffffff); }
-                else if qi == 1 { mobile_theme::draw_tab_icon(fb, 0, qic_x, ry + 25, 0xffffffff, false); }
+                if qi == 0 { mobile_theme::draw_scan_frame_icon(fb, qic_x, ry + 25, 0xffffffff); }
+                else if qi == 1 { mobile_theme::draw_group_chat_icon(fb, qic_x, ry + 25, 0xffffffff); }
                 else if qi == 2 { mobile_theme::draw_add_friend_icon(fb, qic_x, ry + 25, 0xffffffff); }
+                else if qi == 3 { mobile_theme::draw_qr_icon(fb, qic_x, ry + 25, 0xffffffff); }
                 else { mobile_theme::draw_sync_icon(fb, qic_x, ry + 25, 0xffffffff); }
                 mobile_kmob::text(fb, if rtl { px + 14 } else { px + 48 }, ry, pw - 62, 50, qlabels[qi], 15, 400, 0xffffffff, if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, true, rtl, true);
                 if qi < 4 { mobile_kmob::line(fb, if rtl { px + 14 } else { px + 48 }, ry + 49, if rtl { px + pw - 48 } else { px + pw - 12 }, ry + 49, 6, mobile_kmob::rgba(0xffffff, 24)); }

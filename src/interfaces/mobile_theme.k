@@ -696,6 +696,25 @@ fn draw_add_friend_icon(fb: mobile_kmob::FrameBuilder&, cx: i32, cy: i32, col: u
     mobile_kmob::line(fb, cx + 8, cy - 5, cx + 8, cy + 1, 16, col);
 }
 
+fn draw_group_chat_icon(fb: mobile_kmob::FrameBuilder&, cx: i32, cy: i32, col: u32) {
+    mobile_kmob::rect(fb, cx - 8, cy - 8, 7, 7, 4, 0, col, 1);
+    mobile_kmob::rect(fb, cx - 11, cy + 1, 13, 6, 3, 0, col, 1);
+    mobile_kmob::rect(fb, cx + 2, cy - 6, 6, 6, 3, 0, col, 1);
+    mobile_kmob::rect(fb, cx + 2, cy + 2, 9, 5, 2, 0, col, 1);
+}
+
+fn draw_scan_frame_icon(fb: mobile_kmob::FrameBuilder&, cx: i32, cy: i32, col: u32) {
+    mobile_kmob::line(fb, cx - 8, cy - 8, cx - 3, cy - 8, 16, col);
+    mobile_kmob::line(fb, cx - 8, cy - 8, cx - 8, cy - 3, 16, col);
+    mobile_kmob::line(fb, cx + 3, cy - 8, cx + 8, cy - 8, 16, col);
+    mobile_kmob::line(fb, cx + 8, cy - 8, cx + 8, cy - 3, 16, col);
+    mobile_kmob::line(fb, cx - 8, cy + 8, cx - 3, cy + 8, 16, col);
+    mobile_kmob::line(fb, cx - 8, cy + 8, cx - 8, cy + 3, 16, col);
+    mobile_kmob::line(fb, cx + 3, cy + 8, cx + 8, cy + 8, 16, col);
+    mobile_kmob::line(fb, cx + 8, cy + 8, cx + 8, cy + 3, 16, col);
+    mobile_kmob::line(fb, cx - 6, cy, cx + 6, cy, 15, col);
+}
+
 fn draw_more_dots(fb: mobile_kmob::FrameBuilder&, cx: i32, cy: i32, col: u32) {
     mobile_kmob::rect(fb, cx - 9, cy - 2, 4, 4, 2, col);
     mobile_kmob::rect(fb, cx - 2, cy - 2, 4, 4, 2, col);
