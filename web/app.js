@@ -1490,6 +1490,22 @@
       </div>`;
   }
 
+  function isEmojiOnlyMsg(raw) {
+    const t = String(raw || '').trim();
+    if (!t || t.length > 36) return false;
+    const stripped = t.replace(/\s+/g, '');
+    if (!stripped) return false;
+    let parts = [];
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+      const seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+      for (const s of seg.segment(stripped)) parts.push(s.segment);
+    } else {
+      parts = Array.from(stripped);
+    }
+    if (parts.length < 1 || parts.length > 3) return false;
+    return parts.every((g) => /\p{Extended_Pictographic}/u.test(g));
+  }
+
   function renderMessageBubble(m, idx, arr) {
     const prev = idx > 0 ? arr[idx - 1] : null;
     const showTimeDivider = !prev || (m.msg_time && prev.msg_time && m.msg_time - prev.msg_time >= 5 * 60 * 1000);
@@ -1526,7 +1542,8 @@
     } else {
       const rawTxt = parseMsgPreview(m.msg_type, m.msg_content);
       const q = chatSearchOpen ? chatSearchQuery.trim() : '';
-      bodyHtml = `<div class="bubble" dir="auto">${formatBubbleHtml(rawTxt, q)}</div>`;
+      const jumbo = !q && isEmojiOnlyMsg(rawTxt);
+      bodyHtml = `<div class="bubble ${jumbo ? 'jumbo-emoji' : ''}" dir="auto">${formatBubbleHtml(rawTxt, q)}</div>`;
     }
     const senderDisplay = m.is_own ? (session.nickname || m.sender_name || m.sender_id) : (friendMap.get(m.sender_id)?.display_name || m.sender_name || m.sender_id);
     const avHtml = renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;');
@@ -1546,8 +1563,11 @@
       ? `<div class="msg-trans-card">
           <div class="msg-trans-text" dir="auto">${trState.loading ? tr('正在翻译…', 'Translating…') : esc(trState.text)}</div>
           <div class="msg-trans-foot">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/></svg>
-            <span>${tr('由免费翻译引擎提供支持', 'Translated automatically')}</span>
+            <span class="msg-trans-brand">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/></svg>
+              <span>${tr('由免费翻译引擎提供支持', 'Translated automatically')}</span>
+            </span>
+            <button class="msg-trans-hide" data-hide-trans="${esc(mid)}">${tr('收起', 'Hide')}</button>
           </div>
         </div>`
       : '';
@@ -1555,6 +1575,7 @@
       ? `<div class="msg-react-row">
           ${reactEntries.map(([em, cnt]) => `<button class="msg-react-pill active" data-react-msg="${esc(mid)}" data-react-emoji="${esc(em)}"><span>${em}</span><span>${cnt}</span></button>`).join('')}
           <button class="msg-react-add" data-react-pick="${esc(mid)}" title="${tr('添加回应', 'Add reaction')}">+</button>
+          <button class="msg-react-detail" data-react-detail="${esc(mid)}">${tr('详情', 'Who')}</button>
         </div>`
       : '';
     return `
@@ -3694,6 +3715,26 @@
       el.onclick = (ev) => {
         ev.stopPropagation();
         translateMessage(el.dataset.transMsg || '', el.dataset.transText || '');
+      };
+    });
+    document.querySelectorAll('[data-hide-trans]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const mid = el.dataset.hideTrans || '';
+        if (mid) {
+          msgTranslations.delete(mid);
+          render();
+        }
+      };
+    });
+    document.querySelectorAll('[data-react-detail]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const mid = el.dataset.reactDetail || '';
+        const rec = mid && msgReactions[mid] ? Object.entries(msgReactions[mid]) : [];
+        if (!rec.length) return;
+        const summary = rec.map(([em, c]) => `${em} ${session?.nickname || tr('我', 'Me')} (${c})`).join(' · ');
+        showToast(summary);
       };
     });
     document.querySelectorAll('[data-toggle-sel]').forEach((el) => {

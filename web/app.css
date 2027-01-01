@@ -3249,13 +3249,44 @@ html, body, #app {
   word-break: break-word;
 }
 
+.bubble.jumbo-emoji {
+  font-size: 26px;
+  line-height: 1.25;
+  padding: 8px 12px;
+  min-width: 48px;
+  text-align: center;
+}
+
 .msg-trans-foot {
   margin-top: 6px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 10px;
   font-size: 11px;
   color: var(--text-sub);
+}
+
+.msg-trans-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.msg-trans-hide {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.msg-trans-hide:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .msg-react-row {
@@ -3270,8 +3301,8 @@ html, body, #app {
   height: 24px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-hover);
   color: var(--text);
   font-size: 12px;
   display: inline-flex;
@@ -3281,26 +3312,36 @@ html, body, #app {
 }
 
 .msg-react-pill.active {
-  border-color: var(--primary);
-  background: var(--tonal);
+  border-color: var(--line-strong);
+  background: var(--surface-active);
 }
 
-.msg-react-add {
-  width: 24px;
+.msg-react-add,
+.msg-react-detail {
   height: 24px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: none;
+  background: var(--surface-hover);
   color: var(--text-sub);
-  font-size: 13px;
+  font-size: 11.5px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.msg-react-add:hover {
-  background: var(--surface-hover);
+.msg-react-add {
+  width: 24px;
+  font-size: 13px;
+}
+
+.msg-react-detail {
+  padding: 0 9px;
+}
+
+.msg-react-add:hover,
+.msg-react-detail:hover {
+  background: var(--surface-active);
   color: var(--text);
 }
 

@@ -24,6 +24,34 @@ import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
 
+fn is_emoji_only_msg(raw: const u8[:]) -> bool
+    ensures raw.len > 0 || !result
+{
+    if raw.len == 0 || raw.len > 36 { return false; }
+    var pos: i64 = 0;
+    var cnt: i64 = 0;
+    while pos < raw.len {
+        let b = raw[pos];
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' { pos += 1; continue; }
+        // Emoji UTF-8 lead bytes: 3-byte symbols (0xE2) or 4-byte SMP pictographs (0xF0)
+        if b == 0xf0 && pos + 4 <= raw.len {
+            pos += 4;
+            cnt += 1;
+        } else if b == 0xe2 && pos + 3 <= raw.len {
+            pos += 3;
+            cnt += 1;
+        } else {
+            return false;
+        }
+        // Skip variation selector (EF B8 8F) or ZWJ (E2 80 8D) + joined emoji
+        while pos + 3 <= raw.len && raw[pos] == 0xef && raw[pos + 1] == 0xb8 && (raw[pos + 2] == 0x8f || raw[pos + 2] == 0x8e) {
+            pos += 3;
+        }
+        if cnt > 3 { return false; }
+    }
+    return cnt >= 1;
+}
+
 fn find_translation(st: const chat_state::KChatState&, mid: const u8[:]) -> i64 {
     for i in st.translations.len {
         if st.translations[i].msg_key[..] == mid && !st.translations[i].hidden { return i as i64; }
@@ -553,8 +581,9 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                     cursor = visual_end;
                 }
             }
+            let eff_pt: i32 = if m.msg_type[..] == message::MSG_TEXT && !m.is_edited && is_emoji_only_msg(disp) { 26 } else { body_pt };
             if cursor == 0 {
-                measure_message(ui, mi, disp, body_pt, max_bub_w - 24, mw, mh);
+                measure_message(ui, mi, disp, eff_pt, max_bub_w - 24, mw, mh);
             } else {
                 add_text_run(ui,runs,mi,disp,cursor,disp.len,false,body_pt,max_bub_w-24,mw,mh);
             }
@@ -908,9 +937,10 @@ fn render_chat_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pal
                 if !ui.multi_select_mode && m.quoted_id.len > 0 && m.reply_preview.len > 0 {
                     mobile_kmob::add_hit(fb, mobile_theme::ACT_LOCATE_QUOTE, mi, bx + 8, by + 4, bw - 16, 32, mobile_kmob::ROLE_BUTTON, "quote_jump", m.reply_preview[..], mobile_theme::ACT_MSG_ACTION_MENU);
                 }
+                let eff_pt: i32 = if m.msg_type[..] == message::MSG_TEXT && !m.is_edited && is_emoji_only_msg(disp) { 26 } else { body_pt };
                 var first_link: i64 = -1;
                 if run_base[idx] == run_base[idx+1] {
-                    mobile_kmob::text(fb, bx + 12, if txt_vcenter { by } else { ty }, bw - 24, if txt_vcenter { bub_h } else { bub_h - (ty - by) - 6 }, disp, body_pt, 400, bcol, if msg_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, false, msg_rtl, txt_vcenter);
+                    mobile_kmob::text(fb, bx + 12, if txt_vcenter { by } else { ty }, bw - 24, if txt_vcenter { bub_h } else { bub_h - (ty - by) - 6 }, disp, eff_pt, 400, bcol, if msg_rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT }, false, msg_rtl, txt_vcenter);
                 } else {
                     var line_y = ty;
                     for ri in run_base[idx]..run_base[idx+1] {
