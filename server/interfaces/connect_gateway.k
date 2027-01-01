@@ -1584,6 +1584,20 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::ok_json(resp, out[..]);
             return;
         }
+        if sub == "/web/messages/delete" && req.method[..] == "POST" {
+            var mid: u8[>..] = [];
+            json_codec::body_str_def(body, "msg_id", "", mid);
+            if mid.len == 0 {
+                http_envelope::err_json(resp, 400, 10007, "msg_id required");
+                return;
+            }
+            if !chat_repo::hide_message(db, appkey, me, mid[..]) {
+                http_envelope::err_json(resp, 500, 18000, "delete failed");
+                return;
+            }
+            http_envelope::ok_null(resp);
+            return;
+        }
         http_envelope::err_json(resp, 404, 10000, "unknown web route");
         return;
     }

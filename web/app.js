@@ -78,6 +78,7 @@
   let chatSearchQuery = '';
   let replyTarget = null; // { sender, text }
   let openPayCard = null; // { kind: 'redpacket'|'transfer', id, title, subtitle, amount, asset, sender }
+  let forwardText = '';
   let profilePopoverOpen = false;
   let ctxMenu = null; // { kind: 'conv'|'msg', x, y, ... }
   let editingGroupName = false;
@@ -1243,20 +1244,27 @@
       : '';
     const isNew = m.msg_id && !seenMsgIds.has(m.msg_id);
     if (m.msg_id) seenMsgIds.add(m.msg_id);
+    const plainText = parseMsgPreview(m.msg_type, m.msg_content);
     return `
       ${dividerHtml}
-      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''}" data-ctx-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" data-ctx-sender="${esc(senderDisplay)}">
+      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''}" data-ctx-mid="${esc(m.msg_id || '')}" data-ctx-time="${formatClock(m.msg_time)}" data-ctx-msg="${esc(plainText)}" data-ctx-sender="${esc(senderDisplay)}">
         ${avHtml}
         <div class="msg-col">
           ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(senderDisplay)}</div>` : ''}
           <div class="msg-bubble-wrap">
             ${bodyHtml}
             <div class="msg-actions">
-              <button class="msg-act-btn" data-copy-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" title="${tr('复制', 'Copy')}">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <button class="msg-act-btn" data-copy-msg="${esc(plainText)}" title="${tr('复制', 'Copy')}">
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
-              <button class="msg-act-btn" data-quote-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" data-quote-sender="${esc(senderDisplay)}" title="${tr('引用回复', 'Reply')}">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+              <button class="msg-act-btn" data-quote-msg="${esc(plainText)}" data-quote-sender="${esc(senderDisplay)}" title="${tr('引用', 'Quote')}">
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+              </button>
+              <button class="msg-act-btn" data-fwd-msg="${esc(plainText)}" title="${tr('转发', 'Forward')}">
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+              </button>
+              <button class="msg-act-btn" data-more-msg="${esc(m.msg_id || '')}" data-more-time="${formatClock(m.msg_time)}" data-more-text="${esc(plainText)}" data-more-sender="${esc(senderDisplay)}" title="${tr('更多', 'More')}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
               </button>
             </div>
           </div>
@@ -2067,19 +2075,29 @@
   function renderModal() {
     let html = '';
     if (ctxMenu) {
-      const left = Math.min(ctxMenu.x, window.innerWidth - 170);
-      const top = Math.min(ctxMenu.y, window.innerHeight - 140);
+      const left = Math.min(Math.max(8, ctxMenu.x), window.innerWidth - 180);
+      const top = Math.min(Math.max(8, ctxMenu.y), window.innerHeight - 220);
+      const IC_COPY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+      const IC_QUOTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
+      const IC_FWD = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>';
+      const IC_DEL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+      const IC_PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1h1V4H7v2h1a1 1 0 0 1 1 1z"/></svg>';
+      const IC_MUTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+      const IC_CHAT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
       html += `<div class="quick-menu-backdrop" id="ctx-bg"></div><div class="ctx-menu" style="left:${left}px;top:${top}px">`;
       if (ctxMenu.kind === 'conv') {
         html += `
-          <button class="quick-menu-item" id="ctx-pin">${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</button>
-          <button class="quick-menu-item" id="ctx-mute">${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</button>
+          <button class="quick-menu-item" id="ctx-pin"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</span></button>
+          <button class="quick-menu-item" id="ctx-mute"><span style="display:inline-flex;opacity:0.78">${IC_MUTE}</span><span>${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</span></button>
           <div class="quick-menu-sep"></div>
-          <button class="quick-menu-item" id="ctx-open">${tr('打开会话', 'Open chat')}</button>`;
+          <button class="quick-menu-item" id="ctx-open"><span style="display:inline-flex;opacity:0.78">${IC_CHAT}</span><span>${tr('打开会话', 'Open chat')}</span></button>`;
       } else {
         html += `
-          <button class="quick-menu-item" id="ctx-copy">${tr('复制', 'Copy')}</button>
-          <button class="quick-menu-item" id="ctx-reply">${tr('引用回复', 'Reply')}</button>`;
+          ${ctxMenu.time ? `<div class="ctx-time-hdr">${esc(ctxMenu.time)}</div><div class="quick-menu-sep"></div>` : ''}
+          <button class="quick-menu-item" id="ctx-copy"><span style="display:inline-flex;opacity:0.78">${IC_COPY}</span><span>${tr('复制', 'Copy')}</span></button>
+          <button class="quick-menu-item" id="ctx-reply"><span style="display:inline-flex;opacity:0.78">${IC_QUOTE}</span><span>${tr('引用', 'Quote')}</span></button>
+          <button class="quick-menu-item" id="ctx-fwd"><span style="display:inline-flex;opacity:0.78">${IC_FWD}</span><span>${tr('转发', 'Forward')}</span></button>
+          ${ctxMenu.mid ? `<div class="quick-menu-sep"></div><button class="quick-menu-item danger" id="ctx-del"><span style="display:inline-flex">${IC_DEL}</span><span>${tr('删除', 'Delete')}</span></button>` : ''}`;
       }
       html += '</div>';
     }
@@ -2225,6 +2243,28 @@
             <button id="pay-submit" class="btn ${isRp ? 'btn-red' : 'btn-gold'}" style="width:100%;height:38px;margin-top:6px">
               ${isRp ? tr('塞钱进红包', 'Send Red Packet') : tr('确认转账', 'Send Transfer')}
             </button>
+          </div>
+        </div>`;
+    } else if (modal === 'forward' && forwardText) {
+      html += `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal">
+            <div class="pay-modal-hdr">
+              <h3 style="margin:0">${tr('转发消息', 'Forward Message')}</h3>
+              <button id="modal-close" class="pay-close-x">×</button>
+            </div>
+            <div class="stage-sub" style="margin-bottom:10px;padding:8px 10px;border-radius:7px;background:var(--sidebar-bg);max-height:56px;overflow:hidden">${esc(forwardText)}</div>
+            <div class="picker-list">
+              ${conversations.map((c) => {
+                const disp = resolveConvName(c);
+                return `
+                  <div class="picker-row" data-fwd-to="${esc(c.target_id)}" data-fwd-ch="${c.channel_type}" data-fwd-name="${esc(disp)}">
+                    ${renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, 'width:28px;height:28px;border-radius:6px;')}
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(disp)}</span>
+                    <span class="stage-sub">${tr('发送', 'Send')} ›</span>
+                  </div>`;
+              }).join('')}
+            </div>
           </div>
         </div>`;
     } else if (modal === 'open_pay' && openPayCard) {
@@ -3021,6 +3061,47 @@
         render();
       };
     });
+    document.querySelectorAll('[data-fwd-msg]').forEach((el) => {
+      el.onclick = () => {
+        forwardText = el.dataset.fwdMsg || '';
+        modal = 'forward';
+        render();
+      };
+    });
+    document.querySelectorAll('[data-more-msg]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const rect = el.getBoundingClientRect();
+        ctxMenu = {
+          kind: 'msg',
+          x: rect.right - 160,
+          y: Math.max(12, rect.top - 170),
+          mid: el.dataset.moreMsg || '',
+          time: el.dataset.moreTime || '',
+          text: el.dataset.moreText || '',
+          sender: el.dataset.moreSender || '',
+        };
+        quickMenuOpen = false;
+        profilePopoverOpen = false;
+        render();
+      };
+    });
+    document.querySelectorAll('[data-fwd-to]').forEach((el) => {
+      el.onclick = async () => {
+        const tid = el.dataset.fwdTo;
+        const ch = Number(el.dataset.fwdCh) || 1;
+        const text = forwardText;
+        modal = null;
+        forwardText = '';
+        try {
+          await api('/kchat/v1/web/messages/send', { method: 'POST', body: { target_id: tid, channel_type: ch, content: text } });
+          showToast(`${tr('已转发给', 'Forwarded to')} ${el.dataset.fwdName || tid}`);
+          await refreshConversations();
+          if (activeConv && activeConv.target_id === tid && activeConv.channel_type === ch) await refreshMessages(true);
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
     document.querySelectorAll('[data-ctx-msg]').forEach((el) => {
       el.oncontextmenu = (ev) => {
         ev.preventDefault();
@@ -3028,6 +3109,8 @@
           kind: 'msg',
           x: ev.clientX,
           y: ev.clientY,
+          mid: el.dataset.ctxMid || '',
+          time: el.dataset.ctxTime || '',
           text: el.dataset.ctxMsg || '',
           sender: el.dataset.ctxSender || '',
         };
@@ -3085,6 +3168,28 @@
         ctxMenu = null;
         render();
         document.getElementById('msg-input')?.focus();
+      };
+    }
+    const ctxFwd = document.getElementById('ctx-fwd');
+    if (ctxFwd && ctxMenu?.kind === 'msg') {
+      ctxFwd.onclick = () => {
+        forwardText = ctxMenu.text;
+        ctxMenu = null;
+        modal = 'forward';
+        render();
+      };
+    }
+    const ctxDel = document.getElementById('ctx-del');
+    if (ctxDel && ctxMenu?.kind === 'msg' && ctxMenu.mid) {
+      ctxDel.onclick = async () => {
+        const mid = ctxMenu.mid;
+        ctxMenu = null;
+        try {
+          await api('/kchat/v1/web/messages/delete', { method: 'POST', body: { msg_id: mid } });
+          messages = messages.filter((m) => m.msg_id !== mid);
+          showToast(tr('已删除消息', 'Message deleted'));
+          render();
+        } catch (e) { showToast(e.message); }
       };
     }
 
