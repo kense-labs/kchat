@@ -8,8 +8,15 @@
   const DEFAULT_ORG_NO = '100001';
   const appEl = document.getElementById('app');
 
-  let lang = localStorage.getItem(LANG_KEY) || 'zh';
-  const tr = (zh, en) => (lang === 'en' ? en : zh);
+  let lang = localStorage.getItem(LANG_KEY) || 'zh'; // zh | en | fa
+  let showLangMenu = false;
+  const LANG_OPTS = [
+    { code: 'zh', label: '简体中文' },
+    { code: 'en', label: 'English' },
+    { code: 'fa', label: 'فارسی' },
+  ];
+  const tr = (zh, en, fa) => (lang === 'fa' ? (fa || en) : lang === 'en' ? en : zh);
+  const GLOBE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
 
   const COINS = [
     { code: 'USDT', net: 'TRC-20 / ERC-20', color: '#26A17B', glyph: '₮', decimals: 6 },
@@ -101,6 +108,8 @@
 
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('lang', lang === 'fa' ? 'fa' : lang === 'en' ? 'en' : 'zh-CN');
+    document.documentElement.setAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr');
     localStorage.setItem(THEME_KEY, theme);
   }
 
@@ -624,11 +633,36 @@
   }
 
   function loginSubtitle() {
-    if (loginTopTab === 'qr') return tr('连接人与智能', 'Connecting Humans & Intelligence');
-    if (loginMode === 'unlock') return tr('解锁本机钱包', 'Unlock your device wallet');
-    if (loginMode === 'import_kcb') return tr('恢复桌面钱包', 'Restore your desktop wallet');
-    if (loginMode === 'import_key') return tr('导入已有密钥', 'Import existing private key');
-    return tr('设置本机钱包密码', 'Set a password for this device');
+    if (loginTopTab === 'qr') return tr('连接人与智能', 'Connecting Humans & Intelligence', 'اتصال انسان‌ها و هوش');
+    if (loginMode === 'unlock') return tr('解锁本机钱包', 'Unlock your device wallet', 'باز کردن قفل کیف پول دستگاه');
+    if (loginMode === 'import_kcb') return tr('恢复桌面钱包', 'Restore your desktop wallet', 'بازیابی کیف پول دسکتاپ');
+    if (loginMode === 'import_key') return tr('导入已有密钥', 'Import existing private key', 'وارد کردن کلید خصوصی');
+    return tr('设置本机钱包密码', 'Set a password for this device', 'تنظیم رمز کیف پول دستگاه');
+  }
+
+  function renderLangMenu() {
+    const cur = LANG_OPTS.find((o) => o.code === lang) || LANG_OPTS[0];
+    return `
+      <div class="login-lang-wrap" id="lang-wrap" dir="ltr">
+        <button id="btn-lang-trigger" class="login-lang-trigger ${showLangMenu ? 'open' : ''}" type="button">
+          ${GLOBE_SVG}
+          <span>${cur.label}</span>
+          <span class="login-lang-caret">${showLangMenu ? '▴' : '▾'}</span>
+        </button>
+        ${
+          showLangMenu
+            ? `<div class="login-lang-menu" role="menu">
+                ${LANG_OPTS.map(
+                  (o) => `
+                  <button class="login-lang-opt ${o.code === lang ? 'active' : ''}" data-set-lang="${o.code}" type="button">
+                    <span>${o.label}</span>
+                    ${o.code === lang ? '<span class="login-lang-check">✓</span>' : ''}
+                  </button>`,
+                ).join('')}
+              </div>`
+            : ''
+        }
+      </div>`;
   }
 
   function renderLogin() {
@@ -640,60 +674,60 @@
 
     return `
       <div class="login-shell">
-        <button id="btn-lang-toggle" class="login-lang-btn">${lang === 'en' ? '中文' : 'English'}</button>
+        ${renderLangMenu()}
         <div class="login-card">
           <img class="login-logo" src="/kchat/v1/auth/wallet/kchat.png" alt="KChat" />
           <h1>KChat</h1>
           <div class="login-sub">${esc(loginSubtitle())}</div>
 
           <div class="login-tabs">
-            <button class="login-tab ${loginTopTab === 'wallet' ? 'active' : ''}" data-ltab="wallet">${tr('本机钱包', 'This device')}</button>
-            <button class="login-tab ${loginTopTab === 'qr' ? 'active' : ''}" data-ltab="qr">${tr('扫码登录', 'QR sign-in')}</button>
+            <button class="login-tab ${loginTopTab === 'wallet' ? 'active' : ''}" data-ltab="wallet">${tr('本机钱包', 'This device', 'کیف پول دستگاه')}</button>
+            <button class="login-tab ${loginTopTab === 'qr' ? 'active' : ''}" data-ltab="qr">${tr('扫码登录', 'QR sign-in', 'ورود با کد QR')}</button>
           </div>
 
           ${
             loginTopTab === 'qr'
               ? `
             <div class="login-qr-box">
-              ${qrSvg || `<span style="color:#6b7280;font-size:12px">${tr('加载二维码…', 'Loading QR…')}</span>`}
+              ${qrSvg || `<span style="color:#6b7280;font-size:12px">${tr('加载二维码…', 'Loading QR…', 'در حال بارگذاری کد QR…')}</span>`}
               ${
                 qrTicket?.state === 'scanned'
-                  ? `<div class="login-qr-overlay">${tr('已扫描，请在手机上确认', 'Scanned. Confirm on phone.')}</div>`
+                  ? `<div class="login-qr-overlay">${tr('已扫描，请在手机上确认', 'Scanned. Confirm on phone.', 'اسکن شد. در گوشی تأیید کنید.')}</div>`
                   : qrTicket?.state === 'expired' || qrTicket?.state === 'cancelled'
-                    ? `<div class="login-qr-overlay">${qrTicket.state === 'cancelled' ? tr('扫码登录已取消', 'Cancelled') : tr('二维码已过期', 'QR expired')}</div>`
+                    ? `<div class="login-qr-overlay">${qrTicket.state === 'cancelled' ? tr('扫码登录已取消', 'Cancelled', 'لغو شد') : tr('二维码已过期', 'QR expired', 'کد QR منقضی شد')}</div>`
                     : ''
               }
             </div>
             <div style="font-size:13px;color:#b8bdd0;margin-bottom:4px">
-              ${qrTicket?.state === 'scanned' ? tr('等待手机确认', 'Waiting for confirmation') : tr('请使用手机 KChat 扫码', 'Scan with KChat on your phone')}
+              ${qrTicket?.state === 'scanned' ? tr('等待手机确认', 'Waiting for confirmation', 'در انتظار تأیید گوشی') : tr('请使用手机 KChat 扫码', 'Scan with KChat on your phone', 'با برنامه KChat در گوشی اسکن کنید')}
             </div>
             <div id="qr-remain" style="font-size:12px;color:#8b8f9e;margin-bottom:12px">
-              ${qrTicket?.state === 'pending' ? (lang === 'en' ? `${remainSec}s remaining` : `${remainSec} 秒后过期`) : ''}
+              ${qrTicket?.state === 'pending' ? (lang === 'fa' ? `${remainSec} ثانیه باقی‌مانده` : lang === 'en' ? `${remainSec}s remaining` : `${remainSec} 秒后过期`) : ''}
             </div>
             ${
               qrTicket?.state === 'expired' || qrTicket?.state === 'cancelled' || qrTicket?.state === 'error'
-                ? `<button id="btn-qr-refresh" class="login-btn primary">${tr('刷新二维码', 'Refresh QR code')}</button>`
+                ? `<button id="btn-qr-refresh" class="login-btn primary">${tr('刷新二维码', 'Refresh QR code', 'بارگذاری مجدد کد QR')}</button>`
                 : ''
             }`
               : `
             ${
               kchatExtProvider
-                ? `<button id="btn-ext-login" class="login-btn primary" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>${tr('使用 KChat Wallet 插件登录 ›', 'Sign in with KChat Wallet ›')}</button>`
+                ? `<button id="btn-ext-login" class="login-btn primary" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>${tr('使用 KChat Wallet 插件登录 ›', 'Sign in with KChat Wallet ›', 'ورود با افزونه KChat Wallet ›')}</button>`
                 : ''
             }
 
             ${
               loginMode === 'unlock' && localWallet
                 ? `
-              <div class="login-addr-pill">${esc(localWallet.address.slice(0, 10))}…${esc(localWallet.address.slice(-8))}</div>
-              <input id="in-unlock-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码（桌面端授权密码）', 'Wallet password')}" autofocus />
+              <div class="login-addr-pill" dir="ltr">${esc(localWallet.address.slice(0, 10))}…${esc(localWallet.address.slice(-8))}</div>
+              <input id="in-unlock-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码（桌面端授权密码）', 'Wallet password', 'رمز کیف پول')}" autofocus />
               <button id="btn-unlock-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在解锁登录…', 'Unlocking…') : tr('解锁并登录 ›', 'Unlock and sign in ›')}
+                ${loginBusy ? tr('正在解锁登录…', 'Unlocking…', 'در حال باز کردن…') : tr('解锁并登录 ›', 'Unlock and sign in ›', 'باز کردن و ورود ›')}
               </button>
               <div class="login-links">
                 <div class="login-link-row">
-                  <button class="login-link-btn" data-lmode="import_kcb">${tr('恢复已有密钥', 'Restore wallet')}</button>
-                  <button id="btn-forget-local" class="login-link-btn">${tr('清除本机密钥', 'Forget device key')}</button>
+                  <button class="login-link-btn" data-lmode="import_kcb">${tr('恢复已有密钥', 'Restore wallet', 'بازیابی کیف پول')}</button>
+                  <button id="btn-forget-local" class="login-link-btn">${tr('清除本机密钥', 'Forget device key', 'حذف کلید دستگاه')}</button>
                 </div>
               </div>`
                 : ''
@@ -705,20 +739,20 @@
               <input id="in-kcb-file" type="file" accept=".kcb,application/octet-stream" style="display:none" />
               <div class="login-file-row">
                 <div id="kcb-file-display" class="login-file-display ${selectedKcbFile ? 'selected' : ''}">
-                  ${esc(selectedKcbFile ? selectedKcbFile.name : tr('选择桌面端 .kcb 加密备份文件', 'Select .kcb backup file'))}
+                  ${esc(selectedKcbFile ? selectedKcbFile.name : tr('选择桌面端 .kcb 加密备份文件', 'Select .kcb backup file', 'انتخاب فایل پشتیبان .kcb'))}
                 </div>
-                <button id="btn-kcb-browse" class="login-file-btn" type="button">${tr('选择', 'Browse')}</button>
+                <button id="btn-kcb-browse" class="login-file-btn" type="button">${tr('选择', 'Browse', 'انتخاب')}</button>
               </div>
-              <input id="in-kcb-pw" class="login-input" type="password" placeholder="${tr('原钱包密码', 'Original wallet password')}" />
+              <input id="in-kcb-pw" class="login-input" type="password" placeholder="${tr('原钱包密码', 'Original wallet password', 'رمز اصلی کیف پول')}" />
               <button id="btn-kcb-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在解密登录…', 'Restoring…') : tr('恢复并登录 ›', 'Restore and sign in ›')}
+                ${loginBusy ? tr('正在解密登录…', 'Restoring…', 'در حال بازیابی…') : tr('恢复并登录 ›', 'Restore and sign in ›', 'بازیابی و ورود ›')}
               </button>
               <div class="login-links">
                 <div class="login-link-row">
-                  <button class="login-link-btn" data-lmode="import_key">${tr('导入 64 位私钥', 'Import private key')}</button>
-                  <button class="login-link-btn" data-lmode="create">${tr('创建新本机钱包', 'Create new wallet')}</button>
+                  <button class="login-link-btn" data-lmode="import_key">${tr('导入 64 位私钥', 'Import private key', 'وارد کردن کلید خصوصی')}</button>
+                  <button class="login-link-btn" data-lmode="create">${tr('创建新本机钱包', 'Create new wallet', 'ایجاد کیف پول جدید')}</button>
                 </div>
-                ${localWallet ? `<button class="login-link-btn" data-lmode="unlock">${tr('返回本机密钥解锁', 'Back to device unlock')}</button>` : ''}
+                ${localWallet ? `<button class="login-link-btn" data-lmode="unlock">${tr('返回本机密钥解锁', 'Back to device unlock', 'بازگشت به قفل دستگاه')}</button>` : ''}
               </div>`
                 : ''
             }
@@ -726,13 +760,13 @@
             ${
               loginMode === 'import_key'
                 ? `
-              <input id="in-priv-hex" class="login-input" type="password" placeholder="${tr('64 位十六进制私钥 (0x...)', '64-char hex private key')}" />
-              <input id="in-priv-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars')}" />
+              <input id="in-priv-hex" class="login-input" type="password" placeholder="${tr('64 位十六进制私钥 (0x...)', '64-char hex private key', 'کلید خصوصی ۶۴ رقمی (0x...)')}" />
+              <input id="in-priv-pw" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
               <button id="btn-priv-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在加密登录…', 'Importing…') : tr('导入并登录 ›', 'Import and sign in ›')}
+                ${loginBusy ? tr('正在加密登录…', 'Importing…', 'در حال وارد کردن…') : tr('导入并登录 ›', 'Import and sign in ›', 'وارد کردن و ورود ›')}
               </button>
               <div class="login-links">
-                <button class="login-link-btn" data-lmode="import_kcb">${tr('返回恢复 .kcb 备份', 'Back to .kcb restore')}</button>
+                <button class="login-link-btn" data-lmode="import_kcb">${tr('返回恢复 .kcb 备份', 'Back to .kcb restore', 'بازگشت به بازیابی .kcb')}</button>
               </div>`
                 : ''
             }
@@ -740,13 +774,13 @@
             ${
               loginMode === 'create'
                 ? `
-              <input id="in-new-pw1" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars')}" />
-              <input id="in-new-pw2" class="login-input" type="password" placeholder="${tr('确认密码', 'Confirm password')}" />
+              <input id="in-new-pw1" class="login-input" type="password" placeholder="${tr('本机钱包密码 · 至少 8 位', 'Local password · 8+ chars', 'رمز محلی · حداقل ۸ کاراکتر')}" />
+              <input id="in-new-pw2" class="login-input" type="password" placeholder="${tr('确认密码', 'Confirm password', 'تأیید رمز عبور')}" />
               <button id="btn-create-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-                ${loginBusy ? tr('正在创建并登录…', 'Creating…') : tr('创建并登录 ›', 'Create and sign in ›')}
+                ${loginBusy ? tr('正在创建并登录…', 'Creating…', 'در حال ایجاد…') : tr('创建并登录 ›', 'Create and sign in ›', 'ایجاد و ورود ›')}
               </button>
               <div class="login-links">
-                <button class="login-link-btn" data-lmode="import_kcb">${tr('恢复已有 .kcb 备份', 'Restore from .kcb backup')}</button>
+                <button class="login-link-btn" data-lmode="import_kcb">${tr('恢复已有 .kcb 备份', 'Restore from .kcb backup', 'بازیابی از فایل .kcb')}</button>
               </div>`
                 : ''
             }`
@@ -754,7 +788,7 @@
 
           <div class="login-status ${loginStatusOk ? 'ok' : ''}">${esc(loginStatus)}</div>
           <div class="login-footer">
-            ${tr('下载桌面端 / Android / 插件：', 'Download apps & extension: ')}<a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer">GitHub Releases</a>
+            ${tr('下载桌面端 / Android / 插件：', 'Download apps & extension: ', 'دانلود نسخه دسکتاپ / اندروید / افزونه: ')}<a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer">GitHub Releases</a>
           </div>
         </div>
       </div>`;
@@ -1097,13 +1131,33 @@
 
   function bindEvents() {
     if (!session) {
-      const btnLang = document.getElementById('btn-lang-toggle');
-      if (btnLang) {
-        btnLang.onclick = () => {
-          lang = lang === 'en' ? 'zh' : 'en';
-          localStorage.setItem(LANG_KEY, lang);
+      const btnLangTrigger = document.getElementById('btn-lang-trigger');
+      if (btnLangTrigger) {
+        btnLangTrigger.onclick = (ev) => {
+          ev.stopPropagation();
+          showLangMenu = !showLangMenu;
           render();
         };
+      }
+      document.querySelectorAll('[data-set-lang]').forEach((el) => {
+        el.onclick = (ev) => {
+          ev.stopPropagation();
+          lang = el.dataset.setLang;
+          localStorage.setItem(LANG_KEY, lang);
+          showLangMenu = false;
+          render();
+        };
+      });
+      if (showLangMenu) {
+        const closeMenu = (ev) => {
+          const wrap = document.getElementById('lang-wrap');
+          if (wrap && !wrap.contains(ev.target)) {
+            showLangMenu = false;
+            document.removeEventListener('click', closeMenu);
+            render();
+          }
+        };
+        setTimeout(() => document.addEventListener('click', closeMenu, { once: true }), 0);
       }
       document.querySelectorAll('[data-ltab]').forEach((el) => {
         el.onclick = () => {
