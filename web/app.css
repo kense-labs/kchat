@@ -3192,3 +3192,195 @@ html, body, #app {
     padding: 18px 18px 14px;
   }
 }
+
+/* ===== Desktop-aligned Message Context Menu, Reactions, Translation, Pin & Multi-select ===== */
+.ctx-react-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 4px 6px 6px;
+}
+
+.ctx-react-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 16px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease, transform 0.12s ease;
+}
+
+.ctx-react-btn:hover {
+  background: var(--surface-hover);
+  transform: scale(1.12);
+}
+
+.ctx-react-btn.plus {
+  font-size: 15px;
+  color: var(--text-sub);
+  font-weight: 500;
+}
+
+.react-picker-pop {
+  position: fixed;
+  z-index: 410;
+  width: 216px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 2px;
+  animation: kuiPopIn 0.14s var(--ease-spring) both;
+}
+
+.msg-trans-card {
+  margin-top: 6px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  max-width: 100%;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.msg-trans-text {
+  font-size: 13.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.msg-trans-foot {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.msg-react-row {
+  margin-top: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.msg-react-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.msg-react-pill.active {
+  border-color: var(--primary);
+  background: var(--tonal);
+}
+
+.msg-react-add {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-sub);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.msg-react-add:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.msg-act-btn.active {
+  color: var(--primary);
+  background: var(--tonal);
+}
+
+.pinned-msg-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.pinned-msg-bar:hover {
+  background: var(--surface-hover);
+}
+
+.pinned-msg-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-row.selectable {
+  cursor: pointer;
+}
+
+.msg-select-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 7px;
+  cursor: pointer;
+}
+
+.msg-select-check.checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.multiselect-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.multiselect-count {
+  font-size: 13px;
+  color: var(--text-sub);
+}

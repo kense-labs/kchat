@@ -81,6 +81,60 @@
   let forwardText = '';
   let profilePopoverOpen = false;
   let ctxMenu = null; // { kind: 'conv'|'msg', x, y, ... }
+  let reactPicker = null; // { mid, x, y }
+  const msgTranslations = new Map(); // msg_id -> { loading, text, error }
+  let msgReactions = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_reactions_v1') || '{}'); } catch { return {}; } })();
+  let msgFavs = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_favs_v1') || '{}'); } catch { return {}; } })();
+  let msgPins = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_pins_v1') || '{}'); } catch { return {}; } })();
+  let multiSelectMode = false;
+  const multiSelected = new Set();
+
+  function saveMsgMetaLocal() {
+    try {
+      localStorage.setItem('kchat_web_reactions_v1', JSON.stringify(msgReactions));
+      localStorage.setItem('kchat_web_favs_v1', JSON.stringify(msgFavs));
+      localStorage.setItem('kchat_web_pins_v1', JSON.stringify(msgPins));
+    } catch {}
+  }
+
+  function toggleReaction(mid, emoji) {
+    if (!mid || !emoji) return;
+    const cur = msgReactions[mid] ? { ...msgReactions[mid] } : {};
+    if (cur[emoji]) delete cur[emoji];
+    else cur[emoji] = 1;
+    if (Object.keys(cur).length === 0) delete msgReactions[mid];
+    else msgReactions[mid] = cur;
+    saveMsgMetaLocal();
+    render();
+  }
+
+  async function translateMessage(mid, text) {
+    if (!mid || !text) return;
+    const existing = msgTranslations.get(mid);
+    if (existing && !existing.loading) {
+      msgTranslations.delete(mid);
+      render();
+      return;
+    }
+    msgTranslations.set(mid, { loading: true, text: '' });
+    render();
+    try {
+      const hasCjk = /[\u4e00-\u9fff]/.test(text);
+      const targetLang = lang === 'en' ? 'en' : (hasCjk ? 'en' : 'zh-CN');
+      const sourceLang = hasCjk ? 'zh-CN' : 'en';
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
+      const res = await fetch(url);
+      const json = await res.json();
+      const translated = json?.responseData?.translatedText || '';
+      if (!translated) throw new Error(tr('翻译失败', 'Translation failed'));
+      msgTranslations.set(mid, { loading: false, text: translated });
+      render();
+    } catch (e) {
+      msgTranslations.delete(mid);
+      showToast(e.message || tr('翻译失败', 'Translation failed'));
+      render();
+    }
+  }
   let editingGroupName = false;
   let editingGroupNick = false;
   let confirmLeaveGroup = false;
@@ -1482,17 +1536,45 @@
     const isNew = m.msg_id && !seenMsgIds.has(m.msg_id);
     if (m.msg_id) seenMsgIds.add(m.msg_id);
     const plainText = parseMsgPreview(m.msg_type, m.msg_content);
+    const mid = m.msg_id || '';
+    const trState = mid ? msgTranslations.get(mid) : null;
+    const reactObj = mid && msgReactions[mid] ? msgReactions[mid] : null;
+    const reactEntries = reactObj ? Object.entries(reactObj) : [];
+    const isFav = Boolean(mid && msgFavs[mid]);
+    const isSelected = Boolean(mid && multiSelected.has(mid));
+    const transCardHtml = trState
+      ? `<div class="msg-trans-card">
+          <div class="msg-trans-text" dir="auto">${trState.loading ? tr('正在翻译…', 'Translating…') : esc(trState.text)}</div>
+          <div class="msg-trans-foot">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span>${tr('由免费翻译引擎提供支持', 'Translated automatically')}</span>
+          </div>
+        </div>`
+      : '';
+    const reactRowHtml = reactEntries.length > 0
+      ? `<div class="msg-react-row">
+          ${reactEntries.map(([em, cnt]) => `<button class="msg-react-pill active" data-react-msg="${esc(mid)}" data-react-emoji="${esc(em)}"><span>${em}</span><span>${cnt}</span></button>`).join('')}
+          <button class="msg-react-add" data-react-pick="${esc(mid)}" title="${tr('添加回应', 'Add reaction')}">+</button>
+        </div>`
+      : '';
     return `
       ${dividerHtml}
-      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''}" data-ctx-mid="${esc(m.msg_id || '')}" data-ctx-time="${formatClock(m.msg_time)}" data-ctx-msg="${esc(plainText)}" data-ctx-sender="${esc(senderDisplay)}">
+      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''} ${multiSelectMode ? 'selectable' : ''} ${isSelected ? 'selected' : ''}" data-ctx-mid="${esc(mid)}" data-ctx-time="${formatClock(m.msg_time)}" data-ctx-msg="${esc(plainText)}" data-ctx-sender="${esc(senderDisplay)}">
+        ${multiSelectMode ? `<button class="msg-select-check ${isSelected ? 'checked' : ''}" data-toggle-sel="${esc(mid)}" aria-label="select">${isSelected ? '✓' : ''}</button>` : ''}
         ${avHtml}
         <div class="msg-col">
           ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(senderDisplay)}</div>` : ''}
           <div class="msg-bubble-wrap">
             ${bodyHtml}
-            <div class="msg-actions">
-              <button class="msg-act-btn" data-copy-msg="${esc(plainText)}" title="${tr('复制', 'Copy')}">
-                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            ${
+              multiSelectMode
+                ? ''
+                : `<div class="msg-actions">
+              <button class="msg-act-btn" data-react-msg="${esc(mid)}" data-react-emoji="👍" title="${tr('点赞', 'Thumbs up')}">
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+              </button>
+              <button class="msg-act-btn" data-react-pick="${esc(mid)}" title="${tr('回应', 'React')}">
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
               </button>
               <button class="msg-act-btn" data-quote-msg="${esc(plainText)}" data-quote-sender="${esc(senderDisplay)}" title="${tr('引用', 'Quote')}">
                 <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
@@ -1500,12 +1582,18 @@
               <button class="msg-act-btn" data-fwd-msg="${esc(plainText)}" title="${tr('转发', 'Forward')}">
                 <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
               </button>
-              <button class="msg-act-btn" data-more-msg="${esc(m.msg_id || '')}" data-more-time="${formatClock(m.msg_time)}" data-more-text="${esc(plainText)}" data-more-sender="${esc(senderDisplay)}" title="${tr('更多', 'More')}">
+              <button class="msg-act-btn ${trState ? 'active' : ''}" data-trans-msg="${esc(mid)}" data-trans-text="${esc(plainText)}" title="${tr('翻译', 'Translate')}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg>
+              </button>
+              <button class="msg-act-btn" data-more-msg="${esc(mid)}" data-more-time="${formatClock(m.msg_time)}" data-more-text="${esc(plainText)}" data-more-sender="${esc(senderDisplay)}" title="${tr('更多', 'More')}">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
               </button>
-            </div>
+            </div>`
+            }
           </div>
-          <div class="msg-meta"><span>${formatClock(m.msg_time)}</span>${receiptHtml}</div>
+          ${transCardHtml}
+          ${reactRowHtml}
+          <div class="msg-meta"><span>${formatClock(m.msg_time)}</span>${isFav ? '<span>·</span><span title="已收藏">★</span>' : ''}${receiptHtml}</div>
         </div>
       </div>`;
   }
@@ -1653,6 +1741,15 @@
       </div>
       <div class="chat-body-split">
         <div class="chat-main-col">
+          ${(() => {
+            const pRec = msgPins[convKey(activeConv)];
+            if (!pRec) return '';
+            return `<div class="pinned-msg-bar" id="btn-jump-pin" data-pin-mid="${esc(pRec.mid || '')}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.75"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1h1V4H7v2h1a1 1 0 0 1 1 1z"/></svg>
+              <span class="pinned-msg-text"><strong>${esc(pRec.sender || '')}:</strong> ${esc(pRec.text || '')}</span>
+              <button id="btn-unpin-banner" class="pay-close-x" title="${tr('取消置顶', 'Unpin')}">×</button>
+            </div>`;
+          })()}
           ${
             chatSearchOpen
               ? `<div class="chat-search-bar">
@@ -1748,7 +1845,17 @@
                   })()
                 : ''
             }
-            <div class="composer-card">
+            ${
+              multiSelectMode
+                ? `<div class="multiselect-bar">
+                    <span class="multiselect-count">${tr('已选择', 'Selected')} <strong>${multiSelected.size}</strong> ${tr('条消息', 'messages')}</span>
+                    <div style="display:flex;align-items:center;gap:8px">
+                      <button id="btn-ms-fwd" class="btn btn-secondary" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('转发', 'Forward')}</button>
+                      <button id="btn-ms-del" class="btn btn-danger" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('删除', 'Delete')}</button>
+                      <button id="btn-ms-cancel" class="btn btn-secondary">${tr('取消', 'Cancel')}</button>
+                    </div>
+                  </div>`
+                : `<div class="composer-card">
               <textarea id="msg-input" class="composer-input" placeholder="${sendWithCtrlEnter ? tr('输入消息，按 Ctrl / ⌘ + Enter 发送', 'Type a message…') : tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…')}"></textarea>
               <div class="composer-bar">
                 <div class="composer-icons">
@@ -1764,7 +1871,8 @@
                   <button id="btn-send" class="send-btn">${tr('发送', 'Send')}</button>
                 </div>
               </div>
-            </div>
+            </div>`
+            }
           </div>
         </div>
         ${drawerHtml}
@@ -2391,11 +2499,15 @@
   function renderModal() {
     let html = '';
     if (ctxMenu) {
-      const left = Math.min(Math.max(8, ctxMenu.x), window.innerWidth - 180);
-      const top = Math.min(Math.max(8, ctxMenu.y), window.innerHeight - 220);
+      const menuH = ctxMenu.kind === 'msg' ? 375 : 160;
+      const left = Math.min(Math.max(8, ctxMenu.x), window.innerWidth - 205);
+      const top = Math.min(Math.max(8, ctxMenu.y), window.innerHeight - menuH);
       const IC_COPY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+      const IC_TRANS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg>';
       const IC_QUOTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
       const IC_FWD = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>';
+      const IC_MULTI = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="6" height="6" rx="1"/><polyline points="4.5 8 5.5 9 7.5 7"/><line x1="13" y1="8" x2="21" y2="8"/><rect x="3" y="14" width="6" height="6" rx="1"/><line x1="13" y1="17" x2="21" y2="17"/></svg>';
+      const IC_FAV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
       const IC_DEL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
       const IC_PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1h1V4H7v2h1a1 1 0 0 1 1 1z"/></svg>';
       const IC_MUTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
@@ -2408,14 +2520,36 @@
           <div class="quick-menu-sep"></div>
           <button class="quick-menu-item" id="ctx-open"><span style="display:inline-flex;opacity:0.78">${IC_CHAT}</span><span>${tr('打开会话', 'Open chat')}</span></button>`;
       } else {
+        const isTranslated = Boolean(ctxMenu.mid && msgTranslations.has(ctxMenu.mid));
+        const isFav = Boolean(ctxMenu.mid && msgFavs[ctxMenu.mid]);
+        const isPinned = Boolean(ctxMenu.mid && activeConv && msgPins[convKey(activeConv)]?.mid === ctxMenu.mid);
         html += `
-          ${ctxMenu.time ? `<div class="ctx-time-hdr">${esc(ctxMenu.time)}</div><div class="quick-menu-sep"></div>` : ''}
+          ${ctxMenu.time ? `<div class="ctx-time-hdr">${esc(ctxMenu.time)}</div>` : ''}
+          <div class="ctx-react-bar">
+            ${['👍', '❤️', '😂', '🎉'].map((em) => `<button class="ctx-react-btn" data-ctx-react="${em}">${em}</button>`).join('')}
+            <button class="ctx-react-btn plus" id="ctx-react-more" title="${tr('更多表情', 'More')}">+</button>
+          </div>
+          <div class="quick-menu-sep"></div>
           <button class="quick-menu-item" id="ctx-copy"><span style="display:inline-flex;opacity:0.78">${IC_COPY}</span><span>${tr('复制', 'Copy')}</span></button>
+          <button class="quick-menu-item" id="ctx-trans"><span style="display:inline-flex;opacity:0.78">${IC_TRANS}</span><span>${isTranslated ? tr('收起翻译', 'Hide translation') : tr('翻译', 'Translate')}</span></button>
           <button class="quick-menu-item" id="ctx-reply"><span style="display:inline-flex;opacity:0.78">${IC_QUOTE}</span><span>${tr('引用', 'Quote')}</span></button>
           <button class="quick-menu-item" id="ctx-fwd"><span style="display:inline-flex;opacity:0.78">${IC_FWD}</span><span>${tr('转发', 'Forward')}</span></button>
+          <button class="quick-menu-item" id="ctx-multi"><span style="display:inline-flex;opacity:0.78">${IC_MULTI}</span><span>${tr('多选', 'Select')}</span></button>
+          <button class="quick-menu-item" id="ctx-fav"><span style="display:inline-flex;opacity:0.78">${IC_FAV}</span><span>${isFav ? tr('取消收藏', 'Unfavorite') : tr('收藏', 'Favorite')}</span></button>
+          <button class="quick-menu-item" id="ctx-pin-msg"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${isPinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin')}</span></button>
           ${ctxMenu.mid ? `<div class="quick-menu-sep"></div><button class="quick-menu-item danger" id="ctx-del"><span style="display:inline-flex">${IC_DEL}</span><span>${tr('删除', 'Delete')}</span></button>` : ''}`;
       }
       html += '</div>';
+    }
+    if (reactPicker) {
+      const rpLeft = Math.min(Math.max(8, reactPicker.x), window.innerWidth - 230);
+      const rpTop = Math.min(Math.max(8, reactPicker.y), window.innerHeight - 105);
+      const RP_LIST = ['👍', '❤️', '😂', '🎉', '🔥', '👏', '🙏', '😮', '🤞', '💯', '🚀', '✨'];
+      html += `
+        <div class="quick-menu-backdrop" id="rp-bg"></div>
+        <div class="react-picker-pop" style="left:${rpLeft}px;top:${rpTop}px">
+          ${RP_LIST.map((em) => `<button class="ctx-react-btn" data-rp-pick="${em}">${em}</button>`).join('')}
+        </div>`;
     }
     if (profilePopoverOpen) {
       const myAv = ensurePortrait(session.userId, session.avatar, false);
@@ -3461,14 +3595,112 @@
         render();
       };
     });
+    document.querySelectorAll('[data-react-msg]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        toggleReaction(el.dataset.reactMsg || '', el.dataset.reactEmoji || '👍');
+      };
+    });
+    document.querySelectorAll('[data-react-pick]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const rect = el.getBoundingClientRect();
+        reactPicker = { mid: el.dataset.reactPick || '', x: rect.left, y: Math.max(12, rect.top - 96) };
+        ctxMenu = null;
+        render();
+      };
+    });
+    document.querySelectorAll('[data-trans-msg]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        translateMessage(el.dataset.transMsg || '', el.dataset.transText || '');
+      };
+    });
+    document.querySelectorAll('[data-toggle-sel]').forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const mid = el.dataset.toggleSel || '';
+        if (!mid) return;
+        if (multiSelected.has(mid)) multiSelected.delete(mid);
+        else multiSelected.add(mid);
+        render();
+      };
+    });
+    if (multiSelectMode) {
+      document.querySelectorAll('.msg-row.selectable').forEach((row) => {
+        row.onclick = () => {
+          const mid = row.dataset.ctxMid || '';
+          if (!mid) return;
+          if (multiSelected.has(mid)) multiSelected.delete(mid);
+          else multiSelected.add(mid);
+          render();
+        };
+      });
+    }
+    const btnMsCancel = document.getElementById('btn-ms-cancel');
+    if (btnMsCancel) btnMsCancel.onclick = () => { multiSelectMode = false; multiSelected.clear(); render(); };
+    const btnMsFwd = document.getElementById('btn-ms-fwd');
+    if (btnMsFwd) {
+      btnMsFwd.onclick = () => {
+        const picked = messages.filter((m) => multiSelected.has(m.msg_id));
+        if (!picked.length) return;
+        forwardText = picked.map((m) => `${m.sender_name || m.sender_id}: ${parseMsgPreview(m.msg_type, m.msg_content)}`).join('\n');
+        multiSelectMode = false;
+        multiSelected.clear();
+        modal = 'forward';
+        render();
+      };
+    }
+    const btnMsDel = document.getElementById('btn-ms-del');
+    if (btnMsDel) {
+      btnMsDel.onclick = async () => {
+        const ids = Array.from(multiSelected);
+        if (!ids.length) return;
+        multiSelectMode = false;
+        multiSelected.clear();
+        for (const id of ids) {
+          await api('/kchat/v1/web/messages/delete', { method: 'POST', body: { msg_id: id } }).catch(() => {});
+        }
+        messages = messages.filter((m) => !ids.includes(m.msg_id));
+        if (activeConv) msgCache.set(convKey(activeConv), messages.slice());
+        showToast(`${tr('已删除', 'Deleted')} ${ids.length} ${tr('条消息', 'messages')}`);
+        render();
+      };
+    }
+    const btnJumpPin = document.getElementById('btn-jump-pin');
+    if (btnJumpPin) {
+      btnJumpPin.onclick = () => {
+        const target = document.querySelector(`[data-ctx-mid="${btnJumpPin.dataset.pinMid}"]`);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+    }
+    const btnUnpinBanner = document.getElementById('btn-unpin-banner');
+    if (btnUnpinBanner && activeConv) {
+      btnUnpinBanner.onclick = (ev) => {
+        ev.stopPropagation();
+        delete msgPins[convKey(activeConv)];
+        saveMsgMetaLocal();
+        showToast(tr('已取消置顶', 'Unpinned'));
+        render();
+      };
+    }
+    const rpBg = document.getElementById('rp-bg');
+    if (rpBg) rpBg.onclick = () => { reactPicker = null; render(); };
+    document.querySelectorAll('[data-rp-pick]').forEach((el) => {
+      el.onclick = () => {
+        const mid = reactPicker?.mid || '';
+        reactPicker = null;
+        toggleReaction(mid, el.dataset.rpPick || '👍');
+      };
+    });
     document.querySelectorAll('[data-more-msg]').forEach((el) => {
       el.onclick = (ev) => {
         ev.stopPropagation();
         const rect = el.getBoundingClientRect();
         ctxMenu = {
           kind: 'msg',
-          x: rect.right - 160,
-          y: Math.max(12, rect.top - 170),
+          x: rect.right - 188,
+          y: Math.max(12, rect.top - 340),
           mid: el.dataset.moreMsg || '',
           time: el.dataset.moreTime || '',
           text: el.dataset.moreText || '',
@@ -3476,6 +3708,7 @@
         };
         quickMenuOpen = false;
         profilePopoverOpen = false;
+        reactPicker = null;
         render();
       };
     });
@@ -3546,12 +3779,36 @@
         await refreshMessages(true);
       };
     }
+    document.querySelectorAll('[data-ctx-react]').forEach((el) => {
+      el.onclick = () => {
+        const mid = ctxMenu?.mid || '';
+        ctxMenu = null;
+        toggleReaction(mid, el.dataset.ctxReact || '👍');
+      };
+    });
+    const ctxReactMore = document.getElementById('ctx-react-more');
+    if (ctxReactMore && ctxMenu?.kind === 'msg') {
+      ctxReactMore.onclick = () => {
+        const m = ctxMenu;
+        ctxMenu = null;
+        reactPicker = { mid: m.mid, x: m.x, y: m.y };
+        render();
+      };
+    }
     const ctxCopy = document.getElementById('ctx-copy');
     if (ctxCopy && ctxMenu?.kind === 'msg') {
       ctxCopy.onclick = () => {
         navigator.clipboard?.writeText(ctxMenu.text).then(() => showToast(tr('已复制', 'Copied'))).catch(() => {});
         ctxMenu = null;
         render();
+      };
+    }
+    const ctxTrans = document.getElementById('ctx-trans');
+    if (ctxTrans && ctxMenu?.kind === 'msg') {
+      ctxTrans.onclick = () => {
+        const m = ctxMenu;
+        ctxMenu = null;
+        translateMessage(m.mid, m.text);
       };
     }
     const ctxReply = document.getElementById('ctx-reply');
@@ -3569,6 +3826,50 @@
         forwardText = ctxMenu.text;
         ctxMenu = null;
         modal = 'forward';
+        render();
+      };
+    }
+    const ctxMulti = document.getElementById('ctx-multi');
+    if (ctxMulti && ctxMenu?.kind === 'msg') {
+      ctxMulti.onclick = () => {
+        const mid = ctxMenu.mid;
+        ctxMenu = null;
+        multiSelectMode = true;
+        multiSelected.clear();
+        if (mid) multiSelected.add(mid);
+        render();
+      };
+    }
+    const ctxFav = document.getElementById('ctx-fav');
+    if (ctxFav && ctxMenu?.kind === 'msg' && ctxMenu.mid) {
+      ctxFav.onclick = () => {
+        const m = ctxMenu;
+        ctxMenu = null;
+        if (msgFavs[m.mid]) {
+          delete msgFavs[m.mid];
+          showToast(tr('已取消收藏', 'Removed from favorites'));
+        } else {
+          msgFavs[m.mid] = { text: m.text, sender: m.sender, time: m.time };
+          showToast(tr('已收藏', 'Added to favorites'));
+        }
+        saveMsgMetaLocal();
+        render();
+      };
+    }
+    const ctxPinMsg = document.getElementById('ctx-pin-msg');
+    if (ctxPinMsg && ctxMenu?.kind === 'msg' && ctxMenu.mid && activeConv) {
+      ctxPinMsg.onclick = () => {
+        const m = ctxMenu;
+        ctxMenu = null;
+        const ck = convKey(activeConv);
+        if (msgPins[ck]?.mid === m.mid) {
+          delete msgPins[ck];
+          showToast(tr('已取消置顶', 'Unpinned'));
+        } else {
+          msgPins[ck] = { mid: m.mid, text: m.text, sender: m.sender };
+          showToast(tr('已置顶消息', 'Message pinned'));
+        }
+        saveMsgMetaLocal();
         render();
       };
     }
