@@ -783,6 +783,8 @@ html, body, #app {
 .list-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .conv-item {
@@ -793,6 +795,7 @@ html, body, #app {
   cursor: pointer;
   border-bottom: 1px solid rgba(128, 128, 128, 0.08);
   transition: background 0.12s ease;
+  contain: layout style;
 }
 
 .conv-item:hover {
@@ -957,6 +960,8 @@ html, body, #app {
 .messages-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 14px 22px 18px;
   display: flex;
   flex-direction: column;
@@ -979,6 +984,11 @@ html, body, #app {
   align-items: flex-start;
   gap: 10px;
   max-width: 78%;
+  contain: layout style;
+}
+
+.msg-receipt.sending {
+  opacity: 0.62;
 }
 
 .msg-row.own {

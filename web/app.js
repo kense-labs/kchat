@@ -280,7 +280,7 @@
         const imgData = new ImageData(new Uint8ClampedArray(bytes.slice(4)), w, h);
         ctx.putImageData(imgData, 0, 0);
         portraitCache.set(key, canvas.toDataURL('image/png'));
-        render();
+        scheduleRender();
       })
       .catch(() => portraitCache.set(key, ''));
     return '';
@@ -296,7 +296,7 @@
       .then((d) => {
         const items = Array.isArray(d?.items) ? d.items : [];
         groupMembersCache.set(gid, items);
-        render();
+        scheduleRender();
       })
       .catch(() => groupMembersCache.set(gid, []));
     return null;
@@ -782,6 +782,24 @@
 
   let lastConvSig = '';
   const seenMsgIds = new Set();
+  const msgCache = new Map();
+  let inFlightSends = 0;
+  let pollTick = 0;
+  let pollInFlight = false;
+  let rafRenderId = 0;
+
+  function convKey(c) {
+    if (!c) return '';
+    return `${session?.userId || ''}:${c.channel_type || 1}:${c.target_id || ''}`;
+  }
+
+  function scheduleRender() {
+    if (rafRenderId) return;
+    rafRenderId = requestAnimationFrame(() => {
+      rafRenderId = 0;
+      render();
+    });
+  }
 
   async function refreshConversations() {
     const data = await api('/kchat/v1/web/conversations');
@@ -797,19 +815,29 @@
 
   async function refreshMessages(scrollBottom = false) {
     if (!activeConv) return false;
-    const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(activeConv.target_id)}&channel_type=${activeConv.channel_type}&limit=60`;
+    const reqConv = activeConv;
+    const reqKey = convKey(reqConv);
+    const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(reqConv.target_id)}&channel_type=${reqConv.channel_type}&limit=60`;
     const data = await api(url);
-    const items = Array.isArray(data?.items) ? data.items.slice().reverse() : [];
-    const prevLast = messages[messages.length - 1]?.msg_id;
-    const prevLen = messages.length;
+    const serverItems = Array.isArray(data?.items) ? data.items.slice().reverse() : [];
+    const pendingOwn = (convKey(activeConv) === reqKey ? messages : (msgCache.get(reqKey) || [])).filter((m) => m._sending);
+    const items = pendingOwn.length ? serverItems.concat(pendingOwn) : serverItems;
+    msgCache.set(reqKey, items);
+    if (!activeConv || convKey(activeConv) !== reqKey) return false;
+    const prevSig = messages.map((m) => `${m.msg_id}:${m.is_read ? 1 : 0}:${m._sending ? 1 : 0}`).join('|');
+    const nextSig = items.map((m) => `${m.msg_id}:${m.is_read ? 1 : 0}:${m._sending ? 1 : 0}`).join('|');
+    const hadMore = items.length > messages.length;
     messages = items;
-    const newLast = messages[messages.length - 1]?.msg_id;
-    if (scrollBottom || newLast !== prevLast || items.length !== prevLen) {
+    if (scrollBottom || nextSig !== prevSig) {
+      const boxBefore = document.getElementById('msg-scroll');
+      const nearBottom = !boxBefore || (boxBefore.scrollHeight - boxBefore.scrollTop - boxBefore.clientHeight < 120);
       render();
-      requestAnimationFrame(() => {
-        const box = document.getElementById('msg-scroll');
-        if (box) box.scrollTop = box.scrollHeight;
-      });
+      if (scrollBottom || (hadMore && nearBottom)) {
+        requestAnimationFrame(() => {
+          const box = document.getElementById('msg-scroll');
+          if (box) box.scrollTop = box.scrollHeight;
+        });
+      }
       return true;
     }
     return false;
@@ -910,24 +938,31 @@
 
   function startPolling() {
     stopPolling();
-    pollTimer = setInterval(async () => {
-      if (!session || document.hidden) return;
+    pollTick = 0;
+    const runTick = async () => {
+      if (!session || document.hidden || pollInFlight || inFlightSends > 0) return;
+      pollInFlight = true;
+      pollTick += 1;
       try {
+        const checkOnline = pollTick % 5 === 1;
         const [convChanged, onlineChanged] = await Promise.all([
           refreshConversations(),
-          refreshOnlineStatus(),
+          checkOnline ? refreshOnlineStatus() : Promise.resolve(false),
         ]);
         let msgChanged = false;
-        if (navTab === 'chats' && activeConv) {
+        if (navTab === 'chats' && activeConv && inFlightSends === 0) {
           msgChanged = await refreshMessages(false);
         }
         if ((convChanged || onlineChanged) && !msgChanged && (navTab === 'chats' || navTab === 'contacts')) {
-          render();
+          scheduleRender();
         }
       } catch {
         // handled in api()
+      } finally {
+        pollInFlight = false;
       }
-    }, 3000);
+    };
+    pollTimer = setInterval(runTick, 3000);
   }
 
   function stopPolling() {
@@ -940,16 +975,91 @@
   async function sendTextMessage(text) {
     const clean = text.trim();
     if (!clean || !activeConv) return;
-    await api('/kchat/v1/web/messages/send', {
-      method: 'POST',
-      body: {
-        target_id: activeConv.target_id,
-        channel_type: activeConv.channel_type,
-        content: clean,
-      },
-    });
-    await Promise.all([refreshMessages(true), refreshConversations()]);
+    const conv = activeConv;
+    const cKey = convKey(conv);
+    const nowMs = Date.now();
+    const tempId = `opt_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+    const contentJson = JSON.stringify({ content: clean });
+    const optMsg = {
+      msg_id: tempId,
+      sender_id: session.userId,
+      sender_name: session.nickname || session.userId,
+      sender_avatar: session.avatar || '',
+      msg_type: 'kchat:text',
+      msg_content: contentJson,
+      msg_time: nowMs,
+      is_own: true,
+      is_read: false,
+      _sending: true,
+    };
+
+    // 0ms optimistic UI update: append bubble + update conversation preview immediately
+    messages = messages.concat([optMsg]);
+    msgCache.set(cKey, messages.slice());
+    const idx = conversations.findIndex((c) => c.target_id === conv.target_id && c.channel_type === conv.channel_type);
+    if (idx >= 0) {
+      conversations[idx] = {
+        ...conversations[idx],
+        latest_msg_type: 'kchat:text',
+        latest_msg_content: contentJson,
+        sort_time: nowMs,
+        unread_count: 0,
+      };
+      conversations.sort((a, b) => (Number(Boolean(b.is_top)) - Number(Boolean(a.is_top))) || ((b.sort_time || 0) - (a.sort_time || 0)));
+    }
     render();
+    const boxNow = document.getElementById('msg-scroll');
+    if (boxNow) boxNow.scrollTop = boxNow.scrollHeight;
+    const inpNow = document.getElementById('msg-input');
+    if (inpNow && window.innerWidth > 768) inpNow.focus();
+
+    inFlightSends += 1;
+    try {
+      const res = await api('/kchat/v1/web/messages/send', {
+        method: 'POST',
+        body: {
+          target_id: conv.target_id,
+          channel_type: conv.channel_type,
+          content: clean,
+        },
+      });
+      const realId = res?.msg_id || tempId;
+      seenMsgIds.add(realId);
+      optMsg.msg_id = realId;
+      if (res?.msg_time) optMsg.msg_time = res.msg_time;
+      optMsg._sending = false;
+      const cachedList = msgCache.get(cKey);
+      if (Array.isArray(cachedList)) {
+        const hit = cachedList.find((x) => x === optMsg || x.msg_id === tempId);
+        if (hit) {
+          hit.msg_id = realId;
+          if (res?.msg_time) hit.msg_time = res.msg_time;
+          hit._sending = false;
+        }
+      }
+      // Patch the single bubble in-place without tearing down the DOM or refetching!
+      const row = document.querySelector(`[data-ctx-mid="${tempId}"]`);
+      if (row) {
+        row.dataset.ctxMid = realId;
+        const moreBtn = row.querySelector('[data-more-msg]');
+        if (moreBtn) moreBtn.dataset.moreMsg = realId;
+        const receipt = row.querySelector('.msg-receipt');
+        if (receipt) {
+          receipt.classList.remove('sending');
+          receipt.textContent = tr('✓ 已送达', '✓ Sent');
+        }
+      }
+    } catch (e) {
+      // Roll back optimistic bubble on failure and restore draft if empty
+      messages = messages.filter((x) => x !== optMsg && x.msg_id !== tempId);
+      msgCache.set(cKey, messages.slice());
+      render();
+      const inpAfter = document.getElementById('msg-input');
+      if (inpAfter && !inpAfter.value.trim()) inpAfter.value = clean;
+      throw e;
+    } finally {
+      inFlightSends = Math.max(0, inFlightSends - 1);
+    }
   }
 
   function stopQrPolling() {
@@ -1278,7 +1388,7 @@
     const senderDisplay = m.is_own ? (session.nickname || m.sender_name || m.sender_id) : (friendMap.get(m.sender_id)?.display_name || m.sender_name || m.sender_id);
     const avHtml = renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;');
     const receiptHtml = m.is_own
-      ? `<span>·</span><span>${m.is_read ? tr('✓ 已读', '✓ Read') : tr('✓ 已送达', '✓ Sent')}</span>`
+      ? `<span>·</span><span class="msg-receipt ${m._sending ? 'sending' : ''}">${m._sending ? tr('发送中…', 'Sending…') : (m.is_read ? tr('✓ 已读', '✓ Read') : tr('✓ 已送达', '✓ Sent'))}</span>`
       : '';
     const isNew = m.msg_id && !seenMsgIds.has(m.msg_id);
     if (m.msg_id) seenMsgIds.add(m.msg_id);
@@ -2914,21 +3024,28 @@
     }
 
     document.querySelectorAll('[data-conv-id]').forEach((el) => {
-      el.onclick = async () => {
+      el.onclick = () => {
         activeConv = {
           target_id: el.dataset.convId,
           channel_type: Number(el.dataset.convType) || 1,
           name: el.dataset.convName,
         };
         mobileInChat = true;
-        messages = [];
+        const cached = msgCache.get(convKey(activeConv));
+        messages = cached ? cached.slice() : [];
+        const cItem = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type);
+        if (cItem) cItem.unread_count = 0;
         render();
-        await refreshMessages(true);
+        if (messages.length) {
+          const box = document.getElementById('msg-scroll');
+          if (box) box.scrollTop = box.scrollHeight;
+        }
+        refreshMessages(!cached);
       };
     });
 
     document.querySelectorAll('[data-start-chat]').forEach((el) => {
-      el.onclick = async () => {
+      el.onclick = () => {
         activeConv = {
           target_id: el.dataset.startChat,
           channel_type: Number(el.dataset.chatType) || 1,
@@ -2937,9 +3054,14 @@
         navTab = 'chats';
         mobileInChat = true;
         mobileInContactDetail = false;
-        messages = [];
+        const cached = msgCache.get(convKey(activeConv));
+        messages = cached ? cached.slice() : [];
         render();
-        await refreshMessages(true);
+        if (messages.length) {
+          const box = document.getElementById('msg-scroll');
+          if (box) box.scrollTop = box.scrollHeight;
+        }
+        refreshMessages(!cached);
       };
     });
 
