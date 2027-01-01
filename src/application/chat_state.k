@@ -41,6 +41,7 @@ const DEV_SERVER_URL:         const u8[:] = "http://127.0.0.1:9000";
 const NAV_CHATS:    i32 = 0;
 const NAV_CONTACTS: i32 = 1;
 const NAV_WALLET:   i32 = 2;
+const NAV_SETTINGS: i32 = 3;
 
 // Conversation filters
 const FILTER_ALL:    i32 = 0;

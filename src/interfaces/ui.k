@@ -78,6 +78,7 @@ const ACT_EXIT_CONFIRM:       i64 = 124;
 const ACT_NAV_CHATS:                 i64 = 201;
 const ACT_NAV_CONTACTS:              i64 = 202;
 const ACT_NAV_WALLET:                i64 = 203;
+const ACT_NAV_SETTINGS:              i64 = 204;
 const ACT_WINDOW_MINIMIZE:           i64 = 6200;
 const ACT_WINDOW_MAXIMIZE:           i64 = 6201;
 const ACT_WINDOW_CLOSE:              i64 = 6202;
@@ -829,8 +830,8 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_WINDOW_MINIMIZE || action == ACT_WINDOW_MAXIMIZE || action == ACT_WINDOW_CLOSE {
         return window_frame::native_window_action(action);
     }
-    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_WALLET || action == ACT_OPEN_CMD { st.inspector_open = false; }
-    if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_WALLET || action == ACT_OPEN_CMD) {
+    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_WALLET || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD { st.inspector_open = false; }
+    if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_WALLET || action == ACT_NAV_SETTINGS || action == ACT_OPEN_CMD) {
         close_picker(st, active_field);
     }
 
@@ -1082,6 +1083,15 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         st.quick_open = false;
         active_field = FLD_NONE;
         pay_controller::request_wallet_refresh(st, false);
+        return true;
+    }
+    if action == ACT_NAV_SETTINGS && st.session.active {
+        st.nav = chat_state::NAV_SETTINGS;
+        st.modal = chat_state::MODAL_NONE;
+        st.finding = false;
+        st.profile_pop_open = false;
+        st.quick_open = false;
+        active_field = FLD_NONE;
         return true;
     }
     if action == pay_ui::ACT_WALLET_BACK && st.modal == chat_state::MODAL_WALLET_SUMMARY {
@@ -6566,11 +6576,13 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                         let _ = nav.child(np, kgpui::div(1001).h(dp(24, dpi)).flex_none(), "");
 
                         // KStack ActivityBar gliding active tile (#dfe5ee light / #343d4d dark, 34x34dp, r=9dp)
-                        let rail_y_target: f32 = if st.nav == chat_state::NAV_CHATS { 87.0 } else if st.nav == chat_state::NAV_CONTACTS { 130.0 } else { 173.0 };
-                        let rail_ind_y = motion::follow_scalar(motion::engine.nav_ind, rail_y_target, 0.24);
-                        let _ = nav.child(np, kgpui::div(1092).absolute().left(dp((RAIL_W - 34.0) / 2.0, dpi)).top(dp(rail_ind_y, dpi))
-                            .w(dp(34, dpi)).h(dp(34, dpi)).rounded(dp(9, dpi))
-                            .bg(kgpui::rgba(theme::hex(theme::rail_selected_hex(st.dark)))), "");
+                        if st.nav != chat_state::NAV_SETTINGS {
+                            let rail_y_target: f32 = if st.nav == chat_state::NAV_CHATS { 87.0 } else if st.nav == chat_state::NAV_CONTACTS { 130.0 } else { 173.0 };
+                            let rail_ind_y = motion::follow_scalar(motion::engine.nav_ind, rail_y_target, 0.24);
+                            let _ = nav.child(np, kgpui::div(1092).absolute().left(dp((RAIL_W - 34.0) / 2.0, dpi)).top(dp(rail_ind_y, dpi))
+                                .w(dp(34, dpi)).h(dp(34, dpi)).rounded(dp(9, dpi))
+                                .bg(kgpui::rgba(theme::hex(theme::rail_selected_hex(st.dark)))), "");
+                        }
                         let _ = nav.child(np, avatar_sm(101, st.session.nickname[..], 34, dpi, st.session.user_id[..]).rounded_full()
                             .outline(kgpui::rgba(p.line_strong), dp(1, dpi)), me[..], st.session.nickname[..]);
                         let _ = nav.child(np, rail_nav_btn(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, 34, p, dpi), "", theme::tr(zh, "Chats", "消息"));
@@ -6624,6 +6636,8 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                         }
                         let _ = nav.child(np, rail_nav_btn(112, ACT_TOGGLE_THEME, false, 34, p, dpi), "",
                             if st.dark { theme::tr(zh, "Switch to light mode", "切换到浅色模式") } else { theme::tr(zh, "Switch to dark mode", "切换到深色模式") });
+                        let _ = nav.child(np, rail_nav_btn(105, ACT_NAV_SETTINGS, st.nav == chat_state::NAV_SETTINGS, 34, p, dpi), "",
+                            theme::tr(zh, "Settings", "设置"));
                         let _ = nav.child(np, kgpui::div(1091).absolute().right(0).top(0).w(dp(1, dpi)).h_full()
                             .bg(kgpui::rgba(theme::hex(theme::rail_border_hex(st.dark)))), "");
                         let pending = chat_state::incoming_count(st);
@@ -8051,6 +8065,8 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                 };
                             } else if st.nav == chat_state::NAV_WALLET {
                                 pay_ui::render_wallet_page(ac, acp, st, p, dpi);
+                            } else if st.nav == chat_state::NAV_SETTINGS {
+                                render_settings_page(ac, acp, st, p, dpi);
                             } else {
                                 directory(ac, acp, st, active_field, sidebar, blue, p, dpi);
                             }
@@ -10088,4 +10104,86 @@ fn draft_highlights(field: kgpui::Elements&, input: i64, shown_draft: const u8[:
     if draft_spans.len > 0 && kgpui::valid_highlights(shown_draft, draft_spans[..]) {
         let _ = field.styled_text(input, draft_spans[..]);
     }
+}
+
+fn settings_pill(id: i64, act: i64, active: bool, w_dp: f32, p: const theme::Palette&, dpi: f32) -> kgpui::Element {
+    let bg = if active { p.primary } else { p.chip };
+    let fg = if active { theme::hex(0xffffff) } else { p.ink };
+    return kgpui::div(id).w(dp(w_dp, dpi)).h(dp(32, dpi)).flex_none().rounded(dp(8, dpi))
+        .bg(kgpui::rgba(bg)).hover(kgpui::rgba(if active { p.primary } else { p.hover }))
+        .foreground(fg, dp(12.5, dpi)).font_weight(if active { 600 } else { 500 }).on_click(act);
+}
+
+fn render_settings_page(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&,
+                        p: const theme::Palette&, dpi: f32) {
+    let zh = st.zh;
+    let _ = ui.container(parent, kgpui::div(68000).flex_1().h_full().bg(kgpui::rgba(p.canvas))
+        .column(dp(16, dpi)).padding(dp(28, dpi), dp(36, dpi)), "SettingsPage") { root, rp =>
+        // Header
+        let _ = root.child(rp, kgpui::div(68001).w_full().h(dp(28, dpi)).flex_none().text_left()
+            .foreground(p.strong, dp(20, dpi)).font_weight(700), theme::tr(zh, "Settings", "设置"));
+
+        // Account & Wallet Backup card
+        let _ = root.container(rp, kgpui::div(68010).w(dp(560, dpi)).flex_none().rounded(dp(12, dpi))
+            .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi))
+            .column(dp(12, dpi)).padding(dp(18, dpi), dp(20, dpi)), "SettingsAccount") { c, cp =>
+            let _ = c.child(cp, kgpui::div(68011).w_full().h(dp(20, dpi)).flex_none().text_left()
+                .foreground(p.strong, dp(14, dpi)).font_weight(600), theme::tr(zh, "Account & Wallet", "账号与本机钱包"));
+            let _ = c.child(cp, kgpui::div(68012).w_full().h(dp(18, dpi)).flex_none().text_left()
+                .foreground(p.ink, dp(13, dpi)), str(st.session.nickname[..], "  ·  ", st.session.user_id[..]));
+            if st.session.wallet_address.len > 0 {
+                let _ = c.child(cp, kgpui::div(68013).w_full().h(dp(18, dpi)).flex_none().text_left()
+                    .foreground(p.muted, dp(12, dpi)), st.session.wallet_address[..]);
+            }
+            let _ = c.container(cp, kgpui::div(68014).row(dp(10, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none(), "AcctBtns") { r, rpr =>
+                let _ = r.child(rpr, settings_pill(68015, ACT_WALLET_EXPORT, false, 156.0, p, dpi),
+                    theme::tr(zh, "Export .kcb backup", "导出 .kcb 加密备份"));
+                let _ = r.child(rpr, kgpui::div(68016).w(dp(116, dpi)).h(dp(32, dpi)).flex_none().rounded(dp(8, dpi))
+                    .bg(kgpui::rgba(p.danger, 0.12)).hover(kgpui::rgba(p.danger, 0.2))
+                    .outline(kgpui::rgba(p.danger, 0.35), dp(1, dpi))
+                    .foreground(p.danger, dp(12.5, dpi)).font_weight(600).on_click(ACT_LOGOUT),
+                    if st.confirm_logout { theme::tr(zh, "Confirm sign out", "确认退出登录") } else { theme::tr(zh, "Sign out", "退出登录") });
+            };
+        };
+
+        // Appearance card
+        let _ = root.container(rp, kgpui::div(68020).w(dp(560, dpi)).flex_none().rounded(dp(12, dpi))
+            .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi))
+            .column(dp(12, dpi)).padding(dp(18, dpi), dp(20, dpi)), "SettingsAppearance") { c, cp =>
+            let _ = c.child(cp, kgpui::div(68021).w_full().h(dp(20, dpi)).flex_none().text_left()
+                .foreground(p.strong, dp(14, dpi)).font_weight(600), theme::tr(zh, "Appearance", "外观主题"));
+            let _ = c.container(cp, kgpui::div(68022).row(dp(8, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none(), "ThemeBtns") { r, rpr =>
+                let _ = r.child(rpr, settings_pill(68023, ACT_THEME_AUTO, st.theme_mode == 0, 108.0, p, dpi), theme::tr(zh, "System", "跟随系统"));
+                let _ = r.child(rpr, settings_pill(68024, ACT_THEME_LIGHT, st.theme_mode == 2, 96.0, p, dpi), theme::tr(zh, "Light", "浅色"));
+                let _ = r.child(rpr, settings_pill(68025, ACT_THEME_DARK, st.theme_mode == 1, 96.0, p, dpi), theme::tr(zh, "Dark", "深色"));
+            };
+        };
+
+        // Language card
+        let _ = root.container(rp, kgpui::div(68030).w(dp(560, dpi)).flex_none().rounded(dp(12, dpi))
+            .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi))
+            .column(dp(12, dpi)).padding(dp(18, dpi), dp(20, dpi)), "SettingsLang") { c, cp =>
+            let _ = c.child(cp, kgpui::div(68031).w_full().h(dp(20, dpi)).flex_none().text_left()
+                .foreground(p.strong, dp(14, dpi)).font_weight(600), theme::tr(zh, "Language", "语言"));
+            let _ = c.container(cp, kgpui::div(68032).row(dp(8, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none(), "LangBtns") { r, rpr =>
+                let _ = r.child(rpr, settings_pill(68033, ACT_LANG_ZH, st.lang == message::LANG_ZH, 108.0, p, dpi), "简体中文");
+                let _ = r.child(rpr, settings_pill(68034, ACT_LANG_EN, st.lang == message::LANG_EN, 108.0, p, dpi), "English");
+                let _ = r.child(rpr, settings_pill(68035, ACT_LANG_FA, st.lang == message::LANG_FA, 108.0, p, dpi), "فارسی");
+            };
+        };
+
+        // About & Updates card
+        let _ = root.container(rp, kgpui::div(68040).w(dp(560, dpi)).flex_none().rounded(dp(12, dpi))
+            .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi))
+            .column(dp(10, dpi)).padding(dp(18, dpi), dp(20, dpi)), "SettingsAbout") { c, cp =>
+            let _ = c.child(cp, kgpui::div(68041).w_full().h(dp(20, dpi)).flex_none().text_left()
+                .foreground(p.strong, dp(14, dpi)).font_weight(600), theme::tr(zh, "About KChat", "关于与更新"));
+            let _ = c.child(cp, kgpui::div(68042).w_full().h(dp(18, dpi)).flex_none().text_left()
+                .foreground(p.muted, dp(12.5, dpi)),
+                if st.update_status_msg.len > 0 { st.update_status_msg[..] } else { theme::tr(zh, "KChat Desktop v0.2.34", "KChat 桌面端 v0.2.34") });
+            let _ = c.container(cp, kgpui::div(68043).row(dp(8, dpi)).items_center().w_full().h(dp(34, dpi)).flex_none(), "UpdBtns") { r, rpr =>
+                let _ = r.child(rpr, settings_pill(68044, ACT_CHECK_UPDATE, false, 120.0, p, dpi), theme::tr(zh, "Check updates", "检查更新"));
+            };
+        };
+    };
 }
