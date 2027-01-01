@@ -1158,6 +1158,8 @@ fn main() {
     if !smoke && !demo { st.async_net_enabled = true; }
     var last_sess_active = st.session.active;
     var last_sess_tok:    u8[..512] = st.session.authorization;
+    var last_sess_srv:    u8[..256] = st.session.server_url;
+    var last_sess_app:    u8[..64]  = st.session.app_key;
     var last_sess_nick:   u8[..128] = st.session.nickname;
     var last_sess_avatar: u8[..512] = st.session.avatar;
     var last_saved_prefs = make_prefs(st);
@@ -2763,9 +2765,14 @@ fn main() {
                 let _ = preferences::save_session(prefs_dir[..], cur_sess);
                 last_sess_active = true;
                 last_sess_tok = st.session.authorization;
+                last_sess_srv = st.session.server_url;
+                last_sess_app = st.session.app_key;
                 last_sess_nick = st.session.nickname;
                 last_sess_avatar = st.session.avatar;
             } else if !st.session.active && last_sess_active {
+                if !demo && last_sess_tok.len > 0 && last_sess_srv.len > 0 {
+                    let _ = async_net::request_logout(net_worker, last_sess_srv[..], last_sess_app[..], last_sess_tok[..]);
+                }
                 if !desktop_drafts::clear_on_logout(drafts) {
                     chat_state::notify_toast(st,theme::tr(st.zh,"Could not clear local drafts","无法清除本机草稿"));
                 }
@@ -3185,7 +3192,7 @@ fn main() {
                         staged_pay_seq = nresp.seq;
                     }
                     if nresp.kind == async_net::RESP_PAY_BALANCE && !nresp.done && st.session.active {
-                        if nresp.int_a >= 0 && nresp.int_a < 3 {
+                        if nresp.int_a >= 0 && nresp.int_a < crypto_pay::ASSET_COUNT {
                             st.pay_avail[nresp.int_a] = nresp.num_a;
                             let lk_v, lk_ok = parse_int(nresp.status[..]);
                             st.pay_locked[nresp.int_a] = if lk_ok { lk_v } else { 0 };
@@ -3906,7 +3913,7 @@ fn main() {
                 let bg_t = if smoke { 1.8 as f32 } else if st.reduced_motion { 1.8 as f32 } else { gfx::time() as f32 };
                 let bg_x = if smoke || st.reduced_motion { 0.5 as f32 } else { bg_px };
                 let bg_y = if smoke || st.reduced_motion { 0.5 as f32 } else { bg_py };
-                if smoke || !auth_bg_rendered || (!st.reduced_motion && bg_now_ms - last_bg_draw_ms >= 30) {
+                if smoke || !auth_bg_rendered || (!st.reduced_motion && bg_now_ms - last_bg_draw_ms >= 66) {
                     auth_bg = brand::upload_auth_bg(images, auth_bg_rev, bg_t, bg_x, bg_y, auth_bg_buf);
                     auth_bg_rendered = true;
                     last_bg_draw_ms = bg_now_ms;
@@ -4006,6 +4013,11 @@ fn main() {
             if !st.intro_active {
                 gallery::paint_people(media, st, wsc, scene, tree, host.viewport, popup, false);
             }
+            if st.session.active && (auth_bg_buf.len > 0 || heat_buf.len > 0) {
+                auth_bg_buf.clear();
+                heat_buf.clear();
+            }
+            var prev_chat_msg_idx: i64 = -1;
             for n in tree.nodes {
                 if st.intro_active {
                     if n.id >= 3910 && n.id <= 3916 && n.bounds.w > 4.0 && n.bounds.h > 4.0 {
@@ -4062,13 +4074,27 @@ fn main() {
                         }
                         let outgoing = st.messages[index].is_send;
                         let file = st.messages[index].file_name.len > 0;
+                        let grouped_cont = if prev_chat_msg_idx >= 0 && prev_chat_msg_idx < index &&
+                                              st.messages[prev_chat_msg_idx].conv_target[..] == st.messages[index].conv_target[..] &&
+                                              st.messages[prev_chat_msg_idx].channel_type == st.messages[index].channel_type {
+                            let pm = st.messages[prev_chat_msg_idx];
+                            let m = st.messages[index];
+                            !m.is_recalled && m.msg_type[..] != message::MSG_SYS && m.sender_id.len > 0 &&
+                            !pm.is_recalled && pm.msg_type[..] != message::MSG_SYS &&
+                            pm.sender_id[..] == m.sender_id[..] &&
+                            m.msg_time - pm.msg_time >= 0 && m.msg_time - pm.msg_time < 180000 &&
+                            (m.msg_time / 1000 + 28800) / 86400 == (pm.msg_time / 1000 + 28800) / 86400
+                        } else {
+                            is_grouped_continuation(st, index)
+                        };
+                        prev_chat_msg_idx = index;
                         let no_tail = any_modal ||
                                       st.messages[index].msg_type[..] == message::MSG_SYS ||
                                       st.messages[index].msg_type[..] == message::MSG_MERGE ||
                                       st.messages[index].msg_type[..] == message::MSG_TRANSFER ||
                                       st.messages[index].msg_type[..] == message::MSG_RED_PACKET ||
                                       kchat_ui::is_fenced_code(st.messages[index].text[..]) ||
-                                      (!file && is_grouped_continuation(st, index));
+                                      (!file && grouped_cont);
                         if !no_tail {
                             let on_right = outgoing != st.rtl;
                             let x = if on_right { r.x + r.w - 2 * ui_dpi } else { r.x - 6 * ui_dpi };

@@ -206,11 +206,11 @@ fn faucet_credit(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const 
     return committed;
 }
 
-// Read 3-asset balances and recent ledger entries into JSON string.
+// Read multi-asset balances and recent ledger entries into JSON string.
 fn get_wallet_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
-    var avail: i64[3] = [0, 0, 0];
-    var locked: i64[3] = [0, 0, 0];
+    var avail: i64[6] = [0, 0, 0, 0, 0, 0];
+    var locked: i64[6] = [0, 0, 0, 0, 0, 0];
     let st, err = kboot_orm::db_prepare(db,
         "SELECT asset, available_minor, locked_minor FROM wallet_accounts WHERE app_key=? AND user_id=?");
     if !err.is_ok() { return false; }
@@ -218,7 +218,7 @@ fn get_wallet_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: cons
     let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         let a = kboot_orm::sqlite_col_int(st, 0) as! i32;
-        if a >= 0 && a < 3 {
+        if a >= 0 && a < server_pay::ASSET_COUNT {
             avail[a] = kboot_orm::sqlite_col_int(st, 1);
             locked[a] = kboot_orm::sqlite_col_int(st, 2);
         }
@@ -231,15 +231,16 @@ fn get_wallet_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: cons
     out.push('{');
     json_codec::jb_str(out, "wallet_address", addr[..], false);
     out.append(",\"balances\":[");
-    for a in 3 {
+    for a in server_pay::ASSET_COUNT {
         if a > 0 { out.push(','); }
         var atxt: u8[>..] = [];
         var ltxt: u8[>..] = [];
-        server_pay::format_minor(avail[a], a as! i32, atxt);
-        server_pay::format_minor(locked[a], a as! i32, ltxt);
+        server_pay::format_minor(avail[a], a, atxt);
+        server_pay::format_minor(locked[a], a, ltxt);
         out.push('{');
         json_codec::jb_i64(out, "asset_id", a, false);
-        json_codec::jb_str(out, "asset", server_pay::asset_code(a as! i32), true);
+        json_codec::jb_str(out, "asset", server_pay::asset_code(a), true);
+        json_codec::jb_str(out, "network", server_pay::asset_network(a), true);
         json_codec::jb_i64(out, "available_minor", avail[a], true);
         json_codec::jb_i64(out, "locked_minor", locked[a], true);
         json_codec::jb_str(out, "available_text", atxt[..], true);

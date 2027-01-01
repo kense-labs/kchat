@@ -691,7 +691,7 @@ fn test_recording_controls() {
                 let tools = bounds_of(tree,245);
                 assert(has_node(tree,244) && has_node(tree,250) && has_node(tree,242) == !note);
                 if !note {
-                    assert(!has_node(tree,2462) && !has_node(tree,2466) && has_node(tree,243));
+                    assert(!has_node(tree,2462) && !has_node(tree,2466) && has_node(tree,24640) && !has_node(tree,243));
                     st.inspector_open = false;
                     assert(kchat_ui::render_desktop(ui, tree, drv.state, drv.viewport, st, field, windows, dpi));
                     assert(click_node(drv,app,tree,keys,contexts,router,ui,250) == kchat_ui::ACT_VOICE_TOGGLE);
@@ -4482,6 +4482,9 @@ fn main() {
         ux.voice_levels.append(vm.bars[..]);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
         assert(!has_node(utree,2462) && !has_node(utree,2466) && !has_node(utree,2467));
+        assert(has_node(utree,24640) && has_node(utree,voice_meter::INDICATOR) && has_node(utree,voice_meter::FIRST_BAR + voice_meter::BAR_COUNT - 1));
+        assert(!has_node(utree,243) && !has_node(utree,247) && !has_node(utree,252));
+        assert(bounds_of(utree,24640).x + bounds_of(utree,24640).w <= bounds_of(utree,250).x);
         assert(bounds_of(utree,250).x < bounds_of(utree,2468).x && has_node(utree,242));
         assert(!voice_note::dictation_due(449) && voice_note::dictation_due(450));
 
@@ -4728,6 +4731,13 @@ fn main() {
         assert(kchat_ui::handle_action(pst, pws, pfld, pay_ui::ACT_OPEN_SEND_TX));
         assert(pst.modal == chat_state::MODAL_SEND_TRANSFER && pfld == pay_ui::FLD_PAY_AMOUNT);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, pst, pfld, 1.0));
+        // Verify all 6 multi-chain asset pills (USDT/USDC/TRX/ETH/BTC/SOL) render & TRON is selectable
+        for a in crypto_pay::ASSET_COUNT { assert(has_node(utree, 38260 + a)); }
+        assert(click_node(drv, app, utree, keymap, contexts, router, uui, 38260 + crypto_pay::ASSET_TRX) == pay_ui::ACT_PAY_ASSET_BASE + crypto_pay::ASSET_TRX);
+        assert(kchat_ui::handle_action(pst, pws, pfld, pay_ui::ACT_PAY_ASSET_BASE + crypto_pay::ASSET_TRX));
+        assert(pst.pay_asset == crypto_pay::ASSET_TRX && pst.pay_avail[crypto_pay::ASSET_TRX] > 0);
+        // Switch back to USDT for the existing 12.50 USDT transfer assertions
+        assert(kchat_ui::handle_action(pst, pws, pfld, pay_ui::ACT_PAY_ASSET_BASE + crypto_pay::ASSET_USDT));
         assert(kchat_ui::handle_action(pst, pws, pfld, pay_ui::ACT_OPEN_WALLET));
         assert(pst.modal == chat_state::MODAL_WALLET_SUMMARY);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, pst, pfld, 1.0));
@@ -4764,9 +4774,9 @@ fn main() {
         assert(kchat_ui::handle_action(pst, pws, pfld, pay_ui::ACT_PAY_CLAIM_RP));
         assert(pst.pay_active_claims.len >= 1 && pst.pay_active_pkt.claimed_count >= 1);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, pst, pfld, 1.0));
-        // Logout must zero all crypto pay state
+        // Logout must zero all crypto pay state across all 6 assets
         chat_state::logout_local(pst, pws);
-        assert(pst.pay_avail[0] == 0 && pst.pay_locked[0] == 0 && pst.pay_ledger.len == 0 && pst.pay_active_claims.len == 0 && pst.pay_demo_txs.len == 0 && pst.pay_demo_pkts.len == 0);
+        assert(pst.pay_avail[0] == 0 && pst.pay_avail[crypto_pay::ASSET_TRX] == 0 && pst.pay_locked[0] == 0 && pst.pay_ledger.len == 0 && pst.pay_active_claims.len == 0 && pst.pay_demo_txs.len == 0 && pst.pay_demo_pkts.len == 0);
 
     }
 

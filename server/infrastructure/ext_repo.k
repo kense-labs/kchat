@@ -150,53 +150,57 @@ fn matcher_ok(pattern: const u8[:], value: const u8[:]) -> bool {
     return pattern == value;
 }
 
-// Returns true if a custom interceptor blocks the message.
+fn interceptor_blocks(itype: i64, conf: const u8[:], msg_content: const u8[:]) -> bool {
+    if itype != 1 { return false; }
+    var kw: u8[>..] = [];
+    if json_codec::body_str(conf, "block_keyword", kw) && kw.len > 0 {
+        return find(msg_content, kw[..]) >= 0;
+    }
+    return json_codec::body_bool(conf, "block_all", false);
+}
+
+// Returns true if a custom interceptor blocks the message (single LEFT JOIN, zero N+1).
 fn check_interceptors(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i32,
                       msg_type: const u8[:], sender_id: const u8[:], target_id: const u8[:],
                       msg_content: const u8[:]) -> bool {
     let st, e = kboot_orm::db_prepare(db,
-        "SELECT i.id, i.interceptor_type, i.conf_json FROM interceptors i WHERE i.app_key = ? ORDER BY i.sort ASC, i.id ASC");
+        "SELECT i.id, i.interceptor_type, i.conf_json, c.interceptor_id, COALESCE(c.channel_type_matcher,''), COALESCE(c.msg_type_matcher,''), COALESCE(c.sender_id_matcher,''), COALESCE(c.receiver_id_matcher,'') FROM interceptors i LEFT JOIN interceptor_conditions c ON c.app_key = i.app_key AND c.interceptor_id = i.id WHERE i.app_key = ? ORDER BY i.sort ASC, i.id ASC");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     var ch_str: u8[>..] = []; format(ch_str, ch_type);
-    var conf: u8[>..] = [];
+    var cur_id: i64 = -1;
+    var cur_type: i64 = 0;
+    var cur_conf: u8[>..] = [];
+    var has_cond = false;
+    var matched = false;
+    var cm: u8[>..] = []; var mm: u8[>..] = []; var sm: u8[>..] = []; var rm: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         let iid = kboot_orm::sqlite_col_int(st, 0);
-        let itype = kboot_orm::sqlite_col_int(st, 1);
-        chat_repo::col_str(st, 2, conf);
-
-        // Check conditions (if any exist, at least one must match)
-        let stc, ec = kboot_orm::db_prepare(db,
-            "SELECT channel_type_matcher, msg_type_matcher, sender_id_matcher, receiver_id_matcher FROM interceptor_conditions WHERE app_key = ? AND interceptor_id = ?");
-        var has_cond = false;
-        var matched = false;
-        if ec.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(stc, 1, app_key);
-            let _ = kboot_orm::sqlite_bind_int(stc, 2, iid);
-            var cm: u8[>..] = []; var mm: u8[>..] = []; var sm: u8[>..] = []; var rm: u8[>..] = [];
-            while kboot_orm::sqlite_step(stc) == kboot_orm::SQLITE_ROW {
-                has_cond = true;
-                chat_repo::col_str(stc, 0, cm); chat_repo::col_str(stc, 1, mm);
-                chat_repo::col_str(stc, 2, sm); chat_repo::col_str(stc, 3, rm);
+        if cur_id != -1 && iid != cur_id {
+            if (!has_cond || matched) && interceptor_blocks(cur_type, cur_conf[..], msg_content) { return true; }
+            has_cond = false;
+            matched = false;
+        }
+        if iid != cur_id {
+            cur_id = iid;
+            cur_type = kboot_orm::sqlite_col_int(st, 1);
+            chat_repo::col_str(st, 2, cur_conf);
+        }
+        if kboot_orm::sqlite_col_int(st, 3) != 0 {
+            has_cond = true;
+            if !matched {
+                chat_repo::col_str(st, 4, cm); chat_repo::col_str(st, 5, mm);
+                chat_repo::col_str(st, 6, sm); chat_repo::col_str(st, 7, rm);
                 if matcher_ok(cm[..], ch_str[..]) && matcher_ok(mm[..], msg_type) &&
                    matcher_ok(sm[..], sender_id) && matcher_ok(rm[..], target_id) {
                     matched = true;
-                    break;
                 }
             }
-            kboot_orm::sqlite_finalize(stc);
         }
-        if has_cond && !matched { continue; }
-        // Local keyword/block interceptor (interceptor_type == 1: block if block_keyword matches or always block if block_all=true)
-        if itype == 1 {
-            var kw: u8[>..] = [];
-            if json_codec::body_str(conf[..], "block_keyword", kw) && kw.len > 0 {
-                if find(msg_content, kw[..]) >= 0 { return true; }
-            } else if json_codec::body_bool(conf[..], "block_all", false) {
-                return true;
-            }
-        }
+    }
+    if cur_id != -1 && (!has_cond || matched) && interceptor_blocks(cur_type, cur_conf[..], msg_content) {
+        return true;
     }
     return false;
 }
@@ -819,20 +823,21 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
     var read_cnt: i32 = 0;
     var mem_cnt: i32 = 0;
     var item: u8[>..] = []; var upb: u8[>..] = [];
-    var r_uids: u8[>..] = [];
+    var uid: u8[>..] = []; var nick: u8[>..] = []; var port: u8[>..] = [];
 
     let st, e = kboot_orm::db_prepare(db,
-        "SELECT user_id, read_time FROM user_msg_reads WHERE app_key = ? AND msg_id = ? ORDER BY read_time ASC");
+        "SELECT r.user_id, r.read_time, COALESCE(u.nickname, r.user_id), COALESCE(u.user_portrait, ''), COALESCE(u.updated_time, 0), COALESCE(u.user_type, 0) FROM user_msg_reads r LEFT JOIN users u ON u.app_key = r.app_key AND u.user_id = r.user_id WHERE r.app_key = ? AND r.msg_id = ? ORDER BY r.read_time ASC");
     if e.is_ok() {
         let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
         let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
-        var uid: u8[>..] = [];
         while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
             chat_repo::col_str(st, 0, uid);
             let rt = kboot_orm::sqlite_col_int(st, 1);
-            if r_uids.len > 0 { r_uids.push('\n'); }
-            r_uids.append(uid[..]);
-            chat_repo::encode_user_pb_by_id(db, app_key, uid[..], upb);
+            chat_repo::col_str(st, 2, nick);
+            chat_repo::col_str(st, 3, port);
+            let ut = kboot_orm::sqlite_col_int(st, 4);
+            let utype = kboot_orm::sqlite_col_int(st, 5) as! i32;
+            protocol::encode_user_info_pb(uid[..], nick[..], port[..], ut, utype, upb);
             item.clear();
             protocol::put_bytes(item, 1, upb[..]);
             protocol::put_i64(item, 2, rt);
@@ -843,35 +848,22 @@ fn qry_read_detail_pb(db: const kboot_orm::Db&, app_key: const u8[:], target_id:
     }
 
     if ch_type == 2 {
-        var sender_id: u8[>..] = [];
-        let sts, es = kboot_orm::db_prepare(db, "SELECT sender_id FROM messages WHERE app_key = ? AND msg_id = ? LIMIT 1");
-        if es.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(sts, 1, app_key);
-            let _ = kboot_orm::sqlite_bind_text(sts, 2, msg_id);
-            if kboot_orm::sqlite_step(sts) == kboot_orm::SQLITE_ROW { chat_repo::col_str(sts, 0, sender_id); }
-            kboot_orm::sqlite_finalize(sts);
-        }
-        let stm, em = kboot_orm::db_prepare(db, "SELECT member_id FROM group_members WHERE app_key = ? AND group_id = ?");
+        let stm, em = kboot_orm::db_prepare(db,
+            "SELECT gm.member_id, COALESCE(u.nickname, gm.member_id), COALESCE(u.user_portrait, ''), COALESCE(u.updated_time, 0), COALESCE(u.user_type, 0), CASE WHEN r.user_id IS NULL THEN 0 ELSE 1 END FROM group_members gm LEFT JOIN messages m ON m.app_key = gm.app_key AND m.msg_id = ? LEFT JOIN users u ON u.app_key = gm.app_key AND u.user_id = gm.member_id LEFT JOIN user_msg_reads r ON r.app_key = gm.app_key AND r.msg_id = ? AND r.user_id = gm.member_id WHERE gm.app_key = ? AND gm.group_id = ? AND (m.sender_id IS NULL OR gm.member_id != m.sender_id)");
         if em.is_ok() {
-            let _ = kboot_orm::sqlite_bind_text(stm, 1, app_key);
-            let _ = kboot_orm::sqlite_bind_text(stm, 2, target_id);
-            var mid: u8[>..] = [];
+            let _ = kboot_orm::sqlite_bind_text(stm, 1, msg_id);
+            let _ = kboot_orm::sqlite_bind_text(stm, 2, msg_id);
+            let _ = kboot_orm::sqlite_bind_text(stm, 3, app_key);
+            let _ = kboot_orm::sqlite_bind_text(stm, 4, target_id);
             while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
-                chat_repo::col_str(stm, 0, mid);
-                if sender_id.len > 0 && mid[..] == sender_id[..] { continue; }
                 mem_cnt += 1;
-                // Check if mid is in r_uids
-                var found = false;
-                var pos: i64 = 0;
-                while pos < r_uids.len {
-                    let nl = find(r_uids[pos..], "\n");
-                    let end = if nl < 0 { r_uids.len } else { pos + nl };
-                    if r_uids[pos..end] == mid[..] { found = true; break; }
-                    if nl < 0 { break; }
-                    pos = end + 1;
-                }
-                if !found {
-                    chat_repo::encode_user_pb_by_id(db, app_key, mid[..], upb);
+                if kboot_orm::sqlite_col_int(stm, 5) == 0 {
+                    chat_repo::col_str(stm, 0, uid);
+                    chat_repo::col_str(stm, 1, nick);
+                    chat_repo::col_str(stm, 2, port);
+                    let ut = kboot_orm::sqlite_col_int(stm, 3);
+                    let utype = kboot_orm::sqlite_col_int(stm, 4) as! i32;
+                    protocol::encode_user_info_pb(uid[..], nick[..], port[..], ut, utype, upb);
                     item.clear();
                     protocol::put_bytes(item, 1, upb[..]);
                     protocol::put_bytes(out, 4, item[..]);
@@ -1117,16 +1109,21 @@ fn rtc_qry_pb(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[
     protocol::put_bytes(out, 5, ext[..]);
 
     let stm, em = kboot_orm::db_prepare(db,
-        "SELECT user_id, member_state, updated_time FROM rtc_room_members WHERE app_key = ? AND room_id = ? AND member_state > 0");
+        "SELECT rm.user_id, rm.member_state, rm.updated_time, COALESCE(u.nickname, rm.user_id), COALESCE(u.user_portrait, ''), COALESCE(u.updated_time, 0), COALESCE(u.user_type, 0) FROM rtc_room_members rm LEFT JOIN users u ON u.app_key = rm.app_key AND u.user_id = rm.user_id WHERE rm.app_key = ? AND rm.room_id = ? AND rm.member_state > 0");
     if em.is_ok() {
         let _ = kboot_orm::sqlite_bind_text(stm, 1, app_key);
         let _ = kboot_orm::sqlite_bind_text(stm, 2, room_id);
-        var uid: u8[>..] = []; var upb: u8[>..] = []; var mpb: u8[>..] = [];
+        var uid: u8[>..] = []; var nick: u8[>..] = []; var port: u8[>..] = [];
+        var upb: u8[>..] = []; var mpb: u8[>..] = [];
         while kboot_orm::sqlite_step(stm) == kboot_orm::SQLITE_ROW {
             chat_repo::col_str(stm, 0, uid);
             let ms = kboot_orm::sqlite_col_int(stm, 1) as! i32;
             let ut = kboot_orm::sqlite_col_int(stm, 2);
-            chat_repo::encode_user_pb_by_id(db, app_key, uid[..], upb);
+            chat_repo::col_str(stm, 3, nick);
+            chat_repo::col_str(stm, 4, port);
+            let uut = kboot_orm::sqlite_col_int(stm, 5);
+            let utype = kboot_orm::sqlite_col_int(stm, 6) as! i32;
+            protocol::encode_user_info_pb(uid[..], nick[..], port[..], uut, utype, upb);
             mpb.clear();
             protocol::put_bytes(mpb, 1, upb[..]);
             protocol::put_i32(mpb, 2, ms);

@@ -2075,7 +2075,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
         return;
     }
     if action == mobile_theme::ACT_PAY_ASSET {
-        if arg_i >= 0 && arg_i < 3 { g_st.pay_asset = arg_i; g_st.pay_err.clear(); }
+        if arg_i >= 0 && arg_i < crypto_pay::ASSET_COUNT { g_st.pay_asset = arg_i; g_st.pay_err.clear(); }
         return;
     }
     if action == mobile_theme::ACT_PAY_KIND {
@@ -3596,7 +3596,7 @@ fn pump_runtime() {
                 g_staged_pay_seq = nresp.seq;
             }
             if nresp.kind == async_net::RESP_PAY_BALANCE && !nresp.done && g_st.session.active {
-                if nresp.int_a >= 0 && nresp.int_a < 3 {
+                if nresp.int_a >= 0 && nresp.int_a < crypto_pay::ASSET_COUNT {
                     g_st.pay_avail[nresp.int_a] = nresp.num_a;
                     let lk_v, lk_ok = parse_int(nresp.status[..]);
                     g_st.pay_locked[nresp.int_a] = if lk_ok { lk_v } else { 0 };

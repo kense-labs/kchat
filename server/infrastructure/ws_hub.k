@@ -1277,10 +1277,12 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
     } else if topic == "qry_hismsg_by_ids" {
         var pos: i64 = 0;
         var dpb: u8[>..] = [];
-        while pos < q.data.len {
+        var cnt: i64 = 0;
+        while pos < q.data.len && cnt < 100 {
             var fnm: i32 = 0; var wt: i32 = 0;
             if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
             if fnm == 3 && wt == protocol::WIRE_LEN {
+                cnt += 1;
                 let mid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && mid.len > 0 && chat_repo::load_latest_msg_down_pb(db, app_key[..], user_id[..], mid, dpb) {
                     protocol::put_bytes(resp_data, 1, dpb[..]);
@@ -1357,11 +1359,12 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
             }
         }
     } else if topic == "qry_msg_exset" {
-        var pos: i64 = 0; var ipb: u8[>..] = [];
-        while pos < q.data.len {
+        var pos: i64 = 0; var ipb: u8[>..] = []; var cnt: i64 = 0;
+        while pos < q.data.len && cnt < 100 {
             var fnm: i32 = 0; var wt: i32 = 0;
             if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
             if fnm == 3 && wt == protocol::WIRE_LEN {
+                cnt += 1;
                 let mid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && mid.len > 0 && chat_repo::can_view_message(db, app_key[..], user_id[..], mid) {
                     ext_repo::qry_msg_ext_for_id_pb(db, app_key[..], mid, ipb);
@@ -1370,11 +1373,12 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
             } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "add_favorite_msgs" || topic == "del_favorite_msgs" {
-        var pos: i64 = 0;
-        while pos < q.data.len {
+        var pos: i64 = 0; var cnt: i64 = 0;
+        while pos < q.data.len && cnt < 100 {
             var fnm: i32 = 0; var wt: i32 = 0;
             if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
             if fnm == 1 && wt == protocol::WIRE_LEN {
+                cnt += 1;
                 let isl, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok {
                     var ip: i64 = 0;
@@ -1567,11 +1571,12 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
             } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "sub_user_status" || topic == "unsub_user_status" {
-        var pos: i64 = 0;
-        while pos < q.data.len {
+        var pos: i64 = 0; var cnt: i64 = 0;
+        while pos < q.data.len && cnt < 100 {
             var fnm: i32 = 0; var wt: i32 = 0;
             if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
             if fnm == 1 && wt == protocol::WIRE_LEN {
+                cnt += 1;
                 let tuid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && tuid.len > 0 {
                     if topic == "sub_user_status" { ext_repo::sub_user_status(db, app_key[..], user_id[..], tuid); }
@@ -1580,11 +1585,12 @@ fn handle_query(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, body_bytes
             } else { if !protocol::skip_field(q.data[..], pos, wt) { break; } }
         }
     } else if topic == "qry_friend_infos" {
-        var pos: i64 = 0;
-        while pos < q.data.len {
+        var pos: i64 = 0; var cnt: i64 = 0;
+        while pos < q.data.len && cnt < 100 {
             var fnm: i32 = 0; var wt: i32 = 0;
             if !protocol::read_tag(q.data[..], pos, fnm, wt) { break; }
             if fnm == 1 && wt == protocol::WIRE_LEN {
+                cnt += 1;
                 let fid, ok = protocol::read_len_slice(q.data[..], pos);
                 if ok && fid.len > 0 {
                     let st, e = kboot_orm::db_prepare(db, "SELECT display_name, updated_time FROM friends WHERE app_key = ? AND user_id = ? AND friend_id = ? LIMIT 1");

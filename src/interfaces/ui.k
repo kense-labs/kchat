@@ -1071,7 +1071,7 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         active_field = if st.modal == chat_state::MODAL_SEND_RED_PACKET || st.modal == chat_state::MODAL_SEND_TRANSFER { pay_ui::FLD_PAY_AMOUNT } else { FLD_NONE };
         return true;
     }
-    if action >= pay_ui::ACT_PAY_ASSET_BASE && action < pay_ui::ACT_PAY_ASSET_BASE + 3 {
+    if action >= pay_ui::ACT_PAY_ASSET_BASE && action < pay_ui::ACT_PAY_ASSET_BASE + crypto_pay::ASSET_COUNT {
         st.pay_asset = (action - pay_ui::ACT_PAY_ASSET_BASE) as! i32;
         st.pay_err.clear();
         return true;
@@ -7761,7 +7761,21 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                                                 let compact = compact_voice_tools(recording_note,available as! i64);
                                                                 let _ = comp.container(cp, kgpui::div(245).row(dp(6,dpi)).items_center()
                                                                     .h(dp(if recording_note { 36 } else { 30 },dpi)).w_full(), "Tools") { bar, tp =>
-                                                                    if !compact {
+                                                                    if dictating {
+                                                                        let wave_bg = mix_color(theme::hex(0x07c160), comp_bg, if st.dark { 0.86 } else { 0.92 });
+                                                                        let _ = bar.container(tp, kgpui::div(24640).row(dp(6, dpi)).items_center()
+                                                                            .w(dp(148, dpi)).h(dp(28, dpi)).px(dp(10, dpi)).flex_none().rounded_full()
+                                                                            .bg(kgpui::rgba(wave_bg)), "DictationWave") { wb, wp =>
+                                                                            let _ = wb.child(wp, kgpui::div(voice_meter::INDICATOR).w(dp(6, dpi)).h(dp(6, dpi)).flex_none(), "");
+                                                                            let _ = wb.container(wp, kgpui::div(24641).row(dp(3, dpi)).items_center().justify_center()
+                                                                                .flex_1().h(dp(20, dpi)), "DictationBars") { bb, bp =>
+                                                                                for bi in 18 {
+                                                                                    let _ = bb.child(bp, kgpui::div(voice_meter::FIRST_BAR + voice_meter::BAR_COUNT - 18 + bi)
+                                                                                        .w(dp(3, dpi)).h(dp(18, dpi)).flex_none(), "");
+                                                                                }
+                                                                            };
+                                                                        };
+                                                                    } else if !compact {
                                                                     let face_btn = if st.faces_open {
                                                                             let f_bg = mix_color(p.primary, comp_bg, if st.dark { 0.80 } else { 0.88 });
                                                                             paint_tone(kgpui::div(243).w(dp(28, dpi)).h(dp(28, dpi)).rounded(dp(7, dpi)), 243,
@@ -8330,9 +8344,9 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                             let out_h = (layout.ascent - layout.descent) / font_scale;
                             if cacheable {
                                 let adv_need = if wrap { widths.len } else { 0 };
-                                if ui_measure_cache.slots.len >= 2048 ||
-                                   ui_measure_cache.bytes.len + text.len > 131072 ||
-                                   ui_measure_cache.advances.len + adv_need > 65536 {
+                                if ui_measure_cache.slots.len >= 4096 ||
+                                   ui_measure_cache.bytes.len + text.len > 262144 ||
+                                   ui_measure_cache.advances.len + adv_need > 131072 {
                                     ui_measure_cache.slots.clear();
                                     ui_measure_cache.map.clear();
                                     ui_measure_cache.bytes.clear();

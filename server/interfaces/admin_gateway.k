@@ -193,6 +193,12 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
     }
 
     if sub == "/imapiagent" {
+        var proxy_role: i64 = -1;
+        let _ = api_repo::account_role(db, cur_account[..], proxy_role);
+        if !admin_policy::can_manage_accounts(proxy_role) {
+            http_envelope::err_json(resp, 403, 17005, "superadmin required");
+            return;
+        }
         var method: u8[>..] = []; var akey: u8[>..] = []; var path: u8[>..] = []; var rbody: u8[>..] = [];
         json_codec::body_str_def(body, "method", "GET", method);
         let _ = json_codec::body_str(body, "app_key", akey);
@@ -316,6 +322,12 @@ fn dispatch(db: const kboot_orm::Db&, api_port: i32, ws_port: i32,
         let _ = json_codec::body_str(body, "password", pass);
         let _ = json_codec::body_str(body, "new_password", npass);
         if acc.len == 0 || npass.len == 0 { http_envelope::err_json(resp, 400, 17001, "param illegal"); return; }
+        var upd_role: i64 = -1;
+        let _ = api_repo::account_role(db, cur_account[..], upd_role);
+        if acc[..] != cur_account[..] && !admin_policy::can_manage_accounts(upd_role) {
+            http_envelope::err_json(resp, 403, 17005, "forbidden");
+            return;
+        }
         var oldh: u8[>..] = []; token::sha1_hex(pass[..], oldh);
         var newh: u8[>..] = []; token::sha1_hex(npass[..], newh);
         let changed = api_repo::change_account_password(db, acc[..], oldh[..], newh[..], now);

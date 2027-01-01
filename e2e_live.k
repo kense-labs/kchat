@@ -2503,6 +2503,33 @@ fn main() {
         assert(api_client::pay_sweep_raw(a_api, pay_body, pay_err));
         assert(api_client::pay_get_transfer_raw(a_api, tid4[..], pay_body, pay_err));
         assert(json_codec::data_i64(pay_body[..], "status", -1) == crypto_pay::TX_EXPIRED);
+        // 76g. TRON (TRX) live E2E: faucet 200 TRX -> signed 50 TRX transfer + accept -> 20 TRX group lucky red packet
+        assert(api_client::pay_faucet_raw(a_api, "TRX", 200000000, pay_body, pay_err));
+        let nc_trx1 = str("e2e-nc-trx1-", ts);
+        var msg_trx1: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("transfer", crypto_pay::ASSET_TRX, 50000000, b_auth.user_id[..], 1, nc_trx1[..], msg_trx1);
+        var sig_trx1: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], msg_trx1[..], sig_trx1));
+        assert(api_client::pay_create_transfer_raw(a_api, b_auth.user_id[..], "TRX", 50000000, "TRON live", str("e2e-tx-trx1-", ts), nc_trx1[..], sig_trx1[..], 0, pay_body, pay_err));
+        var tid_trx: u8[>..] = [];
+        assert(json_codec::data_str(pay_body[..], "transfer_id", tid_trx) && tid_trx.len > 0);
+        assert(api_client::pay_settle_transfer_raw(b_pay_api, tid_trx[..], true, pay_body, pay_err));
+        assert(json_codec::data_i64(pay_body[..], "status", -1) == crypto_pay::TX_ACCEPTED);
+        let nc_trx2 = str("e2e-nc-trx2-", ts);
+        var msg_trx2: u8[>..] = [];
+        crypto_pay::build_pay_sign_message("red_packet", crypto_pay::ASSET_TRX, 20000000, pay_gid[..], 2, nc_trx2[..], msg_trx2);
+        var sig_trx2: u8[>..] = [];
+        assert(eth_wallet::sign_personal(a_priv[..], msg_trx2[..], sig_trx2));
+        assert(api_client::pay_create_red_packet_raw(a_api, pay_gid[..], 2, crypto_pay::RP_LUCKY, "TRX", 20000000, 2, "TRON Red Packet", str("e2e-rp-trx1-", ts), nc_trx2[..], sig_trx2[..], 0, pay_body, pay_err));
+        var pid_trx: u8[>..] = [];
+        assert(json_codec::data_str(pay_body[..], "packet_id", pid_trx) && pid_trx.len > 0);
+        assert(api_client::pay_claim_red_packet_raw(a_api, pid_trx[..], pay_body, pay_err));
+        let trx_ca = json_codec::data_i64(pay_body[..], "my_claimed_minor", 0);
+        assert(api_client::pay_claim_red_packet_raw(b_pay_api, pid_trx[..], pay_body, pay_err));
+        let trx_cb = json_codec::data_i64(pay_body[..], "my_claimed_minor", 0);
+        assert(trx_ca >= 1 && trx_cb >= 1 && trx_ca + trx_cb == 20000000);
+        assert(api_client::pay_wallet_raw(a_api, pay_body, pay_err));
+        assert(find(pay_body[..], "\"asset\":\"TRX\"") >= 0 && find(pay_body[..], "\"network\":\"TRON\"") >= 0);
     }
 
     // Logout must revoke the live restored token at its issuer, even when the next login URL differs.

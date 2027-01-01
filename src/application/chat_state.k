@@ -781,10 +781,10 @@ root struct KChatState {
     active_tag:     u8[..64]                      = "",
 
     // Crypto red packet & transfer state (3-asset minor integer ledger)
-    pay_avail:       i64[3]                    = [0, 0, 0],
-    pay_locked:      i64[3]                    = [0, 0, 0],
+    pay_avail:       i64[6]                    = [0, 0, 0, 0, 0, 0],
+    pay_locked:      i64[6]                    = [0, 0, 0, 0, 0, 0],
     pay_ledger:      PayLedgerItem[>..]        = [],
-    pay_asset:       i32                       = 0, // 0:USDT, 1:USDC, 2:ETH
+    pay_asset:       i32                       = 0, // 0:USDT, 1:USDC, 2:ETH, 3:TRX, 4:BTC, 5:SOL
     pay_kind:        i32                       = 1, // 1:lucky, 2:equal (groups)
     pay_amount_in:   u8[..32]                  = "",
     pay_count_in:    u8[..8]                   = "3",
@@ -2343,7 +2343,7 @@ fn request_reconnect(st: KChatState&, wsc: ws_client::WsClient&) -> bool {
 }
 
 fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
-    if st.session.active && !st.demo && st.session.authorization.len > 0 {
+    if st.session.active && !st.demo && !st.async_net_enabled && st.session.authorization.len > 0 {
         let c = make_api(st);
         var lerr: u8[>..] = [];
         let _ = api_client::logout_server(c, lerr);
@@ -2353,8 +2353,8 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
 
 // Mobile queues server revocation before clearing the local session.
 fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
-    st.pay_avail = [0, 0, 0];
-    st.pay_locked = [0, 0, 0];
+    st.pay_avail = [0, 0, 0, 0, 0, 0];
+    st.pay_locked = [0, 0, 0, 0, 0, 0];
     st.pay_ledger.clear();
     st.pay_amount_in.clear();
     st.pay_count_in.clear();
@@ -5531,8 +5531,8 @@ fn seed_demo_state(st: KChatState&) {
     set128(st.session.user_id, "alice");
     set128(st.session.nickname, "Alice");
     set64(st.session.wallet_address, "0x71c7656ec7ab88b098defb751b7401b5f6d8976f");
-    st.pay_avail = [1288500000, 500000000, 1250000000];
-    st.pay_locked = [0, 0, 0];
+    st.pay_avail = [1288500000, 500000000, 1250000000, 2888000000, 5000000, 18500000000];
+    st.pay_locked = [0, 0, 0, 0, 0, 0];
     st.pay_ledger.clear();
     st.pay_demo_txs.clear();
     st.pay_demo_pkts.clear();

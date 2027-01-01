@@ -6,12 +6,16 @@ namespace server_pay;
 import std;
 import .eth_wallet;
 
-const ASSET_USDT: i32 = 0;
-const ASSET_USDC: i32 = 1;
-const ASSET_ETH:  i32 = 2;
-const ASSET_COUNT: i32 = 3;
+const ASSET_USDT: i32 = 0; // 6 decimals (TRC-20 / ERC-20)
+const ASSET_USDC: i32 = 1; // 6 decimals (ERC-20 / Base)
+const ASSET_ETH:  i32 = 2; // 9 decimals (Gwei)
+const ASSET_TRX:  i32 = 3; // 6 decimals (TRON SUN)
+const ASSET_BTC:  i32 = 4; // 8 decimals (Bitcoin satoshi)
+const ASSET_SOL:  i32 = 5; // 9 decimals (Solana lamport)
+const ASSET_COUNT: i32 = 6;
 
 const UNIT_STABLE: i64 = 1000000;
+const UNIT_BTC:    i64 = 100000000;
 const UNIT_ETH:    i64 = 1000000000;
 const MAX_STABLE_MINOR: i64 = 1000000000000;
 const MAX_ETH_MINOR:    i64 = 1000000000000;
@@ -37,16 +41,54 @@ fn valid_asset(asset: i32) -> bool
     return asset >= ASSET_USDT && asset < ASSET_COUNT;
 }
 
+fn asset_decimals(asset: i32) -> i64
+    requires valid: asset >= ASSET_USDT && asset < ASSET_COUNT
+    ensures range: result == 6 || result == 8 || result == 9
+{
+    if asset == ASSET_ETH || asset == ASSET_SOL { return 9; }
+    if asset == ASSET_BTC { return 8; }
+    return 6;
+}
+
+fn asset_unit(asset: i32) -> i64
+    requires valid: asset >= ASSET_USDT && asset < ASSET_COUNT
+    ensures positive: result == UNIT_STABLE || result == UNIT_BTC || result == UNIT_ETH
+{
+    if asset == ASSET_ETH || asset == ASSET_SOL { return UNIT_ETH; }
+    if asset == ASSET_BTC { return UNIT_BTC; }
+    return UNIT_STABLE;
+}
+
+fn asset_min_dp(asset: i32) -> i64 {
+    if asset == ASSET_ETH || asset == ASSET_BTC || asset == ASSET_SOL { return 4; }
+    return 2;
+}
+
 fn asset_code(asset: i32) -> const u8[:] {
     if asset == ASSET_USDC { return "USDC"; }
-    if asset == ASSET_ETH { return "ETH"; }
+    if asset == ASSET_ETH  { return "ETH"; }
+    if asset == ASSET_TRX  { return "TRX"; }
+    if asset == ASSET_BTC  { return "BTC"; }
+    if asset == ASSET_SOL  { return "SOL"; }
     return "USDT";
+}
+
+fn asset_network(asset: i32) -> const u8[:] {
+    if asset == ASSET_USDC { return "ERC-20 / Base"; }
+    if asset == ASSET_ETH  { return "Ethereum"; }
+    if asset == ASSET_TRX  { return "TRON"; }
+    if asset == ASSET_BTC  { return "Bitcoin"; }
+    if asset == ASSET_SOL  { return "Solana"; }
+    return "TRC-20 / ERC-20";
 }
 
 fn parse_asset(code: const u8[:]) -> i32 {
     if code == "USDT" || code == "usdt" { return ASSET_USDT; }
     if code == "USDC" || code == "usdc" { return ASSET_USDC; }
-    if code == "ETH" || code == "eth" { return ASSET_ETH; }
+    if code == "ETH"  || code == "eth"  { return ASSET_ETH; }
+    if code == "TRX"  || code == "trx"  || code == "TRON" || code == "tron" { return ASSET_TRX; }
+    if code == "BTC"  || code == "btc"  { return ASSET_BTC; }
+    if code == "SOL"  || code == "sol"  { return ASSET_SOL; }
     return -1;
 }
 
@@ -127,8 +169,9 @@ fn format_minor(minor: i64, asset: i32, out: u8[>..]&) {
     out.clear();
     let neg = minor < 0;
     let abs_v = if neg { -minor } else { minor };
-    let unit = if asset == ASSET_ETH { UNIT_ETH } else { UNIT_STABLE };
-    let decs: i64 = if asset == ASSET_ETH { 9 } else { 6 };
+    let aid = if valid_asset(asset) { asset } else { ASSET_USDT };
+    let unit = asset_unit(aid);
+    let decs = asset_decimals(aid);
     let whole = abs_v / unit;
     let frac = abs_v % unit;
     if neg { out.push('-'); }
@@ -139,7 +182,7 @@ fn format_minor(minor: i64, asset: i32, out: u8[>..]&) {
         digits.push('0' + ((f % 10) as! u8));
         f /= 10;
     }
-    let min_keep: i64 = if asset == ASSET_ETH { 4 } else { 2 };
+    let min_keep = asset_min_dp(aid);
     var keep: i64 = decs;
     while keep > min_keep && digits[decs - keep] == '0' { keep -= 1; }
     out.push('.');

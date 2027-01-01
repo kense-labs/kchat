@@ -624,7 +624,7 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
                         if bals {
                             json::each(bals) { b =>
                                 let aid = json_codec::j_i64(b, "asset_id", -1);
-                                if aid >= 0 && aid < 3 {
+                                if aid >= 0 && aid < 6 {
                                     var br = NetResp {
                                         auth_seq: req.auth_seq, kind: RESP_PAY_BALANCE, seq: req.seq,
                                         ok: true, done: false, int_a: aid as! i32,

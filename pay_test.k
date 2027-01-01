@@ -166,6 +166,29 @@ fn main() {
     read_bal(db, app, "alice", server_pay::ASSET_USDT, av, lk);
     assert(av == 55000000 && lk == 0);
 
+    // 4e. TRON (TRX, 6-decimal SUN) + BTC (8-decimal sat) + SOL (9-decimal lamport) registry & atomic ledger check
+    assert(crypto_pay::parse_asset("TRX") == crypto_pay::ASSET_TRX && crypto_pay::parse_asset("TRON") == crypto_pay::ASSET_TRX);
+    assert(server_pay::parse_asset("TRX") == server_pay::ASSET_TRX && server_pay::parse_asset("tron") == server_pay::ASSET_TRX);
+    assert(crypto_pay::parse_asset("BTC") == crypto_pay::ASSET_BTC && crypto_pay::parse_asset("SOL") == crypto_pay::ASSET_SOL);
+    let trx_minor, trx_ok = crypto_pay::parse_amount_minor("88.50", crypto_pay::ASSET_TRX);
+    assert(trx_ok && trx_minor == 88500000);
+    let btc_minor, btc_ok = crypto_pay::parse_amount_minor("0.0025", crypto_pay::ASSET_BTC);
+    assert(btc_ok && btc_minor == 250000);
+    var fmt_trx: u8[>..] = [];
+    crypto_pay::format_minor(trx_minor, crypto_pay::ASSET_TRX, fmt_trx);
+    assert(fmt_trx[..] == "88.50");
+    var fmt_btc: u8[>..] = [];
+    crypto_pay::format_minor(btc_minor, crypto_pay::ASSET_BTC, fmt_btc);
+    assert(fmt_btc[..] == "0.0025");
+    assert(pay_repo::faucet_credit(db, app, "alice", server_pay::ASSET_TRX, 200000000, now));
+    var tx_trx = pay_repo::TransferRecord { .. };
+    assert(pay_repo::create_transfer_atomic(db, app, "alice", "bob", server_pay::ASSET_TRX, 88500000, "TRON transfer", "ctx_trx_1", "n_trx_1", 86400000, now, tx_trx) == 0);
+    assert(pay_repo::settle_transfer_atomic(db, app, tx_trx.transfer_id[..], "bob", true, now + 500, tx_set) == 0);
+    read_bal(db, app, "alice", server_pay::ASSET_TRX, av, lk);
+    assert(av == 111500000 && lk == 0);
+    read_bal(db, app, "bob", server_pay::ASSET_TRX, av, lk);
+    assert(av == 88500000 && lk == 0);
+
     // 4d. Expiry sweep refunds both overdue transfer and partially claimed red packet
     var tx3 = pay_repo::TransferRecord { .. };
     assert(pay_repo::create_transfer_atomic(db, app, "alice", "bob", server_pay::ASSET_USDT, 5000000, "exp", "ctx_3", "n_4", 1000, now, tx3) == 0);

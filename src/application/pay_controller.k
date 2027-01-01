@@ -30,7 +30,7 @@ fn parse_wallet_body(st: chat_state::KChatState&, body: const u8[:]) -> bool {
     if bals {
         json::each(bals) { b =>
             let aid = json_codec::j_i64(b, "asset_id", -1);
-            if aid >= 0 && aid < 3 {
+            if aid >= 0 && aid < crypto_pay::ASSET_COUNT {
                 st.pay_avail[aid] = json_codec::j_i64(b, "available_minor", 0);
                 st.pay_locked[aid] = json_codec::j_i64(b, "locked_minor", 0);
             }

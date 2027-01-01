@@ -1329,13 +1329,17 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     if sub == "/messages/del" {
         var mids_nl: u8[>..] = []; json_codec::body_obj_field_array_nl(body, "msgs", "msg_id", mids_nl);
         var pos: i64 = 0;
-        while pos < mids_nl.len {
+        var cnt: i64 = 0;
+        while pos < mids_nl.len && cnt < 100 {
             let nl = find(mids_nl[pos..], "\n");
             let end = if nl < 0 { mids_nl.len } else { pos + nl };
             let mid = mids_nl[pos..end];
-            if mid.len > 0 && !chat_repo::hide_message(db, appkey, me, mid) {
-                http_envelope::err_json(resp, 200, 12001, "cannot remove message");
-                return;
+            if mid.len > 0 {
+                cnt += 1;
+                if !chat_repo::hide_message(db, appkey, me, mid) {
+                    http_envelope::err_json(resp, 200, 12001, "cannot remove message");
+                    return;
+                }
             }
             if nl < 0 { break; }
             pos = end + 1;
@@ -1583,7 +1587,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.32\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.33\"}");
         return;
     }
     if p == "/metrics" {

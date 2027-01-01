@@ -6,13 +6,17 @@ namespace crypto_pay;
 
 import std;
 
-// Supported crypto assets
-const ASSET_USDT: i32 = 0; // 6 decimals (1 USDT = 1_000_000 micro-USDT)
-const ASSET_USDC: i32 = 1; // 6 decimals (1 USDC = 1_000_000 micro-USDC)
-const ASSET_ETH:  i32 = 2; // 9 decimals (1 ETH  = 1_000_000_000 Gwei)
-const ASSET_COUNT: i32 = 3;
+// Supported crypto assets (extensible multi-chain registry; IDs 0..2 preserved for wire/DB compat)
+const ASSET_USDT: i32 = 0; // 6 decimals (TRC-20 / ERC-20, 1 USDT = 1_000_000 micro-USDT)
+const ASSET_USDC: i32 = 1; // 6 decimals (ERC-20 / Base, 1 USDC = 1_000_000 micro-USDC)
+const ASSET_ETH:  i32 = 2; // 9 decimals (Ethereum, 1 ETH = 1_000_000_000 Gwei)
+const ASSET_TRX:  i32 = 3; // 6 decimals (TRON native, 1 TRX = 1_000_000 SUN)
+const ASSET_BTC:  i32 = 4; // 8 decimals (Bitcoin native, 1 BTC = 100_000_000 satoshis)
+const ASSET_SOL:  i32 = 5; // 9 decimals (Solana native, 1 SOL = 1_000_000_000 lamports)
+const ASSET_COUNT: i32 = 6;
 
 const UNIT_STABLE: i64 = 1000000;
+const UNIT_BTC:    i64 = 100000000;
 const UNIT_ETH:    i64 = 1000000000;
 
 // Conservative per-tx caps (guarantee overflow-free i64 arithmetic across all proofs)
@@ -45,18 +49,29 @@ fn valid_asset(asset: i32) -> bool
 
 fn asset_decimals(asset: i32) -> i64
     requires valid: asset >= ASSET_USDT && asset < ASSET_COUNT
-    ensures range: result == 6 || result == 9
-    ensures eth_nine: (asset == ASSET_ETH) == (result == 9)
+    ensures range: result == 6 || result == 8 || result == 9
+    ensures eth_sol_nine: (asset == ASSET_ETH || asset == ASSET_SOL) == (result == 9)
+    ensures btc_eight: (asset == ASSET_BTC) == (result == 8)
 {
-    return if asset == ASSET_ETH { 9 } else { 6 };
+    if asset == ASSET_ETH || asset == ASSET_SOL { return 9; }
+    if asset == ASSET_BTC { return 8; }
+    return 6;
 }
 
 fn asset_unit(asset: i32) -> i64
     requires valid: asset >= ASSET_USDT && asset < ASSET_COUNT
-    ensures positive: result == UNIT_STABLE || result == UNIT_ETH
-    ensures eth_unit: (asset == ASSET_ETH) == (result == UNIT_ETH)
+    ensures positive: result == UNIT_STABLE || result == UNIT_BTC || result == UNIT_ETH
+    ensures eth_sol_unit: (asset == ASSET_ETH || asset == ASSET_SOL) == (result == UNIT_ETH)
+    ensures btc_unit: (asset == ASSET_BTC) == (result == UNIT_BTC)
 {
-    return if asset == ASSET_ETH { UNIT_ETH } else { UNIT_STABLE };
+    if asset == ASSET_ETH || asset == ASSET_SOL { return UNIT_ETH; }
+    if asset == ASSET_BTC { return UNIT_BTC; }
+    return UNIT_STABLE;
+}
+
+fn asset_min_dp(asset: i32) -> i64 {
+    if asset == ASSET_ETH || asset == ASSET_BTC || asset == ASSET_SOL { return 4; }
+    return 2;
 }
 
 fn max_amount_minor(asset: i32) -> i64
@@ -68,14 +83,77 @@ fn max_amount_minor(asset: i32) -> i64
 
 fn asset_code(asset: i32) -> const u8[:] {
     if asset == ASSET_USDC { return "USDC"; }
-    if asset == ASSET_ETH { return "ETH"; }
+    if asset == ASSET_ETH  { return "ETH"; }
+    if asset == ASSET_TRX  { return "TRX"; }
+    if asset == ASSET_BTC  { return "BTC"; }
+    if asset == ASSET_SOL  { return "SOL"; }
     return "USDT";
+}
+
+fn asset_name(asset: i32) -> const u8[:] {
+    if asset == ASSET_USDC { return "USD Coin"; }
+    if asset == ASSET_ETH  { return "Ethereum"; }
+    if asset == ASSET_TRX  { return "TRON"; }
+    if asset == ASSET_BTC  { return "Bitcoin"; }
+    if asset == ASSET_SOL  { return "Solana"; }
+    return "Tether USD";
+}
+
+fn asset_network(asset: i32) -> const u8[:] {
+    if asset == ASSET_USDC { return "ERC-20 / Base"; }
+    if asset == ASSET_ETH  { return "Ethereum"; }
+    if asset == ASSET_TRX  { return "TRON"; }
+    if asset == ASSET_BTC  { return "Bitcoin"; }
+    if asset == ASSET_SOL  { return "Solana"; }
+    return "TRC-20 / ERC-20";
+}
+
+fn asset_brand_hex(asset: i32) -> u32 {
+    if asset == ASSET_USDC { return 0x2775ca; }
+    if asset == ASSET_ETH  { return 0x627eea; }
+    if asset == ASSET_TRX  { return 0xef0027; }
+    if asset == ASSET_BTC  { return 0xf7931a; }
+    if asset == ASSET_SOL  { return 0x9945ff; }
+    return 0x26a17b;
+}
+
+fn asset_glyph(asset: i32) -> const u8[:] {
+    if asset == ASSET_USDC { return "$"; }
+    if asset == ASSET_ETH  { return "◆"; }
+    if asset == ASSET_TRX  { return "◈"; }
+    if asset == ASSET_BTC  { return "₿"; }
+    if asset == ASSET_SOL  { return "◎"; }
+    return "₮";
+}
+
+fn asset_placeholder(asset: i32) -> const u8[:] {
+    if asset == ASSET_ETH { return "0.05"; }
+    if asset == ASSET_TRX { return "50.00"; }
+    if asset == ASSET_BTC { return "0.005"; }
+    if asset == ASSET_SOL { return "1.00"; }
+    return "10.00";
+}
+
+// UI display order puts TRON (TRX) in the top row alongside USDT & USDC.
+fn display_asset(slot: i64) -> i32
+    requires bounded: slot >= 0 && slot < ASSET_COUNT
+    ensures valid: result >= ASSET_USDT && result < ASSET_COUNT
+{
+    if slot == 0 { return ASSET_USDT; }
+    if slot == 1 { return ASSET_USDC; }
+    if slot == 2 { return ASSET_TRX; }
+    if slot == 3 { return ASSET_ETH; }
+    if slot == 4 { return ASSET_BTC; }
+    return ASSET_SOL;
 }
 
 fn parse_asset(code: const u8[:]) -> i32 {
     if code == "USDT" || code == "usdt" { return ASSET_USDT; }
     if code == "USDC" || code == "usdc" { return ASSET_USDC; }
-    if code == "ETH" || code == "eth" { return ASSET_ETH; }
+    if code == "ETH"  || code == "eth"  { return ASSET_ETH; }
+    if code == "TRX"  || code == "trx"  || code == "TRON" || code == "tron" { return ASSET_TRX; }
+    if code == "BTC"  || code == "btc"  { return ASSET_BTC; }
+    if code == "SOL"  || code == "sol"  { return ASSET_SOL; }
     return -1;
 }
 
@@ -204,8 +282,9 @@ fn format_minor(minor: i64, asset: i32, out: u8[>..]&) {
     out.clear();
     let neg = minor < 0;
     let abs_v = if neg { -minor } else { minor };
-    let unit = if asset == ASSET_ETH { UNIT_ETH } else { UNIT_STABLE };
-    let decs: i64 = if asset == ASSET_ETH { 9 } else { 6 };
+    let aid = if valid_asset(asset) { asset } else { ASSET_USDT };
+    let unit = asset_unit(aid);
+    let decs = asset_decimals(aid);
     let whole = abs_v / unit;
     let frac = abs_v % unit;
     if neg { out.push('-'); }
@@ -216,8 +295,8 @@ fn format_minor(minor: i64, asset: i32, out: u8[>..]&) {
         digits.push('0' + ((f % 10) as! u8));
         f /= 10;
     }
-    // Trim trailing zeros, keeping at least 2 decimal digits for stablecoins and up to 6 for ETH
-    let min_keep: i64 = if asset == ASSET_ETH { 4 } else { 2 };
+    // Trim trailing zeros, keeping registry-defined minimum decimal places
+    let min_keep = asset_min_dp(aid);
     var keep: i64 = decs;
     while keep > min_keep && digits[decs - keep] == '0' {
         keep -= 1;
