@@ -159,7 +159,7 @@ fn poll(b: Bridge&, signed_in: bool, user_id: const u8[:], nickname: const u8[:]
             json_str_field(body, "nickname", nickname, true);
             json_str_field(body, "wallet_address", wallet_addr, true);
         }
-        json_str_field(body, "version", "0.2.34", true);
+        json_str_field(body, "version", "0.2.35", true);
         body.push('}');
         write_http(cfd, "200 OK", origin[..], body[..]);
         return false;

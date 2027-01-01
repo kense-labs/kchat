@@ -227,9 +227,10 @@ fn check_chat_geometry(st: chat_state::KChatState&) {
     let av = bounds_of(tree, 101);
     let rail_chats = bounds_of(tree, 102);
     let rail_theme = bounds_of(tree, 112);
-    assert(!has_node(tree, 111) && !has_node(tree, 105) && !has_node(tree, 117));
+    let rail_settings = bounds_of(tree, 105);
+    assert(!has_node(tree, 111) && has_node(tree, 105) && !has_node(tree, 117));
     assert(rail.w == 120 && av.w == 68 && av.h == 68 && av.y == 88);
-    assert(rail_chats.y == 174 && rail_theme.y == 2012);
+    assert(rail_chats.y == 174 && rail_settings.y == 2012 && rail_theme.y < rail_settings.y);
     // KStack monochrome default palette & ActivityBar filled-icon contract checks
     let kstack_light = theme::palette(false, theme::ACCENT_NEUTRAL);
     let kstack_dark = theme::palette(true, theme::ACCENT_NEUTRAL);
@@ -2362,11 +2363,12 @@ fn main() {
     assert(preferences::clear_session(sdir));
     assert(!preferences::load_session(sdir, s_out));
 
-    // Empty chat has clean rail (no workspace, settings, pending update or legacy bottom actions).
+    // Empty chat has clean rail (no workspace, pending update or legacy bottom actions; Settings 105 is present).
     st.has_active_conv = false;
     assert(kchat_ui::render_kchat(elements, tree, drv.state, drv.viewport, st, active_field));
     assert(bounds_of(tree, 221).w > 0 && bounds_of(tree, 221).h > 0);
-    for n in tree.nodes { assert(n.id != 104 && n.id != 105 && n.id != 114 && n.id != 115 && n.id != 117); }
+    for n in tree.nodes { assert(n.id != 104 && n.id != 114 && n.id != 115 && n.id != 117); }
+    assert(has_node(tree, 105));
     st.has_active_conv = true;
 
     // Contacts: accordion sits right below friend rows (not stranded at bottom) + Copy Peer Wallet

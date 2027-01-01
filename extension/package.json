@@ -1,6 +1,6 @@
 {
   "name": "kchat-wallet-extension",
-  "version": "0.2.34",
+  "version": "0.2.35",
   "private": true,
   "description": "KChat Wallet — Multi-chain MV3 browser wallet extension (EIP-1193, EIP-6963, KChat .kcb interop, EVM & TRON)",
   "type": "module",
