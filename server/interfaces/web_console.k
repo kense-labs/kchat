@@ -27,6 +27,12 @@ fn try_serve(req: const kboot_http::Request&, resp: kboot_http::Response&) -> bo
         kboot_http::resp_bytes(resp, 200, "text/css; charset=utf-8", embed_file("../../web/app.css"));
         return true;
     }
+    if p == "/web/wallet-crypto.js" {
+        kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+        kboot_http::resp_set_header(resp, "Cache-Control", "public, max-age=300");
+        kboot_http::resp_bytes(resp, 200, "text/javascript; charset=utf-8", embed_file("../../web/wallet-crypto.js"));
+        return true;
+    }
     if p == "/web/app.js" {
         kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
         kboot_http::resp_set_header(resp, "Cache-Control", "public, max-age=300");

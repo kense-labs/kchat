@@ -82,9 +82,9 @@ const prefix='kchat.wallet.v1.'+encodeURIComponent(APP)+'.';
 const preferredKey=prefix+'preferred';
 const actions=$('actions');
 let lib=null,busy=false,extProvider=null,extName='KChat Wallet',onHome=false;
-window.addEventListener('eip6963:announceProvider',e=>{const d=e?.detail;if(!d?.provider)return;if(d.info?.rdns==='io.kense.kchat.wallet'||!extProvider){extProvider=d.provider;extName=d.info?.name||'KChat Wallet';if(onHome&&!busy)home();}});
+window.addEventListener('eip6963:announceProvider',e=>{const d=e?.detail;if(!d?.provider)return;if(d.info?.rdns==='io.kense.kchat.wallet'){extProvider=d.provider;extName=d.info?.name||'KChat Wallet';if(onHome&&!busy)home();}});
 window.dispatchEvent(new Event('eip6963:requestProvider'));
-if(!extProvider&&(window.kchatWallet||window.ethereum))extProvider=window.kchatWallet||window.ethereum;
+if(!extProvider&&window.kchatWallet&&window.kchatWallet.isKChatWallet)extProvider=window.kchatWallet;
 $('summary').textContent=t('查看签名请求','Review sign-in request');
 $('notice').textContent=t('仅确认你本人发起的登录。签名不发起交易，无需 Gas。','Only approve your own sign-in. No transaction or gas fee.');
 function message(text='',ok=false){$('status').className=ok?'ok':'';$('status').textContent=text;}

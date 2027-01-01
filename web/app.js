@@ -2,7 +2,9 @@
   'use strict';
 
   const STORAGE_KEY = 'kchat_web_session_v1';
+  const LOCAL_WALLET_KEY = 'kchat_web_local_wallet_v1';
   const THEME_KEY = 'kchat_web_theme_v1';
+  const DEFAULT_ORG_NO = '100001';
   const appEl = document.getElementById('app');
 
   const COINS = [
@@ -37,23 +39,38 @@
   let loginStatus = '';
   let loginStatusOk = false;
   let loginBusy = false;
-  let orgNo = '100001';
-  let extProvider = null;
-  let extName = 'KChat Wallet';
+  let localWallet = loadLocalWallet(); // { address, blob }
+  let loginMode = localWallet ? 'unlock' : 'import_kcb'; // unlock | import_kcb | import_key | create
+  let kchatExtProvider = null;
 
-  // Detect KChat Wallet (EIP-6963) or injected window.ethereum
+  // Strictly detect KChat Wallet extension ONLY (never MetaMask or third-party wallets)
   window.addEventListener('eip6963:announceProvider', (ev) => {
     const d = ev?.detail;
-    if (!d?.provider) return;
-    if (d.info?.rdns === 'io.kense.kchat.wallet' || !extProvider) {
-      extProvider = d.provider;
-      extName = d.info?.name || 'KChat Wallet';
+    if (d?.provider && d.info?.rdns === 'io.kense.kchat.wallet') {
+      kchatExtProvider = d.provider;
       if (!session) render();
     }
   });
   window.dispatchEvent(new Event('eip6963:requestProvider'));
-  if (!extProvider && (window.kchatWallet || window.ethereum)) {
-    extProvider = window.kchatWallet || window.ethereum;
+  if (!kchatExtProvider && window.kchatWallet && window.kchatWallet.isKChatWallet) {
+    kchatExtProvider = window.kchatWallet;
+  }
+
+  function loadLocalWallet() {
+    try {
+      const raw = localStorage.getItem(LOCAL_WALLET_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed?.address && parsed?.blob ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLocalWallet(w) {
+    localWallet = w;
+    if (w) localStorage.setItem(LOCAL_WALLET_KEY, JSON.stringify(w));
+    else localStorage.removeItem(LOCAL_WALLET_KEY);
   }
 
   function loadSession() {
@@ -150,82 +167,89 @@
     return json.data;
   }
 
-  async function resolveAppKey(no) {
-    const res = await fetch(`/kchat/v1/serverinfos?no=${encodeURIComponent(no)}`, { cache: 'no-store' });
+  async function resolveDefaultAppKey() {
+    const res = await fetch(`/kchat/v1/serverinfos?no=${encodeURIComponent(DEFAULT_ORG_NO)}`, { cache: 'no-store' });
     const json = await res.json();
     const plain = json?.data?.server_info_plain;
-    if (!plain) throw new Error(`未找到组织号 ${no}`);
+    if (!plain) throw new Error('服务初始化失败，请稍后重试');
     const info = JSON.parse(plain);
-    if (!info.app_key) throw new Error('无效的组织配置');
+    if (!info.app_key) throw new Error('服务配置异常');
     return info.app_key;
   }
 
-  async function loginWithExtension() {
-    if (!extProvider) {
-      loginStatus = '未检测到 KChat Wallet 浏览器插件，请先安装或使用下方浏览器钱包登录。';
+  async function completeWalletAuth(signFn) {
+    const appKey = await resolveDefaultAppKey();
+    const chRes = await fetch('/kchat/v1/auth/wallet/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+      body: '{}',
+    });
+    const chJson = await chRes.json();
+    if (chJson.code !== 0) throw new Error(chJson.msg || '创建登录挑战失败');
+    const ch = chJson.data;
+
+    const { address, signature } = await signFn(ch.message);
+    const cleanAddr = String(address || '').toLowerCase();
+    if (!/^0x[a-f0-9]{40}$/.test(cleanAddr)) throw new Error('无效的 KChat 钱包地址');
+
+    const vRes = await fetch('/kchat/v1/auth/wallet/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+      body: JSON.stringify({ challenge_id: ch.challenge_id, address: cleanAddr, signature }),
+    });
+    const vJson = await vRes.json();
+    if (vJson.code === 18103) {
+      loginStatus = '账号申请已提交，等待管理员审核通过后即可登录。';
+      loginStatusOk = true;
+      return;
+    }
+    if (vJson.code !== 0) throw new Error(vJson.msg || '签名验证失败');
+
+    const pRes = await fetch('/kchat/v1/auth/wallet/poll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+      body: JSON.stringify({
+        challenge_id: ch.challenge_id,
+        poll_secret: ch.poll_secret,
+        device_id: 'web-' + Math.random().toString(36).slice(2, 10),
+        label: 'KChat Web',
+        platform: 'web',
+      }),
+    });
+    const pJson = await pRes.json();
+    if (pJson.code !== 0 || !pJson.data?.authorization) throw new Error(pJson.msg || '获取登录会话失败');
+
+    saveSession({
+      appKey,
+      authorization: pJson.data.authorization,
+      userId: pJson.data.user_id,
+      nickname: pJson.data.nickname || cleanAddr.slice(0, 8),
+      walletAddress: cleanAddr,
+    });
+    loginStatus = '';
+    await bootstrapAuthed();
+  }
+
+  async function loginWithKChatExtension() {
+    if (!kchatExtProvider) {
+      loginStatus = '未检测到 KChat Wallet 浏览器插件';
       loginStatusOk = false;
       render();
       return;
     }
     loginBusy = true;
-    loginStatus = '正在连接钱包并请求签名…';
+    loginStatus = '请在 KChat Wallet 插件弹窗中确认连接与签名…';
     loginStatusOk = true;
     render();
     try {
-      const appKey = await resolveAppKey(orgNo.trim() || '100001');
-      const chRes = await fetch('/kchat/v1/auth/wallet/challenge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
-        body: '{}',
+      await completeWalletAuth(async (msg) => {
+        const accounts = await kchatExtProvider.request({ method: 'eth_requestAccounts' });
+        const address = String(accounts?.[0] || '').toLowerCase();
+        const signature = await kchatExtProvider.request({ method: 'personal_sign', params: [msg, address] });
+        return { address, signature };
       });
-      const chJson = await chRes.json();
-      if (chJson.code !== 0) throw new Error(chJson.msg || '创建登录挑战失败');
-      const ch = chJson.data;
-
-      const accounts = await extProvider.request({ method: 'eth_requestAccounts' });
-      const address = String(accounts?.[0] || '').toLowerCase();
-      if (!/^0x[a-f0-9]{40}$/.test(address)) throw new Error('未获取到有效钱包地址');
-
-      const signature = await extProvider.request({ method: 'personal_sign', params: [ch.message, address] });
-
-      const vRes = await fetch('/kchat/v1/auth/wallet/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
-        body: JSON.stringify({ challenge_id: ch.challenge_id, address, signature }),
-      });
-      const vJson = await vRes.json();
-      if (vJson.code === 18103) {
-        loginStatus = '入群/注册申请已提交，等待管理员审核通过后即可登录。';
-        loginStatusOk = true;
-        return;
-      }
-      if (vJson.code !== 0) throw new Error(vJson.msg || '签名验证失败');
-
-      const pRes = await fetch('/kchat/v1/auth/wallet/poll', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
-        body: JSON.stringify({
-          challenge_id: ch.challenge_id,
-          poll_secret: ch.poll_secret,
-          device_id: 'web-' + Math.random().toString(36).slice(2, 10),
-          label: 'KChat Web',
-          platform: 'web',
-        }),
-      });
-      const pJson = await pRes.json();
-      if (pJson.code !== 0 || !pJson.data?.authorization) throw new Error(pJson.msg || '获取会话失败');
-
-      saveSession({
-        appKey,
-        authorization: pJson.data.authorization,
-        userId: pJson.data.user_id,
-        nickname: pJson.data.nickname || address.slice(0, 8),
-        walletAddress: address,
-      });
-      loginStatus = '';
-      await bootstrapAuthed();
     } catch (e) {
-      loginStatus = e.message || '登录失败';
+      loginStatus = e?.code === 4001 ? '已取消签名授权' : (e.message || '登录失败');
       loginStatusOk = false;
     } finally {
       loginBusy = false;
@@ -233,57 +257,150 @@
     }
   }
 
-  async function loginWithWebWalletConsole() {
+  async function loginWithLocalPassword(password) {
+    if (!localWallet) return;
+    if (!password) {
+      loginStatus = '请输入本机钱包密码';
+      loginStatusOk = false;
+      render();
+      return;
+    }
     loginBusy = true;
-    loginStatus = '已打开 KChat 钱包认证窗口，请在弹窗中完成签名…';
+    loginStatus = '正在本机解密并签名登录…';
     loginStatusOk = true;
     render();
     try {
-      const appKey = await resolveAppKey(orgNo.trim() || '100001');
-      const chRes = await fetch('/kchat/v1/auth/wallet/challenge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
-        body: '{}',
-      });
-      const chJson = await chRes.json();
-      if (chJson.code !== 0) throw new Error(chJson.msg || '创建登录挑战失败');
-      const ch = chJson.data;
-      const popup = window.open(ch.connect_url || `/kchat/v1/auth/wallet/connect?id=${encodeURIComponent(ch.challenge_id)}`, 'kchat_wallet_auth', 'width=430,height=660');
-
-      const deadline = Date.now() + 180_000;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 1500));
-        const pRes = await fetch('/kchat/v1/auth/wallet/poll', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
-          body: JSON.stringify({
-            challenge_id: ch.challenge_id,
-            poll_secret: ch.poll_secret,
-            device_id: 'web-' + Math.random().toString(36).slice(2, 10),
-            label: 'KChat Web',
-            platform: 'web',
-          }),
-        });
-        const pJson = await pRes.json();
-        if (pJson.code === 0 && pJson.data?.status === 'authorized' && pJson.data?.authorization) {
-          if (popup && !popup.closed) popup.close();
-          saveSession({
-            appKey,
-            authorization: pJson.data.authorization,
-            userId: pJson.data.user_id,
-            nickname: pJson.data.nickname || pJson.data.user_id,
-          });
-          loginStatus = '';
-          await bootstrapAuthed();
-          return;
-        }
-        if (pJson.data?.status === 'expired' || pJson.code === 18021) {
-          throw new Error('登录请求已超时，请重试');
-        }
-      }
-      throw new Error('登录超时，请重试');
+      const privHex = await window.KChatCrypto.decryptLocalKey(localWallet.blob, password);
+      const address = window.KChatCrypto.addressFromPrivKeyHex(privHex);
+      await completeWalletAuth(async (msg) => ({
+        address,
+        signature: window.KChatCrypto.signMessage(privHex, msg),
+      }));
     } catch (e) {
-      loginStatus = e.message || '登录失败';
+      loginStatus = e.message || '密码错误或登录失败';
+      loginStatusOk = false;
+    } finally {
+      loginBusy = false;
+      render();
+    }
+  }
+
+  async function loginWithKcbImport(file, kcbPassword, localPassword) {
+    if (!file) {
+      loginStatus = '请先选择 KChat 桌面端导出的 .kcb 加密备份文件';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    if (!kcbPassword) {
+      loginStatus = '请输入桌面端 .kcb 备份密码';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    const savePw = localPassword || kcbPassword;
+    if (savePw.length < 6) {
+      loginStatus = '本机加密密码至少需要 6 位';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    loginBusy = true;
+    loginStatus = '正在本机解密 .kcb 密钥并签名登录…';
+    loginStatusOk = true;
+    render();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { privKeyHex } = window.KChatCrypto.decryptKcbBackup(bytes, kcbPassword);
+      const address = window.KChatCrypto.addressFromPrivKeyHex(privKeyHex);
+      const blob = await window.KChatCrypto.encryptLocalKey(privKeyHex, savePw);
+      saveLocalWallet({ address, blob });
+      loginMode = 'unlock';
+      await completeWalletAuth(async (msg) => ({
+        address,
+        signature: window.KChatCrypto.signMessage(privKeyHex, msg),
+      }));
+    } catch (e) {
+      loginStatus = e.message || '导入 .kcb 失败，请核对密码';
+      loginStatusOk = false;
+    } finally {
+      loginBusy = false;
+      render();
+    }
+  }
+
+  async function loginWithPrivateKeyImport(privHex, password) {
+    if (!privHex.trim()) {
+      loginStatus = '请输入 64 位私钥';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    if (password.length < 8) {
+      loginStatus = '请设置至少 8 位本机加密密码';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    loginBusy = true;
+    loginStatus = '正在加密保存本机密钥并登录…';
+    loginStatusOk = true;
+    render();
+    try {
+      const address = window.KChatCrypto.addressFromPrivKeyHex(privHex);
+      const blob = await window.KChatCrypto.encryptLocalKey(privHex.trim().replace(/^0x/i, ''), password);
+      saveLocalWallet({ address, blob });
+      loginMode = 'unlock';
+      await completeWalletAuth(async (msg) => ({
+        address,
+        signature: window.KChatCrypto.signMessage(privHex, msg),
+      }));
+    } catch (e) {
+      loginStatus = e.message || '私钥导入失败';
+      loginStatusOk = false;
+    } finally {
+      loginBusy = false;
+      render();
+    }
+  }
+
+  async function createAndLoginLocalWallet(pw1, pw2) {
+    if (pw1.length < 8) {
+      loginStatus = '请设置至少 8 位本机钱包密码';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    if (pw1 !== pw2) {
+      loginStatus = '两次输入的密码不一致';
+      loginStatusOk = false;
+      render();
+      return;
+    }
+    loginBusy = true;
+    loginStatus = '正在本机生成 KChat 钱包并登录…';
+    loginStatusOk = true;
+    render();
+    try {
+      const privHex = window.KChatCrypto.generatePrivKeyHex();
+      const address = window.KChatCrypto.addressFromPrivKeyHex(privHex);
+      const blob = await window.KChatCrypto.encryptLocalKey(privHex, pw1);
+      saveLocalWallet({ address, blob });
+      loginMode = 'unlock';
+      // Auto-trigger .kcb encrypted backup download for safety
+      const kcbBytes = window.KChatCrypto.encryptKcbBackup(privHex, pw1, window.location.origin, DEFAULT_ORG_NO, 'desktop');
+      const url = URL.createObjectURL(new Blob([kcbBytes], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kchat-wallet-${address.slice(2, 8)}.kcb`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      await completeWalletAuth(async (msg) => ({
+        address,
+        signature: window.KChatCrypto.signMessage(privHex, msg),
+      }));
+    } catch (e) {
+      loginStatus = e.message || '创建钱包失败';
       loginStatusOk = false;
     } finally {
       loginBusy = false;
@@ -416,20 +533,70 @@
       <div class="login-shell">
         <div class="login-card">
           <img class="login-logo" src="/kchat/v1/auth/wallet/kchat.png" alt="KChat" />
-          <h1>KChat Web</h1>
-          <div class="login-sub">安全、极简的加密即时通讯与多链钱包</div>
-          <input id="in-org" class="login-input" value="${esc(orgNo)}" placeholder="组织号（默认 100001）" />
+          <h1>KChat</h1>
+          <div class="login-sub">仅支持 KChat 钱包签名登录</div>
+
           ${
-            extProvider
-              ? `<button id="btn-ext-login" class="login-btn primary" ${loginBusy ? 'disabled' : ''}>使用 ${esc(extName)} 插件一键登录</button>`
+            kchatExtProvider
+              ? `<button id="btn-ext-login" class="login-btn primary" style="margin-top:0;margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>使用 KChat Wallet 插件一键登录</button>`
               : ''
           }
-          <button id="btn-web-wallet-login" class="login-btn ${extProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
-            使用浏览器 KChat 钱包登录
-          </button>
+
+          <div class="login-tabs">
+            ${localWallet ? `<button class="login-tab ${loginMode === 'unlock' ? 'active' : ''}" data-lmode="unlock">本机密钥</button>` : ''}
+            <button class="login-tab ${loginMode === 'import_kcb' ? 'active' : ''}" data-lmode="import_kcb">导入 .kcb</button>
+            <button class="login-tab ${loginMode === 'import_key' ? 'active' : ''}" data-lmode="import_key">导入私钥</button>
+            <button class="login-tab ${loginMode === 'create' ? 'active' : ''}" data-lmode="create">创建钱包</button>
+          </div>
+
+          ${
+            loginMode === 'unlock' && localWallet
+              ? `
+            <div class="login-addr-pill">${esc(localWallet.address.slice(0, 10))}…${esc(localWallet.address.slice(-8))}</div>
+            <input id="in-unlock-pw" class="login-input" type="password" placeholder="输入本机钱包密码（桌面端授权密码）" autofocus />
+            <button id="btn-unlock-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+              ${loginBusy ? '正在解锁登录…' : '解锁并登录'}
+            </button>
+            <button id="btn-forget-local" class="login-link-btn">清除本机已保存密钥</button>`
+              : ''
+          }
+
+          ${
+            loginMode === 'import_kcb'
+              ? `
+            <input id="in-kcb-file" class="login-file" type="file" accept=".kcb,application/octet-stream" />
+            <input id="in-kcb-pw" class="login-input" type="password" placeholder="输入桌面端 .kcb 备份密码" />
+            <button id="btn-kcb-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+              ${loginBusy ? '正在解密登录…' : '导入 .kcb 密钥并登录'}
+            </button>`
+              : ''
+          }
+
+          ${
+            loginMode === 'import_key'
+              ? `
+            <input id="in-priv-hex" class="login-input" type="password" placeholder="输入 64 位十六进制私钥 (0x...)" />
+            <input id="in-priv-pw" class="login-input" type="password" placeholder="设置本机加密密码（至少 8 位）" />
+            <button id="btn-priv-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+              ${loginBusy ? '正在加密登录…' : '导入私钥并登录'}
+            </button>`
+              : ''
+          }
+
+          ${
+            loginMode === 'create'
+              ? `
+            <input id="in-new-pw1" class="login-input" type="password" placeholder="设置本机钱包密码（至少 8 位）" />
+            <input id="in-new-pw2" class="login-input" type="password" placeholder="确认钱包密码" />
+            <button id="btn-create-login" class="login-btn ${kchatExtProvider ? '' : 'primary'}" ${loginBusy ? 'disabled' : ''}>
+              ${loginBusy ? '正在创建并登录…' : '创建 KChat 钱包并下载 .kcb'}
+            </button>`
+              : ''
+          }
+
           <div class="login-status ${loginStatusOk ? 'ok' : ''}">${esc(loginStatus)}</div>
           <div class="login-footer">
-            下载桌面端 / Android / 浏览器插件：<a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer">GitHub Releases</a>
+            下载桌面端 / Android / KChat Wallet 插件：<a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer">GitHub Releases</a>
           </div>
         </div>
       </div>`;
@@ -772,12 +939,61 @@
 
   function bindEvents() {
     if (!session) {
-      const orgInput = document.getElementById('in-org');
-      if (orgInput) orgInput.oninput = () => { orgNo = orgInput.value; };
+      document.querySelectorAll('[data-lmode]').forEach((el) => {
+        el.onclick = () => {
+          loginMode = el.dataset.lmode;
+          loginStatus = '';
+          render();
+        };
+      });
       const btnExt = document.getElementById('btn-ext-login');
-      if (btnExt) btnExt.onclick = loginWithExtension;
-      const btnWeb = document.getElementById('btn-web-wallet-login');
-      if (btnWeb) btnWeb.onclick = loginWithWebWalletConsole;
+      if (btnExt) btnExt.onclick = loginWithKChatExtension;
+
+      const btnUnlock = document.getElementById('btn-unlock-login');
+      const inUnlockPw = document.getElementById('in-unlock-pw');
+      if (btnUnlock && inUnlockPw) {
+        btnUnlock.onclick = () => loginWithLocalPassword(inUnlockPw.value);
+        inUnlockPw.onkeydown = (ev) => {
+          if (ev.key === 'Enter' && !ev.isComposing) loginWithLocalPassword(inUnlockPw.value);
+        };
+      }
+      const btnForget = document.getElementById('btn-forget-local');
+      if (btnForget) {
+        btnForget.onclick = () => {
+          if (!window.confirm('确认清除浏览器中保存的加密密钥？（请确保已备份 .kcb 文件）')) return;
+          saveLocalWallet(null);
+          loginMode = 'import_kcb';
+          loginStatus = '';
+          render();
+        };
+      }
+
+      const btnKcb = document.getElementById('btn-kcb-login');
+      if (btnKcb) {
+        btnKcb.onclick = () => {
+          const f = document.getElementById('in-kcb-file')?.files?.[0];
+          const pw = document.getElementById('in-kcb-pw')?.value || '';
+          loginWithKcbImport(f, pw, pw);
+        };
+      }
+
+      const btnPriv = document.getElementById('btn-priv-login');
+      if (btnPriv) {
+        btnPriv.onclick = () => {
+          const hex = document.getElementById('in-priv-hex')?.value || '';
+          const pw = document.getElementById('in-priv-pw')?.value || '';
+          loginWithPrivateKeyImport(hex, pw);
+        };
+      }
+
+      const btnCreate = document.getElementById('btn-create-login');
+      if (btnCreate) {
+        btnCreate.onclick = () => {
+          const pw1 = document.getElementById('in-new-pw1')?.value || '';
+          const pw2 = document.getElementById('in-new-pw2')?.value || '';
+          createAndLoginLocalWallet(pw1, pw2);
+        };
+      }
       return;
     }
 
