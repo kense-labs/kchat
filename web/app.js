@@ -85,6 +85,8 @@
   let editingGroupNick = false;
   let confirmLeaveGroup = false;
   const blockedSet = new Set();
+  const onlineSet = new Set();
+  let lastOnlineSig = '';
   const groupMembersCache = new Map(); // group_id -> Array<{user_id, nickname, display_name, avatar}> | 'loading'
   const groupPickIds = new Set();
   let navTab = 'chats'; // chats | contacts | wallet
@@ -850,6 +852,36 @@
     }
   }
 
+  async function refreshOnlineStatus() {
+    const uids = new Set();
+    for (const c of conversations) {
+      if (c.channel_type === 1 && c.target_id) uids.add(c.target_id);
+    }
+    for (const f of friends) {
+      if (f.user_id) uids.add(f.user_id);
+    }
+    if (uids.size === 0) return false;
+    try {
+      const res = await api('/kchat/v1/users/onlinestatus', {
+        method: 'POST',
+        body: { user_ids: Array.from(uids) },
+      });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      const next = new Set();
+      for (const it of items) {
+        if (it?.is_online && it.user_id) next.add(it.user_id);
+      }
+      const sig = Array.from(next).sort().join(',');
+      if (sig === lastOnlineSig) return false;
+      lastOnlineSig = sig;
+      onlineSet.clear();
+      for (const u of next) onlineSet.add(u);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function bootstrapAuthed() {
     try {
       const [me] = await Promise.all([
@@ -857,6 +889,7 @@
         refreshContacts(),
         refreshConversations(),
       ]);
+      await refreshOnlineStatus();
       if (me) {
         if (me.nickname) session.nickname = me.nickname;
         if (me.avatar || me.user_portrait) session.avatar = me.avatar || me.user_portrait;
@@ -878,12 +911,15 @@
     pollTimer = setInterval(async () => {
       if (!session || document.hidden) return;
       try {
-        const convChanged = await refreshConversations();
+        const [convChanged, onlineChanged] = await Promise.all([
+          refreshConversations(),
+          refreshOnlineStatus(),
+        ]);
         let msgChanged = false;
         if (navTab === 'chats' && activeConv) {
           msgChanged = await refreshMessages(false);
         }
-        if (convChanged && !msgChanged && navTab === 'chats') {
+        if ((convChanged || onlineChanged) && !msgChanged && (navTab === 'chats' || navTab === 'contacts')) {
           render();
         }
       } catch {
@@ -1282,9 +1318,10 @@
         </div>`;
     }
     const title = resolveConvName(activeConv);
+    const peerOnline = activeConv.channel_type === 1 && onlineSet.has(activeConv.target_id);
     const subText = activeConv.channel_type === 2
       ? `${activeConv.member_count || ''} ${tr('位成员', 'members')}`.trim()
-      : tr('单聊', 'Direct chat');
+      : `<span class="presence-dot ${peerOnline ? 'online' : ''}"></span><span>${peerOnline ? tr('在线', 'Online') : tr('离线', 'Offline')}</span>`;
     const drawerMembers = activeConv.channel_type === 2 ? ensureGroupMembers(activeConv.target_id) : null;
     const convLive = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type) || activeConv;
     const isMuted = Boolean(convLive.is_muted);
@@ -1801,6 +1838,13 @@
                       </button>
                     </div>`
               }
+              <div class="profile-row">
+                <div class="profile-row-lbl">${tr('状态', 'Status')}</div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="presence-dot ${onlineSet.has(f.user_id) ? 'online' : ''}"></span>
+                  <span>${onlineSet.has(f.user_id) ? tr('在线', 'Online') : tr('离线', 'Offline')}</span>
+                </div>
+              </div>
               ${(() => {
                 const mutual = groups.filter((g) => {
                   const ms = groupMembersCache.get(g.group_id);
@@ -1919,9 +1963,10 @@
                 ? filteredFriends.map((f) => {
                     const disp = f.display_name || f.nickname || f.user_id;
                     const active = selectedContact?.kind === 'friend' && selectedContact.id === f.user_id;
+                    const onlineBadge = onlineSet.has(f.user_id) ? '<span class="avatar-online-dot"></span>' : '';
                     return `
                       <div class="conv-item ${active ? 'active' : ''}" data-pick-friend="${esc(f.user_id)}">
-                        ${renderAvatarHtml(f.user_id, disp, f.avatar || f.user_portrait || '', false, 'width:36px;height:36px;')}
+                        <div style="position:relative;flex-shrink:0">${renderAvatarHtml(f.user_id, disp, f.avatar || f.user_portrait || '', false, 'width:36px;height:36px;')}${onlineBadge}</div>
                         <div class="conv-meta"><div class="conv-name">${highlightText(disp, q)}</div></div>
                       </div>`;
                   }).join('') || `<div class="stage-sub" style="padding:14px 16px">${tr('暂无联系人', 'No contacts')}</div>`
