@@ -80,6 +80,15 @@
   let openPayCard = null; // { kind: 'redpacket'|'transfer', id, title, subtitle, amount, asset, sender }
   let forwardText = '';
   let profilePopoverOpen = false;
+  let sidebarWidth = (() => { const v = Number(localStorage.getItem('kchat_web_sidebar_w')); return v >= 210 && v <= 420 ? v : 256; })();
+  let composerHeight = (() => { const v = Number(localStorage.getItem('kchat_web_composer_h')); return v >= 96 && v <= 340 ? v : 112; })();
+
+  function applyLayoutVars() {
+    document.documentElement.style.setProperty('--sidebar-w', `${sidebarWidth}px`);
+    document.documentElement.style.setProperty('--composer-h', `${composerHeight}px`);
+  }
+  applyLayoutVars();
+
   let ctxMenu = null; // { kind: 'conv'|'msg', x, y, ... }
   let reactPickerMid = ''; // non-empty when emoji-popover is picking a reaction for a message
   const msgTranslations = new Map(); // msg_id -> { loading, text, error }
@@ -1795,6 +1804,7 @@
           </div>
           <button id="btn-jump-bottom" class="jump-bottom-pill">↓ ${tr('回到底部', 'Latest')}</button>
           <div class="composer-wrap" style="position:relative">
+            <div class="composer-resizer" id="composer-resizer" title="${tr('拖动调整输入框高度（双击重置）', 'Drag to resize (double-click to reset)')}"></div>
             ${
               replyTarget
                 ? `<div class="reply-bar">
@@ -2386,6 +2396,7 @@
                 : ''
             }
           </div>
+          <div class="sidebar-resizer" id="sidebar-resizer" title="${tr('拖动调整侧栏宽度（双击重置）', 'Drag to resize sidebar (double-click to reset)')}"></div>
         </section>
         <div class="${!mobileInContactDetail ? 'm-hide' : ''}" style="flex:1;display:flex;flex-direction:column;min-width:0;background:var(--stage-bg)">
           ${
@@ -2872,6 +2883,7 @@
                 <div class="list-scroll" id="conv-list-scroll">
                   ${renderConvListHtml()}
                 </div>
+                <div class="sidebar-resizer" id="sidebar-resizer" title="${tr('拖动调整侧栏宽度（双击重置）', 'Drag to resize sidebar (double-click to reset)')}"></div>
               </section>`
             : ''
         }
@@ -3358,6 +3370,68 @@
         render();
       };
     });
+
+    const sidebarResizer = document.getElementById('sidebar-resizer');
+    if (sidebarResizer) {
+      sidebarResizer.onpointerdown = (ev) => {
+        if (window.innerWidth <= 768) return;
+        ev.preventDefault();
+        const startX = ev.clientX;
+        const startW = sidebarWidth;
+        sidebarResizer.classList.add('dragging');
+        document.body.classList.add('resizing-col');
+        const onMove = (me) => {
+          const maxW = Math.min(440, Math.floor(window.innerWidth * 0.45));
+          sidebarWidth = Math.max(210, Math.min(maxW, Math.round(startW + (me.clientX - startX))));
+          applyLayoutVars();
+        };
+        const onUp = () => {
+          sidebarResizer.classList.remove('dragging');
+          document.body.classList.remove('resizing-col');
+          localStorage.setItem('kchat_web_sidebar_w', String(sidebarWidth));
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      };
+      sidebarResizer.ondblclick = () => {
+        sidebarWidth = 256;
+        localStorage.setItem('kchat_web_sidebar_w', String(sidebarWidth));
+        applyLayoutVars();
+      };
+    }
+
+    const composerResizer = document.getElementById('composer-resizer');
+    if (composerResizer) {
+      composerResizer.onpointerdown = (ev) => {
+        if (window.innerWidth <= 768) return;
+        ev.preventDefault();
+        const startY = ev.clientY;
+        const startH = composerHeight;
+        composerResizer.classList.add('dragging');
+        document.body.classList.add('resizing-row');
+        const onMove = (me) => {
+          const maxH = Math.min(360, Math.floor(window.innerHeight * 0.48));
+          composerHeight = Math.max(96, Math.min(maxH, Math.round(startH - (me.clientY - startY))));
+          applyLayoutVars();
+        };
+        const onUp = () => {
+          composerResizer.classList.remove('dragging');
+          document.body.classList.remove('resizing-row');
+          localStorage.setItem('kchat_web_composer_h', String(composerHeight));
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      };
+      composerResizer.ondblclick = () => {
+        composerHeight = 112;
+        localStorage.setItem('kchat_web_composer_h', String(composerHeight));
+        applyLayoutVars();
+      };
+    }
 
     const convSearchEl = document.getElementById('conv-search');
     if (convSearchEl) {
