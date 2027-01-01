@@ -138,10 +138,12 @@ fn pack_mobile_headers(headers: const u8[:], out: u8[>..]&) {
     var auth: u8[>..] = [];
     var app: u8[>..] = [];
     var tok: u8[>..] = [];
+    var inm: u8[>..] = [];
     extract_header_ci(headers, "authorization", auth);
     extract_header_ci(headers, "x-kchat-app", app);
     extract_header_ci(headers, "x-kchat-token", tok);
-    if app.len == 0 && tok.len == 0 {
+    extract_header_ci(headers, "if-none-match", inm);
+    if app.len == 0 && tok.len == 0 && inm.len == 0 {
         out.append(auth[..]);
         return;
     }
@@ -159,6 +161,11 @@ fn pack_mobile_headers(headers: const u8[:], out: u8[>..]&) {
         out.push(0x1e);
         out.append("x-kchat-token: ");
         out.append(tok[..]);
+    }
+    if inm.len > 0 {
+        out.push(0x1e);
+        out.append("If-None-Match: ");
+        out.append(inm[..]);
     }
 }
 
@@ -198,7 +205,13 @@ fn request(req: const http::Request&, resp: http::Response&, err: u8[>..]&) -> b
         let status = ffi::load_i32(sp);
         resp.status = status;
         if n < 0 || status <= 0 {
-            err.append("Mobile HTTPS request failed");
+            if status <= 0 && n > 0 {
+                let take = if n > 160 { 160 } else if n > cap { cap } else { n };
+                err.append("Mobile HTTPS: ");
+                err.append(buf[..take]);
+            } else {
+                err.append("Mobile HTTPS request failed");
+            }
             return false;
         }
         if n > 0 {
