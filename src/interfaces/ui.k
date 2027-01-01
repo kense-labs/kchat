@@ -8136,7 +8136,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                 let qw: f32 = if zh { 156.0 } else { 172.0 };
                                 let qh: f32 = 113.0;
                                 let qx = if sidebar - qw - 10.0 < 8.0 { 8.0 } else { sidebar - qw - 10.0 };
-                                let _ = ac.child(acp, kgpui::div(29000).absolute().inset(0.0).on_click(ACT_QUICK_CLOSE), "", "Dismiss");
+                                let _ = ac.child(acp, kgpui::div(29000).absolute().inset(0.0).occlude().on_click(ACT_QUICK_CLOSE), "", "Dismiss");
                                 let _ = ac.container(acp, elevate_popover(kgpui::div(29001).absolute().top(dp(qy, dpi)).left(dp(qx, dpi))
                                     .column(dp(2, dpi)).padding(dp(5, dpi), dp(5, dpi)).w(dp(qw, dpi)).h(dp(qh, dpi))
                                     .rounded(dp(8, dpi)).bg(kgpui::rgba(if p.dark { theme::hex(0x1b1b1f) } else { p.card })).outline(kgpui::rgba(popover_rim(p)), dp(1, dpi)).opacity(qa).occlude(), p.dark, dpi), "QuickMenu") { menu, mp =>
@@ -8606,7 +8606,7 @@ fn face_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatStat
     let base_h: f32 = if height >= 820 { 376.0 } else if height > 520 { 356.0 } else { 220.0 };
     let h = if max_h < 140.0 { 140.0 } else if base_h > max_h { max_h } else { base_h };
     let surf = if p.dark { theme::hex(0x1b1b1f) } else { p.card };
-    let _ = ui.child(parent, kgpui::div(24000).absolute().inset(0.0).on_click(ACT_FACE_DISMISS), "", "Dismiss");
+    let _ = ui.child(parent, kgpui::div(24000).absolute().inset(0.0).occlude().on_click(ACT_FACE_DISMISS), "", "Dismiss");
     let _ = ui.container(parent, elevate_popover(kgpui::div(24001).absolute().left(dp(x, dpi)).bottom(dp(bot, dpi))
         .w(dp(w, dpi)).h(dp(h, dpi)).column(0).rounded(dp(8, dpi)).bg(kgpui::rgba(surf))
         .outline(kgpui::rgba(popover_rim(p)), dp(1, dpi)).opacity(pa).occlude().on_click(ACT_FACE_PANEL), p.dark, dpi), "Emoji") { panel, pp =>

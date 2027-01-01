@@ -50,8 +50,27 @@
     { id: 'rose', color: '#b93c67', zh: '玫红', en: 'Rose' },
     { id: 'amber', color: '#955a08', zh: '琥珀', en: 'Amber' },
   ];
-  const QUICK_EMOJIS = ['👍', '😂', '❤️', '🔥', '🎉', '👏', '🙏', '😊', '😁', '😍', '🤔', '😎', '😭', '😅', '😮', '🤝', '👌', '💪', '🚀', '✨', '💯', '🧧', '💰', '💎', '✅', '⚡', '🌟', '🥳'];
+  const DESKTOP_EMOJIS = [
+    ['🙂','微笑 smile'],['🥺','委屈 please'],['😍','爱心喜欢 love'],['😳','发呆惊讶 blush'],['😎','酷墨镜 cool'],['😭','大哭 cry'],['😌','害羞安心 calm'],['🤐','闭嘴 zip'],['😴','睡觉 sleep'],['😫','大哭累 tired'],
+    ['😰','冷汗 sweat'],['😡','生气 angry'],['😉','眨眼 wink'],['😁','呲牙笑 grin'],['🤫','嘘 quiet'],['🙁','难过 sad'],['🙄','白眼 roll'],['😆','大笑 laugh'],['🥲','含泪笑 tear'],['🫢','捂嘴惊讶 gasp'],
+    ['😊','开心微笑 happy'],['😮','惊讶 wow'],['🤔','思考疑问 think'],['😒','无语 bored'],['😤','生气气愤 angry'],['😄','开心大笑 smile'],['😇','天使 angel'],['🤣','笑哭 lol'],['🤯','震惊 shock'],['🤨','疑问 doubt'],
+    ['😵','晕 dizzy'],['😱','惊恐 scream'],['💀','骷髅 skull'],['😔','失落 sad'],['🤗','拥抱 hug'],['😅','汗笑 sweat'],['😧','担心 worry'],['🥱','困 yawn'],['😬','尴尬 awkward'],['😚','亲亲 kiss'],
+    ['😏','坏笑 smirk'],['😑','无语 blank'],['😢','流泪 cry'],['😋','美味 yum'],['😘','飞吻 kiss'],['😥','伤心泪 tear'],['😀','笑 smile'],['😷','口罩 mask'],['😲','惊讶 surprise'],['😂','笑哭 joy'],
+    ['😨','害怕 scared'],['😞','难过 sad'],['😩','累 tired'],['🧐','观察 look'],['🤦','捂脸 facepalm'],['😜','吐舌 wink'],['😐','无语 neutral'],['😪','困 sleep'],['🤤','流口水 hungry'],['🥳','庆祝 party'],
+    ['👍','赞棒好 thumbs up like'],['👌','好的 ok'],['👏','鼓掌 clap'],['🙏','谢谢祈祷 thanks'],['🙌','举手庆祝 cheer'],['✌️','胜利耶 peace'],['👋','再见 hi wave'],['💪','加油肌肉 strong'],['👊','拳头 fist'],['🤞','好运 luck'],
+    ['😈','恶魔 devil'],['🤩','崇拜星星 star'],['🥰','喜欢爱 love'],['😻','猫爱 cat'],['😹','猫笑哭 cat'],['🙈','捂脸 monkey'],['🐶','狗 dog'],['🐱','猫 cat'],['🐼','熊猫 panda'],['🐰','兔子 rabbit'],
+    ['❤️','红心爱 heart'],['💔','心碎 broken'],['💕','心爱 love'],['💯','满分 100'],['🔥','火 hot fire'],['🌹','玫瑰花 rose'],['🌞','太阳 sun'],['🌙','月亮 moon'],['⭐','星星 star'],['🌈','彩虹 rainbow'],
+    ['🎉','庆祝礼花 party'],['🎁','礼物 gift'],['🎂','生日蛋糕 cake'],['🍰','蛋糕 cake'],['🍻','啤酒干杯 beer'],['☕','咖啡 coffee'],['🍉','西瓜 melon'],['🍎','苹果 apple'],['🍔','汉堡 burger'],['🍕','披萨 pizza'],
+    ['💡','灯泡 idea'],['🚀','火箭 rocket'],['🏆','奖杯 trophy'],['⚡','闪电 lightning'],['✅','对勾 ok'],['❌','错误 no'],['❓','问号 question'],['💬','消息 chat'],['📌','置顶 pin'],['⏰','闹钟 clock'],
+    ['🥹','感动泪目 holding tears'],['🫠','融化尴尬 melting'],['🫡','敬礼收到 salute'],['🤭','偷笑 giggle'],['🤓','极客 nerd'],['🤪','搞怪 zany'],['🤑','财迷 money'],['🤠','牛仔 cowboy'],['🤡','小丑 clown'],['🤖','机器人 bot'],
+    ['👎','踩 thumbs down'],['🤝','握手 handshake'],['🫶','比心 heart hands'],['👀','围观 eyes'],['🤷','摊手 shrug'],['🧠','大脑 brain'],['✨','闪亮 sparkles'],['💎','钻石 diamond'],['👑','皇冠 crown'],['🧧','红包 red packet'],
+    ['💰','钱袋 money'],['💻','电脑 laptop'],['📱','手机 phone'],['📈','上涨 chart'],['🔒','安全 lock'],['🔑','钥匙 key'],['🐛','缺陷 bug'],['📦','发布 package'],['🎵','音乐 music'],['🌟','闪耀 star'],
+  ];
   let emojiOpen = false;
+  let emojiTab = 1; // 0: search, 1: all, 2: favorites, 3: edit favorites
+  let emojiQuery = '';
+  let recentEmojis = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_recent_emoji') || '[]'); } catch { return []; } })();
+  let favEmojis = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_fav_emoji') || '["👍","😂","❤️","🔥","🎉","🙏","👌","🚀"]'); } catch { return ['👍','😂','❤️','🔥']; } })();
   let inspectorOpen = false;
   let editingRemark = false;
   let confirmRemoveFriend = '';
@@ -1326,9 +1345,65 @@
             }
             ${
               emojiOpen
-                ? `<div class="emoji-popover" id="emoji-popover">
-                    ${QUICK_EMOJIS.map((em) => `<button class="emoji-cell" data-insert-emoji="${em}">${em}</button>`).join('')}
-                  </div>`
+                ? (() => {
+                    const isFiltering = emojiTab === 0 || emojiQuery.trim().length > 0;
+                    const q = emojiQuery.trim().toLowerCase();
+                    const list = !isFiltering && emojiTab === 2
+                      ? favEmojis.map((em) => [em, ''])
+                      : DESKTOP_EMOJIS.filter(([em, term]) => !q || em.includes(q) || term.toLowerCase().includes(q));
+                    const heading = isFiltering
+                      ? tr('搜索结果', 'Results')
+                      : emojiTab === 2
+                        ? tr('收藏的表情', 'Favorites')
+                        : emojiTab === 3
+                          ? tr('点击表情添加或取消收藏', 'Choose favorites')
+                          : tr('所有表情', 'All emoji');
+                    return `
+                      <div class="emoji-scrim" id="emoji-scrim"></div>
+                      <div class="emoji-popover" id="emoji-popover">
+                        ${
+                          emojiTab !== 3
+                            ? `<div class="emoji-search-bar">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-sub);flex-shrink:0"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                                <input id="emoji-search-in" value="${esc(emojiQuery)}" placeholder="${tr('搜索全部表情…', 'Search all emoji…')}" />
+                                ${emojiQuery ? '<button id="emoji-search-clear" class="pay-close-x" style="width:20px;height:20px;font-size:13px">×</button>' : ''}
+                              </div>`
+                            : ''
+                        }
+                        <div class="emoji-scroll">
+                          ${
+                            !isFiltering && emojiTab === 1 && recentEmojis.length > 0
+                              ? `<div class="emoji-sec-hdr"><span>${tr('最近使用', 'Recently used')}</span></div>
+                                 <div class="emoji-grid">${recentEmojis.slice(0, 9).map((em) => `<button class="emoji-cell" data-insert-emoji="${em}">${em}</button>`).join('')}</div>`
+                              : ''
+                          }
+                          <div class="emoji-sec-hdr">
+                            <span>${heading}</span>
+                            ${
+                              !isFiltering && emojiTab >= 2
+                                ? `<button id="emoji-fav-edit" class="btn btn-secondary" style="height:24px;padding:0 10px;font-size:11.5px">${emojiTab === 2 ? tr('编辑', 'Edit') : tr('完成', 'Done')}</button>`
+                                : ''
+                            }
+                          </div>
+                          ${
+                            list.length === 0
+                              ? `<div style="text-align:center;color:var(--text-sub);padding:28px 0;font-size:13px">${emojiTab === 2 ? tr('点击编辑添加常用表情', 'Click Edit to add favorites') : tr('没有找到相关表情', 'No matches')}</div>`
+                              : `<div class="emoji-grid">${list.map(([em]) => `<button class="emoji-cell ${emojiTab === 3 && favEmojis.includes(em) ? 'fav-on' : ''}" data-insert-emoji="${em}">${em}</button>`).join('')}</div>`
+                          }
+                        </div>
+                        <div class="emoji-tabs">
+                          <button class="emoji-tab-btn ${emojiTab === 0 ? 'active' : ''}" data-emoji-tab="0" title="${tr('搜索', 'Search')}">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                          </button>
+                          <button class="emoji-tab-btn ${emojiTab === 1 ? 'active' : ''}" data-emoji-tab="1" title="${tr('表情', 'Emoji')}">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                          </button>
+                          <button class="emoji-tab-btn ${emojiTab >= 2 ? 'active' : ''}" data-emoji-tab="2" title="${tr('收藏', 'Favorites')}">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                          </button>
+                        </div>
+                      </div>`;
+                  })()
                 : ''
             }
             <div class="composer-card">
@@ -2709,12 +2784,51 @@
       btnEmoji.onclick = (ev) => {
         ev.stopPropagation();
         emojiOpen = !emojiOpen;
+        if (emojiOpen) { emojiTab = 1; emojiQuery = ''; }
         render();
       };
     }
+    const emojiScrim = document.getElementById('emoji-scrim');
+    if (emojiScrim) {
+      emojiScrim.onclick = () => { emojiOpen = false; render(); };
+    }
+    const emojiSearchIn = document.getElementById('emoji-search-in');
+    if (emojiSearchIn) {
+      emojiSearchIn.oninput = () => {
+        emojiQuery = emojiSearchIn.value;
+        render();
+        const el = document.getElementById('emoji-search-in');
+        if (el) { el.focus(); el.setSelectionRange(emojiQuery.length, emojiQuery.length); }
+      };
+    }
+    const emojiSearchClear = document.getElementById('emoji-search-clear');
+    if (emojiSearchClear) {
+      emojiSearchClear.onclick = () => { emojiQuery = ''; render(); document.getElementById('emoji-search-in')?.focus(); };
+    }
+    const emojiFavEdit = document.getElementById('emoji-fav-edit');
+    if (emojiFavEdit) {
+      emojiFavEdit.onclick = () => { emojiTab = emojiTab === 2 ? 3 : 2; render(); };
+    }
+    document.querySelectorAll('[data-emoji-tab]').forEach((el) => {
+      el.onclick = () => {
+        emojiTab = Number(el.dataset.emojiTab) || 0;
+        if (emojiTab !== 0) emojiQuery = '';
+        render();
+        if (emojiTab === 0) document.getElementById('emoji-search-in')?.focus();
+      };
+    });
     document.querySelectorAll('[data-insert-emoji]').forEach((el) => {
       el.onclick = () => {
         const em = el.dataset.insertEmoji || '';
+        if (emojiTab === 3) {
+          if (favEmojis.includes(em)) favEmojis = favEmojis.filter((x) => x !== em);
+          else favEmojis = [em, ...favEmojis];
+          localStorage.setItem('kchat_web_fav_emoji', JSON.stringify(favEmojis));
+          render();
+          return;
+        }
+        recentEmojis = [em, ...recentEmojis.filter((x) => x !== em)].slice(0, 18);
+        localStorage.setItem('kchat_web_recent_emoji', JSON.stringify(recentEmojis));
         emojiOpen = false;
         render();
         const inp = document.getElementById('msg-input');
@@ -3138,6 +3252,19 @@
       };
     }
   }
+
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    if (emojiOpen || quickMenuOpen || profilePopoverOpen || modal || chatSearchOpen) {
+      emojiOpen = false;
+      quickMenuOpen = false;
+      profilePopoverOpen = false;
+      modal = null;
+      chatSearchOpen = false;
+      chatSearchQuery = '';
+      render();
+    }
+  });
 
   render();
   if (session) bootstrapAuthed();
