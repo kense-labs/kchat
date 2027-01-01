@@ -69,7 +69,7 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 24042 { return "M12 21L3 12C-1 5 6 0 12 6C18 0 25 5 21 12Z"; }
     if id == 202 || id == 311 || id == 24040 || id == 916 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     if id == 210 { return "M12 6V18M6 12H18"; }
-    if id == 224 { return "M16 16L22 22M18 10C18 20.7 2 20.7 2 10C2 -0.7 18 -0.7 18 10Z"; }
+    if id == 224 { return "M18 11A7 7 0 1 1 4 11A7 7 0 1 1 18 11ZM16.65 16.65L21 21"; }
     if id == 247 { return "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22"; }
     if id == 248 { return "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"; }
     // Voice message and dictation have distinct silhouettes at toolbar size.
@@ -78,7 +78,7 @@ fn path_data(id: i64) -> const u8[:] {
     // 250 / 557: Microphone (WeChat / KCode voice dictation & Voice settings)
     if id == 250 || id == 557 { return "M12 2.5A3.2 3.2 0 0 1 15.2 5.7V11.3A3.2 3.2 0 0 1 8.8 11.3V5.7A3.2 3.2 0 0 1 12 2.5ZM5.5 11.2A6.5 6.5 0 0 0 18.5 11.2M12 17.7V21.5M8.5 21.5H15.5"; }
     if id == 252 { return "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM3 8Q12 13 21 8M14 11A2 2 0 1 1 10 11A2 2 0 1 1 14 11Z"; }
-    if id == 227 { return "M3 12H3.8M11.6 12H12.4M20.2 12H21"; }
+    if id == 227 { return "M7.65 12A1.65 1.65 0 1 1 4.35 12A1.65 1.65 0 1 1 7.65 12ZM13.65 12A1.65 1.65 0 1 1 10.35 12A1.65 1.65 0 1 1 13.65 12ZM19.65 12A1.65 1.65 0 1 1 16.35 12A1.65 1.65 0 1 1 19.65 12Z"; }
     // Menu & action vector icons (901..916)
     // 901: New group (two users)
     if id == 901 { return "M12 8A3.5 3.5 0 1 1 5 8A3.5 3.5 0 1 1 12 8ZM2 19.5C2 14.2 15 14.2 15 19.5M18 9.2A2.8 2.8 0 1 1 15 6.4M16.5 14.5C19.8 14.8 22 16.5 22 19.5"; }
@@ -268,10 +268,10 @@ fn load_icons(images: desktop::Images&) -> bool {
                         if !mask.stroke_svg(moon, 4.4) { return false; }
                     } else if id == 967 || id == 973 {
                         if !mask.fill_svg(path, kgpui::FillRule.EvenOdd) { return false; }
-                    } else if id == 972 {
+                    } else if id == 972 || id == 227 {
                         if !mask.fill_svg(path) { return false; }
                     } else {
-                        let sw: f32 = if id == 227 { 8.6 }
+                        let sw: f32 = if id == 224 { 5.4 }
                             else if id == 2701 { 2.4 }
                             else if id == 926 { 5.8 }
                             else if id == 925 { 5.0 }
