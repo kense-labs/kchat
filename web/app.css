@@ -1990,7 +1990,7 @@ html, body, #app {
   transition: transform var(--dur-instant) var(--ease-spring);
 }
 
-.msg-row {
+.msg-row.is-new {
   animation: kuiFadeUp var(--dur-fast) var(--ease-spring) both;
 }
 
@@ -2004,12 +2004,6 @@ html, body, #app {
 
 .modal {
   animation: kuiModal var(--dur-smooth) var(--ease-spring) both;
-}
-
-.wallet-inner > *,
-.settings-section,
-.profile-card {
-  animation: kuiFadeUp var(--dur-fast) var(--ease-spring) both;
 }
 
 /* Emoji Popover (Desktop face_panel style) */

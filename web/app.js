@@ -650,26 +650,39 @@
     return `[${type || '消息'}]`;
   }
 
+  let lastConvSig = '';
+  const seenMsgIds = new Set();
+
   async function refreshConversations() {
     const data = await api('/kchat/v1/web/conversations');
-    conversations = Array.isArray(data?.items) ? data.items : [];
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const sig = items.map((c) => `${c.target_id}:${c.channel_type}:${c.sort_time}:${c.unread_count}:${c.is_top}:${c.is_muted}:${c.latest_msg_content}`).join('|');
+    conversations = items;
+    if (sig !== lastConvSig) {
+      lastConvSig = sig;
+      return true;
+    }
+    return false;
   }
 
   async function refreshMessages(scrollBottom = false) {
-    if (!activeConv) return;
+    if (!activeConv) return false;
     const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(activeConv.target_id)}&channel_type=${activeConv.channel_type}&limit=60`;
     const data = await api(url);
     const items = Array.isArray(data?.items) ? data.items.slice().reverse() : [];
     const prevLast = messages[messages.length - 1]?.msg_id;
+    const prevLen = messages.length;
     messages = items;
     const newLast = messages[messages.length - 1]?.msg_id;
-    if (scrollBottom || newLast !== prevLast) {
+    if (scrollBottom || newLast !== prevLast || items.length !== prevLen) {
       render();
       requestAnimationFrame(() => {
         const box = document.getElementById('msg-scroll');
         if (box) box.scrollTop = box.scrollHeight;
       });
+      return true;
     }
+    return false;
   }
 
   async function refreshContacts() {
@@ -732,10 +745,12 @@
     pollTimer = setInterval(async () => {
       if (!session || document.hidden) return;
       try {
-        await refreshConversations();
+        const convChanged = await refreshConversations();
+        let msgChanged = false;
         if (navTab === 'chats' && activeConv) {
-          await refreshMessages(false);
-        } else {
+          msgChanged = await refreshMessages(false);
+        }
+        if (convChanged && !msgChanged && navTab === 'chats') {
           render();
         }
       } catch {
@@ -1092,9 +1107,11 @@
     const receiptHtml = m.is_own
       ? `<span>·</span><span>${m.is_read ? tr('✓ 已读', '✓ Read') : tr('✓ 已送达', '✓ Sent')}</span>`
       : '';
+    const isNew = m.msg_id && !seenMsgIds.has(m.msg_id);
+    if (m.msg_id) seenMsgIds.add(m.msg_id);
     return `
       ${dividerHtml}
-      <div class="msg-row ${m.is_own ? 'own' : ''}">
+      <div class="msg-row ${m.is_own ? 'own' : ''} ${isNew ? 'is-new' : ''}">
         ${avHtml}
         <div class="msg-col">
           ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(senderDisplay)}</div>` : ''}
@@ -2038,8 +2055,31 @@
   }
 
   function render() {
+    const prevScroll = document.getElementById('msg-scroll')?.scrollTop;
+    const prevListScroll = document.querySelector('.list-scroll')?.scrollTop;
+    const prevInput = document.getElementById('msg-input');
+    const draftVal = prevInput ? prevInput.value : null;
+    const draftFocused = prevInput && document.activeElement === prevInput;
     applyTheme();
     appEl.innerHTML = session ? renderApp() : renderLogin();
+    if (prevScroll != null) {
+      const box = document.getElementById('msg-scroll');
+      if (box) box.scrollTop = prevScroll;
+    }
+    if (prevListScroll != null) {
+      const lbox = document.querySelector('.list-scroll');
+      if (lbox) lbox.scrollTop = prevListScroll;
+    }
+    if (draftVal) {
+      const inp = document.getElementById('msg-input');
+      if (inp) {
+        inp.value = draftVal;
+        if (draftFocused) {
+          inp.focus();
+          inp.setSelectionRange(draftVal.length, draftVal.length);
+        }
+      }
+    }
     bindEvents();
     if (!session) mountHeatPills();
     else stopHeatPills();
