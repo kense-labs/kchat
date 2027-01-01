@@ -1350,7 +1350,7 @@ fn test_android_text_input() {
     mobile_ui_chat::measure_message(ui, 0, "a longer edited message", 15, 320, w, h);
     assert(h == initial_h);
     mobile_ui_chat::measure_message(ui, 64, "first\nsecond", 15, 320, w, h);
-    assert(h > initial_h && ui.chat_measures.len == 64);
+    assert(h > initial_h && ui.chat_measures.len == 256);
     mobile_ui_chat::measure_message(ui, 0, "short", 20, 320, w, h);
     assert(h > initial_h);
 }

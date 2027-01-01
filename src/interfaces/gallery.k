@@ -65,11 +65,16 @@ fn mask(bytes: u8[:], w: i64, h: i64, avatar: bool) {
 // Suppress the fallback colored monogram tile (or inner group mosaic tiles) once a real portrait
 // texture is loaded, preventing 1px colored border/corner bleed or mosaic peek-through.
 fn suppress_avatar_backdrop(scene: kgpui::Scene&, box: kgpui::Rect) {
+    let bx0 = box.x - 1.0;
+    let by0 = box.y - 1.0;
+    let bx1 = box.x + box.w + 1.0;
+    let by1 = box.y + box.h + 1.0;
+    let max_w = box.w + 2.0;
+    let max_h = box.h + 2.0;
     for k in scene.commands.len {
         let cr = scene.commands[k].rect;
-        if cr.w <= 0.0 || cr.h <= 0.0 { continue; }
-        if cr.x < box.x - 1.0 || cr.y < box.y - 1.0 ||
-           cr.x + cr.w > box.x + box.w + 1.0 || cr.y + cr.h > box.y + box.h + 1.0 { continue; }
+        if cr.w <= 0.0 || cr.h <= 0.0 || cr.w > max_w || cr.h > max_h { continue; }
+        if cr.x < bx0 || cr.y < by0 || cr.x + cr.w > bx1 || cr.y + cr.h > by1 { continue; }
         match scene.commands[k].paint {
             Fill _ => { scene.commands[k].opacity = 0.0; },
             Text _ => { scene.commands[k].opacity = 0.0; },

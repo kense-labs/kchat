@@ -47,6 +47,7 @@ struct RedPacketRecord {
 
 struct ClaimRecord {
     claimer_id:   u8[..128] = "",
+    claimer_name: u8[..128] = "",
     amount_minor: i64       = 0,
     is_best_luck: bool      = false,
     claimed_time: i64       = 0,
@@ -364,7 +365,7 @@ fn create_transfer_atomic(db: const kboot_orm::Db&, app_key: const u8[:], sender
     let exp = now + eff_ttl;
 
     let st_ins, eins = kboot_orm::db_prepare(db,
-        "INSERT INTO crypto_transfers(app_key,transfer_id,client_tx_id,sender_id,recipient_id,asset,amount_minor,memo,status,msg_id,created_time,expires_time,settled_time) VALUES(?,?,?,?,?,?,?,?,0,'',?,?,0)");
+        "INSERT INTO crypto_transfers(app_key,transfer_id,client_tx_id,sender_id,recipient_id,asset,amount_minor,memo,status,msg_id,created_time,expires_time,settled_time) VALUES(?,?,?,?,?,?,?,?,0,'',?,?,0) ON CONFLICT DO NOTHING RETURNING 1");
     if !eins.is_ok() { return -1; }
     let _ = kboot_orm::sqlite_bind_text(st_ins, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st_ins, 2, tid[..]);
@@ -376,9 +377,26 @@ fn create_transfer_atomic(db: const kboot_orm::Db&, app_key: const u8[:], sender
     let _ = kboot_orm::sqlite_bind_text(st_ins, 8, memo);
     let _ = kboot_orm::sqlite_bind_int(st_ins, 9, now);
     let _ = kboot_orm::sqlite_bind_int(st_ins, 10, exp);
-    let ok_ins = kboot_orm::sqlite_step(st_ins) == kboot_orm::SQLITE_DONE;
+    let ok_ins = kboot_orm::sqlite_step(st_ins) == kboot_orm::SQLITE_ROW;
     kboot_orm::sqlite_finalize(st_ins);
-    if !ok_ins { return -1; }
+    if !ok_ins {
+        if client_tx_id.len > 0 {
+            let _ = kboot_orm::db_rollback(db);
+            committed = true;
+            let std2, ed2 = kboot_orm::db_prepare(db,
+                "SELECT transfer_id,client_tx_id,sender_id,recipient_id,asset,amount_minor,memo,status,msg_id,created_time,expires_time,settled_time FROM crypto_transfers WHERE app_key=? AND sender_id=? AND client_tx_id=? LIMIT 1");
+            if ed2.is_ok() {
+                let _ = kboot_orm::sqlite_bind_text(std2, 1, app_key);
+                let _ = kboot_orm::sqlite_bind_text(std2, 2, sender_id);
+                let _ = kboot_orm::sqlite_bind_text(std2, 3, client_tx_id);
+                let dup2 = kboot_orm::sqlite_step(std2) == kboot_orm::SQLITE_ROW;
+                if dup2 { load_transfer_row(std2, out); }
+                kboot_orm::sqlite_finalize(std2);
+                if dup2 { return 1; }
+            }
+        }
+        return -1;
+    }
 
     if !append_ledger_in_tx(db, app_key, sender_id, asset, "transfer_send_lock", tid[..], -amount_minor, amount_minor, now) {
         return -1;
@@ -573,7 +591,7 @@ fn create_red_packet_atomic(db: const kboot_orm::Db&, app_key: const u8[:], send
     let exp = now + eff_ttl;
 
     let st_ins, eins = kboot_orm::db_prepare(db,
-        "INSERT INTO red_packets(app_key,packet_id,client_tx_id,sender_id,target_id,channel_type,kind,asset,total_minor,remaining_minor,total_count,claimed_count,greeting,status,msg_id,created_time,expires_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,0,'',?,?)");
+        "INSERT INTO red_packets(app_key,packet_id,client_tx_id,sender_id,target_id,channel_type,kind,asset,total_minor,remaining_minor,total_count,claimed_count,greeting,status,msg_id,created_time,expires_time) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,0,'',?,?) ON CONFLICT DO NOTHING RETURNING 1");
     if !eins.is_ok() { return -1; }
     let _ = kboot_orm::sqlite_bind_text(st_ins, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st_ins, 2, pid[..]);
@@ -589,9 +607,26 @@ fn create_red_packet_atomic(db: const kboot_orm::Db&, app_key: const u8[:], send
     let _ = kboot_orm::sqlite_bind_text(st_ins, 12, greeting);
     let _ = kboot_orm::sqlite_bind_int(st_ins, 13, now);
     let _ = kboot_orm::sqlite_bind_int(st_ins, 14, exp);
-    let ok_ins = kboot_orm::sqlite_step(st_ins) == kboot_orm::SQLITE_DONE;
+    let ok_ins = kboot_orm::sqlite_step(st_ins) == kboot_orm::SQLITE_ROW;
     kboot_orm::sqlite_finalize(st_ins);
-    if !ok_ins { return -1; }
+    if !ok_ins {
+        if client_tx_id.len > 0 {
+            let _ = kboot_orm::db_rollback(db);
+            committed = true;
+            let std2, ed2 = kboot_orm::db_prepare(db,
+                "SELECT packet_id,client_tx_id,sender_id,target_id,channel_type,kind,asset,total_minor,remaining_minor,total_count,claimed_count,greeting,status,msg_id,created_time,expires_time FROM red_packets WHERE app_key=? AND sender_id=? AND client_tx_id=? LIMIT 1");
+            if ed2.is_ok() {
+                let _ = kboot_orm::sqlite_bind_text(std2, 1, app_key);
+                let _ = kboot_orm::sqlite_bind_text(std2, 2, sender_id);
+                let _ = kboot_orm::sqlite_bind_text(std2, 3, client_tx_id);
+                let dup2 = kboot_orm::sqlite_step(std2) == kboot_orm::SQLITE_ROW;
+                if dup2 { load_packet_row(std2, out); }
+                kboot_orm::sqlite_finalize(std2);
+                if dup2 { return 1; }
+            }
+        }
+        return -1;
+    }
 
     if !append_ledger_in_tx(db, app_key, sender_id, asset, "red_packet_send_lock", pid[..], -total_minor, total_minor, now) {
         return -1;
@@ -682,7 +717,7 @@ fn claim_red_packet_atomic(db: const kboot_orm::Db&, app_key: const u8[:], packe
     let _ = kboot_orm::sqlite_bind_int(st_u, 7, out_pkt.remaining_minor);
     let ok_u = kboot_orm::sqlite_step(st_u) == kboot_orm::SQLITE_ROW;
     kboot_orm::sqlite_finalize(st_u);
-    if !ok_u { return 3; }
+    if !ok_u { return 5; }
 
     let st_ci, eci = kboot_orm::db_prepare(db,
         "INSERT INTO red_packet_claims(app_key,packet_id,claimer_id,amount_minor,is_best_luck,claimed_time) VALUES(?,?,?,?,0,?)");
@@ -763,35 +798,43 @@ fn claim_red_packet_atomic(db: const kboot_orm::Db&, app_key: const u8[:], packe
 fn list_packet_claims(db: const kboot_orm::Db&, app_key: const u8[:], packet_id: const u8[:], out: ClaimRecord[>..]&) {
     out.clear();
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT claimer_id, amount_minor, is_best_luck, claimed_time FROM red_packet_claims WHERE app_key=? AND packet_id=? ORDER BY claimed_time ASC");
+        "SELECT c.claimer_id, COALESCE(u.nickname, ''), c.amount_minor, c.is_best_luck, c.claimed_time FROM red_packet_claims c LEFT JOIN users u ON u.app_key=c.app_key AND u.user_id=c.claimer_id WHERE c.app_key=? AND c.packet_id=? ORDER BY c.claimed_time ASC");
     if !err.is_ok() { return; }
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, packet_id);
     var uid: u8[>..] = [];
+    var uname: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         var r = ClaimRecord { .. };
         copy_col(st, 0, uid);
+        copy_col(st, 1, uname);
         set128(r.claimer_id, uid[..]);
-        r.amount_minor = kboot_orm::sqlite_col_int(st, 1);
-        r.is_best_luck = kboot_orm::sqlite_col_int(st, 2) != 0;
-        r.claimed_time = kboot_orm::sqlite_col_int(st, 3);
+        set128(r.claimer_name, uname[..]);
+        r.amount_minor = kboot_orm::sqlite_col_int(st, 2);
+        r.is_best_luck = kboot_orm::sqlite_col_int(st, 3) != 0;
+        r.claimed_time = kboot_orm::sqlite_col_int(st, 4);
         out.push(r);
     }
     kboot_orm::sqlite_finalize(st);
 }
 
 // Sweep expired transfers and red packets (up to 32 each per pass) and refund locked funds atomically.
-fn sweep_expired(db: const kboot_orm::Db&, now: i64, notices: ExpiredNotice[>..]&) -> i64 {
+fn sweep_expired(db: const kboot_orm::Db&, now: i64, notices: ExpiredNotice[>..]&, app_key_filter: const u8[:] = "") -> i64 {
     notices.clear();
     var refunded: i64 = 0;
 
     // 1. Expired transfers
     var exp_tids: u8[>..] = [];
     var exp_tapps: u8[>..] = [];
-    let st_t, et = kboot_orm::db_prepare(db,
-        "SELECT app_key, transfer_id FROM crypto_transfers WHERE status=0 AND expires_time<=? LIMIT 32");
+    let sql_t = if app_key_filter.len > 0 {
+        "SELECT app_key, transfer_id FROM crypto_transfers WHERE status=0 AND expires_time<=? AND app_key=? LIMIT 32"
+    } else {
+        "SELECT app_key, transfer_id FROM crypto_transfers WHERE status=0 AND expires_time<=? LIMIT 32"
+    };
+    let st_t, et = kboot_orm::db_prepare(db, sql_t);
     if et.is_ok() {
         let _ = kboot_orm::sqlite_bind_int(st_t, 1, now);
+        if app_key_filter.len > 0 { let _ = kboot_orm::sqlite_bind_text(st_t, 2, app_key_filter); }
         var ak: u8[>..] = [];
         var id: u8[>..] = [];
         while kboot_orm::sqlite_step(st_t) == kboot_orm::SQLITE_ROW {
@@ -864,10 +907,15 @@ fn sweep_expired(db: const kboot_orm::Db&, now: i64, notices: ExpiredNotice[>..]
     // 2. Expired red packets
     var exp_pids: u8[>..] = [];
     var exp_papps: u8[>..] = [];
-    let st_p, ep = kboot_orm::db_prepare(db,
-        "SELECT app_key, packet_id FROM red_packets WHERE status=0 AND expires_time<=? LIMIT 32");
+    let sql_p = if app_key_filter.len > 0 {
+        "SELECT app_key, packet_id FROM red_packets WHERE status=0 AND expires_time<=? AND app_key=? LIMIT 32"
+    } else {
+        "SELECT app_key, packet_id FROM red_packets WHERE status=0 AND expires_time<=? LIMIT 32"
+    };
+    let st_p, ep = kboot_orm::db_prepare(db, sql_p);
     if ep.is_ok() {
         let _ = kboot_orm::sqlite_bind_int(st_p, 1, now);
+        if app_key_filter.len > 0 { let _ = kboot_orm::sqlite_bind_text(st_p, 2, app_key_filter); }
         var ak: u8[>..] = [];
         var id: u8[>..] = [];
         while kboot_orm::sqlite_step(st_p) == kboot_orm::SQLITE_ROW {
@@ -893,10 +941,12 @@ fn sweep_expired(db: const kboot_orm::Db&, now: i64, notices: ExpiredNotice[>..]
             var rec = RedPacketRecord { .. };
             if find_red_packet(db, ak, pid, rec) && rec.status == server_pay::RP_OPEN && now >= rec.expires_time {
                 let stu, eu = kboot_orm::db_prepare(db,
-                    "UPDATE red_packets SET status=2, remaining_minor=0 WHERE app_key=? AND packet_id=? AND status=0 RETURNING 1");
+                    "UPDATE red_packets SET status=2, remaining_minor=0 WHERE app_key=? AND packet_id=? AND status=0 AND remaining_minor=? AND claimed_count=? RETURNING 1");
                 if eu.is_ok() {
                     let _ = kboot_orm::sqlite_bind_text(stu, 1, ak);
                     let _ = kboot_orm::sqlite_bind_text(stu, 2, pid);
+                    let _ = kboot_orm::sqlite_bind_int(stu, 3, rec.remaining_minor);
+                    let _ = kboot_orm::sqlite_bind_int(stu, 4, rec.claimed_count);
                     let ok = kboot_orm::sqlite_step(stu) == kboot_orm::SQLITE_ROW;
                     kboot_orm::sqlite_finalize(stu);
                     if ok {

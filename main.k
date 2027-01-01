@@ -1170,6 +1170,8 @@ fn main() {
     var staged_blocked_seq:  i64                          = 0;
     var staged_sessions:     api_client::SessionItem[>..] = [];
     var staged_sessions_seq: i64                          = 0;
+    var staged_pay_ledger:   chat_state::PayLedgerItem[>..] = [];
+    var staged_pay_seq:      i64                          = 0;
     var staged_friends:      api_client::UserItem[>..]    = [];
     var staged_requests:     api_client::UserItem[>..]    = [];
     var staged_contacts_seq: i64                          = 0;
@@ -2108,8 +2110,8 @@ fn main() {
                 st.hover_msg_id = new_hov;
                 changed = true;
             }
-            let any_modal_cur = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv);
-            let popover_blocks_ibeam = !any_modal_cur && (st.quick_open || st.screenshot_menu_open || st.menu_target.len > 0 || st.message_menu.len > 0 || st.mention_start >= 0 || st.update_popover_open);
+            let any_modal_cur = st.modal != chat_state::MODAL_NONE || (st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv) || st.confirm_exit;
+            let popover_blocks_ibeam = !any_modal_cur && (st.quick_open || st.screenshot_menu_open || st.menu_target.len > 0 || st.message_menu.len > 0 || st.mention_start >= 0 || st.update_popover_open || st.profile_pop_open);
             let want_ibeam = !want_h_split && !want_v_split && !popover_blocks_ibeam &&
                 text_select::wants_ibeam(elements, tree, motion_x, motion_y, ui_dpi, any_modal_cur);
             let want_cur: i32 = if want_h_split { 7 } else if want_v_split { 8 } else if want_ibeam { 1 } else { 0 };
@@ -2384,22 +2386,23 @@ fn main() {
                     st.window_focused = false;
                     break;
                 }
-                if ev.scancode == gfx::scancode("K") && st.session.active {
+                let modal_clear = st.modal == chat_state::MODAL_NONE && !st.confirm_exit;
+                if ev.scancode == gfx::scancode("K") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CMD) { changed = true; }
-                } else if ev.scancode == gfx::scancode("R") && st.session.active {
+                } else if ev.scancode == gfx::scancode("R") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_REFRESH) { changed = true; }
-                } else if ev.scancode == gfx::scancode("1") && st.session.active {
+                } else if ev.scancode == gfx::scancode("1") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS) { changed = true; }
-                } else if ev.scancode == gfx::scancode("2") && st.session.active {
+                } else if ev.scancode == gfx::scancode("2") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CONTACTS) { changed = true; }
-                } else if ev.scancode == gfx::scancode("N") && st.session.active {
+                } else if ev.scancode == gfx::scancode("N") && st.session.active && modal_clear {
                     let nact = if shift_k { kchat_ui::ACT_OPEN_CREATE_GRP } else { kchat_ui::ACT_ADD_CONTACT };
                     if kchat_ui::handle_action(st, wsc, active_field, nact) { changed = true; }
-                } else if ev.scancode == gfx::scancode("I") && st.session.active && st.nav == chat_state::NAV_CHATS && st.has_active_conv {
+                } else if ev.scancode == gfx::scancode("I") && st.session.active && modal_clear && st.nav == chat_state::NAV_CHATS && st.has_active_conv {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_INSPECTOR) { changed = true; }
                 } else if ev.scancode == gfx::scancode(",") && !st.session.active {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_TOGGLE_SRV_CFG) { changed = true; }
-                } else if ev.scancode == gfx::scancode("F") && st.session.active {
+                } else if ev.scancode == gfx::scancode("F") && st.session.active && modal_clear {
                     if !st.finding && kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FIND) { changed = true; }
                     else if st.finding && st.modal == chat_state::MODAL_NONE { active_field = kchat_ui::FLD_FIND; changed = true; }
                 } else if ev.scancode == gfx::scancode("V") && active_field != kchat_ui::FLD_NONE {
@@ -2469,7 +2472,7 @@ fn main() {
                       st.modal == chat_state::MODAL_INVITE || st.modal == chat_state::MODAL_MEMBERS {
                 let pact = kchat_ui::picker_enter_action(st);
                 if pact > 0 && kchat_ui::handle_action(st, wsc, active_field, pact) { changed = true; }
-            } else if active_field == kchat_ui::FLD_COMPOSER {
+            } else if st.modal == chat_state::MODAL_NONE && active_field == kchat_ui::FLD_COMPOSER {
                 let shift = gfx::key_down("Left Shift") || gfx::key_down("Right Shift");
                 if !shift && !modified_enter && st.mention_start >= 0 && kchat_ui::choose_mention(st) {
                     changed = true;
@@ -2768,6 +2771,18 @@ fn main() {
                 }
                 st.drafts_dirty = false;
                 let _ = preferences::clear_session(prefs_dir[..]);
+                att_cache.slots.clear();
+                att_cache.blob.clear();
+                for lte in link_thumbs.entries { if lte.asset.key > 0 { let _ = desktop::unload_asset(images, lte.asset.key); } }
+                link_thumbs.entries.clear();
+                staged_friends.clear();
+                staged_requests.clear();
+                staged_groups.clear();
+                staged_members.clear();
+                staged_blocked.clear();
+                staged_sessions.clear();
+                staged_pay_ledger.clear();
+                async_net::retire_account(net_worker);
                 last_sess_active = false;
                 last_sess_tok.clear();
                 last_sess_nick.clear();
@@ -2917,6 +2932,12 @@ fn main() {
             if st.async_sessions_pending {
                 st.async_sessions_pending = false;
                 let _ = async_net::request_sessions(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]);
+            }
+            if st.pay_wallet_dirty {
+                if async_net::request_pay_wallet(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]) {
+                    st.pay_wallet_dirty = false;
+                    st.pay_wallet_fetched_ms = ws_client::mono_ms();
+                }
             }
             if st.async_contacts_pending {
                 if async_net::request_contacts(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]) {
@@ -3157,6 +3178,30 @@ fn main() {
                         st.sessions.append(staged_sessions[..]);
                         changed = true;
                     }
+                } else if (nresp.kind == async_net::RESP_PAY_BALANCE || nresp.kind == async_net::RESP_PAY_LEDGER) &&
+                          nresp.seq == net_worker.pay_wallet_seq {
+                    if nresp.seq != staged_pay_seq {
+                        staged_pay_ledger.clear();
+                        staged_pay_seq = nresp.seq;
+                    }
+                    if nresp.kind == async_net::RESP_PAY_BALANCE && !nresp.done && st.session.active {
+                        if nresp.int_a >= 0 && nresp.int_a < 3 {
+                            st.pay_avail[nresp.int_a] = nresp.num_a;
+                            let lk_v, lk_ok = parse_int(nresp.status[..]);
+                            st.pay_locked[nresp.int_a] = if lk_ok { lk_v } else { 0 };
+                        }
+                    } else if nresp.kind == async_net::RESP_PAY_LEDGER && !nresp.done && st.session.active {
+                        var item = chat_state::PayLedgerItem { asset: nresp.int_a, delta_minor: nresp.num_a, .. };
+                        chat_state::set64(item.entry_id, nresp.arg1[..]);
+                        chat_state::set64(item.kind, nresp.status[..]);
+                        chat_state::set64(item.ref_id, nresp.arg2[..]);
+                        staged_pay_ledger.push(item);
+                    } else if nresp.done && nresp.ok && st.session.active {
+                        st.pay_ledger.clear();
+                        st.pay_ledger.append(staged_pay_ledger[..]);
+                        st.pay_wallet_fetched_ms = ws_client::mono_ms();
+                        changed = true;
+                    }
                 } else if (nresp.kind == async_net::RESP_FRIEND_ITEM || nresp.kind == async_net::RESP_REQUEST_ITEM ||
                            nresp.kind == async_net::RESP_ONLINE_ITEM || nresp.kind == async_net::RESP_CONTACTS_DONE) &&
                           nresp.seq == net_worker.contacts_seq {
@@ -3169,7 +3214,7 @@ fn main() {
                         staged_friends.push(nresp.user);
                     } else if nresp.kind == async_net::RESP_REQUEST_ITEM {
                         staged_requests.push(nresp.user);
-                    } else if nresp.kind == async_net::RESP_ONLINE_ITEM {
+                    } else if nresp.kind == async_net::RESP_ONLINE_ITEM && st.session.active {
                         chat_state::set_user_online(st, nresp.arg1[..], nresp.flag_a);
                     } else if nresp.kind == async_net::RESP_CONTACTS_DONE && st.session.active {
                         if nresp.ok {
@@ -3681,7 +3726,7 @@ fn main() {
             host.dirty = true;
         }
         let history_modal = st.modal == chat_state::MODAL_NONE && st.finding && st.nav == chat_state::NAV_CHATS && st.has_active_conv;
-        let any_modal = st.modal != chat_state::MODAL_NONE || history_modal;
+        let any_modal = st.modal != chat_state::MODAL_NONE || history_modal || st.confirm_exit;
         if changed && native_window != 0 { window_frame::layout(tree, ui_dpi, any_modal); }
         if host.dirty {
             kchat_ui::position_history(st, tree);
@@ -3777,7 +3822,7 @@ fn main() {
                                        st.dark, st.reduced_motion, motion::engine.now_ms, ui_dpi,st.voice_discard,st.voice_note_owner.len > 0);
                 }
                 if modal_split < 0 && any_modal &&
-                   (node.id == 27000 || node.id == 27990 || node.id == 28000 || node.id == 28500 || node.id == 28600 || node.id == 28800 || node.id == 28900 || node.id == 29700) {
+                   (node.id == 27000 || node.id == 27990 || node.id == 28000 || node.id == 28500 || node.id == 28600 || node.id == 28800 || node.id == 28900 || node.id == 29700 || node.id == 38200 || node.id == 81270) {
                     modal_split = if sc.commands.len > 0 { sc.commands.len - 1 } else { 0 };
                 }
                 true
@@ -3925,20 +3970,6 @@ fn main() {
                 modal_cmds.append(scene.commands[modal_split..]);
                 scene.commands.resize(modal_split, kgpui::Command { .. });
             }
-            let show_composer_caret = caret_field == kchat_ui::FLD_COMPOSER && field_clip.h > 0 && st.draft_anchor < 0 &&
-               !any_modal && !st.faces_open && !st.quick_open && !st.screenshot_menu_open && st.message_menu.len == 0 && st.menu_target.len == 0;
-            let in_modal_field = active_field == kchat_ui::FLD_GROUP_NAME || active_field == kchat_ui::FLD_PICKER ||
-               active_field == kchat_ui::FLD_FAV_SEARCH || (history_modal && active_field == kchat_ui::FLD_FIND);
-            let caret_unoccluded = if any_modal { in_modal_field }
-                else if st.faces_open { active_field == kchat_ui::FLD_FACE_SEARCH }
-                else { !st.quick_open && !st.screenshot_menu_open && st.message_menu.len == 0 && st.menu_target.len == 0 };
-            let show_input_caret = caret_field != kchat_ui::FLD_NONE && caret_field != kchat_ui::FLD_COMPOSER && has_caret && caret_clip.h > 0 && caret_unoccluded;
-            if (show_composer_caret || (show_input_caret && !in_modal_field)) &&
-               kchat_ui::background_caret_visible(st.window_focused, kchat_ui::ui_motion.caret_on, update_visible) {
-                let draw_clip = if show_composer_caret { field_clip } else { caret_clip };
-                let dictating = show_composer_caret && voice::is_active_phase(st.voice_phase) && st.voice_note_owner.len == 0;
-                scene.draw(draw_clip,caret,if dictating { theme::hex(0x00a465) } else { theme::accent_color(st.accent,st.dark) },kgpui::Paint.Fill { 0 });
-            }
             var details = kgpui::Rect { .. };
             var messages_clip = kgpui::Rect { .. };
             var list_clip = kgpui::Rect { .. };
@@ -3952,6 +3983,24 @@ fn main() {
                 if n.id == 27924 { pill = n.bounds; }
             }
             if details.w > 0 && details.x > messages_clip.x { messages_clip.w = details.x - messages_clip.x; }
+            let caret_hits_popup = popup.w > 0 && caret.x < popup.x + popup.w && caret.x + caret.w > popup.x && caret.y < popup.y + popup.h && caret.y + caret.h > popup.y;
+            let show_composer_caret = caret_field == kchat_ui::FLD_COMPOSER && field_clip.h > 0 && st.draft_anchor < 0 && !caret_hits_popup &&
+               !any_modal && !st.faces_open && !st.quick_open && !st.screenshot_menu_open && !st.profile_pop_open && st.message_menu.len == 0 && st.menu_target.len == 0;
+            let in_modal_field = active_field == kchat_ui::FLD_GROUP_NAME || active_field == kchat_ui::FLD_PICKER ||
+               active_field == kchat_ui::FLD_FAV_SEARCH || active_field == kchat_ui::FLD_MEMBER_FILTER ||
+               (history_modal && active_field == kchat_ui::FLD_FIND) ||
+               active_field == pay_ui::FLD_PAY_AMOUNT || active_field == pay_ui::FLD_PAY_COUNT ||
+               active_field == pay_ui::FLD_PAY_MEMO || active_field == pay_ui::FLD_PAY_PASS;
+            let caret_unoccluded = if any_modal { in_modal_field }
+                else if st.faces_open { active_field == kchat_ui::FLD_FACE_SEARCH }
+                else { !caret_hits_popup && !st.quick_open && !st.screenshot_menu_open && !st.profile_pop_open && st.message_menu.len == 0 && st.menu_target.len == 0 };
+            let show_input_caret = caret_field != kchat_ui::FLD_NONE && caret_field != kchat_ui::FLD_COMPOSER && has_caret && caret_clip.h > 0 && caret_unoccluded;
+            if (show_composer_caret || (show_input_caret && !in_modal_field)) &&
+               kchat_ui::background_caret_visible(st.window_focused, kchat_ui::ui_motion.caret_on, update_visible) {
+                let draw_clip = if show_composer_caret { field_clip } else { caret_clip };
+                let dictating = show_composer_caret && voice::is_active_phase(st.voice_phase) && st.voice_note_owner.len == 0;
+                scene.draw(draw_clip,caret,if dictating { theme::hex(0x00a465) } else { theme::accent_color(st.accent,st.dark) },kgpui::Paint.Fill { 0 });
+            }
             paint_draft_images(st, tree, images, scene, draft_versions, popup);
             gallery::begin(media, st, images);
             if !st.intro_active {
@@ -4013,7 +4062,7 @@ fn main() {
                         }
                         let outgoing = st.messages[index].is_send;
                         let file = st.messages[index].file_name.len > 0;
-                        let no_tail = st.modal != chat_state::MODAL_NONE ||
+                        let no_tail = any_modal ||
                                       st.messages[index].msg_type[..] == message::MSG_SYS ||
                                       st.messages[index].msg_type[..] == message::MSG_MERGE ||
                                       st.messages[index].msg_type[..] == message::MSG_TRANSFER ||

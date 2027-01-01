@@ -101,6 +101,8 @@ var g_staged_sessions:  api_client::SessionItem[>..] = [];
 var g_staged_sessions_seq: i64                     = 0;
 var g_staged_members:   api_client::UserItem[>..]  = [];
 var g_staged_members_seq: i64                      = 0;
+var g_staged_pay_ledger: chat_state::PayLedgerItem[>..] = [];
+var g_staged_pay_seq:   i64                        = 0;
 var g_contacts_inflight:  bool                     = false;
 
 // Pending media download tracking
@@ -289,6 +291,8 @@ fn boot_mobile(demo: bool) {
     if g_booted && !demo { return; }
     g_booted = true;
     g_wsc.nonblocking_tx = mobile_host::is_mobile_host();
+    g_st.wallet_platform.clear();
+    g_st.wallet_platform.append(mobile_host::wallet_platform());
     // Wire Android/iOS native TLS 1.3 HTTPS + streaming package download + platform target before any network call
     http_bridge::set_mobile_http(mobile_host::http_request_ptr());
     updater::set_mobile_download_fn(mobile_host::download_file_ptr());
@@ -2111,6 +2115,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     if action == mobile_theme::ACT_CLOSE_PAY_MODAL {
         focus_field(mobile_theme::MFLD_NONE);
         g_st.modal = chat_state::MODAL_NONE;
+        g_st.pay_pass_in.clear();
         g_st.pay_err.clear();
         return;
     }
@@ -3425,6 +3430,11 @@ fn pump_runtime() {
             let gid = g_st.async_group_sync_target;
             if async_net::request_group_sync(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], gid[..]) { g_st.async_group_sync_target.clear(); }
         }
+        if g_st.pay_wallet_dirty {
+            if async_net::request_pay_wallet(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) {
+                g_st.pay_wallet_dirty = false;
+            }
+        }
     }
 
     // 2. Drain general async_net responses
@@ -3578,6 +3588,29 @@ fn pump_runtime() {
                 g_ui.blocked_loading = false;
                 g_ui.blocked_failed = !nresp.ok;
                 if nresp.ok && g_st.session.active { g_st.blocked_users.clear(); g_st.blocked_users.append(g_staged_blocked[..]); }
+            }
+        } else if (nresp.kind == async_net::RESP_PAY_BALANCE || nresp.kind == async_net::RESP_PAY_LEDGER) &&
+                  nresp.seq == g_net.pay_wallet_seq {
+            if nresp.seq != g_staged_pay_seq {
+                g_staged_pay_ledger.clear();
+                g_staged_pay_seq = nresp.seq;
+            }
+            if nresp.kind == async_net::RESP_PAY_BALANCE && !nresp.done && g_st.session.active {
+                if nresp.int_a >= 0 && nresp.int_a < 3 {
+                    g_st.pay_avail[nresp.int_a] = nresp.num_a;
+                    let lk_v, lk_ok = parse_int(nresp.status[..]);
+                    g_st.pay_locked[nresp.int_a] = if lk_ok { lk_v } else { 0 };
+                }
+            } else if nresp.kind == async_net::RESP_PAY_LEDGER && !nresp.done && g_st.session.active {
+                var item = chat_state::PayLedgerItem { asset: nresp.int_a, delta_minor: nresp.num_a, .. };
+                chat_state::set64(item.entry_id, nresp.arg1[..]);
+                chat_state::set64(item.kind, nresp.status[..]);
+                chat_state::set64(item.ref_id, nresp.arg2[..]);
+                g_staged_pay_ledger.push(item);
+            } else if nresp.done && nresp.ok && g_st.session.active {
+                g_st.pay_ledger.clear();
+                g_st.pay_ledger.append(g_staged_pay_ledger[..]);
+                g_st.pay_wallet_fetched_ms = ws_client::mono_ms();
             }
         } else if nresp.kind == async_net::RESP_SESSION_ITEM &&
                   nresp.seq == g_ui.devices.seq {

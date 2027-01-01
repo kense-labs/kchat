@@ -615,7 +615,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             }
         } else if sub == "/pay/sweep" {
             if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
-            let n = pay_service::sweep_expired(hub, db, now);
+            let n = pay_service::sweep_expired_for_app(hub, db, appkey, now);
             let d = str("{\"refunded\":", n, "}");
             http_envelope::ok_json(resp, d[..]);
             return;
@@ -1541,6 +1541,11 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::err_json(resp, 400, 10007, "plugin_id and channel_id required");
             return;
         }
+        let allowed = if ctype == 2 { chat_repo::group_role(db, appkey, cid[..], me) >= 1 } else { cid[..] == me };
+        if !allowed {
+            http_envelope::err_json(resp, 403, 18003, "forbidden");
+            return;
+        }
         if !ext_repo::set_plugin_binding(db, appkey, pid[..], cid[..], ctype as! i32, en) {
             http_envelope::err_json(resp, 503, 18000, "plugin binding unavailable");
             return;
@@ -1578,7 +1583,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.31\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.32\"}");
         return;
     }
     if p == "/metrics" {

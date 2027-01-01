@@ -132,13 +132,21 @@ fn refresh_wallet(st: chat_state::KChatState&) -> bool {
     return parse_wallet_body(st, body[..]);
 }
 
+fn request_wallet_refresh(st: chat_state::KChatState&, force: bool) {
+    if st.demo || !st.session.active { return; }
+    let now = ws_client::mono_ms();
+    if force || st.pay_wallet_fetched_ms == 0 || (now - st.pay_wallet_fetched_ms) >= 15000 {
+        st.pay_wallet_dirty = true;
+    }
+}
+
 fn open_send_transfer(st: chat_state::KChatState&) {
     st.pay_amount_in.clear();
     st.pay_memo_in.clear();
     st.pay_pass_in.clear();
     st.pay_err.clear();
     st.modal = chat_state::MODAL_SEND_TRANSFER;
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, false);
 }
 
 fn open_send_red_packet(st: chat_state::KChatState&) {
@@ -150,13 +158,13 @@ fn open_send_red_packet(st: chat_state::KChatState&) {
     st.pay_pass_in.clear();
     st.pay_err.clear();
     st.modal = chat_state::MODAL_SEND_RED_PACKET;
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, false);
 }
 
 fn open_wallet_summary(st: chat_state::KChatState&) {
     st.pay_return_modal = st.modal;
     st.modal = chat_state::MODAL_WALLET_SUMMARY;
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, true);
 }
 
 fn update_pay_message_status(st: chat_state::KChatState&, ref_id: const u8[:], is_packet: bool, next_status: i32) {
@@ -307,11 +315,16 @@ fn submit_transfer(st: chat_state::KChatState&, wsc: ws_client::WsClient&) -> bo
     var sig_hex: u8[>..] = [];
     if st.session.wallet_address.len > 0 {
         let pdir = preferences::directory();
-        if !device_vault::sign_pay_confirmation(pdir[..], st.session.server_url[..], st.session.org_id[..],
-                                                "desktop", st.pay_pass_in[..], sign_msg[..], sig_hex) {
+        let wplat = if st.wallet_platform.len > 0 { st.wallet_platform[..] } else { "desktop" };
+        let signed = device_vault::sign_pay_confirmation(pdir[..], st.session.server_url[..], st.session.org_id[..],
+                                                         wplat, st.pay_pass_in[..], sign_msg[..], sig_hex);
+        st.pay_pass_in.clear();
+        if !signed {
             chat_state::set256(st.pay_err, tr(st.zh, "Incorrect wallet password or locked device key.", "钱包密码错误或本机密钥未解锁。"));
             return false;
         }
+    } else {
+        st.pay_pass_in.clear();
     }
     let c = chat_state::make_api(st);
     var body: u8[>..] = [];
@@ -321,7 +334,7 @@ fn submit_transfer(st: chat_state::KChatState&, wsc: ws_client::WsClient&) -> bo
         chat_state::set256(st.pay_err, if err.len > 0 { err[..] } else { tr(st.zh, "Transfer failed.", "发起转账失败。") });
         return false;
     }
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, true);
     st.pay_pass_in.clear();
     st.modal = chat_state::MODAL_NONE;
     chat_state::notify_toast(st, tr(st.zh, "Transfer sent", "已发起转账"));
@@ -392,7 +405,7 @@ fn settle_transfer(st: chat_state::KChatState&, wsc: ws_client::WsClient&, accep
         return false;
     }
     update_pay_message_status(st, tid[..], false, st.pay_active_tx.status);
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, true);
     chat_state::notify_toast(st, if accept { tr(st.zh, "Transfer accepted", "已确认收款") } else { tr(st.zh, "Transfer declined", "已退回转账") });
     return true;
 }
@@ -470,11 +483,16 @@ fn submit_red_packet(st: chat_state::KChatState&, wsc: ws_client::WsClient&) -> 
     var sig_hex: u8[>..] = [];
     if st.session.wallet_address.len > 0 {
         let pdir = preferences::directory();
-        if !device_vault::sign_pay_confirmation(pdir[..], st.session.server_url[..], st.session.org_id[..],
-                                                "desktop", st.pay_pass_in[..], sign_msg[..], sig_hex) {
+        let wplat = if st.wallet_platform.len > 0 { st.wallet_platform[..] } else { "desktop" };
+        let signed = device_vault::sign_pay_confirmation(pdir[..], st.session.server_url[..], st.session.org_id[..],
+                                                         wplat, st.pay_pass_in[..], sign_msg[..], sig_hex);
+        st.pay_pass_in.clear();
+        if !signed {
             chat_state::set256(st.pay_err, tr(st.zh, "Incorrect wallet password or locked device key.", "钱包密码错误或本机密钥未解锁。"));
             return false;
         }
+    } else {
+        st.pay_pass_in.clear();
     }
     let c = chat_state::make_api(st);
     var body: u8[>..] = [];
@@ -485,7 +503,7 @@ fn submit_red_packet(st: chat_state::KChatState&, wsc: ws_client::WsClient&) -> 
         chat_state::set256(st.pay_err, if err.len > 0 { err[..] } else { tr(st.zh, "Failed to send red packet.", "发送红包失败。") });
         return false;
     }
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, true);
     st.pay_pass_in.clear();
     st.modal = chat_state::MODAL_NONE;
     chat_state::notify_toast(st, tr(st.zh, "Red packet sent", "红包已发出"));
@@ -576,6 +594,6 @@ fn claim_red_packet(st: chat_state::KChatState&, wsc: ws_client::WsClient&) -> b
         return false;
     }
     update_pay_message_status(st, pid[..], true, st.pay_active_pkt.status);
-    let _ = refresh_wallet(st);
+    request_wallet_refresh(st, true);
     return true;
 }

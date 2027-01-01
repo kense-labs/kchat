@@ -133,7 +133,11 @@ fn verify_admin_credentials(db: const kboot_orm::Db&, auth_header: const u8[:],
         format(raw, sec[..], nonce, ts_str);
         var exp: u8[>..] = [];
         token::sha1_hex(raw[..], exp);
-        if eq_fold(exp[..], sig) {
+        var sig_low: u8[>..] = [];
+        for b in sig {
+            sig_low.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b });
+        }
+        if token::const_time_eq(exp[..], sig_low[..]) {
             account_out.append("admin");
             return true;
         }

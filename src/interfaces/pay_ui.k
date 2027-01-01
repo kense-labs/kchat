@@ -146,16 +146,35 @@ fn red_packet_card(parent_el: kgpui::Elements&, parent_id: i64, m: const chat_st
     };
 }
 
+fn asset_brand_hex(asset: i32) -> u32 {
+    if asset == crypto_pay::ASSET_USDC { return 0x2775ca; }
+    if asset == crypto_pay::ASSET_ETH  { return 0x627eea; }
+    return 0x26a17b; // USDT Tether emerald
+}
+
+fn asset_glyph(asset: i32) -> const u8[:] {
+    if asset == crypto_pay::ASSET_USDC { return "$"; }
+    if asset == crypto_pay::ASSET_ETH  { return "◆"; }
+    return "₮";
+}
+
 fn asset_pills(ui: kgpui::Elements&, parent: i64, selected: i32, p: const theme::Palette&, dpi: f32) {
-    let _ = ui.container(parent, kgpui::div(38201).row(dp(6, dpi)).items_center().w_full().h(dp(30, dpi)), "AssetPills") { row, rp =>
+    let _ = ui.container(parent, kgpui::div(38201).row(dp(6, dpi)).items_center().w_full().h(dp(34, dpi)), "AssetPills") { row, rp =>
         for a in 3 {
-            let active = selected == a;
+            let aid = a as! i32;
+            let active = selected == aid;
             let bg = if active { p.primary } else { p.chip };
             let fg = if active { p.on_primary } else { p.ink };
-            let _ = row.child(rp, kgpui::div(38202 + a).flex_1().h(dp(28, dpi)).rounded(dp(7, dpi))
+            let _ = row.container(rp, kgpui::div(38202 + a).flex_1().h(dp(32, dpi)).row(dp(6, dpi))
+                .items_center().justify_center().rounded(dp(8, dpi))
                 .bg(kgpui::rgba(bg)).hover(kgpui::rgba(if active { p.primary_hover } else { p.hover }))
-                .foreground(fg, dp(12.5, dpi)).font_weight(if active { 600 } else { 500 })
-                .on_click(ACT_PAY_ASSET_BASE + a), crypto_pay::asset_code(a as! i32));
+                .on_click(ACT_PAY_ASSET_BASE + a), "AssetPill") { pill, pp =>
+                let _ = pill.child(pp, kgpui::div(38291 + a).w(dp(18, dpi)).h(dp(18, dpi)).flex_none().rounded_full()
+                    .bg(kgpui::rgba(theme::hex(asset_brand_hex(aid))))
+                    .foreground(theme::hex(0xffffff), dp(10.5, dpi)).font_weight(700), asset_glyph(aid));
+                let _ = pill.child(pp, kgpui::div(38295 + a).h(dp(18, dpi)).flex_none()
+                    .foreground(fg, dp(12.5, dpi)).font_weight(if active { 600 } else { 500 }), crypto_pay::asset_code(aid));
+            };
         }
     };
 }
@@ -227,8 +246,8 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                             .foreground(if is_rp { theme::hex(0xffffff) } else { p.ink }, dp(12.5, dpi)).font_weight(600)
                             .on_click(ACT_OPEN_SEND_RP), tr(zh, "Red Packet", "发红包"));
                         let _ = mr.child(mrp, kgpui::div(38208).flex_1().h(dp(30, dpi)).rounded(dp(7, dpi))
-                            .bg(kgpui::rgba(if !is_rp { theme::hex(0x07c160) } else { p.chip }))
-                            .hover(kgpui::rgba(if !is_rp { theme::hex(0x06ad56) } else { p.hover }))
+                            .bg(kgpui::rgba(if !is_rp { theme::hex(0xfa9d3b) } else { p.chip }))
+                            .hover(kgpui::rgba(if !is_rp { theme::hex(0xea8c2a) } else { p.hover }))
                             .foreground(if !is_rp { theme::hex(0xffffff) } else { p.ink }, dp(12.5, dpi)).font_weight(600)
                             .on_click(ACT_OPEN_SEND_TX), tr(zh, "Transfer", "发转账"));
                     };
@@ -282,9 +301,9 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                         .foreground(p.danger, dp(12, dpi)), st.pay_err[..]);
                 }
 
-                // Submit CTA
-                let cta_bg = if is_rp { theme::hex(0xd94b38) } else { theme::hex(0x07c160) };
-                let cta_hv = if is_rp { theme::hex(0xc43e2d) } else { theme::hex(0x06ad56) };
+                // Submit CTA (WeChat crimson for Red Packet, golden-amber for Transfer)
+                let cta_bg = if is_rp { theme::hex(0xd94b38) } else { theme::hex(0xfa9d3b) };
+                let cta_hv = if is_rp { theme::hex(0xc43e2d) } else { theme::hex(0xea8c2a) };
                 let cta_lbl = if is_rp { tr(zh, "Put Crypto in Red Packet", "塞钱进红包") } else { tr(zh, "Confirm Transfer", "确认转账") };
                 let _ = card.child(cp, kgpui::div(38228).w_full().h(dp(38, dpi)).rounded(dp(8, dpi))
                     .bg(kgpui::rgba(cta_bg)).hover(kgpui::rgba(cta_hv))
@@ -421,7 +440,7 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                 }
                 if can_settle {
                     let _ = dt.child(dtp, kgpui::div(38318).w_full().h(dp(38, dpi)).rounded(dp(8, dpi))
-                        .bg(kgpui::rgba(theme::hex(0x07c160))).hover(kgpui::rgba(theme::hex(0x06ad56)))
+                        .bg(kgpui::rgba(theme::hex(0xfa9d3b))).hover(kgpui::rgba(theme::hex(0xea8c2a)))
                         .foreground(theme::hex(0xffffff), dp(14, dpi)).font_weight(600)
                         .on_click(ACT_PAY_ACCEPT_TX), tr(zh, "Confirm Receipt", "确认收款"));
                     let _ = dt.child(dtp, kgpui::div(38319).w_full().h(dp(32, dpi)).rounded(dp(8, dpi))
@@ -450,12 +469,18 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                 }
                 let _ = wc.container(wcp, kgpui::div(38346).row(dp(8, dpi)).w_full().h(dp(64, dpi)), "BalCards") { br, brp =>
                     for a in 3 {
+                        let aid = a as! i32;
                         var av: u8[>..] = [];
-                        crypto_pay::format_minor(st.pay_avail[a], a as! i32, av);
-                        let _ = br.container(brp, kgpui::div(38350 + a).flex_1().h_full().column(dp(4, dpi))
+                        crypto_pay::format_minor(st.pay_avail[a], aid, av);
+                        let _ = br.container(brp, kgpui::div(38350 + a).flex_1().h_full().column(dp(5, dpi))
                             .justify_center().px(dp(10, dpi)).rounded(dp(9, dpi)).bg(kgpui::rgba(p.chip)), "BalTile") { bt, btp =>
-                            let _ = bt.child(btp, kgpui::div(38355 + a).w_full().h(dp(16, dpi)).text_left()
-                                .foreground(p.muted, dp(11, dpi)).font_weight(600), crypto_pay::asset_code(a as! i32));
+                            let _ = bt.container(btp, kgpui::div(38355 + a).row(dp(5, dpi)).items_center().w_full().h(dp(18, dpi)), "BalCoin") { bc, bcp =>
+                                let _ = bc.child(bcp, kgpui::div(38370 + a).w(dp(16, dpi)).h(dp(16, dpi)).flex_none().rounded_full()
+                                    .bg(kgpui::rgba(theme::hex(asset_brand_hex(aid))))
+                                    .foreground(theme::hex(0xffffff), dp(9.5, dpi)).font_weight(700), asset_glyph(aid));
+                                let _ = bc.child(bcp, kgpui::div(38375 + a).flex_1().h(dp(16, dpi)).text_left()
+                                    .foreground(p.muted, dp(11, dpi)).font_weight(600), crypto_pay::asset_code(aid));
+                            };
                             let _ = bt.child(btp, kgpui::div(38360 + a).w_full().h(dp(20, dpi)).text_left().truncate()
                                 .foreground(p.strong, dp(14, dpi)).font_weight(700).font_mono(), av[..]);
                         };

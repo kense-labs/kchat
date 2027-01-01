@@ -7,8 +7,10 @@ namespace async_net;
 
 import std;
 import os;
+import json;
 import sync;
 import channel;
+import src.domain.json_codec;
 import src.domain.release_info;
 import src.domain.link_preview;
 import src.domain.translator;
@@ -80,6 +82,7 @@ const REQ_QR_SCAN: i32 = 49;
 const REQ_QR_AUTHORIZE: i32 = 50;
 const REQ_QR_CANCEL: i32 = 51;
 const REQ_QR_ALBUM_DECODE: i32 = 52;
+const REQ_PAY_WALLET: i32 = 53;
 
 // Streamed response kinds (pure value packets — zero heap pointers crossed between threads)
 const RESP_HEALTH:        i32 = 1;
@@ -123,6 +126,8 @@ const RESP_QR_SCAN: i32 = 43;
 const RESP_QR_AUTHORIZE: i32 = 44;
 const RESP_QR_CANCEL: i32 = 45;
 const RESP_QR_ALBUM_DECODE: i32 = 46;
+const RESP_PAY_BALANCE: i32 = 47;
+const RESP_PAY_LEDGER: i32 = 48;
 
 const UPD_STAGE_PREPARE:        i32 = 1;
 const UPD_STAGE_DOWNLOAD:       i32 = 2;
@@ -343,6 +348,7 @@ struct Worker {
     nickname_seq: i64 = 0,
     wallet_import_seq: i64 = 0,
     group_edit_seq: i64 = 0,
+    pay_wallet_seq: i64 = 0,
     member_change_seq: i64 = 0,
     feedback_seq: i64 = 0,
     contact_change_seq: i64 = 0,
@@ -602,6 +608,57 @@ thread_fn net_worker(req_ch: channel::Channel<NetReq>, resp_ch: channel::Channel
             }
             cpy256(resp.err, err[..]);
             if !deliver<NetResp>(resp_ch, resp) { return; }
+
+        } else if req.kind == REQ_PAY_WALLET {
+            let c = api_client::make_client(req.server_url[..], req.app_key[..], req.auth_token[..]);
+            var body: u8[>..] = [];
+            var ok = api_client::pay_wallet_raw(c, body, err);
+            if ok {
+                var nodes: json::Node[>..] = [];
+                var dec: u8[>..] = [];
+                let root, perr = json::parse(body[..], nodes, dec);
+                if perr.len == 0 && root {
+                    let data = json::member(root, "data");
+                    if data {
+                        let bals = json::member(data, "balances");
+                        if bals {
+                            json::each(bals) { b =>
+                                let aid = json_codec::j_i64(b, "asset_id", -1);
+                                if aid >= 0 && aid < 3 {
+                                    var br = NetResp {
+                                        auth_seq: req.auth_seq, kind: RESP_PAY_BALANCE, seq: req.seq,
+                                        ok: true, done: false, int_a: aid as! i32,
+                                        num_a: json_codec::j_i64(b, "available_minor", 0), ..
+                                    };
+                                    var lks: u8[>..] = [];
+                                    format(lks, json_codec::j_i64(b, "locked_minor", 0));
+                                    cpy64(br.status, lks[..]);
+                                    let _ = deliver<NetResp>(resp_ch, br);
+                                }
+                            };
+                        }
+                        let led = json::member(data, "ledger");
+                        if led {
+                            json::each(led) { row =>
+                                var lr = NetResp {
+                                    auth_seq: req.auth_seq, kind: RESP_PAY_LEDGER, seq: req.seq,
+                                    ok: true, done: false,
+                                    int_a: json_codec::j_i64(row, "asset_id", 0) as! i32,
+                                    num_a: json_codec::j_i64(row, "delta_available", 0), ..
+                                };
+                                var s: u8[>..] = [];
+                                json_codec::j_str_def(row, "entry_id", "", s); cpy128(lr.arg1, s[..]);
+                                json_codec::j_str_def(row, "kind", "", s); cpy64(lr.status, s[..]);
+                                json_codec::j_str_def(row, "ref_id", "", s); cpy256(lr.arg2, s[..]);
+                                let _ = deliver<NetResp>(resp_ch, lr);
+                            };
+                        }
+                    }
+                } else { ok = false; }
+            }
+            var fin = NetResp { auth_seq: req.auth_seq, kind: RESP_PAY_BALANCE, seq: req.seq, ok: ok, done: true, .. };
+            cpy256(fin.err, err[..]);
+            if !deliver<NetResp>(resp_ch, fin) { return; }
 
         } else if req.kind >= REQ_FRIEND_APPLY && req.kind <= REQ_USER_UNBLOCK {
             let c = api_client::make_client(req.server_url[..],req.app_key[..],req.auth_token[..]);
@@ -1349,6 +1406,16 @@ fn request_qr_album_decode(w: Worker&, bytes: const u8[:]) -> bool {
     if channel::try_send<NetReq>(w.req_ch, req) > 0 { return true; }
     let _ = os::delete_file(dpath);
     return false;
+}
+
+fn request_pay_wallet(w: Worker&, server_url: const u8[:], app_key: const u8[:], token: const u8[:]) -> bool {
+    if !w.started || token.len == 0 { return false; }
+    w.pay_wallet_seq += 1;
+    var req = NetReq { auth_seq: w.auth_seq, kind: REQ_PAY_WALLET, seq: w.pay_wallet_seq, .. };
+    cpy256(req.server_url, server_url);
+    cpy128(req.app_key, app_key);
+    cpy512(req.auth_token, token);
+    return channel::try_send<NetReq>(w.req_ch, req) > 0;
 }
 
 fn request_qr_phone(w: Worker&, kind: i32, server_url: const u8[:], app_key: const u8[:],

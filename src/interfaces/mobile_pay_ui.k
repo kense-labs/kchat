@@ -8,6 +8,18 @@ import src.application.chat_state;
 import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_theme;
 
+fn asset_brand_col(asset: i32) -> u32 {
+    if asset == crypto_pay::ASSET_USDC { return 0x2775CAFF; }
+    if asset == crypto_pay::ASSET_ETH  { return 0x627EEAFF; }
+    return 0x26A17BFF;
+}
+
+fn asset_glyph(asset: i32) -> const u8[:] {
+    if asset == crypto_pay::ASSET_USDC { return "$"; }
+    if asset == crypto_pay::ASSET_ETH  { return "◆"; }
+    return "₮";
+}
+
 fn draw_field(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&, ui: const mobile_theme::MobileUiState&,
               x: i32, y: i32, w: i32, field: i32, val: const u8[:], placeholder: const u8[:], masked: bool, rtl: bool) {
     let focused = ui.focused_field == field;
@@ -70,15 +82,18 @@ fn render_modals(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&
         mobile_kmob::text(fb, cx + 16, y, cw - 32, 18, str(message::tr(zh, "To: ", "发送给："), st.active_title[..]), 12, 400, p.muted, mobile_kmob::ALIGN_LEFT, true, rtl, true);
         y += 26;
 
-        // Asset pills (USDT / USDC / ETH)
+        // Asset pills (USDT / USDC / ETH) with distinct coin logos
         let pw = (cw - 32 - 12) / 3;
         for a in 3 {
-            let ax = cx + 16 + (a as! i32) * (pw + 6);
-            let act = st.pay_asset == (a as! i32);
-            mobile_kmob::rect(fb, ax, y, pw, 30, 8, if act { p.primary_fg } else { p.tonal });
-            mobile_kmob::text(fb, ax, y, pw, 30, crypto_pay::asset_code(a as! i32), 13, 600,
-                              if act { 0xFFFFFFFF } else { p.strong }, mobile_kmob::ALIGN_CENTER, false, false, true);
-            mobile_kmob::add_hit(fb, mobile_theme::ACT_PAY_ASSET, a as! i32, ax, y, pw, 30, mobile_kmob::ROLE_BUTTON, "pay_asset", crypto_pay::asset_code(a as! i32));
+            let aid = a as! i32;
+            let ax = cx + 16 + aid * (pw + 6);
+            let act = st.pay_asset == aid;
+            mobile_kmob::rect(fb, ax, y, pw, 32, 8, if act { p.primary_fg } else { p.tonal });
+            mobile_kmob::rect(fb, ax + 10, y + 7, 18, 18, 9, asset_brand_col(aid));
+            mobile_kmob::text(fb, ax + 10, y + 7, 18, 18, asset_glyph(aid), 10, 700, 0xFFFFFFFF, mobile_kmob::ALIGN_CENTER, false, false, true);
+            mobile_kmob::text(fb, ax + 32, y, pw - 36, 32, crypto_pay::asset_code(aid), 13, 600,
+                              if act { 0xFFFFFFFF } else { p.strong }, mobile_kmob::ALIGN_LEFT, false, false, true);
+            mobile_kmob::add_hit(fb, mobile_theme::ACT_PAY_ASSET, aid, ax, y, pw, 32, mobile_kmob::ROLE_BUTTON, "pay_asset", crypto_pay::asset_code(aid));
         }
         y += 40;
 
@@ -128,7 +143,7 @@ fn render_modals(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&
             y += 22;
         }
 
-        let cta_bg: u32 = if is_rp { 0xD94B38FF } else { 0x07C160FF };
+        let cta_bg: u32 = if is_rp { 0xD94B38FF } else { 0xFA9D3BFF };
         let cta_lbl = if is_rp { message::tr(zh, "Put Crypto in Red Packet", "塞钱进红包") } else { message::tr(zh, "Confirm Transfer", "确认转账") };
         mobile_kmob::rect(fb, cx + 16, y + 4, cw - 32, 42, 10, cta_bg);
         mobile_kmob::text(fb, cx + 16, y + 4, cw - 32, 42, cta_lbl, 15, 600, 0xFFFFFFFF, mobile_kmob::ALIGN_CENTER, false, rtl, true);
@@ -227,7 +242,7 @@ fn render_modals(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&
         }
 
         if can_settle {
-            mobile_kmob::rect(fb, cx + 20, cy + 172, cw - 40, 42, 10, 0x07C160FF);
+            mobile_kmob::rect(fb, cx + 20, cy + 172, cw - 40, 42, 10, 0xFA9D3BFF);
             mobile_kmob::text(fb, cx + 20, cy + 172, cw - 40, 42, message::tr(zh, "Confirm Receipt", "确认收款"), 15, 600, 0xFFFFFFFF, mobile_kmob::ALIGN_CENTER, false, rtl, true);
             mobile_kmob::add_hit(fb, mobile_theme::ACT_PAY_ACCEPT_TX, 0, cx + 20, cy + 172, cw - 40, 42, mobile_kmob::ROLE_BUTTON, "tx_acc", "Confirm");
 
@@ -250,14 +265,17 @@ fn render_modals(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&
 
         var y = cy + 54;
         for a in 3 {
+            let aid = a as! i32;
             var av: u8[>..] = [];
             var lk: u8[>..] = [];
-            crypto_pay::format_minor(st.pay_avail[a], a as! i32, av);
-            crypto_pay::format_minor(st.pay_locked[a], a as! i32, lk);
+            crypto_pay::format_minor(st.pay_avail[a], aid, av);
+            crypto_pay::format_minor(st.pay_locked[a], aid, lk);
             mobile_kmob::rect(fb, cx + 16, y, cw - 32, 42, 8, p.bg);
-            mobile_kmob::text(fb, cx + 28, y, 64, 42, crypto_pay::asset_code(a as! i32), 14, 700, p.strong, mobile_kmob::ALIGN_LEFT, false, false, true);
-            mobile_kmob::text(fb, cx + 96, y + 4, cw - 124, 18, str(message::tr(zh, "Avail ", "可用 "), av[..]), 13, 600, p.strong, mobile_kmob::ALIGN_RIGHT, true, false, true);
-            mobile_kmob::text(fb, cx + 96, y + 22, cw - 124, 16, str(message::tr(zh, "Locked ", "冻结 "), lk[..]), 11, 400, p.muted, mobile_kmob::ALIGN_RIGHT, true, false, true);
+            mobile_kmob::rect(fb, cx + 26, y + 10, 22, 22, 11, asset_brand_col(aid));
+            mobile_kmob::text(fb, cx + 26, y + 10, 22, 22, asset_glyph(aid), 12, 700, 0xFFFFFFFF, mobile_kmob::ALIGN_CENTER, false, false, true);
+            mobile_kmob::text(fb, cx + 54, y, 56, 42, crypto_pay::asset_code(aid), 14, 700, p.strong, mobile_kmob::ALIGN_LEFT, false, false, true);
+            mobile_kmob::text(fb, cx + 110, y + 4, cw - 138, 18, str(message::tr(zh, "Avail ", "可用 "), av[..]), 13, 600, p.strong, mobile_kmob::ALIGN_RIGHT, true, false, true);
+            mobile_kmob::text(fb, cx + 110, y + 22, cw - 138, 16, str(message::tr(zh, "Locked ", "冻结 "), lk[..]), 11, 400, p.muted, mobile_kmob::ALIGN_RIGHT, true, false, true);
             y += 48;
         }
 

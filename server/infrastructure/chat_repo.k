@@ -977,27 +977,48 @@ fn send_message(db: const kboot_orm::Db&, app_key: const u8[:], sender_id: const
         } else if inc_unread && find(msg_content, "\"mention_uids\"") >= 0 {
             json_codec::body_str_array_nl(msg_content, "mention_uids", muids_nl);
         }
-        var pos: i64 = 0;
-        while pos < recipients_out.len {
-            let nl = find(recipients_out[pos..], "\n");
-            let end = if nl < 0 { recipients_out.len } else { pos + nl };
-            let ruid = recipients_out[pos..end];
-            if ruid.len > 0 {
-                var mtype_flag: i32 = if mention_all { 1 } else { 0 };
-                if muids_nl.len > 0 {
-                    var mp: i64 = 0;
-                    while mp < muids_nl.len {
-                        let mnl = find(muids_nl[mp..], "\n");
-                        let mend = if mnl < 0 { muids_nl.len } else { mp + mnl };
-                        if muids_nl[mp..mend] == ruid { mtype_flag = 2; break; }
-                        if mnl < 0 { break; }
-                        mp = mend + 1;
+        if !mention_all && muids_nl.len == 0 {
+            let inc: i64 = if inc_unread { 1 } else { 0 };
+            let st_bc, ebc = kboot_orm::db_prepare(db,
+                "INSERT INTO conversations(app_key, user_id, target_id, channel_type, sub_channel, sort_time, latest_msg_id, latest_msg_seq, latest_unread_index, unread_count, is_delete, updated_time, mention_type) SELECT app_key, member_id, ?, 2, ?, ?, ?, ?, ?, ?, 0, ?, 0 FROM group_members WHERE app_key=? AND group_id=? AND member_id!=? ON CONFLICT(app_key, user_id, target_id, channel_type, sub_channel) DO UPDATE SET sort_time = excluded.sort_time, latest_msg_id = CASE WHEN excluded.latest_msg_id != '' THEN excluded.latest_msg_id ELSE conversations.latest_msg_id END, latest_msg_seq = CASE WHEN excluded.latest_msg_seq > conversations.latest_msg_seq THEN excluded.latest_msg_seq ELSE conversations.latest_msg_seq END, latest_unread_index = CASE WHEN excluded.latest_unread_index > conversations.latest_unread_index THEN excluded.latest_unread_index ELSE conversations.latest_unread_index END, unread_count = conversations.unread_count + excluded.unread_count, is_delete = 0, updated_time = excluded.updated_time");
+            if !ebc.is_ok() { return false; }
+            let _ = kboot_orm::sqlite_bind_text(st_bc, 1, target_id);
+            let _ = kboot_orm::sqlite_bind_text(st_bc, 2, sub_channel);
+            let _ = kboot_orm::sqlite_bind_int(st_bc, 3, now);
+            let _ = kboot_orm::sqlite_bind_text(st_bc, 4, res.msg_id[..]);
+            let _ = kboot_orm::sqlite_bind_int(st_bc, 5, seq);
+            let _ = kboot_orm::sqlite_bind_int(st_bc, 6, seq);
+            let _ = kboot_orm::sqlite_bind_int(st_bc, 7, inc);
+            let _ = kboot_orm::sqlite_bind_int(st_bc, 8, now);
+            let _ = kboot_orm::sqlite_bind_text(st_bc, 9, app_key);
+            let _ = kboot_orm::sqlite_bind_text(st_bc, 10, target_id);
+            let _ = kboot_orm::sqlite_bind_text(st_bc, 11, sender_id);
+            let rbc = kboot_orm::sqlite_step(st_bc);
+            kboot_orm::sqlite_finalize(st_bc);
+            if rbc != kboot_orm::SQLITE_DONE { return false; }
+        } else {
+            var pos: i64 = 0;
+            while pos < recipients_out.len {
+                let nl = find(recipients_out[pos..], "\n");
+                let end = if nl < 0 { recipients_out.len } else { pos + nl };
+                let ruid = recipients_out[pos..end];
+                if ruid.len > 0 {
+                    var mtype_flag: i32 = if mention_all { 1 } else { 0 };
+                    if muids_nl.len > 0 {
+                        var mp: i64 = 0;
+                        while mp < muids_nl.len {
+                            let mnl = find(muids_nl[mp..], "\n");
+                            let mend = if mnl < 0 { muids_nl.len } else { mp + mnl };
+                            if muids_nl[mp..mend] == ruid { mtype_flag = 2; break; }
+                            if mnl < 0 { break; }
+                            mp = mend + 1;
+                        }
                     }
+                    if !record_conversation(db, app_key, ruid, target_id, 2, sub_channel, res.msg_id[..], seq, now, inc_unread, mtype_flag) { return false; }
                 }
-                if !record_conversation(db, app_key, ruid, target_id, 2, sub_channel, res.msg_id[..], seq, now, inc_unread, mtype_flag) { return false; }
+                if nl < 0 { break; }
+                pos = end + 1;
             }
-            if nl < 0 { break; }
-            pos = end + 1;
         }
     }
 

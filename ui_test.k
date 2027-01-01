@@ -4449,8 +4449,8 @@ fn main() {
         let shot_menu = bounds_of(utree,24801);
         let note_btn = bounds_of(utree,2468);
         assert(shot_menu.x+shot_menu.w < pay_btn.x && pay_btn.x-shot_menu.x-shot_menu.w <= 12.0);
+        assert(pay_btn.x+pay_btn.w < b250.x && b250.x-pay_btn.x-pay_btn.w <= 12.0);
         assert(note_btn.x+note_btn.w < b242.x && b242.x-note_btn.x-note_btn.w <= 12.0);
-        assert(b242.x+b242.w < b250.x && b250.x-b242.x-b242.w <= 12.0);
         for n in utree.nodes { assert(n.id != 251); }
         for rec in uui.records {
             if rec.element.id == 250 { assert(rec.element.background.is_transparent()); }
@@ -4482,7 +4482,7 @@ fn main() {
         ux.voice_levels.append(vm.bars[..]);
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, ux, kchat_ui::FLD_COMPOSER, 1.0));
         assert(!has_node(utree,2462) && !has_node(utree,2466) && !has_node(utree,2467));
-        assert(bounds_of(utree,250).x > bounds_of(utree,242).x && bounds_of(utree,2468).x < bounds_of(utree,242).x && has_node(utree,242));
+        assert(bounds_of(utree,250).x < bounds_of(utree,2468).x && has_node(utree,242));
         assert(!voice_note::dictation_due(449) && voice_note::dictation_due(450));
 
         for phase in [voice::PHASE_STARTING, voice::PHASE_LISTENING, voice::PHASE_FINALIZING] {
@@ -4548,7 +4548,7 @@ fn main() {
         let b250_pos = bounds_of(utree, 250);
         let b251_pos = bounds_of(utree, 251);
         let b242_pos = bounds_of(utree, 242);
-        assert(b251_pos.w == 28.0 && b251_pos.h == 28.0 && b251_pos.x + b251_pos.w < bounds_of(utree,2468).x && bounds_of(utree,2468).x+28 < b242_pos.x && b242_pos.x + b242_pos.w < b250_pos.x);
+        assert(b251_pos.w == 28.0 && b251_pos.h == 28.0 && b250_pos.x + b250_pos.w < b251_pos.x && b251_pos.x + b251_pos.w < bounds_of(utree,2468).x && bounds_of(utree,2468).x+28 < b242_pos.x);
         let tr_tog = click_node(drv, app, utree, keymap, contexts, router, uui, 251);
         assert(tr_tog == kchat_ui::ACT_DRAFT_TR_TOGGLE);
         assert(kchat_ui::handle_action(ux, wsc, dummy_fld, tr_tog));
@@ -4715,11 +4715,11 @@ fn main() {
         let init_usdt = pst.pay_avail[0];
         assert(init_usdt > 0 && pst.pay_locked[0] == 0);
         var pfld: i32 = kchat_ui::FLD_COMPOSER;
-        // 1v1 chat: single converged pay icon button (252) on toolbar, voice input (250) at far right
+        // 1v1 chat: single converged pay icon button (252) on toolbar, voice input (250) immediately to its right
         assert(kchat_ui::render_kchat(uui, utree, ustate, uvp, pst, pfld, 1.0));
         assert(click_node(drv, app, utree, keymap, contexts, router, uui, 252) == pay_ui::ACT_OPEN_SEND_RP);
         assert(!has_node(utree, 253));
-        assert(bounds_of(utree, 250).x > bounds_of(utree, 242).x);
+        assert(bounds_of(utree, 250).x > bounds_of(utree, 252).x && bounds_of(utree, 250).x < bounds_of(utree, 242).x);
         // Click single pay icon -> unified modal opens with Red Packet | Transfer switcher -> switch to Transfer
         assert(kchat_ui::handle_action(pst, pws, pfld, pay_ui::ACT_OPEN_SEND_RP));
         assert(pst.modal == chat_state::MODAL_SEND_RED_PACKET);

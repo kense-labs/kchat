@@ -127,13 +127,11 @@ fn format_packet_json(db: const kboot_orm::Db&, app_key: const u8[:], viewer_id:
     for i in claims.len {
         if i > 0 { out.push(','); }
         let c = claims[i];
-        var cu = types::UserRecord { .. };
-        let _ = chat_repo::find_user(db, app_key, c.claimer_id[..], cu);
         var ctxt: u8[>..] = [];
         server_pay::format_minor(c.amount_minor, p.asset, ctxt);
         out.push('{');
         json_codec::jb_str(out, "claimer_id", c.claimer_id[..], false);
-        json_codec::jb_str(out, "claimer_name", if cu.nickname.len > 0 { cu.nickname[..] } else { c.claimer_id[..] }, true);
+        json_codec::jb_str(out, "claimer_name", if c.claimer_name.len > 0 { c.claimer_name[..] } else { c.claimer_id[..] }, true);
         json_codec::jb_i64(out, "amount_minor", c.amount_minor, true);
         json_codec::jb_str(out, "amount_text", ctxt[..], true);
         json_codec::jb_bool(out, "is_best_luck", c.is_best_luck, true);
@@ -195,6 +193,11 @@ fn create_transfer(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key: 
     }
     if !server_pay::valid_transfer(asset, amount_minor) {
         fail_reply(out, 400, 10007, "invalid asset or amount");
+        return;
+    }
+    var r_chk = types::UserRecord { .. };
+    if !chat_repo::find_user(db, app_key, recipient_id, r_chk) {
+        fail_reply(out, 404, 18024, "recipient not found");
         return;
     }
     if chat_repo::is_user_blocked(db, app_key, recipient_id, sender_id) ||
@@ -313,6 +316,11 @@ fn create_red_packet(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key
             return;
         }
     } else {
+        var r_chk = types::UserRecord { .. };
+        if !chat_repo::find_user(db, app_key, target_id, r_chk) {
+            fail_reply(out, 404, 18024, "recipient not found");
+            return;
+        }
         if chat_repo::is_user_blocked(db, app_key, target_id, sender_id) ||
            chat_repo::is_user_blocked(db, app_key, sender_id, target_id) {
             fail_reply(out, 403, 11011, "recipient blocked");
@@ -409,17 +417,20 @@ fn claim_red_packet(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key:
         }
     }
 
-    var rnd: u8[8] = [0; 8];
-    let _ = random_bytes(rnd[..]);
-    var entropy: u64 = 0;
-    for i in 8 { entropy = (entropy << 8) | rnd[i]; }
-
     var rec = pay_repo::RedPacketRecord { .. };
     var claimed_minor: i64 = 0;
-    let rc = pay_repo::claim_red_packet_atomic(db, app_key, packet_id, claimer_id, entropy, now, rec, claimed_minor);
+    var rc: i32 = 5;
+    for attempt in 5 {
+        var rnd: u8[8] = [0; 8];
+        let _ = random_bytes(rnd[..]);
+        var entropy: u64 = 0;
+        for i in 8 { entropy = (entropy << 8) | rnd[i]; }
+        rc = pay_repo::claim_red_packet_atomic(db, app_key, packet_id, claimer_id, entropy, now, rec, claimed_minor);
+        if rc != 5 { break; }
+    }
     if rc == 1 { fail_reply(out, 404, 18025, "red packet not found"); return; }
     if rc == 2 { fail_reply(out, 409, 18026, "already claimed"); return; }
-    if rc == 3 { fail_reply(out, 410, 18027, "red packet claimed out"); return; }
+    if rc == 3 || rc == 5 { fail_reply(out, 410, 18027, "red packet claimed out"); return; }
     if rc == 4 { fail_reply(out, 410, 18028, "red packet expired"); return; }
     if rc < 0 { fail_reply(out, 500, 18000, "claim failed"); return; }
 
@@ -439,9 +450,9 @@ fn claim_red_packet(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key:
     ok_reply(out, data[..]);
 }
 
-fn sweep_expired(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, now: i64) -> i64 {
+fn sweep_expired_for_app(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8[:], now: i64) -> i64 {
     var notices: pay_repo::ExpiredNotice[>..] = [];
-    let cnt = pay_repo::sweep_expired(db, now, notices);
+    let cnt = pay_repo::sweep_expired(db, now, notices, app_key);
     for n in notices {
         var rtxt: u8[>..] = [];
         server_pay::format_minor(n.refund_minor, n.asset, rtxt);
@@ -453,6 +464,10 @@ fn sweep_expired(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, now: i64) -
         push_sys_notice(hub, db, n.app_key[..], n.sender_id[..], n.target_id[..], n.channel_type, msg[..]);
     }
     return cnt;
+}
+
+fn sweep_expired(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, now: i64) -> i64 {
+    return sweep_expired_for_app(hub, db, "", now);
 }
 
 // Reserved EVM on-chain deposit/withdrawal bridge endpoints

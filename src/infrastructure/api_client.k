@@ -159,7 +159,7 @@ fn do_http(c: const ApiClient&, method: const u8[:], path: const u8[:],
     // Keep ordinary API responses at the smaller defensive bound.
     req.max_response_bytes = if starts_with(path, "/kchat/v1/attachments") || starts_with(path, "/kchat/files/") {
         52428800
-    } else { 8388608 };
+    } else { 1048576 };
     if content_type.len > 0 {
         req.headers.append("Content-Type: ");
         req.headers.append(content_type);

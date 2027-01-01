@@ -177,8 +177,8 @@ const ACT_REACT_DETAIL_BASE:     i64 = 5000000000;
 const ACT_REACT_MORE_BASE:       i64 = 5200000000;
 const ACT_REACT_PILL_BASE:       i64 = 5300000000;
 const ACT_FAV_COPY_BASE:         i64 = 5100000000;
-const ACT_FAV_FWD_BASE:          i64 = 5200000000;
-const ACT_MSG_TRANSLATE_BASE:    i64 = 5300000000;
+const ACT_FAV_FWD_BASE:          i64 = 6300000000;
+const ACT_MSG_TRANSLATE_BASE:    i64 = 6400000000;
 const ACT_SAVE_ZHIPU_KEY:        i64 = 5290;
 const FLD_FRIEND_GREET:          i32 = 24;
 const FLD_FEEDBACK:              i32 = 25;
@@ -515,11 +515,11 @@ fn field_text_copy(st: const chat_state::KChatState&, field: i32, out: u8[>..]&)
     if field == FLD_FEEDBACK { out.append(st.in_feedback[..]); return out.len > 0; }
     if field == FLD_GROUP_NICK { out.append(st.in_group_nick[..]); return out.len > 0; }
     if field == FLD_FAV_SEARCH { out.append(st.in_fav_search[..]); return out.len > 0; }
+    if field == FLD_MEMBER_FILTER { out.append(st.in_member_filter[..]); return out.len > 0; }
     if field == FLD_ZHIPU_KEY { out.append(st.in_zhipu_key[..]); return out.len > 0; }
     if field == pay_ui::FLD_PAY_AMOUNT { out.append(st.pay_amount_in[..]); return out.len > 0; }
     if field == pay_ui::FLD_PAY_COUNT { out.append(st.pay_count_in[..]); return out.len > 0; }
     if field == pay_ui::FLD_PAY_MEMO { out.append(st.pay_memo_in[..]); return out.len > 0; }
-    if field == pay_ui::FLD_PAY_PASS { out.append(st.pay_pass_in[..]); return out.len > 0; }
     return false;
 }
 
@@ -542,6 +542,7 @@ fn clear_single_line_field(st: chat_state::KChatState&, field: i32) -> bool {
     if field == FLD_FEEDBACK { if st.in_feedback.len == 0 { return false; } st.in_feedback.clear(); return true; }
     if field == FLD_GROUP_NICK { if st.in_group_nick.len == 0 { return false; } st.in_group_nick.clear(); return true; }
     if field == FLD_FAV_SEARCH { if st.in_fav_search.len == 0 { return false; } st.in_fav_search.clear(); return true; }
+    if field == FLD_MEMBER_FILTER { if st.in_member_filter.len == 0 { return false; } st.in_member_filter.clear(); return true; }
     if field == FLD_ZHIPU_KEY { if st.in_zhipu_key.len == 0 { return false; } st.in_zhipu_key.clear(); return true; }
     if field == pay_ui::FLD_PAY_AMOUNT { if st.pay_amount_in.len == 0 { return false; } st.pay_amount_in.clear(); return true; }
     if field == pay_ui::FLD_PAY_COUNT { if st.pay_count_in.len == 0 { return false; } st.pay_count_in.clear(); return true; }
@@ -7779,10 +7780,17 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                                                         let _ = bar.child(tp, composer_icon_btn(252, if voice_on { 0 } else { pay_ui::ACT_OPEN_SEND_RP }, p, dpi), "",
                                                                             if st.active_ch_type == 1 { theme::tr(zh, "Red Packet & Transfer", "红包 / 转账") } else { theme::tr(zh, "Send Crypto Red Packet", "发加密红包") });
                                                                         }
+                                                                    let mic_tip = if dictating { theme::tr(zh,"Finish dictation · Esc to cancel","结束听写 · Esc 取消") }
+                                                                        else if st.voice_engine == voice::ENGINE_ZHIPU { theme::tr(zh,"Cloud dictation · audio sent to provider","云端识别 · 录音将发送至服务商") }
+                                                                        else { theme::tr(zh,"Voice to text","语音转文字") };
+                                                                    let mic = if dictating {
+                                                                        kgpui::div(250).w(dp(22,dpi)).h(dp(22,dpi)).rounded_full().flex_none()
+                                                                            .bg(kgpui::rgba(theme::hex(0x36ce78))).outline(kgpui::rgba(theme::hex(0x36ce78),0.35),dp(2,dpi)).on_click(ACT_VOICE_TOGGLE)
+                                                                    } else { composer_icon_btn(250,if recording_note { 0 } else { ACT_VOICE_TOGGLE },p,dpi).flex_none() };
+                                                                    let _ = bar.child(tp,mic,"",mic_tip);
                                                                     if st.active_ch_type == 2 && !voice_on { let _ = bar.child(tp, composer_icon_btn(249, ACT_MEMBERS, p, dpi), "", theme::tr(zh, "Mention", "提醒群成员")); }
                                                                     let _ = bar.child(tp, kgpui::div(246).flex_1(), "");
                                                                     if recording_note {
-                                                                        let _ = bar.child(tp, composer_icon_btn(250, 0, p, dpi).flex_none(), "", theme::tr(zh, "Voice to text", "语音转文字"));
                                                                         voice_controls(bar,tp,st,available,p,dpi);
                                                                     } else {
                                                                     if !dictating && st.in_composer.len > 1600 {
@@ -7814,14 +7822,6 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                                                             .foreground(theme::hex(0x616161),dp(12.5,dpi)).font_weight(500)
                                                                     } else { send_button(242,ACT_SEND_MSG,ready && !dictating,files_busy,tr_ready,p,dpi) },
                                                                             if files_busy { theme::tr(zh, "Sending…", "发送中…") } else if st.has_editing { theme::tr(zh, "Save", "保存") } else { theme::tr(zh, "Send", "发送") });
-                                                                    let mic_tip = if dictating { theme::tr(zh,"Finish dictation · Esc to cancel","结束听写 · Esc 取消") }
-                                                                        else if st.voice_engine == voice::ENGINE_ZHIPU { theme::tr(zh,"Cloud dictation · audio sent to provider","云端识别 · 录音将发送至服务商") }
-                                                                        else { theme::tr(zh,"Voice to text","语音转文字") };
-                                                                    let mic = if dictating {
-                                                                        kgpui::div(250).w(dp(22,dpi)).h(dp(22,dpi)).rounded_full().flex_none()
-                                                                            .bg(kgpui::rgba(theme::hex(0x36ce78))).outline(kgpui::rgba(theme::hex(0x36ce78),0.35),dp(2,dpi)).on_click(ACT_VOICE_TOGGLE)
-                                                                    } else { composer_icon_btn(250,ACT_VOICE_TOGGLE,p,dpi).flex_none() };
-                                                                    let _ = bar.child(tp,mic,"",mic_tip);
                                                                     }
                                                                 };
                                                             }
@@ -8675,6 +8675,8 @@ fn close_picker(st: chat_state::KChatState&, field: i32&) {
         st.file_entries.clear();
     }
     st.in_fav_search.clear();
+    st.pay_pass_in.clear();
+    st.pay_err.clear();
     open_picker(st, chat_state::MODAL_NONE);
     field = if st.finding && st.nav == chat_state::NAV_CHATS { FLD_FIND }
         else if st.has_active_conv && st.nav == chat_state::NAV_CHATS { FLD_COMPOSER }

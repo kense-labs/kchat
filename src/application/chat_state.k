@@ -798,6 +798,9 @@ root struct KChatState {
     pay_demo_txs:      PayTransferDetail[>..]    = [],
     pay_demo_pkts:     PayPacketDetail[>..]      = [],
     pay_demo_claims:   PayClaimItem[>..]         = [],
+    pay_wallet_dirty:  bool                      = false,
+    pay_wallet_fetched_ms: i64                   = 0,
+    wallet_platform:   u8[..16]                  = "desktop",
 
     client_seq: i64 = 1,
 }
@@ -2365,6 +2368,8 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.pay_demo_txs.clear();
     st.pay_demo_pkts.clear();
     st.pay_demo_claims.clear();
+    st.pay_wallet_dirty = false;
+    st.pay_wallet_fetched_ms = 0;
     st.removal = Removal { .. };
     st.translations.clear();
     st.pending_tr_idx = -1;
@@ -5236,6 +5241,10 @@ fn handle_ws_event(st: KChatState&, wsc: ws_client::WsClient&, ev: const ws_clie
         let _ = json_codec::body_str(raw, "group_id", gid);
         let _ = json_codec::body_str(raw, "kind", kind);
         if defer_group_metadata(st, gid[..], kind[..]) { return; }
+        if st.async_net_enabled && kind[..] != "dissolved" {
+            st.async_groups_pending = true;
+            return;
+        }
         let c = make_api(st);
         var err:    u8[>..]                    = [];
         var groups: api_client::GroupItem[>..] = [];
@@ -5528,6 +5537,8 @@ fn seed_demo_state(st: KChatState&) {
     st.pay_demo_txs.clear();
     st.pay_demo_pkts.clear();
     st.pay_demo_claims.clear();
+    st.pay_wallet_dirty = false;
+    st.pay_wallet_fetched_ms = 0;
     st.pay_active_claims.clear();
     set128(st.in_nick, "Alice");
     set512(st.group_announce, "欢迎来到 Kense Core。");

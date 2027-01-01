@@ -229,15 +229,15 @@ const ACT_OPEN_SEND_RP:         i32 = 172;
 const ACT_OPEN_SEND_TX:         i32 = 173;
 const ACT_OPEN_PAY_CARD:        i32 = 174; // arg_i = msg index
 const ACT_PAY_ASSET:            i32 = 175; // arg_i = 0..2
-const ACT_PAY_KIND:             i32 = 176; // arg_i = 1 (lucky) | 2 (equal)
-const ACT_PAY_SUBMIT_RP:        i32 = 177;
-const ACT_PAY_SUBMIT_TX:        i32 = 178;
-const ACT_PAY_CLAIM_RP:         i32 = 179;
-const ACT_PAY_ACCEPT_TX:        i32 = 180;
-const ACT_PAY_DECLINE_TX:       i32 = 181;
-const ACT_OPEN_WALLET:          i32 = 182;
-const ACT_PAY_WALLET_BACK:      i32 = 183;
-const ACT_CLOSE_PAY_MODAL:      i32 = 184;
+const ACT_PAY_KIND:             i32 = 260; // arg_i = 1 (lucky) | 2 (equal)
+const ACT_PAY_SUBMIT_RP:        i32 = 261;
+const ACT_PAY_SUBMIT_TX:        i32 = 262;
+const ACT_PAY_CLAIM_RP:         i32 = 263;
+const ACT_PAY_ACCEPT_TX:        i32 = 264;
+const ACT_PAY_DECLINE_TX:       i32 = 265;
+const ACT_OPEN_WALLET:          i32 = 266;
+const ACT_PAY_WALLET_BACK:      i32 = 267;
+const ACT_CLOSE_PAY_MODAL:      i32 = 268;
 
 // Active text input fields on mobile
 const MFLD_NONE:           i32 = 0;

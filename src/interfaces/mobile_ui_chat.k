@@ -137,8 +137,8 @@ fn measure_message(ui: mobile_theme::MobileUiState&, index: i32, text: const u8[
         mobile_host::measure_text(text, font_pt, 400, width, out_w, out_h);
         return;
     }
-    if ui.chat_measures.len == 0 { ui.chat_measures.resize(64, mobile_theme::ChatMeasure { .. }); }
-    let slot = index % 64;
+    if ui.chat_measures.len == 0 { ui.chat_measures.resize(256, mobile_theme::ChatMeasure { .. }); }
+    let slot = ((index * 31) + (text.len as! i32)) & 255;
     if ui.chat_measures[slot].width == width && ui.chat_measures[slot].font_pt == font_pt &&
        ui.chat_measures[slot].text[..] == text {
         out_w = ui.chat_measures[slot].measured_w;

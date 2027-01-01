@@ -553,17 +553,21 @@ fn qry_msg_ext_for_id_pb(db: const kboot_orm::Db&, app_key: const u8[:], msg_id:
     out.clear();
     protocol::put_bytes(out, 1, msg_id);
     let st, e = kboot_orm::db_prepare(db,
-        "SELECT ext_key, ext_val, user_id, updated_time FROM msg_exts WHERE app_key = ? AND msg_id = ? ORDER BY updated_time ASC");
+        "SELECT e.ext_key, e.ext_val, e.user_id, e.updated_time, COALESCE(u.nickname, e.user_id), COALESCE(u.user_portrait, ''), COALESCE(u.updated_time, 0), COALESCE(u.user_type, 0) FROM msg_exts e LEFT JOIN users u ON u.app_key = e.app_key AND u.user_id = e.user_id WHERE e.app_key = ? AND e.msg_id = ? ORDER BY e.updated_time ASC");
     if !e.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
     var ek: u8[>..] = []; var ev: u8[>..] = []; var uid: u8[>..] = [];
+    var nick: u8[>..] = []; var port: u8[>..] = [];
     var item: u8[>..] = []; var upb: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         chat_repo::col_str(st, 0, ek); chat_repo::col_str(st, 1, ev); chat_repo::col_str(st, 2, uid);
         let ts = kboot_orm::sqlite_col_int(st, 3);
-        chat_repo::encode_user_pb_by_id(db, app_key, uid[..], upb);
+        chat_repo::col_str(st, 4, nick); chat_repo::col_str(st, 5, port);
+        let ut = kboot_orm::sqlite_col_int(st, 6);
+        let utype = kboot_orm::sqlite_col_int(st, 7) as! i32;
+        protocol::encode_user_info_pb(uid[..], nick[..], port[..], ut, utype, upb);
         item.clear();
         protocol::put_bytes(item, 1, ek[..]);
         protocol::put_bytes(item, 2, ev[..]);
@@ -932,6 +936,9 @@ fn list_status_subscribers(db: const kboot_orm::Db&, app_key: const u8[:], targe
 fn rtc_create(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:],
               room_type: i32, owner_id: const u8[:], ext: const u8[:]) -> i32 {
     let now = kboot_ddd::now_ms();
+    if !kboot_orm::db_begin(db).is_ok() { return 16006; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     // Check if an active room already exists (NoDuplicateActiveRoom)
     let stc, ec = kboot_orm::db_prepare(db, "SELECT state FROM rtc_rooms WHERE app_key = ? AND room_id = ? LIMIT 1");
     if ec.is_ok() {
@@ -972,7 +979,8 @@ fn rtc_create(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[
         let _ = kboot_orm::sqlite_step(st2);
         kboot_orm::sqlite_finalize(st2);
     }
-    return 0;
+    committed = kboot_orm::db_commit(db).is_ok();
+    return if committed { 0 } else { 16006 };
 }
 
 fn rtc_room_is_active(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:]) -> bool {
@@ -1037,6 +1045,9 @@ fn rtc_accept_or_join(db: const kboot_orm::Db&, app_key: const u8[:], room_id: c
 }
 
 fn rtc_leave_or_hangup(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], user_id: const u8[:]) -> i32 {
+    if !kboot_orm::db_begin(db).is_ok() { return 16006; }
+    var committed = false;
+    defer { if !committed { let _ = kboot_orm::db_rollback(db); } }
     if !rtc_room_is_active(db, app_key, room_id) { return 16001; }
     let now = kboot_ddd::now_ms();
     let st1, e1 = kboot_orm::db_prepare(db,
@@ -1077,7 +1088,8 @@ fn rtc_leave_or_hangup(db: const kboot_orm::Db&, app_key: const u8[:], room_id: 
             kboot_orm::sqlite_finalize(st3);
         }
     }
-    return 0;
+    committed = kboot_orm::db_commit(db).is_ok();
+    return if committed { 0 } else { 16006 };
 }
 
 fn rtc_qry_pb(db: const kboot_orm::Db&, app_key: const u8[:], room_id: const u8[:], out: u8[>..]&) -> bool {

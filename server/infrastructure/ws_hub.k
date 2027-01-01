@@ -720,9 +720,7 @@ fn push_group_changed(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const
                 if find(sent_nl[..], needle[..]) < 0 {
                     if sent_nl.len == 0 { sent_nl.push('\n'); }
                     sent_nl.append(uid); sent_nl.push('\n');
-                    if is_user_online(hub, app_key, uid) {
-                        let _ = push_down_msg(hub, app_key, uid, "", payload[..], "group_changed");
-                    }
+                    let _ = push_down_msg(hub, app_key, uid, "", payload[..], "group_changed");
                 }
             }
             if nl < 0 { break; }

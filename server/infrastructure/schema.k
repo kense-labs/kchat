@@ -134,6 +134,19 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_packets_idem ON red_packets(app_key, sender_id, client_tx_id) WHERE client_tx_id <> ''");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_packets_exp ON red_packets(status, expires_time)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_claims_packet ON red_packet_claims(app_key, packet_id, claimed_time)");
+    // Performance composite indexes for hot WS/HTTP/pay/admin queries (SQLite & PostgreSQL compatible)
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_interceptors_app_sort ON interceptors(app_key, sort, id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_int_cond_app_iid ON interceptor_conditions(app_key, interceptor_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_ledger_user_id ON wallet_ledger_entries(app_key, user_id, id DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conv_user_top_desc ON conversations(app_key, user_id, is_delete, is_top DESC, sort_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conv_user_top_time ON conversations(app_key, user_id, top_updated_time DESC) WHERE is_delete = 0 AND is_top = 1");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_grp_members_order ON group_members(app_key, group_id, role DESC, created_time, member_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_plugin_outbox_lease ON plugin_event_outbox(status, updated_time) WHERE status = 1");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_wallet_ch_consumed ON wallet_challenges(status) WHERE status = 2");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conn_logs_kind_id ON connect_logs(app_key, log_kind, id DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_users_app_id ON users(app_key, id DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_groups_app_id ON groups(app_key, id DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_user_active ON user_sessions(app_key, user_id, revoked, last_active_ms DESC)");
 
     let now = kboot_ddd::now_ms();
 
