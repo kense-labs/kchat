@@ -16,7 +16,7 @@ fn try_serve(req: const kboot_http::Request&, resp: kboot_http::Response&) -> bo
         kboot_http::resp_set_header(
             resp,
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: ws: https:; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:47391 wss: ws: https:; frame-ancestors 'none'",
         );
         kboot_http::resp_bytes(resp, 200, "text/html; charset=utf-8", embed_file("../../web/index.html"));
         return true;

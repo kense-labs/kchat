@@ -57,7 +57,31 @@
   let qrTicket = null; // { ticket_id, poll_secret, qr_payload, expires_at, state }
   let qrPollTimer = null;
   let qrTickTimer = null;
+  const DESKTOP_BRIDGE_URL = 'http://127.0.0.1:47391';
+  let desktopUser = null; // { user_id, nickname, wallet_address, version }
   let kchatExtProvider = null;
+
+  async function probeDesktopBridge() {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 900);
+      const res = await fetch(`${DESKTOP_BRIDGE_URL}/kchat-desktop/v1/status`, {
+        method: 'GET',
+        mode: 'cors',
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (!res.ok) return;
+      const d = await res.json();
+      if (d?.installed && d?.signed_in && d?.user_id) {
+        desktopUser = d;
+        if (!session) render();
+      }
+    } catch {
+      // KChat Desktop not running locally; silently ignore
+    }
+  }
+  if (!session) probeDesktopBridge();
 
   // Strictly detect KChat Wallet extension ONLY (never MetaMask or third-party wallets)
   window.addEventListener('eip6963:announceProvider', (ev) => {
@@ -246,6 +270,71 @@
     });
     loginStatus = '';
     await bootstrapAuthed();
+  }
+
+  async function loginWithDesktopBridge() {
+    if (!desktopUser) return;
+    loginBusy = true;
+    loginStatus = tr('正在通过本机 KChat 桌面端授权登录…', 'Authorizing via KChat Desktop…', 'در حال احراز هویت از طریق نسخه دسکتاپ…');
+    loginStatusOk = true;
+    render();
+    try {
+      const appKey = await resolveDefaultAppKey();
+      const trRes = await fetch('/kchat/v1/auth/qr-login/ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+        body: JSON.stringify({ device_name: 'KChat Web' }),
+      });
+      const trJson = await trRes.json();
+      if (trJson.code !== 0 || !trJson.data?.ticket_id) {
+        throw new Error(trJson.msg || tr('创建授权票据失败', 'Failed to create auth ticket'));
+      }
+      const { ticket_id, poll_secret } = trJson.data;
+
+      const authRes = await fetch(`${DESKTOP_BRIDGE_URL}/kchat-desktop/v1/authorize`, {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket_id }),
+      });
+      const authJson = await authRes.json().catch(() => ({}));
+      if (!authRes.ok || !authJson.ok) {
+        throw new Error(authJson.error || tr('桌面端授权被拒绝或未登录', 'Desktop authorization failed'));
+      }
+
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 600));
+        const pRes = await fetch('/kchat/v1/auth/qr-login/poll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-kchat-app': appKey },
+          body: JSON.stringify({ ticket_id, poll_secret }),
+        });
+        const pJson = await pRes.json();
+        if (pJson.code === 0 && pJson.data?.status === 'authorized' && pJson.data?.authorization) {
+          saveSession({
+            appKey,
+            authorization: pJson.data.authorization,
+            userId: pJson.data.user_id,
+            nickname: pJson.data.nickname || desktopUser.nickname || pJson.data.user_id,
+            walletAddress: desktopUser.wallet_address || '',
+          });
+          loginStatus = '';
+          await bootstrapAuthed();
+          return;
+        }
+        if (pJson.data?.status === 'cancelled' || pJson.data?.status === 'expired') {
+          throw new Error(tr('桌面端授权已取消或超时', 'Desktop authorization cancelled or expired'));
+        }
+      }
+      throw new Error(tr('等待桌面端授权超时，请重试', 'Desktop authorization timed out'));
+    } catch (e) {
+      loginStatus = e.message || tr('桌面端授权登录失败', 'Desktop sign-in failed');
+      loginStatusOk = false;
+    } finally {
+      loginBusy = false;
+      render();
+    }
   }
 
   async function loginWithKChatExtension() {
@@ -711,8 +800,26 @@
             }`
               : `
             ${
+              desktopUser
+                ? `
+              <div class="login-desktop-card">
+                <div class="avatar" style="width:40px;height:40px;border-radius:10px;background:${avatarColor(desktopUser.user_id)}">${esc(initials(desktopUser.nickname || desktopUser.user_id))}</div>
+                <div style="min-width:0;flex:1">
+                  <div style="font-weight:600;font-size:14px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(desktopUser.nickname || desktopUser.user_id)}</div>
+                  <div style="font-size:11.5px;color:#b8bdd0;margin-top:2px">
+                    <span class="login-desktop-dot"></span>${tr('已检测到本机 KChat 桌面端', 'KChat Desktop detected', 'نسخه دسکتاپ KChat شناسایی شد')}
+                  </div>
+                </div>
+              </div>
+              <button id="btn-desktop-login" class="login-btn primary" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>
+                ${loginBusy ? tr('正在桌面端授权…', 'Authorizing…', 'در حال تأیید…') : tr('通过桌面端一键授权登录 ›', 'Sign in via KChat Desktop ›', 'ورود سریع با نسخه دسکتاپ ›')}
+              </button>`
+                : ''
+            }
+
+            ${
               kchatExtProvider
-                ? `<button id="btn-ext-login" class="login-btn primary" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>${tr('使用 KChat Wallet 插件登录 ›', 'Sign in with KChat Wallet ›', 'ورود با افزونه KChat Wallet ›')}</button>`
+                ? `<button id="btn-ext-login" class="login-btn ${desktopUser ? '' : 'primary'}" style="margin-bottom:14px" ${loginBusy ? 'disabled' : ''}>${tr('使用 KChat Wallet 插件登录 ›', 'Sign in with KChat Wallet ›', 'ورود با افزونه KChat Wallet ›')}</button>`
                 : ''
             }
 
@@ -1177,6 +1284,9 @@
           render();
         };
       });
+      const btnDesktop = document.getElementById('btn-desktop-login');
+      if (btnDesktop) btnDesktop.onclick = loginWithDesktopBridge;
+
       const btnExt = document.getElementById('btn-ext-login');
       if (btnExt) btnExt.onclick = loginWithKChatExtension;
 

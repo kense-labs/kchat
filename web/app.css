@@ -302,6 +302,27 @@ html, body, #app {
   margin-bottom: 12px;
 }
 
+.login-desktop-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(32, 34, 46, 0.88);
+  border: 1px solid rgba(137, 172, 255, 0.32);
+  margin-bottom: 12px;
+}
+
+.login-desktop-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  margin-inline-end: 5px;
+}
+
 .login-btn {
   width: 100%;
   min-height: 46px;

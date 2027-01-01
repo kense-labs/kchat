@@ -47,6 +47,7 @@ import src.infrastructure.draft_writer;
 import src.infrastructure.api_client;
 import src.infrastructure.attachments;
 import src.infrastructure.async_net;
+import src.infrastructure.desktop_auth_bridge;
 import src.infrastructure.voice_client;
 import src.infrastructure.updater;
 import src.infrastructure.ws_client;
@@ -1245,6 +1246,9 @@ fn run_app(attach_existing_window: bool) -> i32 {
     var net_worker = async_net::Worker { .. };
     if !smoke { async_net::start(net_worker); }
     defer async_net::stop(net_worker);
+    var auth_bridge = desktop_auth_bridge::Bridge { .. };
+    if !smoke && !demo { desktop_auth_bridge::start(auth_bridge); }
+    defer desktop_auth_bridge::stop(auth_bridge);
     if !smoke && !demo { st.async_net_enabled = true; }
     var last_sess_active = st.session.active;
     var last_sess_tok:    u8[..512] = st.session.authorization;
@@ -3178,6 +3182,16 @@ fn run_app(attach_existing_window: bool) -> i32 {
             }
         }
         if !smoke {
+            var bridge_ticket: u8[>..] = [];
+            if desktop_auth_bridge::poll(auth_bridge, st.session.active, st.session.user_id[..], st.session.nickname[..],
+                                         st.session.wallet_address[..], st.session.server_url[..], bridge_ticket) {
+                if st.session.active && bridge_ticket.len > 0 {
+                    let _ = async_net::request_qr_phone(net_worker, async_net::REQ_QR_AUTHORIZE,
+                        st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], bridge_ticket[..]);
+                    chat_state::notify_toast(st, theme::tr(st.zh, "Authorized KChat Web sign-in", "已授权 KChat 网页端登录"));
+                    changed = true;
+                }
+            }
             var uresp = async_net::UpdateResp { .. };
             while async_net::poll_update(net_worker, uresp) {
                 if uresp.kind == async_net::RESP_UPDATE_CHECK && uresp.seq == net_worker.update_seq {
