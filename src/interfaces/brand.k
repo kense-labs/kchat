@@ -19,7 +19,7 @@ const AUTH_BG_H:      i64 = 200;
 
 const ICON_IDS = [
     160, 170, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 111, 112,
-    202, 311, 102, 103, 117, 104, 105, 106, 210, 224, 227,
+    202, 311, 102, 103, 117, 104, 105, 106, 107, 210, 224, 227,
     243, 247, 248, 249, 2468, 2469, 250, 252, 24040, 24041, 24042, 2701,
     3060, 3061, 3065, 3066, 3067,
     // Action menu & utility vector icons (901..972)
@@ -65,6 +65,7 @@ fn path_data(id: i64) -> const u8[:] {
     if id == 559 || id == 117 { return "M2 7L12 2L22 7L12 12ZM2 12L12 17L22 12M2 17L12 22L22 17"; }
     if id == 104 { return "M12 4V15M7.5 10.5L12 15L16.5 10.5M5 19H19"; }
     if id == 106 { return "M20 12A8 8 0 1 1 17.4 6.2M20 4V9H15"; }
+    if id == 107 { return "M3 6.5Q3 4.5 5 4.5H18Q20 4.5 20 6.5V8H20.5Q22 8 22 9.5V17.5Q22 19.5 20 19.5H5Q3 19.5 3 17.5ZM3 8H20M16.8 13.75A1.3 1.3 0 1 1 14.2 13.75A1.3 1.3 0 1 1 16.8 13.75Z"; }
     if id == 24042 { return "M12 21L3 12C-1 5 6 0 12 6C18 0 25 5 21 12Z"; }
     if id == 202 || id == 311 || id == 24040 || id == 916 { return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22"; }
     if id == 210 { return "M12 6V18M6 12H18"; }
@@ -204,7 +205,7 @@ fn glyph(id: i64) -> kgpui::Asset {
 }
 
 fn is_rail_icon(id: i64) -> bool {
-    return id == 117 || id == 102 || id == 103 || id == 105 || id == 111 || id == 112;
+    return id == 117 || id == 102 || id == 103 || id == 105 || id == 107 || id == 111 || id == 112;
 }
 
 fn is_accent_icon(id: i64) -> bool {
@@ -437,6 +438,16 @@ fn hf_fbm(x0: f32, y0: f32) -> f32 {
         a *= 0.5;
     }
     return v;
+}
+
+fn hf_int_hash(x: i64, y: i64) -> f32 {
+    var h: u64 = ((x as u64) * 73856093) ^ ((y as u64) * 19349663);
+    h = (h ^ (h >> 13)) * 1274126177;
+    return ((h ^ (h >> 16)) & 1023) / 1024.0;
+}
+
+fn hf_dither(ix: i64, iy: i64) -> f32 {
+    return (hf_int_hash(ix, iy) - 0.5) * 0.007;
 }
 
 fn hf_byte(v: f32) -> u8 {
@@ -679,9 +690,10 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
                     if e <= 0.0001 { continue; }
                     let d = v - ry[k];
                     let d2 = d * d;
+                    if d2 > 0.22 { continue; }
                     let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
                     let veil = e / (1.0 + d2 * w_mul);
-                    let edge = e / (1.0 + d2 * r_sharp[k]);
+                    let edge = if d2 < 0.025 { e / (1.0 + d2 * r_sharp[k]) } else { 0.0 };
                     if k < 3 || k == 5 {
                         rose_v += veil;
                         rose_e += edge;
@@ -702,9 +714,10 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
                     if e <= 0.0001 { continue; }
                     let d = v - ry[k];
                     let d2 = d * d;
+                    if d2 > 0.22 { continue; }
                     let w_mul = if d * r_side[k] > 0.0 { r_veil[k] } else { r_veil[k] * 7.5 };
                     let veil = e / (1.0 + d2 * w_mul);
-                    let edge = e / (1.0 + d2 * r_sharp[k]);
+                    let edge = if d2 < 0.025 { e / (1.0 + d2 * r_sharp[k]) } else { 0.0 };
                     if k < 10 || k == 12 {
                         saph_v += veil;
                         saph_e += edge;
@@ -722,7 +735,7 @@ fn render_auth_bg(t_sec: f32, ptr_x: f32, ptr_y: f32, out: u8[>..]&) {
             r = r / (1.0 + r * 0.58);
             g = g / (1.0 + g * 0.58);
             b = b / (1.0 + b * 0.58);
-            let grain = (hf_hash(ix, iy) - 0.5) * 0.007;
+            let grain = hf_dither(ix, iy);
 
             let off = (iy * tw + ix) * 4;
             out[off]     = hf_byte(r + grain);
@@ -808,11 +821,14 @@ fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..
     let pan_x = (0.03 - 0.06 * hf_clamp(t / 9.0, 0.0, 1.0)) + (ptr_x - 0.5) * 0.04;
     let pan_y = (ptr_y - 0.5) * 0.03;
 
+    let t_step: i64 = (t * 9.0) as! i64;
+
     // Precompute per-column ragged frontier & soft silk wave curves
     for ix in tw {
         let u = (ix + 0.5) * inv_w;
-        let bx = (ix / 4) as f32;
-        let col_rag = (hf_hash(bx, 11.3) - 0.5) * 0.16 + 0.04 * (sin((bx * 0.45 + t * 1.1) as f64) as f32);
+        let bxi = ix / 4;
+        let bx = bxi as f32;
+        let col_rag = (hf_int_hash(bxi, 11) - 0.5) * 0.16 + 0.04 * (sin((bx * 0.45 + t * 1.1) as f64) as f32);
         let u_pan = u + pan_x;
         let w_arc0 = 0.66 - 0.14 * (sin((u_pan * 3.14159) as f64) as f32) + 0.025 * (sin((u_pan * 7.2 + t * 0.55) as f64) as f32) + pan_y;
         let w_arc1 = 0.58 - 0.10 * (cos((u_pan * 2.8 - 0.6) as f64) as f32) + 0.020 * (sin((u_pan * 6.0 - t * 0.48) as f64) as f32) + pan_y * 0.7;
@@ -835,8 +851,8 @@ fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..
 
         for iy in th {
             let v = (iy + 0.5) * inv_h;
-            let by = (iy / 4) as f32;
-            let cell_h = hf_hash(bx, by);
+            let byi = iy / 4;
+            let cell_h = hf_int_hash(bxi, byi);
             // Distance behind the rising decode frontier (bottom-up reveal with ragged edge)
             let y_up = 1.0 - v;
             let edge = front + col_rag + (cell_h - 0.5) * 0.12;
@@ -884,7 +900,7 @@ fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..
             let veil_r: f32 = 0.024;
             let veil_g: f32 = 0.028;
             let veil_b: f32 = 0.052;
-            let cell_shimmer = band * (0.45 + 0.55 * hf_hash(bx + 3.1, by + floor((t * 9.0) as f64) as f32 * 0.13));
+            let cell_shimmer = if band > 0.001 { band * (0.45 + 0.55 * hf_int_hash(bxi + 31, byi + t_step * 17)) } else { 0.0 };
             r = hf_mix(veil_r, r, rev) + cell_shimmer * 0.14;
             g = hf_mix(veil_g, g, rev) + cell_shimmer * 0.22;
             b = hf_mix(veil_b, b, rev) + cell_shimmer * 0.48;
@@ -900,7 +916,7 @@ fn render_intro_bg(t_sec: f32, leave_p: f32, ptr_x: f32, ptr_y: f32, out: u8[>..
             r = r / (1.0 + r * 0.52);
             g = g / (1.0 + g * 0.52);
             b = b / (1.0 + b * 0.52);
-            let grain = (hf_hash(ix, iy) - 0.5) * 0.007;
+            let grain = hf_dither(ix, iy);
 
             let off = (iy * tw + ix) * 4;
             out[off]     = hf_byte(r + grain);

@@ -52,22 +52,20 @@ fn format_transfer_json(db: const kboot_orm::Db&, app_key: const u8[:], t: const
     out.clear();
     var atxt: u8[>..] = [];
     server_pay::format_minor(t.amount_minor, t.asset, atxt);
-    var s_rec = types::UserRecord { .. };
-    var r_rec = types::UserRecord { .. };
-    let _ = chat_repo::find_user(db, app_key, t.sender_id[..], s_rec);
-    let _ = chat_repo::find_user(db, app_key, t.recipient_id[..], r_rec);
+    var s_nick: u8[>..] = [];
     var s_addr: u8[>..] = [];
+    var r_nick: u8[>..] = [];
     var r_addr: u8[>..] = [];
-    let _ = pay_repo::find_user_wallet_address(db, app_key, t.sender_id[..], s_addr);
-    let _ = pay_repo::find_user_wallet_address(db, app_key, t.recipient_id[..], r_addr);
+    pay_repo::load_user_nick_and_wallet(db, app_key, t.sender_id[..], s_nick, s_addr);
+    pay_repo::load_user_nick_and_wallet(db, app_key, t.recipient_id[..], r_nick, r_addr);
 
     out.push('{');
     json_codec::jb_str(out, "transfer_id", t.transfer_id[..], false);
     json_codec::jb_str(out, "sender_id", t.sender_id[..], true);
-    json_codec::jb_str(out, "sender_name", if s_rec.nickname.len > 0 { s_rec.nickname[..] } else { t.sender_id[..] }, true);
+    json_codec::jb_str(out, "sender_name", if s_nick.len > 0 { s_nick[..] } else { t.sender_id[..] }, true);
     json_codec::jb_str(out, "sender_wallet", s_addr[..], true);
     json_codec::jb_str(out, "recipient_id", t.recipient_id[..], true);
-    json_codec::jb_str(out, "recipient_name", if r_rec.nickname.len > 0 { r_rec.nickname[..] } else { t.recipient_id[..] }, true);
+    json_codec::jb_str(out, "recipient_name", if r_nick.len > 0 { r_nick[..] } else { t.recipient_id[..] }, true);
     json_codec::jb_str(out, "recipient_wallet", r_addr[..], true);
     json_codec::jb_i64(out, "asset_id", t.asset, true);
     json_codec::jb_str(out, "asset", server_pay::asset_code(t.asset), true);
@@ -156,13 +154,24 @@ fn push_sys_notice(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key: 
     }
 }
 
-fn get_wallet(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], out: Reply&) {
+fn get_wallet_etag(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                   now: i64, etag_out: u8[>..]&, out: Reply&) {
     var data: u8[>..] = [];
+    if pay_repo::wallet_cache_get(db, app_key, user_id, now, data, etag_out) {
+        ok_reply(out, data[..]);
+        return;
+    }
     if !pay_repo::get_wallet_json(db, app_key, user_id, data) {
         fail_reply(out, 500, 18000, "wallet unavailable");
         return;
     }
+    pay_repo::wallet_cache_put(db, app_key, user_id, now, data[..], etag_out);
     ok_reply(out, data[..]);
+}
+
+fn get_wallet(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], out: Reply&) {
+    var etag: u8[>..] = [];
+    get_wallet_etag(db, app_key, user_id, kboot_ddd::now_ms(), etag, out);
 }
 
 fn faucet(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -179,6 +188,7 @@ fn faucet(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
         fail_reply(out, 500, 18000, "faucet credit failed");
         return;
     }
+    pay_repo::wallet_cache_invalidate(app_key, user_id);
     get_wallet(db, app_key, user_id, out);
 }
 
@@ -225,6 +235,7 @@ fn create_transfer(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key: 
     if rc < 0 { fail_reply(out, 500, 18000, "transfer failed"); return; }
 
     if rc == 0 {
+        pay_repo::wallet_cache_invalidate(app_key, sender_id);
         // Post kchat:transfer chat message and push via WS
         var atxt: u8[>..] = [];
         server_pay::format_minor(amount_minor, asset, atxt);
@@ -278,6 +289,8 @@ fn settle_transfer(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key: 
     if rc == 3 { fail_reply(out, 409, 18023, "transfer already settled"); return; }
     if rc == 4 { fail_reply(out, 410, 18024, "transfer expired"); return; }
     if rc < 0 { fail_reply(out, 500, 18000, "transfer settlement failed"); return; }
+    pay_repo::wallet_cache_invalidate(app_key, rec.sender_id[..]);
+    pay_repo::wallet_cache_invalidate(app_key, rec.recipient_id[..]);
 
     var atxt: u8[>..] = [];
     server_pay::format_minor(rec.amount_minor, rec.asset, atxt);
@@ -349,6 +362,7 @@ fn create_red_packet(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key
     if rc < 0 { fail_reply(out, 500, 18000, "red packet failed"); return; }
 
     if rc == 0 {
+        pay_repo::wallet_cache_invalidate(app_key, sender_id);
         var ttxt: u8[>..] = [];
         server_pay::format_minor(total_minor, asset, ttxt);
         var mbody: u8[>..] = [];
@@ -433,6 +447,8 @@ fn claim_red_packet(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app_key:
     if rc == 3 || rc == 5 { fail_reply(out, 410, 18027, "red packet claimed out"); return; }
     if rc == 4 { fail_reply(out, 410, 18028, "red packet expired"); return; }
     if rc < 0 { fail_reply(out, 500, 18000, "claim failed"); return; }
+    pay_repo::wallet_cache_invalidate(app_key, claimer_id);
+    pay_repo::wallet_cache_invalidate(app_key, rec.sender_id[..]);
 
     var cu = types::UserRecord { .. };
     let _ = chat_repo::find_user(db, app_key, claimer_id, cu);
@@ -454,6 +470,7 @@ fn sweep_expired_for_app(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, app
     var notices: pay_repo::ExpiredNotice[>..] = [];
     let cnt = pay_repo::sweep_expired(db, now, notices, app_key);
     for n in notices {
+        pay_repo::wallet_cache_invalidate(n.app_key[..], n.sender_id[..]);
         var rtxt: u8[>..] = [];
         server_pay::format_minor(n.refund_minor, n.asset, rtxt);
         let msg = if n.is_packet {

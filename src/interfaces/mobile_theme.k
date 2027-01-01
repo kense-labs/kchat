@@ -238,6 +238,9 @@ const ACT_PAY_DECLINE_TX:       i32 = 265;
 const ACT_OPEN_WALLET:          i32 = 266;
 const ACT_PAY_WALLET_BACK:      i32 = 267;
 const ACT_CLOSE_PAY_MODAL:      i32 = 268;
+const ACT_OPEN_WALLET_PAGE:     i32 = 269;
+const ACT_PAY_WALLET_REFRESH:   i32 = 270;
+const ACT_PAY_WALLET_COPY_ADDR: i32 = 271;
 
 // Active text input fields on mobile
 const MFLD_NONE:           i32 = 0;

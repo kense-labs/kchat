@@ -9,12 +9,16 @@ import src.domain.crypto_pay;
 import src.domain.json_codec;
 import src.application.chat_state;
 import src.interfaces.theme;
+import src.interfaces.motion;
 
 // Action IDs (disjoint from ui.k ranges)
 const ACT_OPEN_SEND_RP:     i64 = 38101;
 const ACT_OPEN_SEND_TX:     i64 = 38102;
 const ACT_OPEN_WALLET:      i64 = 38103;
 const ACT_WALLET_BACK:      i64 = 38104;
+const ACT_WALLET_REFRESH:   i64 = 38105;
+const ACT_WALLET_COPY_ADDR: i64 = 38106;
+const NODE_WALLET_REFRESH_ICON: i64 = 38608;
 const ACT_PAY_ASSET_BASE:   i64 = 38110; // +0..2 (USDT, USDC, ETH)
 const ACT_PAY_KIND_LUCKY:   i64 = 38115;
 const ACT_PAY_KIND_EQUAL:   i64 = 38116;
@@ -191,6 +195,192 @@ fn input_box(ui: kgpui::Elements&, parent: i64, id: i64, field: i32, active_fiel
         .on_click(8000 + field), shown[..]);
 }
 
+fn ledger_kind_label(zh: bool, kind: const u8[:]) -> const u8[:] {
+    if kind == "red_packet_create" || kind == "rp_send" { return tr(zh, "Red Packet Sent", "发出加密红包"); }
+    if kind == "red_packet_claim" || kind == "rp_claim" { return tr(zh, "Red Packet Claimed", "领取加密红包"); }
+    if kind == "red_packet_refund" || kind == "rp_refund" { return tr(zh, "Red Packet Refunded", "红包过期退回"); }
+    if kind == "transfer_create" || kind == "tx_send" { return tr(zh, "Transfer Sent", "发起加密转账"); }
+    if kind == "transfer_accept" || kind == "tx_recv" { return tr(zh, "Transfer Received", "收到加密转账"); }
+    if kind == "transfer_decline" || kind == "tx_decline" { return tr(zh, "Transfer Returned", "转账已退回"); }
+    if kind == "transfer_refund" || kind == "tx_refund" { return tr(zh, "Transfer Expired", "转账过期退回"); }
+    if kind == "faucet" || kind == "deposit" { return tr(zh, "Deposit / Credit", "充值入账"); }
+    return kind;
+}
+
+fn short_addr_pill(addr: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if addr.len <= 14 { out.append(addr); return; }
+    out.append(addr[..6]);
+    out.append("…");
+    out.append(addr[addr.len - 4..]);
+}
+
+// Dedicated full-page WeChat-style Crypto Wallet view (all 6 supported coins + balances + activity)
+fn render_wallet_page(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&,
+                      p: const theme::Palette&, dpi: f32) {
+    let zh = st.zh;
+    let _ = ui.container(parent, kgpui::div(38600).column(0).items_center().flex_1().w_full().h_full()
+        .bg(kgpui::rgba(p.canvas)).track_scroll().overflow_hidden(), "WalletPage") { sc, scp =>
+        let _ = sc.container(scp, kgpui::div(38601).column(dp(18, dpi)).w_full().max_w(dp(820, dpi))
+            .px(dp(32, dpi)).py(dp(26, dpi)).flex_none(), "WalletInner") { inner, ip =>
+            // Top Header: Title + Wallet Address Copy + Refresh
+            let _ = inner.container(ip, kgpui::div(38602).row(dp(12, dpi)).items_center().w_full().h(dp(44, dpi)), "WalletHeader") { hd, hdp =>
+                let _ = hd.container(hdp, kgpui::div(38603).column(dp(2, dpi)).flex_1().items_start(), "WalletTitleCol") { tc, tcp =>
+                    let _ = tc.child(tcp, kgpui::div(38604).h(dp(26, dpi)).text_left()
+                        .foreground(p.strong, dp(20, dpi)).font_weight(700), tr(zh, "Wallet", "我的钱包"));
+                    let _ = tc.child(tcp, kgpui::div(38605).h(dp(16, dpi)).text_left()
+                        .foreground(p.muted, dp(12, dpi)), tr(zh, "Multi-chain balances & recent activity", "多链数字资产余额与收支明细"));
+                };
+                if st.session.wallet_address.len > 0 {
+                    var short_a: u8[>..] = [];
+                    short_addr_pill(st.session.wallet_address[..], short_a);
+                    let _ = hd.child(hdp, kgpui::div(38606).h(dp(30, dpi)).px(dp(12, dpi)).flex_none().rounded_full()
+                        .bg(kgpui::rgba(p.card)).hover(kgpui::rgba(p.hover))
+                        .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
+                        .foreground(p.ink, dp(11.5, dpi)).font_mono()
+                        .on_click(ACT_WALLET_COPY_ADDR),
+                        str(short_a[..], tr(zh, " · Copy", " · 复制地址")));
+                }
+                let busy = st.pay_wallet_dirty || st.pay_wallet_loading || st.pay_wallet_spinning;
+                let _ = hd.container(hdp, kgpui::div(38607).row(dp(6, dpi)).items_center().justify_center()
+                    .h(dp(30, dpi)).px(dp(12, dpi)).flex_none().rounded(dp(8, dpi))
+                    .bg(kgpui::rgba(if busy { p.chip } else { p.card }))
+                    .hover(kgpui::rgba(if busy { p.chip } else { p.hover }))
+                    .outline(kgpui::rgba(if busy { p.line } else { p.line_strong }), dp(1, dpi))
+                    .on_click(ACT_WALLET_REFRESH), "WalletRefreshBtn") { rb, rbp =>
+                    let _ = rb.child(rbp, kgpui::div(NODE_WALLET_REFRESH_ICON).w(dp(14, dpi)).h(dp(14, dpi)).flex_none(), "");
+                    let _ = rb.child(rbp, kgpui::div(38609).h(dp(18, dpi)).flex_none()
+                        .foreground(if busy { p.muted } else { p.strong }, dp(12.5, dpi)).font_weight(500),
+                        if busy { tr(zh, "Refreshing…", "刷新中…") } else { tr(zh, "Refresh", "刷新余额") });
+                };
+            };
+
+            // Portfolio Total Estimated USD Value Banner
+            var tot_usd_str: u8[>..] = [];
+            crypto_pay::format_usd_cents(st.pay_total_usd_cents, tot_usd_str);
+            let _ = inner.container(ip, kgpui::div(38590).row(dp(12, dpi)).items_center().justify_between()
+                .w_full().padding(dp(18, dpi), dp(14, dpi)).rounded(dp(12, dpi))
+                .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)), "WalletTotalCard") { tc2, tc2p =>
+                let _ = tc2.container(tc2p, kgpui::div(38591).column(dp(3, dpi)).items_start().flex_1(), "TotalLeft") { tl, tlp =>
+                    let _ = tl.child(tlp, kgpui::div(38592).h(dp(16, dpi)).text_left()
+                        .foreground(p.muted, dp(12, dpi)).font_weight(500),
+                        tr(zh, "Estimated Total Balance (USD)", "总资产估值（USD）"));
+                    let _ = tl.child(tlp, kgpui::div(38593).h(dp(32, dpi)).text_left().truncate()
+                        .foreground(p.strong, dp(26, dpi)).font_weight(700).font_mono(),
+                        tot_usd_str[..]);
+                };
+                let _ = tc2.child(tc2p, kgpui::div(38594).h(dp(22, dpi)).px(dp(9, dpi)).flex_none().rounded_full()
+                    .bg(kgpui::rgba(p.chip)).foreground(p.muted, dp(11, dpi)),
+                    tr(zh, "Live market cache", "实时行情折算"));
+            };
+
+            // 6-Asset Multi-Chain Balance Grid (2 rows × 3 cards: USDT, USDC, TRX / ETH, BTC, SOL)
+            let _ = inner.container(ip, kgpui::div(38610).column(dp(12, dpi)).w_full(), "WalletAssetGrid") { grid, gp =>
+                for r in 2 {
+                    let _ = grid.container(gp, kgpui::div(38611 + r).row(dp(12, dpi)).w_full().h(dp(116, dpi)), "WalletAssetRow") { row, rp =>
+                        for c in 3 {
+                            let slot = r * 3 + c;
+                            let aid = crypto_pay::display_asset(slot);
+                            let a = aid as i64;
+                            var av: u8[>..] = [];
+                            crypto_pay::format_minor(st.pay_avail[a], aid, av);
+                            var usd_val: u8[>..] = [];
+                            crypto_pay::format_usd_cents(st.pay_usd_cents[a], usd_val);
+                            var spot_p: u8[>..] = [];
+                            crypto_pay::format_usd_price(st.pay_usd_price_micro[a], spot_p);
+                            let has_locked = st.pay_locked[a] > 0;
+                            var lk: u8[>..] = [];
+                            if has_locked { crypto_pay::format_minor(st.pay_locked[a], aid, lk); }
+                            let _ = row.container(rp, kgpui::div(38620 + a).flex_1().h_full().column(dp(6, dpi))
+                                .justify_between().padding(dp(15, dpi), dp(14, dpi)).rounded(dp(12, dpi))
+                                .bg(kgpui::rgba(p.card)).hover(kgpui::rgba(p.hover))
+                                .outline(kgpui::rgba(p.line), dp(1, dpi)), "WalletCoinCard") { card, cp =>
+                                // Coin logo + code + network tag
+                                let _ = card.container(cp, kgpui::div(38630 + a).row(dp(8, dpi)).items_center().w_full().h(dp(26, dpi)), "CoinHead") { ch, chp =>
+                                    let _ = ch.child(chp, kgpui::div(38640 + a).w(dp(26, dpi)).h(dp(26, dpi)).flex_none().rounded_full()
+                                        .bg(kgpui::rgba(theme::hex(crypto_pay::asset_brand_hex(aid))))
+                                        .foreground(theme::hex(0xffffff), dp(13, dpi)).font_weight(700),
+                                        crypto_pay::asset_glyph(aid));
+                                    let _ = ch.child(chp, kgpui::div(38650 + a).flex_1().h(dp(20, dpi)).text_left()
+                                        .foreground(p.strong, dp(14.5, dpi)).font_weight(600),
+                                        crypto_pay::asset_code(aid));
+                                    let _ = ch.child(chp, kgpui::div(38660 + a).h(dp(18, dpi)).px(dp(6, dpi)).flex_none().rounded(dp(4, dpi))
+                                        .bg(kgpui::rgba(p.chip)).foreground(p.muted, dp(10, dpi)).font_weight(500),
+                                        crypto_pay::asset_network(aid));
+                                };
+                                // Available balance (tabular monospace)
+                                let _ = card.child(cp, kgpui::div(38670 + a).w_full().h(dp(28, dpi)).text_left().truncate()
+                                    .foreground(p.strong, dp(21, dpi)).font_weight(700).font_mono(), av[..]);
+                                // USD valuation + spot price / locked footer
+                                let _ = card.container(cp, kgpui::div(38680 + a).row(dp(6, dpi)).items_center().justify_between().w_full().h(dp(18, dpi)), "CoinFoot") { cf, cfp =>
+                                    let _ = cf.child(cfp, kgpui::div(38560 + a).h(dp(16, dpi)).text_left().truncate()
+                                        .foreground(p.muted, dp(12, dpi)).font_mono(),
+                                        str("≈ ", usd_val[..]));
+                                    let right_txt: u8[>..] = if has_locked {
+                                        str(tr(zh, "Locked ", "冻结 "), lk[..])
+                                    } else {
+                                        str("@", spot_p[..])
+                                    };
+                                    let _ = cf.child(cfp, kgpui::div(38570 + a).h(dp(16, dpi)).text_right().truncate()
+                                        .foreground(if has_locked { theme::hex(0xfa9d3b) } else { p.faint }, dp(10.5, dpi)).font_mono(),
+                                        right_txt[..]);
+                                };
+                            };
+                        }
+                    };
+                }
+            };
+
+            // Recent Activity Card
+            let _ = inner.container(ip, kgpui::div(38700).column(dp(10, dpi)).w_full()
+                .padding(dp(18, dpi), dp(16, dpi)).rounded(dp(12, dpi))
+                .bg(kgpui::rgba(p.card)).outline(kgpui::rgba(p.line), dp(1, dpi)), "WalletLedgerCard") { lc, lcp =>
+                let _ = lc.container(lcp, kgpui::div(38701).row(dp(8, dpi)).items_center().w_full().h(dp(22, dpi)), "LedgerHead") { lh, lhp =>
+                    let _ = lh.child(lhp, kgpui::div(38702).flex_1().h(dp(20, dpi)).text_left()
+                        .foreground(p.strong, dp(14.5, dpi)).font_weight(600), tr(zh, "Recent Activity", "最近账单明细"));
+                    let _ = lh.child(lhp, kgpui::div(38703).h(dp(18, dpi)).text_right()
+                        .foreground(p.faint, dp(11.5, dpi)),
+                        str(st.pay_ledger.len, tr(zh, " records", " 笔记录")));
+                };
+                let _ = lc.child(lcp, kgpui::div(38704).w_full().h(dp(1, dpi)).bg(kgpui::rgba(p.line)), "");
+                if st.pay_ledger.len == 0 {
+                    let _ = lc.child(lcp, kgpui::div(38705).w_full().h(dp(64, dpi))
+                        .foreground(p.faint, dp(13, dpi)),
+                        tr(zh, "No transactions yet · Send a red packet or transfer in any chat", "暂无收支记录 · 可在任意聊天窗口发起加密红包或转账"));
+                } else {
+                    for li in st.pay_ledger.len {
+                        let e = st.pay_ledger[li];
+                        var dtxt: u8[>..] = [];
+                        crypto_pay::format_minor(e.delta_minor, e.asset, dtxt);
+                        var btxt: u8[>..] = [];
+                        crypto_pay::format_minor(e.balance_after, e.asset, btxt);
+                        let pos = e.delta_minor > 0;
+                        let sym = crypto_pay::asset_code(e.asset);
+                        let _ = lc.container(lcp, kgpui::div(38710 + li).row(dp(10, dpi)).items_center()
+                            .w_full().h(dp(44, dpi)).px(dp(10, dpi)).rounded(dp(8, dpi))
+                            .hover(kgpui::rgba(p.hover)), "WalletLedgerRow") { lr, lrp =>
+                            let _ = lr.child(lrp, kgpui::div(38760 + li).w(dp(24, dpi)).h(dp(24, dpi)).flex_none().rounded_full()
+                                .bg(kgpui::rgba(theme::hex(crypto_pay::asset_brand_hex(e.asset))))
+                                .foreground(theme::hex(0xffffff), dp(11.5, dpi)).font_weight(700),
+                                crypto_pay::asset_glyph(e.asset));
+                            let _ = lr.container(lrp, kgpui::div(38810 + li).column(dp(2, dpi)).flex_1().items_start(), "LedgerMeta") { lm, lmp =>
+                                let _ = lm.child(lmp, kgpui::div(38860 + li).w_full().h(dp(18, dpi)).text_left().truncate()
+                                    .foreground(p.strong, dp(13, dpi)).font_weight(500), ledger_kind_label(zh, e.kind[..]));
+                                let _ = lm.child(lmp, kgpui::div(38910 + li).w_full().h(dp(15, dpi)).text_left().truncate()
+                                    .foreground(p.faint, dp(11, dpi)).font_mono(),
+                                    str(tr(zh, "Balance after: ", "变动后余额："), btxt[..], " ", sym));
+                            };
+                            let _ = lr.child(lrp, kgpui::div(38960 + li).flex_none().h(dp(20, dpi)).text_right()
+                                .foreground(if pos { theme::hex(0x07c160) } else { p.strong }, dp(14, dpi)).font_weight(600).font_mono(),
+                                str(if pos { "+" } else { "" }, dtxt[..], " ", sym));
+                        };
+                    }
+                }
+            };
+        };
+    };
+}
+
 // Render all crypto payment modals (Send RP, Open RP, Send Transfer, Transfer Detail, Wallet Summary)
 fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatState&,
                  active_field: i32, act_close: i64, p: const theme::Palette&, dpi: f32) {
@@ -198,7 +388,8 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
     let m = st.modal;
     if m < chat_state::MODAL_SEND_RED_PACKET || m > chat_state::MODAL_WALLET_SUMMARY { return; }
 
-    let scrim_bg = kgpui::rgba(theme::hex(0x000000), 0.45);
+    let ma = motion::sample_modal_open(m);
+    let scrim_bg = kgpui::rgba(theme::hex(0x000000), (if p.dark { 0.56 } else { 0.42 }) * ma);
     let _ = ui.container(parent, kgpui::div(38200).absolute().left(0).top(0).w_full().h_full().items_center().justify_center()
         .bg(scrim_bg).occlude().on_click(act_close), "PayModalScrim") { ov, ovp =>
 
@@ -208,10 +399,17 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
             var bal_txt: u8[>..] = [];
             crypto_pay::format_minor(st.pay_avail[st.pay_asset], st.pay_asset, bal_txt);
             let sym = crypto_pay::asset_code(st.pay_asset);
+            let typed_minor, typed_ok = crypto_pay::parse_amount_minor(st.pay_amount_in[..], st.pay_asset);
+            let over_balance = typed_ok && typed_minor > 0 && typed_minor > st.pay_avail[st.pay_asset];
 
+            let sh_ink = if p.dark { theme::hex(0x000000) } else { theme::hex(0x0f172a) };
+            let sh_amb = kgpui::BoxShadow { offset: kgpui::Point { 0.0, dp(14.0, dpi) }, blur_radius: dp(18.0, dpi), spread_radius: dp(-4.0, dpi), ink: sh_ink, opacity: if p.dark { 0.50 } else { 0.16 }, inset: false };
+            let sh_con = kgpui::BoxShadow { offset: kgpui::Point { 0.0, dp(3.0, dpi) }, blur_radius: dp(4.5, dpi), spread_radius: dp(-1.0, dpi), ink: sh_ink, opacity: if p.dark { 0.28 } else { 0.07 }, inset: false };
             let _ = ov.container(ovp, kgpui::div(38210).w(dp(380, dpi)).column(dp(11, dpi))
                 .padding(dp(20, dpi), dp(18, dpi)).rounded(dp(12, dpi)).bg(kgpui::rgba(p.card))
-                .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).occlude(), "SendPayCard") { card, cp =>
+                .outline(kgpui::rgba(p.line_strong), dp(1, dpi))
+                .shadow(sh_amb, sh_con)
+                .opacity(ma).occlude(), "SendPayCard") { card, cp =>
                 // Header: Title + Wallet Balance Pill + Close
                 let _ = card.container(cp, kgpui::div(38211).row(dp(8, dpi)).items_center().w_full().h(dp(26, dpi)), "PayHead") { h, hp =>
                     let title = if is_rp { tr(zh, "Send Red Packet", "发加密红包") } else { tr(zh, "Crypto Transfer", "发起加密转账") };
@@ -293,6 +491,10 @@ fn render_modals(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatS
                 if st.pay_err.len > 0 {
                     let _ = card.child(cp, kgpui::div(38227).w_full().min_h(dp(18, dpi)).text_left().whitespace_normal()
                         .foreground(p.danger, dp(12, dpi)), st.pay_err[..]);
+                } else if over_balance {
+                    let _ = card.child(cp, kgpui::div(38227).w_full().min_h(dp(18, dpi)).text_left().whitespace_normal()
+                        .foreground(p.danger, dp(12, dpi)),
+                        str(tr(zh, "Insufficient balance (available ", "余额不足（当前可用 "), bal_txt[..], " ", sym, tr(zh, ")", "）")));
                 }
 
                 // Submit CTA (WeChat crimson for Red Packet, golden-amber for Transfer)

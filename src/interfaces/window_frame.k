@@ -1441,6 +1441,8 @@ fn install_event_filter() {
 }
 
 fn destroy_background_tray() {
+    sdl_set_event_filter(0, 0);
+    if g_sdl_window != 0 { let _ = hit_test(g_sdl_window, 0, 0); }
     pointer_window = 0;
     pointer_window_id = 0;
     if g_tray_handle != 0 {

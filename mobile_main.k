@@ -2108,6 +2108,27 @@ fn dispatch_action(action: i32, arg_i: i32) {
         pay_controller::open_wallet_summary(g_st);
         return;
     }
+    if action == mobile_theme::ACT_OPEN_WALLET_PAGE {
+        if g_in_bg || !g_st.session.active { return; }
+        focus_field(mobile_theme::MFLD_NONE);
+        g_ui.list_scroll_y = 0;
+        pay_controller::request_wallet_refresh(g_st, false);
+        let _ = mobile_nav::nav_push(g_ui.nav, mobile_nav::SCREEN_WALLET);
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_WALLET_REFRESH {
+        if !g_st.pay_wallet_dirty && !g_st.pay_wallet_loading {
+            pay_controller::request_wallet_refresh(g_st, true);
+        }
+        return;
+    }
+    if action == mobile_theme::ACT_PAY_WALLET_COPY_ADDR {
+        if g_st.session.wallet_address.len > 0 {
+            mobile_host::set_clipboard(g_st.session.wallet_address[..]);
+            chat_state::notify_toast(g_st, message::tr(g_st.zh, "Wallet address copied", "已复制钱包地址"));
+        }
+        return;
+    }
     if action == mobile_theme::ACT_PAY_WALLET_BACK {
         g_st.modal = if g_st.pay_return_modal != 0 { g_st.pay_return_modal } else { chat_state::MODAL_NONE };
         return;
@@ -3431,10 +3452,17 @@ fn pump_runtime() {
             if async_net::request_group_sync(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], gid[..]) { g_st.async_group_sync_target.clear(); }
         }
         if g_st.pay_wallet_dirty {
-            if async_net::request_pay_wallet(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..]) {
+            if async_net::request_pay_wallet(g_net, g_st.session.server_url[..], g_st.session.app_key[..], g_st.session.authorization[..], g_st.pay_wallet_etag[..]) {
                 g_st.pay_wallet_dirty = false;
+                g_st.pay_wallet_fetched_ms = ws_client::mono_ms();
             }
         }
+    }
+    let mob_wal_now = ws_client::mono_ms();
+    let mob_wal_busy = g_st.pay_wallet_dirty || g_st.pay_wallet_loading || (g_st.pay_wallet_spin_until_ms > 0 && mob_wal_now < g_st.pay_wallet_spin_until_ms);
+    if mob_wal_busy != g_st.pay_wallet_spinning {
+        g_st.pay_wallet_spinning = mob_wal_busy;
+        if !mob_wal_busy { g_st.pay_wallet_spin_until_ms = 0; }
     }
 
     // 2. Drain general async_net responses
@@ -3453,6 +3481,7 @@ fn pump_runtime() {
                 start_mobile_store();
                 g_st.health_check_pending = false;
                 g_st.gateway_online = 1;
+                pay_controller::request_wallet_refresh(g_st, false);
                 mobile_nav::nav_reset(g_ui.nav, mobile_nav::SCREEN_TABS);
                 g_ui.tab = mobile_nav::TAB_CHATS;
                 if g_ui.deep_link.len > 0 { apply_mobile_link(); }
@@ -3600,6 +3629,15 @@ fn pump_runtime() {
                     g_st.pay_avail[nresp.int_a] = nresp.num_a;
                     let lk_v, lk_ok = parse_int(nresp.status[..]);
                     g_st.pay_locked[nresp.int_a] = if lk_ok { lk_v } else { 0 };
+                    let pm_v, pm_ok = parse_int(nresp.arg1[..]);
+                    if pm_ok && pm_v >= 0 { g_st.pay_usd_price_micro[nresp.int_a] = pm_v; }
+                    let uc_v, uc_ok = parse_int(nresp.arg2[..]);
+                    if uc_ok && uc_v >= 0 {
+                        g_st.pay_usd_cents[nresp.int_a] = uc_v;
+                    } else {
+                        let av = if g_st.pay_avail[nresp.int_a] > 0 { g_st.pay_avail[nresp.int_a] } else { 0 };
+                        g_st.pay_usd_cents[nresp.int_a] = crypto_pay::usd_cents_for_minor(av, nresp.int_a, g_st.pay_usd_price_micro[nresp.int_a]);
+                    }
                 }
             } else if nresp.kind == async_net::RESP_PAY_LEDGER && !nresp.done && g_st.session.active {
                 var item = chat_state::PayLedgerItem { asset: nresp.int_a, delta_minor: nresp.num_a, .. };
@@ -3607,10 +3645,26 @@ fn pump_runtime() {
                 chat_state::set64(item.kind, nresp.status[..]);
                 chat_state::set64(item.ref_id, nresp.arg2[..]);
                 g_staged_pay_ledger.push(item);
-            } else if nresp.done && nresp.ok && g_st.session.active {
-                g_st.pay_ledger.clear();
-                g_st.pay_ledger.append(g_staged_pay_ledger[..]);
-                g_st.pay_wallet_fetched_ms = ws_client::mono_ms();
+            } else if nresp.done {
+                g_st.pay_wallet_loading = false;
+                if nresp.ok && g_st.session.active {
+                    if nresp.status.len > 0 { chat_state::set64(g_st.pay_wallet_etag, nresp.status[..]); }
+                    if !nresp.flag_a {
+                        g_st.pay_ledger.clear();
+                        g_st.pay_ledger.append(g_staged_pay_ledger[..]);
+                        if nresp.num_a >= 0 {
+                            g_st.pay_total_usd_cents = nresp.num_a;
+                        } else {
+                            var tot: i64 = 0;
+                            for a in crypto_pay::ASSET_COUNT {
+                                let lk = if g_st.pay_locked[a] > 0 { g_st.pay_locked[a] } else { 0 };
+                                tot += g_st.pay_usd_cents[a] + crypto_pay::usd_cents_for_minor(lk, a, g_st.pay_usd_price_micro[a]);
+                            }
+                            g_st.pay_total_usd_cents = tot;
+                        }
+                    }
+                    g_st.pay_wallet_fetched_ms = ws_client::mono_ms();
+                }
             }
         } else if nresp.kind == async_net::RESP_SESSION_ITEM &&
                   nresp.seq == g_ui.devices.seq {

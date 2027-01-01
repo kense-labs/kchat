@@ -27,15 +27,29 @@ fn parse_wallet_body(st: chat_state::KChatState&, body: const u8[:]) -> bool {
     let data = json::member(root, "data");
     if !data { return false; }
     let bals = json::member(data, "balances");
+    var computed_total: i64 = 0;
     if bals {
         json::each(bals) { b =>
             let aid = json_codec::j_i64(b, "asset_id", -1);
             if aid >= 0 && aid < crypto_pay::ASSET_COUNT {
                 st.pay_avail[aid] = json_codec::j_i64(b, "available_minor", 0);
                 st.pay_locked[aid] = json_codec::j_i64(b, "locked_minor", 0);
+                let pm = json_codec::j_i64(b, "usd_price_micro", -1);
+                if pm >= 0 { st.pay_usd_price_micro[aid] = pm; }
+                let uc = json_codec::j_i64(b, "usd_cents", -1);
+                if uc >= 0 {
+                    st.pay_usd_cents[aid] = uc;
+                } else {
+                    let av = if st.pay_avail[aid] > 0 { st.pay_avail[aid] } else { 0 };
+                    st.pay_usd_cents[aid] = crypto_pay::usd_cents_for_minor(av, aid as! i32, st.pay_usd_price_micro[aid]);
+                }
+                let lk = if st.pay_locked[aid] > 0 { st.pay_locked[aid] } else { 0 };
+                computed_total += st.pay_usd_cents[aid] + crypto_pay::usd_cents_for_minor(lk, aid as! i32, st.pay_usd_price_micro[aid]);
             }
         };
     }
+    let tot_usd = json_codec::j_i64(data, "total_usd_cents", -1);
+    st.pay_total_usd_cents = if tot_usd >= 0 { tot_usd } else { computed_total };
     let led = json::member(data, "ledger");
     if led {
         st.pay_ledger.clear();
@@ -133,10 +147,23 @@ fn refresh_wallet(st: chat_state::KChatState&) -> bool {
 }
 
 fn request_wallet_refresh(st: chat_state::KChatState&, force: bool) {
-    if st.demo || !st.session.active { return; }
     let now = ws_client::mono_ms();
+    if st.demo {
+        if force {
+            st.pay_wallet_spinning = true;
+            st.pay_wallet_spin_until_ms = now + 480;
+        }
+        return;
+    }
+    if !st.session.active { return; }
+    if force && (st.pay_wallet_dirty || st.pay_wallet_loading) { return; }
     if force || st.pay_wallet_fetched_ms == 0 || (now - st.pay_wallet_fetched_ms) >= 15000 {
         st.pay_wallet_dirty = true;
+        st.pay_wallet_loading = true;
+        if force || st.pay_wallet_fetched_ms == 0 {
+            st.pay_wallet_spinning = true;
+        }
+        if force { st.pay_wallet_spin_until_ms = now + 480; }
     }
 }
 

@@ -25,7 +25,85 @@ fn col_str(stmt: u64, col: i32, out: u8[>..]&) {
     let _ = kboot_orm::sqlite_col_text(stmt, col, out);
 }
 
+struct AppCacheEntry {
+    id:             i64      = 0,
+    app_key:        u8[..64]  = "",
+    app_name:       u8[..128] = "",
+    app_secret:     u8[..128] = "",
+    app_secure_key: u8[..128] = "",
+    app_type:       i32      = 0,
+    app_status:     i32      = 0,
+    alias:          u8[..128] = "",
+    ws_url:         u8[..256] = "",
+    api_url:        u8[..256] = "",
+    app_url:        u8[..256] = "",
+    max_user_count: i64      = 0,
+    created_time:   i64      = 0,
+    updated_time:   i64      = 0,
+}
+
+var g_app_cache_db:   u64           = 0;
+var g_app_cache_ts:   i64           = 0;
+var g_app_cache_info: AppCacheEntry = AppCacheEntry { .. };
+
+fn cpy64(dst: u8[..64]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 64 { 64 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn cpy128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 128 { 128 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn cpy256(dst: u8[..256]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 256 { 256 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn copy_app_from_cache(dst: types::AppInfo&, src: const AppCacheEntry&) {
+    dst.id = src.id;
+    dst.app_key.clear(); dst.app_key.append(src.app_key[..]);
+    dst.app_name.clear(); dst.app_name.append(src.app_name[..]);
+    dst.app_secret.clear(); dst.app_secret.append(src.app_secret[..]);
+    dst.app_secure_key.clear(); dst.app_secure_key.append(src.app_secure_key[..]);
+    dst.app_type = src.app_type;
+    dst.app_status = src.app_status;
+    dst.alias.clear(); dst.alias.append(src.alias[..]);
+    dst.ws_url.clear(); dst.ws_url.append(src.ws_url[..]);
+    dst.api_url.clear(); dst.api_url.append(src.api_url[..]);
+    dst.app_url.clear(); dst.app_url.append(src.app_url[..]);
+    dst.max_user_count = src.max_user_count;
+    dst.created_time = src.created_time;
+    dst.updated_time = src.updated_time;
+}
+
+fn store_app_cache(dst: AppCacheEntry&, src: const types::AppInfo&) {
+    dst.id = src.id;
+    cpy64(dst.app_key, src.app_key[..]);
+    cpy128(dst.app_name, src.app_name[..]);
+    cpy128(dst.app_secret, src.app_secret[..]);
+    cpy128(dst.app_secure_key, src.app_secure_key[..]);
+    dst.app_type = src.app_type;
+    dst.app_status = src.app_status;
+    cpy128(dst.alias, src.alias[..]);
+    cpy256(dst.ws_url, src.ws_url[..]);
+    cpy256(dst.api_url, src.api_url[..]);
+    cpy256(dst.app_url, src.app_url[..]);
+    dst.max_user_count = src.max_user_count;
+    dst.created_time = src.created_time;
+    dst.updated_time = src.updated_time;
+}
+
 fn find_app_by_key(db: const kboot_orm::Db&, app_key: const u8[:], out: types::AppInfo&) -> bool {
+    let now = kboot_ddd::now_ms();
+    if g_app_cache_db == db.handle && g_app_cache_ts > 0 && (now - g_app_cache_ts) < 10000 && g_app_cache_info.app_key[..] == app_key {
+        copy_app_from_cache(out, g_app_cache_info);
+        return true;
+    }
     let st, err = kboot_orm::db_prepare(db,
         "SELECT id, app_key, app_name, app_secret, app_secure_key, app_type, app_status, alias, ws_url, api_url, app_url, max_user_count, created_time, updated_time FROM apps WHERE app_key = ?");
     if !err.is_ok() { return false; }
@@ -46,6 +124,9 @@ fn find_app_by_key(db: const kboot_orm::Db&, app_key: const u8[:], out: types::A
     out.max_user_count = kboot_orm::sqlite_col_int(st, 11);
     out.created_time = kboot_orm::sqlite_col_int(st, 12);
     out.updated_time = kboot_orm::sqlite_col_int(st, 13);
+    g_app_cache_db = db.handle;
+    g_app_cache_ts = now;
+    store_app_cache(g_app_cache_info, out);
     return true;
 }
 
@@ -199,7 +280,23 @@ fn find_user(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:
     return true;
 }
 
+var g_ban_checked_db: u64 = 0;
+var g_ban_checked_ms: i64 = 0;
+var g_ban_any: bool = true;
+
 fn is_user_banned(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:]) -> bool {
+    let now = kboot_ddd::now_ms();
+    if g_ban_checked_db == db.handle && !g_ban_any && (now - g_ban_checked_ms) < 5000 { return false; }
+    if g_ban_checked_db != db.handle || (now - g_ban_checked_ms) >= 5000 {
+        let sc, ec = kboot_orm::db_prepare(db, "SELECT 1 FROM ban_users LIMIT 1");
+        if ec.is_ok() {
+            defer kboot_orm::sqlite_finalize(sc);
+            g_ban_checked_db = db.handle;
+            g_ban_checked_ms = now;
+            g_ban_any = kboot_orm::sqlite_step(sc) == kboot_orm::SQLITE_ROW;
+            if !g_ban_any { return false; }
+        }
+    }
     let st, err = kboot_orm::db_prepare(db,
         "SELECT end_time FROM ban_users WHERE app_key = ? AND user_id = ? LIMIT 1");
     if !err.is_ok() { return false; }
@@ -208,7 +305,7 @@ fn is_user_banned(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
     if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
     let end_t = kboot_orm::sqlite_col_int(st, 0);
-    return end_t == 0 || end_t > kboot_ddd::now_ms();
+    return end_t == 0 || end_t > now;
 }
 
 fn is_user_blocked(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], target_id: const u8[:]) -> bool {
@@ -331,8 +428,8 @@ fn session_expiry(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const
     let last_act = kboot_orm::sqlite_col_int(st, 1);
     if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_DONE { return 0; }
 
-    // Activity is advisory. Never overwrite a concurrent rotation or revocation.
-    if now - last_act > 30000 {
+    // Activity is advisory. Throttle updates to 5 min to avoid write locks on hot GET paths.
+    if now - last_act > 300000 {
         let su, eu = kboot_orm::db_prepare(db, "UPDATE user_sessions SET last_active_ms = ? WHERE app_key = ? AND session_id = ? AND token_hash = ? AND revoked = 0 AND last_active_ms = ?");
         if eu.is_ok() {
             defer kboot_orm::sqlite_finalize(su);
@@ -843,18 +940,31 @@ fn next_conver_seq(db: const kboot_orm::Db&, app_key: const u8[:], conver_id: co
     return 1;
 }
 
-// Check sensitive words (type 1 = block, type 2 = replace with ***)
+var g_sw_checked_ms: i64 = 0;
+var g_sw_any: bool = true;
+
+// Check sensitive words (type 1 = block, type 2 = replace with ***), with 5s empty-table fast path.
 fn check_sensitive_word(db: const kboot_orm::Db&, app_key: const u8[:], content: const u8[:]) -> bool {
+    let now = kboot_ddd::now_ms();
+    if !g_sw_any && now - g_sw_checked_ms < 5000 { return false; }
     let st, err = kboot_orm::db_prepare(db, "SELECT word, word_type FROM sensitive_words WHERE app_key = ? AND word_type = 1");
     if !err.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     var w: u8[>..] = [];
+    var saw_any = false;
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        saw_any = true;
         col_str(st, 0, w);
         if w.len > 0 && find(content, w[..]) >= 0 {
+            g_sw_any = true;
+            g_sw_checked_ms = now;
             return true;
         }
+    }
+    if !saw_any {
+        g_sw_any = false;
+        g_sw_checked_ms = now;
     }
     return false;
 }
@@ -1425,6 +1535,64 @@ fn load_latest_msg_down_pb(db: const kboot_orm::Db&, app_key: const u8[:], viewe
     let rcnt = kboot_orm::sqlite_col_int(st, 12) as! i32;
     encode_msg_row_down_pb(db, app_key, viewer_id, sid[..], tid[..], ctype, mtype[..], mid[..],
         mseq, mcontent[..], mtime, flags, cuid[..], is_read, mcnt, rcnt, out);
+    return true;
+}
+
+// Pre-encode a pushed message once for sender and once for other recipients (eliminates N+1 group fanout).
+fn load_msg_push_bundle(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:],
+                        sender_out: u8[>..]&, ch_type_out: i32&,
+                        pb_sender: u8[>..]&, pb_other: u8[>..]&) -> bool {
+    sender_out.clear();
+    pb_sender.clear();
+    pb_other.clear();
+    ch_type_out = 0;
+    if msg_id.len == 0 { return false; }
+    let st, err = kboot_orm::db_prepare(db,
+        "SELECT sender_id, target_id, channel_type, msg_type, msg_id, msg_seq, msg_content, msg_time, flags, client_uid, is_read, member_count, read_count FROM messages WHERE app_key = ? AND msg_id = ? AND is_delete = 0 LIMIT 1");
+    if !err.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
+    if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
+    col_str(st, 0, sender_out);
+    var tid: u8[>..] = []; col_str(st, 1, tid);
+    let ctype = kboot_orm::sqlite_col_int(st, 2) as! i32;
+    ch_type_out = ctype;
+    var mtype: u8[>..] = []; col_str(st, 3, mtype);
+    var mid: u8[>..] = []; col_str(st, 4, mid);
+    let mseq = kboot_orm::sqlite_col_int(st, 5);
+    var mcontent: u8[>..] = []; col_str(st, 6, mcontent);
+    let mtime = kboot_orm::sqlite_col_int(st, 7);
+    let flags = kboot_orm::sqlite_col_int(st, 8) as! i32;
+    var cuid: u8[>..] = []; col_str(st, 9, cuid);
+    let is_read = kboot_orm::sqlite_col_int(st, 10) != 0;
+    let mcnt = kboot_orm::sqlite_col_int(st, 11) as! i32;
+    let rcnt = kboot_orm::sqlite_col_int(st, 12) as! i32;
+    var sender_pb: u8[>..] = [];
+    if ctype == 2 {
+        var u = types::UserRecord { .. };
+        var gdname: u8[>..] = [];
+        let has_gd = group_member_display_name(db, app_key, tid[..], sender_out[..], gdname);
+        if find_user(db, app_key, sender_out[..], u) {
+            protocol::encode_user_info_pb(u.user_id[..], if has_gd { gdname[..] } else { u.nickname[..] }, u.user_portrait[..], u.updated_time, u.user_type, sender_pb);
+        } else {
+            protocol::encode_user_info_pb(sender_out[..], if has_gd { gdname[..] } else { sender_out[..] }, "", 0, 0, sender_pb);
+        }
+        var grp_pb: u8[>..] = [];
+        encode_group_pb_by_id(db, app_key, tid[..], grp_pb);
+        protocol::encode_down_msg_pb(tid[..], ctype, mtype[..], sender_out[..], mid[..], mseq,
+            mcontent[..], mtime, flags, true, cuid[..], is_read, mcnt, rcnt, mseq, sender_pb[..], [], grp_pb[..], pb_sender);
+        protocol::encode_down_msg_pb(tid[..], ctype, mtype[..], sender_out[..], mid[..], mseq,
+            mcontent[..], mtime, flags, false, cuid[..], is_read, mcnt, rcnt, mseq, sender_pb[..], [], grp_pb[..], pb_other);
+    } else {
+        encode_user_pb_by_id(db, app_key, sender_out[..], sender_pb);
+        var peer_pb: u8[>..] = [];
+        encode_user_pb_by_id(db, app_key, tid[..], peer_pb);
+        protocol::encode_down_msg_pb(tid[..], ctype, mtype[..], sender_out[..], mid[..], mseq,
+            mcontent[..], mtime, flags, true, cuid[..], is_read, mcnt, rcnt, mseq, sender_pb[..], peer_pb[..], [], pb_sender);
+        protocol::encode_down_msg_pb(sender_out[..], ctype, mtype[..], sender_out[..], mid[..], mseq,
+            mcontent[..], mtime, flags, false, cuid[..], is_read, mcnt, rcnt, mseq, sender_pb[..], sender_pb[..], [], pb_other);
+    }
     return true;
 }
 

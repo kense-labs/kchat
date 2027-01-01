@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "server/infrastructure/chat_repo.k"
 # Only update after reviewing source changes and rerunning WAL and live tests.
-REVIEWED = "1d6adafe9cd86fc005a0148493c8f4e3045416cf60c9076d725d103aaa41c121"
+REVIEWED = "4f9691cab2df3032ffcdf03f2d5c670ce4386c846e11bf0b10baa197af74f2b6"
 OPERATIONS = ("session_expiry", "rotate_session_token", "revoke_session_by_hash")
 MUTATIONS = (
     ("token_hash = ?", "token_hash != ?"),

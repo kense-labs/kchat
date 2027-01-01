@@ -63,10 +63,5 @@ fn dispatch(db: const kboot_orm::Db&, gateway_port: i32, req: const kboot_http::
         return;
     }
 
-    if p == "/kchat/nav/upload-log" || p == "/kchat/nav/upload-log-plain" || p == "/kchat/nav/log-status" {
-        http_envelope::ok_null(resp);
-        return;
-    }
-
     http_envelope::err_json(resp, 404, 10000, "not found");
 }

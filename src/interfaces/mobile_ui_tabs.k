@@ -778,7 +778,14 @@ fn render_settings_tab(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Pa
     mobile_kmob::text(fb, pill_x, av_y + 62, pill_w, 24, st_pill, 12, 400, p.muted, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     y += prof_h + 8;
 
-    // 2. Band 1: Favorites & Active Sessions (WeChat Hub)
+    // 2. Band 0: WeChat-style Crypto Wallet Entry
+    mobile_kmob::rect(fb, 0, y, ui.w, 54, 0, p.surface);
+    var usdt_val: u8[>..] = [];
+    crypto_pay::format_minor(st.pay_avail[crypto_pay::ASSET_USDT], crypto_pay::ASSET_USDT, usdt_val);
+    draw_me_row(fb, p, ui, y, 0, p.strong, message::tr(zh, "Wallet", "我的钱包"), str(usdt_val[..], " USDT"), mobile_theme::ACT_OPEN_WALLET_PAGE, 0, rtl, false);
+    y += 54 + 8;
+
+    // 2b. Band 1: Favorites & Active Sessions (WeChat Hub)
     mobile_kmob::rect(fb, 0, y, ui.w, 162, 0, p.surface);
     var fav_cnt: u8[>..] = [];
     if st.favorites.len > 0 { format(fav_cnt, st.favorites.len); }

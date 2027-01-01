@@ -16,6 +16,8 @@ import server.infrastructure.schema;
 import server.infrastructure.ws_hub;
 import server.infrastructure.directory_cache;
 import server.infrastructure.kfs_store;
+import server.infrastructure.pay_repo;
+import server.infrastructure.price_cache;
 import server.interfaces.reactor;
 import server.interfaces.nav_gateway;
 import server.interfaces.api_gateway;
@@ -131,10 +133,14 @@ fn main() {
         }
         write_stdout(str("[kchat-connect] listening on http://", host[..], ":", port,
                          " (ws=/kchat/ws, api=/kchat/v1/*, files=/kchat/files/*)\n"));
+        price_cache::start_background_fetcher();
         var last_pay_sweep_ms: i64 = 0;
         let rc = reactor::serve(host[..], port, 5) { is_tick, req, resp, now =>
             if is_tick {
                 ws_hub::poll_all(hub, db, now);
+                if price_cache::poll_updates() {
+                    pay_repo::wallet_cache_invalidate_all();
+                }
                 if now - last_pay_sweep_ms >= 60000 {
                     last_pay_sweep_ms = now;
                     let _ = pay_service::sweep_expired(hub, db, now);
@@ -187,9 +193,11 @@ fn main() {
         var stats = plugin_broker::BrokerStats { .. };
         write_stdout(str("[kchat-plugin-broker] listening on http://", host[..], ":", port,
                          " (outbox poll=100ms, ws_push_port=", ws_port, ")\n"));
-        let rc = reactor::serve(host[..], port, 100) { is_tick, req, resp, now =>
+        let rc = reactor::serve(host[..], port, 250) { is_tick, req, resp, now =>
             if is_tick {
-                plugin_broker::poll_outbox(db, ws_port, now, stats);
+                if now >= stats.next_poll_ms {
+                    plugin_broker::poll_outbox(db, ws_port, now, stats);
+                }
             } else {
                 plugin_broker::dispatch(stats, req, resp);
             }

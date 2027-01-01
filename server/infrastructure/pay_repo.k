@@ -9,6 +9,7 @@ import kboot_ddd;
 import kboot_orm;
 import server.domain.crypto_pay;
 import server.domain.json_codec;
+import server.infrastructure.price_cache;
 import server.infrastructure.id_gen;
 
 struct TransferRecord {
@@ -88,31 +89,147 @@ fn set256(dst: u8[..256]&, src: const u8[:]) {
     dst.append(src[..n]);
 }
 
-// Look up the bound EVM wallet address for a user (from wallet_identities or login_account).
+struct WalletAddrSlot {
+    db_handle: u64     = 0,
+    app_key:   u8[..64]  = "",
+    user_id:   u8[..128] = "",
+    address:   u8[..64]  = "",
+}
+
+var g_wallet_addr_cache: WalletAddrSlot[>..] = [];
+
+// Single-query lookup for a user's bound EVM wallet address (wallet_identities or 0x login_account),
+// with bounded L1 cache (128 slots) since bound wallet addresses are immutable per user.
 fn find_user_wallet_address(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
+    for i in g_wallet_addr_cache.len {
+        if g_wallet_addr_cache[i].db_handle == db.handle &&
+           g_wallet_addr_cache[i].app_key[..] == app_key &&
+           g_wallet_addr_cache[i].user_id[..] == user_id {
+            out.append(g_wallet_addr_cache[i].address[..]);
+            return out.len > 0;
+        }
+    }
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT address FROM wallet_identities WHERE app_key=? AND user_id=? ORDER BY is_linked DESC, created_time ASC LIMIT 1");
-    if err.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
-        let ok = kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
-        if ok { copy_col(st, 0, out); }
-        kboot_orm::sqlite_finalize(st);
-        if ok && out.len > 0 { return true; }
+        "SELECT COALESCE((SELECT address FROM wallet_identities WHERE app_key=? AND user_id=? ORDER BY is_linked DESC, created_time ASC LIMIT 1), (SELECT CASE WHEN login_account LIKE '0x%' AND length(login_account)=42 THEN login_account ELSE '' END FROM users WHERE app_key=? AND user_id=? LIMIT 1), '')");
+    if !err.is_ok() { return false; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, user_id);
+    let ok = kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+    if ok { copy_col(st, 0, out); }
+    kboot_orm::sqlite_finalize(st);
+    if ok && out.len > 0 {
+        if g_wallet_addr_cache.len >= 128 { g_wallet_addr_cache.clear(); }
+        var sl = WalletAddrSlot { db_handle: db.handle, .. };
+        set64(sl.app_key, app_key);
+        set128(sl.user_id, user_id);
+        set64(sl.address, out[..]);
+        g_wallet_addr_cache.push(sl);
     }
-    let st2, e2 = kboot_orm::db_prepare(db,
-        "SELECT login_account FROM users WHERE app_key=? AND user_id=? LIMIT 1");
-    if e2.is_ok() {
-        let _ = kboot_orm::sqlite_bind_text(st2, 1, app_key);
-        let _ = kboot_orm::sqlite_bind_text(st2, 2, user_id);
-        let ok2 = kboot_orm::sqlite_step(st2) == kboot_orm::SQLITE_ROW;
-        if ok2 { copy_col(st2, 0, out); }
-        kboot_orm::sqlite_finalize(st2);
-        if ok2 && starts_with(out[..], "0x") && out.len == 42 { return true; }
+    return ok && out.len > 0;
+}
+
+// Single-query lookup returning both nickname and bound wallet address (eliminates 3x N+1 in transfer formatting).
+fn load_user_nick_and_wallet(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                             nick_out: u8[>..]&, addr_out: u8[>..]&) {
+    nick_out.clear();
+    addr_out.clear();
+    let st, err = kboot_orm::db_prepare(db,
+        "SELECT COALESCE(u.nickname,''), COALESCE((SELECT w.address FROM wallet_identities w WHERE w.app_key=? AND w.user_id=? ORDER BY w.is_linked DESC, w.created_time ASC LIMIT 1), CASE WHEN u.login_account LIKE '0x%' AND length(u.login_account)=42 THEN u.login_account ELSE '' END) FROM users u WHERE u.app_key=? AND u.user_id=? LIMIT 1");
+    if !err.is_ok() { return; }
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 4, user_id);
+    if kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
+        copy_col(st, 0, nick_out);
+        copy_col(st, 1, addr_out);
     }
-    out.clear();
+    kboot_orm::sqlite_finalize(st);
+}
+
+// In-process L1 wallet JSON cache (64 slots, 10s TTL, exact write-through invalidation on every mutation).
+struct WalletCacheSlot {
+    db_handle: u64       = 0,
+    app_key:   u8[..64]  = "",
+    user_id:   u8[..128] = "",
+    ts_ms:     i64       = 0,
+    etag:      u8[..64]  = "",
+    body_start: i64      = 0,
+    body_len:   i64      = 0,
+}
+
+root struct WalletCache {
+    slots: WalletCacheSlot[>..<] = [],
+    blobs: u8[>..<]              = [],
+}
+
+var g_wallet_cache = WalletCache { .. };
+
+fn wallet_etag_for(json_body: const u8[:], etag_out: u8[>..]&) {
+    etag_out.clear();
+    format(etag_out, "W/\"", json_body.len, "-", hash(json_body), "\"");
+}
+
+fn wallet_cache_get(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                    now: i64, out_json: u8[>..]&, out_etag: u8[>..]&) -> bool {
+    out_json.clear();
+    out_etag.clear();
+    for i in g_wallet_cache.slots.len {
+        let s = g_wallet_cache.slots[i];
+        if s.db_handle == db.handle && s.ts_ms > 0 && (now - s.ts_ms) < 10000 &&
+           s.app_key[..] == app_key && s.user_id[..] == user_id &&
+           s.body_start >= 0 && s.body_start + s.body_len <= g_wallet_cache.blobs.len {
+            out_json.append(g_wallet_cache.blobs[s.body_start..s.body_start + s.body_len]);
+            out_etag.append(s.etag[..]);
+            return true;
+        }
+    }
     return false;
+}
+
+fn wallet_cache_put(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
+                    now: i64, json_body: const u8[:], etag_out: u8[>..]&) {
+    wallet_etag_for(json_body, etag_out);
+    if g_wallet_cache.slots.len >= 64 || g_wallet_cache.blobs.len + json_body.len > 524288 {
+        g_wallet_cache.slots.clear();
+        g_wallet_cache.blobs.clear();
+    }
+    let start = g_wallet_cache.blobs.len;
+    g_wallet_cache.blobs.append(json_body);
+    var et_fix: u8[..64] = "";
+    set64(et_fix, etag_out[..]);
+    for i in g_wallet_cache.slots.len {
+        if g_wallet_cache.slots[i].db_handle == db.handle &&
+           g_wallet_cache.slots[i].app_key[..] == app_key &&
+           g_wallet_cache.slots[i].user_id[..] == user_id {
+            g_wallet_cache.slots[i].ts_ms = now;
+            g_wallet_cache.slots[i].etag = et_fix;
+            g_wallet_cache.slots[i].body_start = start;
+            g_wallet_cache.slots[i].body_len = json_body.len;
+            return;
+        }
+    }
+    var sl = WalletCacheSlot { db_handle: db.handle, ts_ms: now, body_start: start, body_len: json_body.len, etag: et_fix, .. };
+    set64(sl.app_key, app_key);
+    set128(sl.user_id, user_id);
+    g_wallet_cache.slots.push(sl);
+}
+
+fn wallet_cache_invalidate(app_key: const u8[:], user_id: const u8[:]) {
+    for i in g_wallet_cache.slots.len {
+        if g_wallet_cache.slots[i].app_key[..] == app_key && g_wallet_cache.slots[i].user_id[..] == user_id {
+            g_wallet_cache.slots[i].ts_ms = 0;
+        }
+    }
+}
+
+fn wallet_cache_invalidate_all() {
+    for i in g_wallet_cache.slots.len {
+        g_wallet_cache.slots[i].ts_ms = 0;
+    }
 }
 
 fn ensure_account_in_tx(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:], asset: i32, now: i64) -> bool {
@@ -228,15 +345,35 @@ fn get_wallet_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: cons
     var addr: u8[>..] = [];
     let _ = find_user_wallet_address(db, app_key, user_id, addr);
 
+    var prices: i64[6] = [0, 0, 0, 0, 0, 0];
+    var usd_avail: i64[6] = [0, 0, 0, 0, 0, 0];
+    var total_usd_cents: i64 = 0;
+    for a in server_pay::ASSET_COUNT {
+        let pm = price_cache::price_micro_usd(a);
+        prices[a] = pm;
+        let av_non_neg = if avail[a] > 0 { avail[a] } else { 0 };
+        let lk_non_neg = if locked[a] > 0 { locked[a] } else { 0 };
+        usd_avail[a] = server_pay::usd_cents_for_minor(av_non_neg, a, pm);
+        let lk_usd = server_pay::usd_cents_for_minor(lk_non_neg, a, pm);
+        total_usd_cents += usd_avail[a] + lk_usd;
+    }
+    var total_usd_txt: u8[>..] = [];
+    server_pay::format_usd_cents(total_usd_cents, total_usd_txt);
+
     out.push('{');
     json_codec::jb_str(out, "wallet_address", addr[..], false);
+    json_codec::jb_i64(out, "total_usd_cents", total_usd_cents, true);
+    json_codec::jb_str(out, "total_usd_text", total_usd_txt[..], true);
+    json_codec::jb_i64(out, "prices_updated_ms", price_cache::updated_ms(), true);
     out.append(",\"balances\":[");
     for a in server_pay::ASSET_COUNT {
         if a > 0 { out.push(','); }
         var atxt: u8[>..] = [];
         var ltxt: u8[>..] = [];
+        var utxt: u8[>..] = [];
         server_pay::format_minor(avail[a], a, atxt);
         server_pay::format_minor(locked[a], a, ltxt);
+        server_pay::format_usd_cents(usd_avail[a], utxt);
         out.push('{');
         json_codec::jb_i64(out, "asset_id", a, false);
         json_codec::jb_str(out, "asset", server_pay::asset_code(a), true);
@@ -245,6 +382,9 @@ fn get_wallet_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: cons
         json_codec::jb_i64(out, "locked_minor", locked[a], true);
         json_codec::jb_str(out, "available_text", atxt[..], true);
         json_codec::jb_str(out, "locked_text", ltxt[..], true);
+        json_codec::jb_i64(out, "usd_price_micro", prices[a], true);
+        json_codec::jb_i64(out, "usd_cents", usd_avail[a], true);
+        json_codec::jb_str(out, "usd_text", utxt[..], true);
         out.push('}');
     }
     out.append("],\"ledger\":[");

@@ -40,6 +40,7 @@ const DEV_SERVER_URL:         const u8[:] = "http://127.0.0.1:9000";
 // Navigation sections
 const NAV_CHATS:    i32 = 0;
 const NAV_CONTACTS: i32 = 1;
+const NAV_WALLET:   i32 = 2;
 
 // Conversation filters
 const FILTER_ALL:    i32 = 0;
@@ -783,6 +784,9 @@ root struct KChatState {
     // Crypto red packet & transfer state (3-asset minor integer ledger)
     pay_avail:       i64[6]                    = [0, 0, 0, 0, 0, 0],
     pay_locked:      i64[6]                    = [0, 0, 0, 0, 0, 0],
+    pay_usd_price_micro: i64[6]                = [1000000, 1000000, 3000000000, 250000, 95000000000, 180000000],
+    pay_usd_cents:   i64[6]                    = [0, 0, 0, 0, 0, 0],
+    pay_total_usd_cents: i64                   = 0,
     pay_ledger:      PayLedgerItem[>..]        = [],
     pay_asset:       i32                       = 0, // 0:USDT, 1:USDC, 2:ETH, 3:TRX, 4:BTC, 5:SOL
     pay_kind:        i32                       = 1, // 1:lucky, 2:equal (groups)
@@ -799,7 +803,11 @@ root struct KChatState {
     pay_demo_pkts:     PayPacketDetail[>..]      = [],
     pay_demo_claims:   PayClaimItem[>..]         = [],
     pay_wallet_dirty:  bool                      = false,
+    pay_wallet_loading: bool                     = false,
+    pay_wallet_spinning: bool                    = false,
+    pay_wallet_spin_until_ms: i64                = 0,
     pay_wallet_fetched_ms: i64                   = 0,
+    pay_wallet_etag:   u8[..64]                  = "",
     wallet_platform:   u8[..16]                  = "desktop",
 
     client_seq: i64 = 1,
@@ -2355,6 +2363,9 @@ fn logout(st: KChatState&, wsc: ws_client::WsClient&) {
 fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.pay_avail = [0, 0, 0, 0, 0, 0];
     st.pay_locked = [0, 0, 0, 0, 0, 0];
+    st.pay_usd_price_micro = [1000000, 1000000, 3000000000, 250000, 95000000000, 180000000];
+    st.pay_usd_cents = [0, 0, 0, 0, 0, 0];
+    st.pay_total_usd_cents = 0;
     st.pay_ledger.clear();
     st.pay_amount_in.clear();
     st.pay_count_in.clear();
@@ -2369,7 +2380,11 @@ fn logout_local(st: KChatState&, wsc: ws_client::WsClient&) {
     st.pay_demo_pkts.clear();
     st.pay_demo_claims.clear();
     st.pay_wallet_dirty = false;
+    st.pay_wallet_loading = false;
+    st.pay_wallet_spinning = false;
+    st.pay_wallet_spin_until_ms = 0;
     st.pay_wallet_fetched_ms = 0;
+    st.pay_wallet_etag.clear();
     st.removal = Removal { .. };
     st.translations.clear();
     st.pending_tr_idx = -1;
@@ -5533,12 +5548,22 @@ fn seed_demo_state(st: KChatState&) {
     set64(st.session.wallet_address, "0x71c7656ec7ab88b098defb751b7401b5f6d8976f");
     st.pay_avail = [1288500000, 500000000, 1250000000, 2888000000, 5000000, 18500000000];
     st.pay_locked = [0, 0, 0, 0, 0, 0];
+    st.pay_usd_price_micro = [1000000, 1000000, 3000000000, 250000, 95000000000, 180000000];
+    st.pay_total_usd_cents = 0;
+    for a in crypto_pay::ASSET_COUNT {
+        st.pay_usd_cents[a] = crypto_pay::usd_cents_for_minor(st.pay_avail[a], a, st.pay_usd_price_micro[a]);
+        st.pay_total_usd_cents += st.pay_usd_cents[a];
+    }
     st.pay_ledger.clear();
     st.pay_demo_txs.clear();
     st.pay_demo_pkts.clear();
     st.pay_demo_claims.clear();
     st.pay_wallet_dirty = false;
+    st.pay_wallet_loading = false;
+    st.pay_wallet_spinning = false;
+    st.pay_wallet_spin_until_ms = 0;
     st.pay_wallet_fetched_ms = 0;
+    st.pay_wallet_etag.clear();
     st.pay_active_claims.clear();
     set128(st.in_nick, "Alice");
     set512(st.group_announce, "欢迎来到 Kense Core。");

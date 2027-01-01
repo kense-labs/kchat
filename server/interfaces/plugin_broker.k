@@ -18,16 +18,29 @@ import server.domain.plugin_delivery;
 import server.infrastructure.plugin_outbox;
 import server.infrastructure.chat_repo;
 import server.infrastructure.ext_repo;
+import server.infrastructure.schema;
 import server.interfaces.api_gateway;
 import server.interfaces.push_broker;
 import server.interfaces.http_envelope;
 
 struct BrokerStats {
-    delivered: i64 = 0,
-    retried:   i64 = 0,
-    dead:      i64 = 0,
-    suppressed: i64 = 0,
-    cards_sent:i64 = 0,
+    delivered:    i64 = 0,
+    retried:      i64 = 0,
+    dead:         i64 = 0,
+    suppressed:   i64 = 0,
+    cards_sent:   i64 = 0,
+    next_poll_ms: i64 = 0,
+    idle_streak:  i32 = 0,
+}
+
+fn next_idle_backoff_ms(streak: i32) -> i64
+    requires streak >= 0
+    ensures bounded: result >= 250 && result <= 2000
+{
+    if streak <= 1 { return 250; }
+    if streak == 2 { return 500; }
+    if streak == 3 { return 1000; }
+    return 2000;
 }
 
 fn deliver_cards_from_response(
@@ -119,9 +132,17 @@ fn dispatch_event(db: const kboot_orm::Db&, event: const plugin_outbox::Event&,
 }
 
 fn poll_outbox(db: const kboot_orm::Db&, ws_port: i32, now: i64, stats: BrokerStats&) {
+    schema::prune_stale_data(db, now);
     push_broker::poll(db,ws_port,now);
     var ids: i64[>..] = [];
     plugin_outbox::due_ids(db,now,ids);
+    if ids.len == 0 {
+        if stats.idle_streak < 4 { stats.idle_streak += 1; }
+        stats.next_poll_ms = now + next_idle_backoff_ms(stats.idle_streak);
+        return;
+    }
+    stats.idle_streak = 0;
+    stats.next_poll_ms = now + 250;
     for i in ids.len {
         var event = plugin_outbox::Event { .. };
         let claimed_at = max(now,kboot_ddd::now_ms());

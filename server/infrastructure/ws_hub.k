@@ -674,10 +674,15 @@ fn sync_msgs_pb(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u
     return message_page::render(st,user_id,sync_time,100,true,out);
 }
 
-// Deliver changes to the original participants, respecting each viewer's visibility.
+// Deliver changes to the original participants, respecting each viewer's visibility (O(1) message load).
 fn push_update(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8[:], mid: const u8[:]) {
+    var sender_id: u8[>..] = [];
+    var ch_type: i32 = 0;
+    var pb_sender: u8[>..] = [];
+    var pb_other: u8[>..] = [];
+    if !chat_repo::load_msg_push_bundle(db, app_key, mid, sender_id, ch_type, pb_sender, pb_other) { return; }
     let st, err = kboot_orm::db_prepare(db,
-        "SELECT sender_id FROM messages WHERE app_key=? AND msg_id=? UNION SELECT target_id FROM messages WHERE app_key=? AND msg_id=? AND channel_type!=2 UNION SELECT g.member_id FROM messages m JOIN group_members g ON g.app_key=m.app_key AND g.group_id=m.target_id WHERE m.app_key=? AND m.msg_id=? AND m.channel_type=2");
+        "SELECT u.uid FROM (SELECT sender_id AS uid FROM messages WHERE app_key=? AND msg_id=? UNION SELECT target_id AS uid FROM messages WHERE app_key=? AND msg_id=? AND channel_type!=2 UNION SELECT g.member_id AS uid FROM messages m JOIN group_members g ON g.app_key=m.app_key AND g.group_id=m.target_id WHERE m.app_key=? AND m.msg_id=? AND m.channel_type=2) u WHERE NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=? AND h.user_id=u.uid AND h.msg_id=?) AND NOT EXISTS (SELECT 1 FROM messages m2 JOIN history_clears c ON c.app_key=m2.app_key AND c.user_id=u.uid AND c.conver_id=m2.conver_id AND c.channel_type=m2.channel_type AND c.through_seq>=m2.msg_seq WHERE m2.app_key=? AND m2.msg_id=?)");
     if !err.is_ok() { return; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
@@ -686,12 +691,16 @@ fn push_update(hub: KChatWsHub&, db: const kboot_orm::Db&, app_key: const u8[:],
     let _ = kboot_orm::sqlite_bind_text(st, 4, mid);
     let _ = kboot_orm::sqlite_bind_text(st, 5, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 6, mid);
+    let _ = kboot_orm::sqlite_bind_text(st, 7, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 8, mid);
+    let _ = kboot_orm::sqlite_bind_text(st, 9, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 10, mid);
     var uid: u8[>..] = [];
-    var down: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         chat_repo::col_str(st, 0, uid);
-        if is_user_online(hub, app_key, uid[..]) && chat_repo::load_latest_msg_down_pb(db, app_key, uid[..], mid, down) {
-            let _ = push_down_msg(hub, app_key, uid[..], "", down[..], "msg_update");
+        if is_user_online(hub, app_key, uid[..]) {
+            let payload = if uid[..] == sender_id[..] { pb_sender[..] } else { pb_other[..] };
+            let _ = push_down_msg(hub, app_key, uid[..], "", payload, "msg_update");
         }
     }
 }

@@ -189,6 +189,47 @@ fn format_minor(minor: i64, asset: i32, out: u8[>..]&) {
     for i in keep { out.push(digits[decs - 1 - i]); }
 }
 
+// Exact overflow-free conversion from minor token units + micro-USD price to USD cents (1 USD = 100 cents).
+fn usd_cents_for_minor(minor: i64, asset: i32, price_micro_usd: i64) -> i64
+    requires valid: asset >= ASSET_USDT && asset < ASSET_COUNT
+    requires non_neg: minor >= 0 && price_micro_usd >= 0
+{
+    if minor == 0 || price_micro_usd == 0 { return 0; }
+    let max_m = MAX_STABLE_MINOR * 1000;
+    let m = if minor > max_m { max_m } else { minor };
+    let p = if price_micro_usd > 1000000000000 { 1000000000000 } else { price_micro_usd };
+    let unit = asset_unit(asset);
+    let whole = m / unit;
+    let rem = m % unit;
+    let p_cents = p / 10000;
+    let p_sub = p % 10000;
+    let whole_cents = whole * p_cents + (whole * p_sub) / 10000;
+    let frac_cents = (rem * p_cents) / unit + ((rem / 100) * p_sub) / (unit * 100);
+    let total = whole_cents + frac_cents;
+    return if total < 0 { 0 } else { total };
+}
+
+// Format USD cents as "$1,234.56" (with thousands separators).
+fn format_usd_cents(cents: i64, out: u8[>..]&) {
+    out.clear();
+    let neg = cents < 0;
+    let abs_c = if neg { -cents } else { cents };
+    let whole = abs_c / 100;
+    let frac = abs_c % 100;
+    if neg { out.push('-'); }
+    out.push('$');
+    var wbuf: u8[>..] = [];
+    format(wbuf, whole);
+    for i in wbuf.len {
+        let rem_digits = wbuf.len - i;
+        if i > 0 && (rem_digits % 3) == 0 { out.push(','); }
+        out.push(wbuf[i]);
+    }
+    out.push('.');
+    out.push('0' + ((frac / 10) as! u8));
+    out.push('0' + ((frac % 10) as! u8));
+}
+
 fn build_pay_sign_message(action: const u8[:], asset: i32, amount_minor: i64,
                           target_id: const u8[:], count: i64, nonce: const u8[:],
                           out: u8[>..]&) {

@@ -162,6 +162,21 @@ fn upload(db: const kboot_orm::Db&, id: const u8[:], app: const u8[:], uploader:
     return if committed { file_upload::PUBLISHED } else { file_upload::UNAVAILABLE };
 }
 
+// Fast metadata-only ETag check so 304 Not Modified skips reading & hashing up to 50MB.
+fn peek_etag(db: const kboot_orm::Db&, id: const u8[:], app: const u8[:], uploader: const u8[:],
+             etag_out: u8[>..]&) -> bool {
+    etag_out.clear();
+    var row = FileRecord { .. };
+    if !file_upload::valid_id(id) || !lookup(db, id, row) { return false; }
+    let same_owner = app.len > 0 && uploader.len > 0 && row.app[..] == app && row.uploader[..] == uploader;
+    let legacy = row.backend.len == 0 && row.digest.len == 0;
+    if !file_upload::can_read(row.state[..] == "ready", same_owner, kfs_store::enabled(), legacy,
+                              row.backend[..] == backend()) { return false; }
+    if row.digest.len == 0 { return false; }
+    format(etag_out, "W/\"", row.size_bytes, "-", row.digest[..], "\"");
+    return true;
+}
+
 fn download(db: const kboot_orm::Db&, id: const u8[:], app: const u8[:], uploader: const u8[:],
             out: u8[>..]&) -> bool {
     out.clear();

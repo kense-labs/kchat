@@ -77,6 +77,7 @@ const ACT_EXIT_CONFIRM:       i64 = 124;
 
 const ACT_NAV_CHATS:                 i64 = 201;
 const ACT_NAV_CONTACTS:              i64 = 202;
+const ACT_NAV_WALLET:                i64 = 203;
 const ACT_WINDOW_MINIMIZE:           i64 = 6200;
 const ACT_WINDOW_MAXIMIZE:           i64 = 6201;
 const ACT_WINDOW_CLOSE:              i64 = 6202;
@@ -290,6 +291,7 @@ const ACT_FACE_BASE:            i64 = 25000;
 const ACT_FACE_TAB:             i64 = 25400;
 const ACT_FACE_DISMISS:         i64 = 25410;
 const ACT_FACE_PANEL:           i64 = 25411;
+const ACT_FACE_CLEAR:           i64 = 25412;
 const FLD_FACE_SEARCH:          i32 = 19;
 const ACT_MEMBER_PROFILE:       i64 = 2500000000;
 const ACT_SENDER_PROFILE:       i64 = 2600000000;
@@ -827,8 +829,8 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     if action == ACT_WINDOW_MINIMIZE || action == ACT_WINDOW_MAXIMIZE || action == ACT_WINDOW_CLOSE {
         return window_frame::native_window_action(action);
     }
-    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_OPEN_CMD { st.inspector_open = false; }
-    if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_OPEN_CMD) {
+    if action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_WALLET || action == ACT_OPEN_CMD { st.inspector_open = false; }
+    if st.modal != chat_state::MODAL_NONE && (action == ACT_NAV_CHATS || action == ACT_NAV_CONTACTS || action == ACT_NAV_WALLET || action == ACT_OPEN_CMD) {
         close_picker(st, active_field);
     }
 
@@ -1066,6 +1068,22 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
         active_field = FLD_NONE;
         return true;
     }
+    if action == pay_ui::ACT_WALLET_REFRESH && st.session.active {
+        if !st.pay_wallet_dirty && !st.pay_wallet_loading && !st.pay_wallet_spinning {
+            pay_controller::request_wallet_refresh(st, true);
+        }
+        return true;
+    }
+    if action == ACT_NAV_WALLET && st.session.active {
+        st.nav = chat_state::NAV_WALLET;
+        st.modal = chat_state::MODAL_NONE;
+        st.finding = false;
+        st.profile_pop_open = false;
+        st.quick_open = false;
+        active_field = FLD_NONE;
+        pay_controller::request_wallet_refresh(st, false);
+        return true;
+    }
     if action == pay_ui::ACT_WALLET_BACK && st.modal == chat_state::MODAL_WALLET_SUMMARY {
         st.modal = st.pay_return_modal;
         active_field = if st.modal == chat_state::MODAL_SEND_RED_PACKET || st.modal == chat_state::MODAL_SEND_TRANSFER { pay_ui::FLD_PAY_AMOUNT } else { FLD_NONE };
@@ -1124,6 +1142,11 @@ fn handle_action(st: chat_state::KChatState&, wsc: ws_client::WsClient&, active_
     }
     if action == ACT_FACE_PANEL {
         if active_field != FLD_NONE && active_field != FLD_COMPOSER { active_field = FLD_NONE; }
+        return true;
+    }
+    if action == ACT_FACE_CLEAR {
+        st.face_query.clear();
+        active_field = FLD_FACE_SEARCH;
         return true;
     }
     if action >= ACT_FACE_TAB && action <= ACT_FACE_TAB + 3 {
@@ -5281,14 +5304,15 @@ struct MeasureSlot {
 }
 
 root struct MeasureCache {
-    face_sig:  u64  = 0,
-    signed_in: bool = false,
-    slots:     MeasureSlot[>..<],
-    map:       dictionary<u64, i64>,
-    bytes:     u8[>..<],
-    advances:  f32[>..<],
-    cov_sig:   u64 = 0,
-    cov_map:   dictionary<u64, u8>,
+    face_sig:    u64  = 0,
+    signed_in:   bool = false,
+    slots:       MeasureSlot[>..<],
+    map:         dictionary<u64, i64>,
+    bytes:       u8[>..<],
+    advances:    f32[>..<],
+    cov_sig:     u64 = 0,
+    cov_map:     dictionary<u64, u8>,
+    cov_text_ok: dictionary<u64, u8>,
 }
 
 var ui_measure_cache = MeasureCache { .. };
@@ -5477,6 +5501,7 @@ fn cover_missing_glyphs(draft: kgpui::Elements&, faces: const kgpui::TrueTypeFac
     if fsig != 0 && ui_measure_cache.cov_sig != fsig {
         ui_measure_cache.cov_sig = fsig;
         ui_measure_cache.cov_map.clear();
+        ui_measure_cache.cov_text_ok.clear();
     }
     var display: u8[>..]  = [];
     var map:     i64[>..] = [];
@@ -5491,6 +5516,8 @@ fn cover_missing_glyphs(draft: kgpui::Elements&, faces: const kgpui::TrueTypeFac
         if first_non_ascii < 0 { continue; }
         let use_mono = rec.element.mono && mono_faces.len > 0;
         let active_faces = if use_mono { mono_faces } else { faces };
+        let text_key = grapheme_cov_key(text, use_mono) ^ ((text.len as u64) * 1099511628211);
+        if ui_measure_cache.cov_text_ok.get(text_key) { continue; }
         // Fast scan: avoid allocating display/map on the 99.9% path where every glyph is covered
         var pos: i64 = first_non_ascii;
         var has_missing = false;
@@ -5503,7 +5530,11 @@ fn cover_missing_glyphs(draft: kgpui::Elements&, faces: const kgpui::TrueTypeFac
             }
             pos = end;
         }
-        if !has_missing { continue; }
+        if !has_missing {
+            if ui_measure_cache.cov_text_ok.count >= 4096 { ui_measure_cache.cov_text_ok.clear(); }
+            let _ = ui_measure_cache.cov_text_ok.insert(text_key, 1);
+            continue;
+        }
         pos = 0;
         display.clear();
         map.clear();
@@ -6052,6 +6083,17 @@ fn voice_controls(row: kgpui::Elements&, rp: i64, st: const chat_state::KChatSta
     };
 }
 
+fn live_message_window_start(total: i64, reading_older: bool, has_located: bool, context_open: bool, multi_select: bool) -> i64
+    requires total >= 0
+    ensures in_bounds: result >= 0 && result <= total
+    ensures bottom_window: total <= 64 || reading_older || has_located || context_open || multi_select || result == total - 60
+{
+    if total > 64 && !reading_older && !has_located && !context_open && !multi_select {
+        return total - 60;
+    }
+    return 0;
+}
+
 fn render_kchat(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&,
                 viewport:  kgpui::Rect, st: const chat_state::KChatState&, active_field: i32,
                 dpi:       f32 = 1.0, faces: const kgpui::TrueTypeFace[:] = [],
@@ -6524,7 +6566,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                         let _ = nav.child(np, kgpui::div(1001).h(dp(24, dpi)).flex_none(), "");
 
                         // KStack ActivityBar gliding active tile (#dfe5ee light / #343d4d dark, 34x34dp, r=9dp)
-                        let rail_y_target: f32 = if st.nav == chat_state::NAV_CHATS { 87.0 } else { 130.0 };
+                        let rail_y_target: f32 = if st.nav == chat_state::NAV_CHATS { 87.0 } else if st.nav == chat_state::NAV_CONTACTS { 130.0 } else { 173.0 };
                         let rail_ind_y = motion::follow_scalar(motion::engine.nav_ind, rail_y_target, 0.24);
                         let _ = nav.child(np, kgpui::div(1092).absolute().left(dp((RAIL_W - 34.0) / 2.0, dpi)).top(dp(rail_ind_y, dpi))
                             .w(dp(34, dpi)).h(dp(34, dpi)).rounded(dp(9, dpi))
@@ -6533,6 +6575,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                             .outline(kgpui::rgba(p.line_strong), dp(1, dpi)), me[..], st.session.nickname[..]);
                         let _ = nav.child(np, rail_nav_btn(102, ACT_NAV_CHATS, st.nav == chat_state::NAV_CHATS, 34, p, dpi), "", theme::tr(zh, "Chats", "消息"));
                         let _ = nav.child(np, rail_nav_btn(103, ACT_NAV_CONTACTS, st.nav == chat_state::NAV_CONTACTS, 34, p, dpi), "", theme::tr(zh, "Contacts", "通讯录"));
+                        let _ = nav.child(np, rail_nav_btn(107, ACT_NAV_WALLET, st.nav == chat_state::NAV_WALLET, 34, p, dpi), "", theme::tr(zh, "Wallet", "钱包"));
                         let _ = nav.child(np, kgpui::div(109).flex_1().w_full(), "");
                         let show_rail_upd = st.update_state == chat_state::UPD_AVAILABLE ||
                                             st.update_state == chat_state::UPD_DOWNLOADING ||
@@ -6946,9 +6989,7 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                                     motion::msg_key(tm.msg_id[..], tm.client_uid[..], tm.msg_seq, tm.msg_time)
                                                 } else { 0 };
                                                 motion::sync_thread_tail(st.active_target[..], st.active_ch_type, active_msgs.len, tail_key);
-                                                let win_start: i64 = if active_msgs.len > 140 && !st.reading_older && st.located.len == 0 && !st.context_open {
-                                                    active_msgs.len - 100
-                                                } else { 0 };
+                                                let win_start = live_message_window_start(active_msgs.len, st.reading_older, st.located.len > 0, st.context_open, st.multi_select);
                                                 // Hoist own group nickname & reaction presence index once per frame
                                                 var my_gnick: u8[>..] = [];
                                                 if st.active_ch_type == 2 {
@@ -8008,6 +8049,8 @@ fn render_desktop(ui: kgpui::Elements&, tree: kgpui::Tree&, state: kgpui::State&
                                         };
                                     }
                                 };
+                            } else if st.nav == chat_state::NAV_WALLET {
+                                pay_ui::render_wallet_page(ac, acp, st, p, dpi);
                             } else {
                                 directory(ac, acp, st, active_field, sidebar, blue, p, dpi);
                             }
@@ -8512,6 +8555,10 @@ fn face_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state::KChatStat
                 let _ = fsb.child(fsbp, kgpui::div(24002).h(dp(34, dpi)).flex_1().px(dp(4, dpi)).text_left().truncate()
                     .foreground(if st.face_query.len > 0 { p.ink } else { p.faint }, dp(13, dpi))
                     .on_click(ACT_FIELD_BASE + FLD_FACE_SEARCH), query[..]);
+                if st.face_query.len > 0 {
+                    let _ = fsb.child(fsbp, paint_tone(kgpui::div(24004).w(dp(18, dpi)).h(dp(18, dpi)).flex_none().rounded_full(),
+                        24004, p.chip, p.line_strong, p.muted).foreground(p.muted, dp(12, dpi)).on_click(ACT_FACE_CLEAR), "×");
+                }
             };
             let _ = panel.child(pp, kgpui::div(24003).h(dp(1, dpi)).w_full().flex_none().bg(kgpui::rgba(p.line)), "");
         }
@@ -9397,6 +9444,9 @@ fn profile_popover_panel(ui: kgpui::Elements&, parent: i64, st: const chat_state
                 let pe_el = paint_tone(kgpui::div(29610).flex_1().h(dp(32, dpi)).rounded(dp(8, dpi)), 29610, pop_ctrl, p.hover, p.chip)
                     .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).on_click(ACT_PROFILE_POP_COPY_ID);
                 icon_btn(af, ap, pe_el, 913, IC_TINT_INK, 401, theme::tr(zh, "Copy ID", "复制 ID"), p.ink, 12.5, 13.0, 500, dpi);
+                let _ = af.child(ap, paint_tone(kgpui::div(29613).flex_1().h(dp(32, dpi)).rounded(dp(8, dpi)), 29613, p.primary, p.primary_hover, p.primary_pressed)
+                    .foreground(p.on_primary, dp(12.5, dpi)).font_weight(600)
+                    .on_click(ACT_NAV_WALLET), theme::tr(zh, "Wallet", "我的钱包"));
             } else if is_friend {
                 let _ = af.child(ap, paint_tone(kgpui::div(29611).w(dp(88, dpi)).h(dp(32, dpi)).rounded(dp(8, dpi)), 29611, pop_ctrl, p.hover, p.chip)
                     .outline(kgpui::rgba(p.line_strong), dp(1, dpi)).foreground(p.ink, dp(12.5, dpi)).font_weight(500)

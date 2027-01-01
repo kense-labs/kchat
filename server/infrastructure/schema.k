@@ -19,11 +19,9 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     var ddl: u8[>..] = [];
     ddl.append("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT UNIQUE NOT NULL, password TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0, role_type INTEGER NOT NULL DEFAULT 0, parent_account TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS apps (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT UNIQUE NOT NULL, app_name TEXT NOT NULL DEFAULT '', app_secret TEXT NOT NULL, app_secure_key TEXT NOT NULL, app_type INTEGER NOT NULL DEFAULT 0, app_status INTEGER NOT NULL DEFAULT 0, alias TEXT NOT NULL DEFAULT '', ws_url TEXT NOT NULL DEFAULT '127.0.0.1:9000', api_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9000', app_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:9000', max_user_count INTEGER NOT NULL DEFAULT 100000, created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL);");
-    ddl.append("CREATE TABLE IF NOT EXISTS account_app_rels (account TEXT NOT NULL, app_key TEXT NOT NULL, created_time INTEGER NOT NULL, PRIMARY KEY (account, app_key));");
     ddl.append("CREATE TABLE IF NOT EXISTS admission_policies (app_key TEXT PRIMARY KEY, login_enabled INTEGER NOT NULL CHECK(login_enabled IN (0,1)), registration_mode INTEGER NOT NULL CHECK(registration_mode IN (0,1,2)), updated_by TEXT NOT NULL, updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS registration_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, source TEXT NOT NULL, subject TEXT NOT NULL, state INTEGER NOT NULL CHECK(state IN (1,2,3)), created_time INTEGER NOT NULL, reviewed_by TEXT NOT NULL DEFAULT '', reviewed_time INTEGER NOT NULL DEFAULT 0, UNIQUE(app_key,source,subject));");
     ddl.append("CREATE TABLE IF NOT EXISTS app_configs (app_key TEXT NOT NULL, conf_key TEXT NOT NULL, conf_value TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, conf_key));");
-    ddl.append("CREATE TABLE IF NOT EXISTS global_confs (conf_key TEXT PRIMARY KEY, conf_value TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, nickname TEXT NOT NULL DEFAULT '', user_portrait TEXT NOT NULL DEFAULT '', user_type INTEGER NOT NULL DEFAULT 0, phone TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', login_account TEXT NOT NULL DEFAULT '', login_pass TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, ext_fields TEXT NOT NULL DEFAULT '{}', settings TEXT NOT NULL DEFAULT '{}', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL, UNIQUE(app_key, user_id));");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_users_app_acc ON users(app_key, login_account);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_users_app_phone ON users(app_key, phone);");
@@ -37,7 +35,6 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, group_id TEXT NOT NULL, group_name TEXT NOT NULL DEFAULT '', group_portrait TEXT NOT NULL DEFAULT '', owner_id TEXT NOT NULL DEFAULT '', is_mute INTEGER NOT NULL DEFAULT 0, announcement TEXT NOT NULL DEFAULT '', ext_fields TEXT NOT NULL DEFAULT '{}', settings TEXT NOT NULL DEFAULT '{}', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL, UNIQUE(app_key, group_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS group_members (app_key TEXT NOT NULL, group_id TEXT NOT NULL, member_id TEXT NOT NULL, role INTEGER NOT NULL DEFAULT 0, is_mute INTEGER NOT NULL DEFAULT 0, is_allow INTEGER NOT NULL DEFAULT 0, display_name TEXT NOT NULL DEFAULT '', ext_fields TEXT NOT NULL DEFAULT '{}', created_time INTEGER NOT NULL, updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, group_id, member_id));");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_grp_members_user ON group_members(app_key, member_id);");
-    ddl.append("CREATE TABLE IF NOT EXISTS group_applications (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, group_id TEXT NOT NULL, apply_type INTEGER NOT NULL DEFAULT 0, sponsor_id TEXT NOT NULL, recipient_id TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0, apply_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS conversations (app_key TEXT NOT NULL, user_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, sub_channel TEXT NOT NULL DEFAULT '', sort_time INTEGER NOT NULL DEFAULT 0, latest_msg_id TEXT NOT NULL DEFAULT '', latest_msg_seq INTEGER NOT NULL DEFAULT 0, latest_read_index INTEGER NOT NULL DEFAULT 0, latest_unread_index INTEGER NOT NULL DEFAULT 0, unread_count INTEGER NOT NULL DEFAULT 0, is_top INTEGER NOT NULL DEFAULT 0, top_updated_time INTEGER NOT NULL DEFAULT 0, undisturb_type INTEGER NOT NULL DEFAULT 0, unread_tag INTEGER NOT NULL DEFAULT 0, is_delete INTEGER NOT NULL DEFAULT 0, tags_json TEXT NOT NULL DEFAULT '[]', updated_time INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, target_id, channel_type, sub_channel));");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_conv_user_sort ON conversations(app_key, user_id, sort_time DESC);");
     ddl.append("CREATE TABLE IF NOT EXISTS user_conver_tags (app_key TEXT NOT NULL, user_id TEXT NOT NULL, tag TEXT NOT NULL, tag_name TEXT NOT NULL DEFAULT '', tag_type INTEGER NOT NULL DEFAULT 0, tag_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, user_id, tag));");
@@ -53,7 +50,6 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE TABLE IF NOT EXISTS sensitive_words (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, word TEXT NOT NULL, word_type INTEGER NOT NULL DEFAULT 1, created_time INTEGER NOT NULL, UNIQUE(app_key, word));");
     ddl.append("CREATE TABLE IF NOT EXISTS user_msg_reads (app_key TEXT NOT NULL, msg_id TEXT NOT NULL, user_id TEXT NOT NULL, read_time INTEGER NOT NULL, PRIMARY KEY (app_key, msg_id, user_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS feedbacks (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, content TEXT NOT NULL, created_time INTEGER NOT NULL);");
-    ddl.append("CREATE TABLE IF NOT EXISTS qr_logins (qr_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0, user_id TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS auth_qr_tickets (ticket_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0, poll_secret_hash TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT 'desktop', server_origin TEXT NOT NULL, scanned_by_user_id TEXT NOT NULL DEFAULT '', auth_method TEXT NOT NULL DEFAULT 'session', authorizer_user_id TEXT NOT NULL DEFAULT '', authorizer_sid TEXT NOT NULL DEFAULT '', authorized_time INTEGER NOT NULL DEFAULT 0, expires_time INTEGER NOT NULL, created_time INTEGER NOT NULL, consumed_time INTEGER NOT NULL DEFAULT 0);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_auth_qr_tickets_exp ON auth_qr_tickets(expires_time);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_auth_qr_tickets_user ON auth_qr_tickets(app_key, authorizer_user_id, created_time);");
@@ -62,17 +58,14 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     ddl.append("CREATE INDEX IF NOT EXISTS idx_users_wallet ON users(app_key,lower(login_account));");
     ddl.append("CREATE TABLE IF NOT EXISTS wallet_challenges (challenge_id TEXT PRIMARY KEY, app_key TEXT NOT NULL, nonce TEXT NOT NULL, message TEXT NOT NULL, poll_secret TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, wallet_address TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', auth_token TEXT NOT NULL DEFAULT '', expires_time INTEGER NOT NULL, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS conver_tag_rels (app_key TEXT NOT NULL, user_id TEXT NOT NULL, tag TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, sub_channel TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, tag, target_id, channel_type, sub_channel));");
-    ddl.append("CREATE TABLE IF NOT EXISTS global_conver_tags (app_key TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, target_id, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS merged_msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, parent_msg_id TEXT NOT NULL, msg_id TEXT NOT NULL, msg_time INTEGER NOT NULL, sender_id TEXT NOT NULL, target_id TEXT NOT NULL, channel_type INTEGER NOT NULL, msg_type TEXT NOT NULL, msg_content TEXT NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS user_status_subs (app_key TEXT NOT NULL, subscriber_id TEXT NOT NULL, target_id TEXT NOT NULL, updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, subscriber_id, target_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS global_mute_members (app_key TEXT NOT NULL, scope TEXT NOT NULL, user_id TEXT NOT NULL, created_time INTEGER NOT NULL, PRIMARY KEY (app_key, scope, user_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS push_tokens (app_key TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', push_channel TEXT NOT NULL DEFAULT '', push_token TEXT NOT NULL DEFAULT '', voip_token TEXT NOT NULL DEFAULT '', push_switch INTEGER NOT NULL DEFAULT 1, registration_id TEXT NOT NULL DEFAULT '', token_digest TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL, PRIMARY KEY (app_key, user_id, device_id));");
     ddl.append("CREATE TABLE IF NOT EXISTS push_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, session_id TEXT NOT NULL, registration_id TEXT NOT NULL, msg_id TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0 CHECK(status BETWEEN 0 AND 4), attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 5), next_attempt_ms INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', updated_time INTEGER NOT NULL, UNIQUE(app_key, msg_id, session_id));");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_push_due ON push_outbox(status,next_attempt_ms);");
-    ddl.append("CREATE TABLE IF NOT EXISTS stat_daily (app_key TEXT NOT NULL, stat_date TEXT NOT NULL, stat_type TEXT NOT NULL, channel_type INTEGER NOT NULL DEFAULT 0, stat_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app_key, stat_date, stat_type, channel_type));");
     ddl.append("CREATE TABLE IF NOT EXISTS connect_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', log_kind TEXT NOT NULL DEFAULT 'connect', action TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', code INTEGER NOT NULL DEFAULT 0, client_ip TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '', created_time INTEGER NOT NULL);");
     ddl.append("CREATE INDEX IF NOT EXISTS idx_conn_logs_app ON connect_logs(app_key, created_time DESC);");
-    ddl.append("CREATE TABLE IF NOT EXISTS client_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, user_id TEXT NOT NULL, log_url TEXT NOT NULL DEFAULT '', state INTEGER NOT NULL DEFAULT 0, start_time INTEGER NOT NULL DEFAULT 0, end_time INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS interceptors (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, is_async INTEGER NOT NULL DEFAULT 0, request_url TEXT NOT NULL DEFAULT '', request_template TEXT NOT NULL DEFAULT '', interceptor_type INTEGER NOT NULL DEFAULT 0, conf_json TEXT NOT NULL DEFAULT '{}', created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS interceptor_conditions (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, interceptor_id INTEGER NOT NULL, channel_type_matcher TEXT NOT NULL DEFAULT '*', msg_type_matcher TEXT NOT NULL DEFAULT '*', sender_id_matcher TEXT NOT NULL DEFAULT '*', receiver_id_matcher TEXT NOT NULL DEFAULT '*', created_time INTEGER NOT NULL);");
     ddl.append("CREATE TABLE IF NOT EXISTS applications (id INTEGER PRIMARY KEY AUTOINCREMENT, app_key TEXT NOT NULL, app_id TEXT NOT NULL, app_name TEXT NOT NULL DEFAULT '', app_icon TEXT NOT NULL DEFAULT '', app_url TEXT NOT NULL DEFAULT '', app_order INTEGER NOT NULL DEFAULT 0, created_time INTEGER NOT NULL, UNIQUE(app_key, app_id));");
@@ -155,6 +148,15 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_users_app_id ON users(app_key, id DESC)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_groups_app_id ON groups(app_key, id DESC)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_user_active ON user_sessions(app_key, user_id, revoked, last_active_ms DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_apps_alias ON apps(alias)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_users_app_created ON users(app_key, created_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_users_app_type ON users(app_key, user_type, user_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sensitive_words_type ON sensitive_words(app_key, word_type)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sensitive_words_id ON sensitive_words(app_key, id DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_feedbacks_app_time ON feedbacks(app_key, created_time DESC)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_pay_nonces_time ON pay_nonces(created_time)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_msg_exts_app_msg ON msg_exts(app_key, msg_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_user_msg_reads_app_msg ON user_msg_reads(app_key, msg_id)");
 
     let now = kboot_ddd::now_ms();
 
@@ -162,15 +164,6 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     var initial: u8[>..] = [];
     if env("KCHAT_ADMIN_INITIAL_PASSWORD", initial) && initial.len > 0 {
         let _ = provision_admin(db, initial[..], false);
-    }
-
-    // Seed default connect_address for Navigator
-    let st_gc, e2 = kboot_orm::db_prepare(db,
-        "INSERT INTO global_confs(conf_key, conf_value, updated_time) VALUES('connect_address', '{\"default\":[\"127.0.0.1:9003\"]}', ?) ON CONFLICT DO NOTHING");
-    if e2.is_ok() {
-        let _ = kboot_orm::sqlite_bind_int(st_gc, 1, now);
-        let _ = kboot_orm::sqlite_step(st_gc);
-        kboot_orm::sqlite_finalize(st_gc);
     }
 
     // Seed default KChat workspace ('kchat', alias '100001') routed through kfik gateway (:9000)
@@ -240,4 +233,33 @@ fn provision_admin(db: const kboot_orm::Db&, password: const u8[:], rotate: bool
     let _ = kboot_orm::sqlite_bind_int(st, 2, now);
     let _ = kboot_orm::sqlite_bind_int(st, 3, now);
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
+var g_last_prune_ms: i64 = 0;
+
+// Periodic TTL pruning of expired auth tickets, challenges, revoked sessions, nonces, logs, and completed outbox rows.
+fn prune_stale_data(db: const kboot_orm::Db&, now: i64) {
+    if now <= 0 || (g_last_prune_ms > 0 && now - g_last_prune_ms < 600000) { return; }
+    g_last_prune_ms = now;
+    let cut_1h = now - 3600000;
+    let cut_1d = now - 86400000;
+    let cut_3d = now - 3 * 86400000;
+    let cut_7d = now - 7 * 86400000;
+    let cut_14d = now - 14 * 86400000;
+    let st1, e1 = kboot_orm::db_prepare(db, "DELETE FROM auth_qr_tickets WHERE expires_time < ?");
+    if e1.is_ok() { defer kboot_orm::sqlite_finalize(st1); let _ = kboot_orm::sqlite_bind_int(st1, 1, cut_1h); let _ = kboot_orm::sqlite_step(st1); }
+    let st2, e2 = kboot_orm::db_prepare(db, "DELETE FROM wallet_challenges WHERE expires_time < ?");
+    if e2.is_ok() { defer kboot_orm::sqlite_finalize(st2); let _ = kboot_orm::sqlite_bind_int(st2, 1, cut_1h); let _ = kboot_orm::sqlite_step(st2); }
+    let st3, e3 = kboot_orm::db_prepare(db, "DELETE FROM user_sessions WHERE (revoked = 1 OR expires_time < ?) AND last_active_ms < ?");
+    if e3.is_ok() { defer kboot_orm::sqlite_finalize(st3); let _ = kboot_orm::sqlite_bind_int(st3, 1, now); let _ = kboot_orm::sqlite_bind_int(st3, 2, cut_7d); let _ = kboot_orm::sqlite_step(st3); }
+    let st4, e4 = kboot_orm::db_prepare(db, "DELETE FROM pay_nonces WHERE created_time < ?");
+    if e4.is_ok() { defer kboot_orm::sqlite_finalize(st4); let _ = kboot_orm::sqlite_bind_int(st4, 1, cut_1d); let _ = kboot_orm::sqlite_step(st4); }
+    let st5, e5 = kboot_orm::db_prepare(db, "DELETE FROM connect_logs WHERE created_time < ?");
+    if e5.is_ok() { defer kboot_orm::sqlite_finalize(st5); let _ = kboot_orm::sqlite_bind_int(st5, 1, cut_14d); let _ = kboot_orm::sqlite_step(st5); }
+    let st6, e6 = kboot_orm::db_prepare(db, "DELETE FROM push_outbox WHERE status IN (2,3,4) AND updated_time < ?");
+    if e6.is_ok() { defer kboot_orm::sqlite_finalize(st6); let _ = kboot_orm::sqlite_bind_int(st6, 1, cut_3d); let _ = kboot_orm::sqlite_step(st6); }
+    let st7, e7 = kboot_orm::db_prepare(db, "DELETE FROM plugin_event_outbox WHERE status IN (2,3,4) AND updated_time < ?");
+    if e7.is_ok() { defer kboot_orm::sqlite_finalize(st7); let _ = kboot_orm::sqlite_bind_int(st7, 1, cut_3d); let _ = kboot_orm::sqlite_step(st7); }
+    let st8, e8 = kboot_orm::db_prepare(db, "DELETE FROM local_files WHERE upload_state = 'pending' AND created_time < ?");
+    if e8.is_ok() { defer kboot_orm::sqlite_finalize(st8); let _ = kboot_orm::sqlite_bind_int(st8, 1, cut_1d); let _ = kboot_orm::sqlite_step(st8); }
 }

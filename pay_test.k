@@ -203,5 +203,21 @@ fn main() {
     read_bal(db, app, "alice", server_pay::ASSET_USDT, av, lk);
     assert(av == 50000000 && lk == 0);
 
-    print("pay_test: all crypto pay domain, EIP-191, and atomic SQLite ledger tests passed\n");
+    // 4f. Cached USD valuation & formatting (client + server domain + get_wallet_json)
+    assert(crypto_pay::usd_cents_for_minor(10500000, crypto_pay::ASSET_USDT, 1000000) == 1050);
+    assert(crypto_pay::usd_cents_for_minor(100000000, crypto_pay::ASSET_TRX, 254300) == 2543);
+    assert(crypto_pay::usd_cents_for_minor(5000000, crypto_pay::ASSET_BTC, 95000000000) == 475000);
+    assert(server_pay::usd_cents_for_minor(1250000000, server_pay::ASSET_ETH, 3000000000) == 375000);
+    var usd_s: u8[>..] = [];
+    crypto_pay::format_usd_cents(475000, usd_s);
+    assert(usd_s[..] == "$4,750.00");
+    crypto_pay::format_usd_price(254300, usd_s);
+    assert(usd_s[..] == "$0.2543");
+    var wjson: u8[>..] = [];
+    assert(pay_repo::get_wallet_json(db, app, "alice", wjson));
+    assert(find(wjson[..], "\"total_usd_cents\":") >= 0);
+    assert(find(wjson[..], "\"usd_price_micro\":") >= 0);
+    assert(find(wjson[..], "\"usd_cents\":") >= 0);
+
+    print("pay_test: all crypto pay domain, EIP-191, USD valuation, and atomic SQLite ledger tests passed\n");
 }

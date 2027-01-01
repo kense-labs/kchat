@@ -31,6 +31,7 @@ import src.domain.media_queue;
 import src.domain.retry;
 import src.interfaces.composer;
 import src.application.chat_state;
+import src.application.dev_reload;
 import src.application.desktop_drafts;
 import src.application.voice_note;
 import src.application.settings_delivery;
@@ -294,10 +295,42 @@ fn parse_flag_demo() -> bool {
     for i in 1..a.len {
         if a[i] == "--demo" { return true; }
     }
+    var demo_env: u8[>..] = [];
+    return env("KCHAT_DEMO", demo_env) && (demo_env[..] == "1" || demo_env[..] == "true");
+}
+
+fn parse_flag_debug() -> bool {
+    let a = args();
+    for i in 1..a.len {
+        if a[i] == "--debug" { return true; }
+    }
+    var dbg_env: u8[>..] = [];
+    return env("KCHAT_DEBUG", dbg_env) && (dbg_env[..] == "1" || dbg_env[..] == "true");
+}
+
+fn parse_flag_hot_reload() -> bool {
+    let a = args();
+    for i in 1..a.len {
+        if a[i] == "--hot-reload" { return true; }
+    }
+    var hr_env: u8[>..] = [];
+    return env("KCHAT_HOT_RELOAD", hr_env) && (hr_env[..] == "1" || hr_env[..] == "true");
+}
+
+fn parse_flag_value(flag: const u8[:], out: u8[>..]&) -> bool {
+    out.clear();
+    let a = args();
+    for i in 1..a.len {
+        if a[i] == flag && i + 1 < a.len {
+            out.append(a[i + 1]);
+            return true;
+        }
+    }
     return false;
 }
 
 fn parse_flag_dev() -> bool {
+    if parse_flag_debug() || parse_flag_hot_reload() { return true; }
     let a = args();
     for i in 1..a.len {
         if a[i] == "--dev" { return true; }
@@ -817,12 +850,22 @@ fn click_smoke_control(tree: const kgpui::Tree&, id: i64) {
     assert(false);
 }
 
-fn main() {
+fn run_app(attach_existing_window: bool) -> i32 {
     let smoke = parse_flag_smoke();
     // Cocoa can activate even a windowless SDL client during video initialization.
     if smoke { assert(setenv("SDL_MAC_BACKGROUND_APP", "1")); }
     let demo = parse_flag_demo();
+    let debug_mode = parse_flag_debug();
     let dev_mode = parse_flag_dev();
+    var hot_state_path: u8[>..] = [];
+    var hot_sig_path:   u8[>..] = [];
+    var last_hot_sig:   u8[>..] = [];
+    var last_hot_poll:  i64     = 0;
+    if dev_mode {
+        let _ = env("KCHAT_HOT_RELOAD_STATE", hot_state_path);
+        let _ = env("KCHAT_HOT_RELOAD_SIGNAL", hot_sig_path);
+        dev_reload::read_signal(hot_sig_path[..], last_hot_sig);
+    }
     // This opt-in test needs a visible, authorized desktop. Never use an account,
     // save a screenshot or touch the clipboard during this test.
     var capture_smoke = false;
@@ -847,12 +890,32 @@ fn main() {
     let retina = env("KCHAT_DPI", dpi_env) && dpi_env[..] == "2";
     // Match the full desktop content area for high-density offscreen checks.
     let large = smoke && retina;
-    assert(host.open("KChat", if large { 2982 } else { 1120 }, if large { 2102 } else { 740 }, smoke));
+    if attach_existing_window {
+        host.ctx = ui::create(14);
+        assert(host.ctx.id != 0);
+        host.opened = true;
+        host.dirty = true;
+        host.viewport = kgpui::Rect { .. };
+        host.pointer = desktop::Pointer { -1, -1 };
+        host.state = kgpui::State { .. };
+    } else {
+        assert(host.open("KChat", if large { 2982 } else { 1120 }, if large { 2102 } else { 740 }, smoke));
+    }
     let ime_window = if smoke { 0 as u64 } else { input_window() };
     let native_window = window_frame::install(ime_window);
     if !smoke && screen_cap::is_macos() && native_window != 0 { window_frame::position_buttons(native_window); }
     var images = desktop::Images { .. };
-    defer host.close(images);
+    defer {
+        if attach_existing_window {
+            images.evict(true);
+            if host.ctx.id != 0 { ui::destroy(host.ctx); }
+            host.active = false;
+            host.opened = false;
+            host.actions.clear();
+        } else {
+            host.close(images);
+        }
+    };
     var ime_input = macos_ime::Input { .. };
     let ime_ready = window_frame::use_macos_ime(smoke, screen_cap::is_macos()) && ime_input.open(host);
     defer if ime_ready { ime_input.close(); };
@@ -1135,6 +1198,7 @@ fn main() {
             if chat_state::restore_session(st, wsc, saved_sess, auth_rejected) {
                 outbox_writable = recover_outbox(st, prefs_dir[..]);
                 active_field = kchat_ui::FLD_COMPOSER;
+                pay_controller::request_wallet_refresh(st, false);
             } else if auth_rejected {
                 let _ = preferences::clear_session(prefs_dir[..]);
             }
@@ -1150,6 +1214,32 @@ fn main() {
             st.intro_leaving = false;
             st.intro_started_ms = t_intro;
             st.intro_now_ms = t_intro;
+        }
+    }
+    if dev_mode && !smoke {
+        var restored_hot = false;
+        if hot_state_path.len > 0 && dev_reload::load_snapshot(hot_state_path[..], st, wsc, active_field) {
+            restored_hot = true;
+            st.intro_active = false;
+            chat_state::notify_toast(st, theme::tr(st.zh, "Hot reloaded", "页面已热重载"));
+        }
+        if !restored_hot {
+            var page_arg: u8[>..] = [];
+            if parse_flag_value("--page", page_arg) || (env("KCHAT_PAGE", page_arg) && page_arg.len > 0) {
+                let pnav = dev_reload::parse_page_arg(page_arg[..]);
+                if pnav >= 0 { st.nav = pnav; st.intro_active = false; }
+            }
+            var modal_arg: u8[>..] = [];
+            if parse_flag_value("--modal", modal_arg) || (env("KCHAT_MODAL", modal_arg) && modal_arg.len > 0) {
+                let pmod = dev_reload::parse_modal_arg(modal_arg[..]);
+                if pmod >= 0 { st.modal = pmod; st.intro_active = false; }
+            }
+        }
+        if debug_mode {
+            print("[kchat:debug] version=", release_info::APP_VERSION, " demo=", if demo { "true" } else { "false" },
+                  " dev=true hot_reload=", if hot_sig_path.len > 0 { "on" } else { "off" },
+                  " attach=", if attach_existing_window { "in-process" } else { "standalone" },
+                  " server=", st.in_server[..], " nav=", st.nav, " modal=", st.modal, "\n");
         }
     }
     var net_worker = async_net::Worker { .. };
@@ -1312,6 +1402,17 @@ fn main() {
     var voice_asking_speech = false;
     var voice_devices_loaded = false;
     loop {
+        if dev_mode && !smoke && hot_sig_path.len > 0 {
+            let hr_now = ws_client::mono_ms();
+            if hr_now - last_hot_poll >= 250 {
+                last_hot_poll = hr_now;
+                if dev_reload::signal_changed(hot_sig_path[..], last_hot_sig[..]) {
+                    let _ = dev_reload::save_snapshot(hot_state_path[..], st, active_field);
+                    print("[kchat:hot-reload] saved page state, swapping module in-process...\n");
+                    return dev_reload::EXIT_HOT_RELOAD;
+                }
+            }
+        }
         voice_io::poll_close(vcap);
         // A late open may arrive after logout, hiding or screen capture.
         // Discard it before any early exit from the frame.
@@ -1639,6 +1740,14 @@ fn main() {
                 changed = true;
             } else if st.modal == chat_state::MODAL_CREATE_GRP {
                 active_field = if active_field == kchat_ui::FLD_GROUP_NAME { kchat_ui::FLD_PICKER } else { kchat_ui::FLD_GROUP_NAME };
+                changed = true;
+            } else if st.modal == chat_state::MODAL_SEND_RED_PACKET || st.modal == chat_state::MODAL_SEND_TRANSFER {
+                let is_grp_rp = st.modal == chat_state::MODAL_SEND_RED_PACKET && st.active_ch_type == 2;
+                let has_pass = !st.demo && st.session.wallet_address.len > 0;
+                if active_field == pay_ui::FLD_PAY_COUNT { active_field = pay_ui::FLD_PAY_AMOUNT; }
+                else if active_field == pay_ui::FLD_PAY_AMOUNT { active_field = pay_ui::FLD_PAY_MEMO; }
+                else if active_field == pay_ui::FLD_PAY_MEMO && has_pass { active_field = pay_ui::FLD_PAY_PASS; }
+                else { active_field = if is_grp_rp { pay_ui::FLD_PAY_COUNT } else { pay_ui::FLD_PAY_AMOUNT }; }
                 changed = true;
             } else if st.modal == chat_state::MODAL_NONE && st.nav == chat_state::NAV_CONTACTS && st.contacts_tab == chat_state::TAB_SEARCH {
                 active_field = if active_field == kchat_ui::FLD_USER_SEARCH { kchat_ui::FLD_FRIEND_GREET } else { kchat_ui::FLD_USER_SEARCH };
@@ -2389,7 +2498,16 @@ fn main() {
                     break;
                 }
                 let modal_clear = st.modal == chat_state::MODAL_NONE && !st.confirm_exit;
-                if ev.scancode == gfx::scancode("K") && st.session.active && modal_clear {
+                if ev.scancode == gfx::scancode("R") && shift_k && dev_mode {
+                    if hot_sig_path.len > 0 {
+                        let _ = dev_reload::save_snapshot(hot_state_path[..], st, active_field);
+                        print("[kchat:hot-reload] manual Cmd+Shift+R reload...\n");
+                        return dev_reload::EXIT_HOT_RELOAD;
+                    }
+                    chat_state::notify_toast(st, theme::tr(st.zh, "UI refreshed", "界面已刷新"));
+                    changed = true;
+                    host.dirty = true;
+                } else if ev.scancode == gfx::scancode("K") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_OPEN_CMD) { changed = true; }
                 } else if ev.scancode == gfx::scancode("R") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_REFRESH) { changed = true; }
@@ -2397,6 +2515,8 @@ fn main() {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CHATS) { changed = true; }
                 } else if ev.scancode == gfx::scancode("2") && st.session.active && modal_clear {
                     if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_CONTACTS) { changed = true; }
+                } else if ev.scancode == gfx::scancode("3") && st.session.active && modal_clear {
+                    if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_NAV_WALLET) { changed = true; }
                 } else if ev.scancode == gfx::scancode("N") && st.session.active && modal_clear {
                     let nact = if shift_k { kchat_ui::ACT_OPEN_CREATE_GRP } else { kchat_ui::ACT_ADD_CONTACT };
                     if kchat_ui::handle_action(st, wsc, active_field, nact) { changed = true; }
@@ -2470,6 +2590,10 @@ fn main() {
                 if kchat_ui::handle_action(st, wsc, active_field, auth_ret) { changed = true; }
             } else if st.modal == chat_state::MODAL_ATTACHMENT && st.attachment_name.len > 0 && !(st.attachment_pasted && !st.attachment_image) {
                 if kchat_ui::handle_action(st, wsc, active_field, kchat_ui::ACT_FILE_CONFIRM) { sent = true; changed = true; }
+            } else if st.modal == chat_state::MODAL_SEND_RED_PACKET {
+                if kchat_ui::handle_action(st, wsc, active_field, pay_ui::ACT_PAY_SUBMIT_RP) { changed = true; }
+            } else if st.modal == chat_state::MODAL_SEND_TRANSFER {
+                if kchat_ui::handle_action(st, wsc, active_field, pay_ui::ACT_PAY_SUBMIT_TX) { changed = true; }
             } else if st.modal == chat_state::MODAL_FORWARD || st.modal == chat_state::MODAL_CREATE_GRP ||
                       st.modal == chat_state::MODAL_INVITE || st.modal == chat_state::MODAL_MEMBERS {
                 let pact = kchat_ui::picker_enter_action(st);
@@ -2519,6 +2643,7 @@ fn main() {
                 let rail = (raw_act == 111 && resolved == kchat_ui::ACT_OPEN_CMD) ||
                            (raw_act == 102 && resolved == kchat_ui::ACT_NAV_CHATS) ||
                            (raw_act == 103 && resolved == kchat_ui::ACT_NAV_CONTACTS) ||
+                           (raw_act == 107 && resolved == kchat_ui::ACT_NAV_WALLET) ||
                            (raw_act == 112 && resolved == kchat_ui::ACT_TOGGLE_THEME);
                 if !pointer_input::allow_action(suppress_drag_click, rail) { continue; }
                 if !smoke && !demo && act == kchat_ui::ACT_WALLET_CHOOSE && st.restoring_wallet && st.wallet_import_seq == 0 {
@@ -2668,6 +2793,12 @@ fn main() {
                 if !smoke && act == kchat_ui::ACT_PHOTO_COPY && st.modal == chat_state::MODAL_ATTACHMENT && st.attachment_image {
                     let ok_cp = copy_preview_image(st, preview_src_rgba[..], preview_src_w, preview_src_h);
                     chat_state::notify_toast(st, if ok_cp { theme::tr(st.zh, "Image copied", "已复制图片") } else { theme::tr(st.zh, "Copy failed", "复制失败") });
+                    changed = true;
+                    continue;
+                }
+                if !smoke && act == pay_ui::ACT_WALLET_COPY_ADDR && st.session.wallet_address.len > 0 {
+                    let ok = gfx::set_clipboard(st.session.wallet_address[..]);
+                    chat_state::notify_toast(st, if ok { theme::tr(st.zh, "Wallet address copied", "已复制钱包地址") } else { theme::tr(st.zh, "Copy failed", "复制失败") });
                     changed = true;
                     continue;
                 }
@@ -2941,7 +3072,7 @@ fn main() {
                 let _ = async_net::request_sessions(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]);
             }
             if st.pay_wallet_dirty {
-                if async_net::request_pay_wallet(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..]) {
+                if async_net::request_pay_wallet(net_worker, st.session.server_url[..], st.session.app_key[..], st.session.authorization[..], st.pay_wallet_etag[..]) {
                     st.pay_wallet_dirty = false;
                     st.pay_wallet_fetched_ms = ws_client::mono_ms();
                 }
@@ -3022,7 +3153,7 @@ fn main() {
         if !smoke && st.quit_requested { break; }
         if !smoke && st.update_restart_pending {
             st.update_restart_pending = false;
-            if updater::relaunch_installed(st.update_installed_path[..], st.update_installed_is_app) { return; }
+            if updater::relaunch_installed(st.update_installed_path[..], st.update_installed_is_app) { return 0; }
             chat_state::notify_toast(st, theme::tr(st.zh, "Update installed; please reopen KChat.", "更新已安装，请手动重新打开 KChat。"));
             changed = true;
         }
@@ -3196,6 +3327,15 @@ fn main() {
                             st.pay_avail[nresp.int_a] = nresp.num_a;
                             let lk_v, lk_ok = parse_int(nresp.status[..]);
                             st.pay_locked[nresp.int_a] = if lk_ok { lk_v } else { 0 };
+                            let pm_v, pm_ok = parse_int(nresp.arg1[..]);
+                            if pm_ok && pm_v >= 0 { st.pay_usd_price_micro[nresp.int_a] = pm_v; }
+                            let uc_v, uc_ok = parse_int(nresp.arg2[..]);
+                            if uc_ok && uc_v >= 0 {
+                                st.pay_usd_cents[nresp.int_a] = uc_v;
+                            } else {
+                                let av = if st.pay_avail[nresp.int_a] > 0 { st.pay_avail[nresp.int_a] } else { 0 };
+                                st.pay_usd_cents[nresp.int_a] = crypto_pay::usd_cents_for_minor(av, nresp.int_a, st.pay_usd_price_micro[nresp.int_a]);
+                            }
                         }
                     } else if nresp.kind == async_net::RESP_PAY_LEDGER && !nresp.done && st.session.active {
                         var item = chat_state::PayLedgerItem { asset: nresp.int_a, delta_minor: nresp.num_a, .. };
@@ -3203,10 +3343,26 @@ fn main() {
                         chat_state::set64(item.kind, nresp.status[..]);
                         chat_state::set64(item.ref_id, nresp.arg2[..]);
                         staged_pay_ledger.push(item);
-                    } else if nresp.done && nresp.ok && st.session.active {
-                        st.pay_ledger.clear();
-                        st.pay_ledger.append(staged_pay_ledger[..]);
-                        st.pay_wallet_fetched_ms = ws_client::mono_ms();
+                    } else if nresp.done {
+                        st.pay_wallet_loading = false;
+                        if nresp.ok && st.session.active {
+                            if nresp.status.len > 0 { chat_state::set64(st.pay_wallet_etag, nresp.status[..]); }
+                            if !nresp.flag_a {
+                                st.pay_ledger.clear();
+                                st.pay_ledger.append(staged_pay_ledger[..]);
+                                if nresp.num_a >= 0 {
+                                    st.pay_total_usd_cents = nresp.num_a;
+                                } else {
+                                    var tot: i64 = 0;
+                                    for a in crypto_pay::ASSET_COUNT {
+                                        let lk = if st.pay_locked[a] > 0 { st.pay_locked[a] } else { 0 };
+                                        tot += st.pay_usd_cents[a] + crypto_pay::usd_cents_for_minor(lk, a, st.pay_usd_price_micro[a]);
+                                    }
+                                    st.pay_total_usd_cents = tot;
+                                }
+                            }
+                            st.pay_wallet_fetched_ms = ws_client::mono_ms();
+                        }
                         changed = true;
                     }
                 } else if (nresp.kind == async_net::RESP_FRIEND_ITEM || nresp.kind == async_net::RESP_REQUEST_ITEM ||
@@ -3691,6 +3847,17 @@ fn main() {
             st.find_offset = kgpui::scroll_handle(27905).offset(tree).y;
             let travel = st.find_offset - history_layout_y;
             if travel > 156 * ui_dpi || travel < -156 * ui_dpi { changed = true; }
+        }
+        let wallet_now_ms = ws_client::mono_ms();
+        let wallet_busy_now = st.pay_wallet_dirty || st.pay_wallet_loading || (st.pay_wallet_spin_until_ms > 0 && wallet_now_ms < st.pay_wallet_spin_until_ms);
+        if wallet_busy_now != st.pay_wallet_spinning {
+            st.pay_wallet_spinning = wallet_busy_now;
+            if !wallet_busy_now { st.pay_wallet_spin_until_ms = 0; }
+            changed = true;
+        }
+        if !smoke && st.nav == chat_state::NAV_WALLET && st.pay_wallet_spinning {
+            host.dirty = true;
+            let _ = host.request_animation_frame();
         }
         if changed {
             if kchat_ui::picker_open(st.modal) && (old_modal != st.modal || old_picker[..] != st.picker_query[..]) {
@@ -4230,6 +4397,30 @@ fn main() {
                     }
                     continue;
                 }
+                if n.id == pay_ui::NODE_WALLET_REFRESH_ICON && !covered {
+                    let cx = r.x + r.w * 0.5;
+                    let cy = r.y + r.h * 0.5;
+                    if st.pay_wallet_spinning {
+                        let head = (ws_client::mono_ms() / 90) % 8;
+                        let rad = 5.0 * ui_dpi;
+                        let dr = 1.3 * ui_dpi;
+                        let pal = theme::palette(st.dark, st.accent);
+                        let ux: f32[8] = [1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071];
+                        let uy: f32[8] = [0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071];
+                        for di in 8 {
+                            let idx = (head + di) % 8;
+                            let dx = cx + ux[idx] * rad - dr;
+                            let dy = cy + uy[idx] * rad - dr;
+                            let alpha = 0.18 + 0.82 * (di / 7.0);
+                            scene.draw(host.viewport, kgpui::Rect { dx, dy, dr * 2.0, dr * 2.0 }, pal.muted, kgpui::Paint.Fill { dr }, alpha);
+                        }
+                    } else {
+                        let sz = 14.0 * ui_dpi;
+                        let ibox = kgpui::Rect { cx - sz * 0.5, cy - sz * 0.5, sz, sz };
+                        let _ = scene.image_asset(host.viewport, ibox, brand::icon(106, !st.dark), kgpui::Fit.Contain);
+                    }
+                    continue;
+                }
                 if covered && n.id < 24040 { continue; }
                 // Fast pre-filter: 95% of layout nodes are not toolbar icons
                 if n.id > 3067 && n.id != 3112 && n.id != 24040 && n.id != 24041 && n.id != 24042 { continue; }
@@ -4237,6 +4428,7 @@ fn main() {
                     if id != n.id && !(id == 202 && n.id == 3112 && !covered) { continue; }
                     let active = (id == 102 && st.nav == chat_state::NAV_CHATS) ||
                                  (id == 103 && st.nav == chat_state::NAV_CONTACTS) ||
+                                 (id == 107 && st.nav == chat_state::NAV_WALLET) ||
                                  (id == 111 && active_field == kchat_ui::FLD_SEARCH) ||
                                  (id == 104) ||
                                  (id == 106 && !st.dark) ||
@@ -5316,4 +5508,14 @@ fn main() {
         assert(smoke_frame == (if has_psd { 74 } else { 67 }));
         print("kchat pure-K GPU smoke passed (", gfx::driver(), ", ", smoke_frame + 1, " rendered views + RGBA readback)\n");
     }
+    return 0;
+}
+
+fn main() {
+    let rc = run_app(false);
+    if rc != 0 { exit(rc); }
+}
+
+export fn kchat_hot_run(attach_existing_window: i32) -> i32 {
+    return run_app(attach_existing_window != 0);
 }

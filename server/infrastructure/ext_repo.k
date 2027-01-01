@@ -24,20 +24,10 @@ fn date_bucket_str(ts_ms: i64, out: u8[>..]&) {
     format(out, "d", day_num);
 }
 
+// stat_daily is superseded by live queries in admin_metrics; keep signature as zero-cost no-op.
 fn record_stat(db: const kboot_orm::Db&, app_key: const u8[:], stat_type: const u8[:],
                ch_type: i32, delta: i64) {
-    var dstr: u8[>..] = [];
-    date_bucket_str(kboot_ddd::now_ms(), dstr);
-    let st, e = kboot_orm::db_prepare(db,
-        "INSERT INTO stat_daily(app_key, stat_date, stat_type, channel_type, stat_count) VALUES(?, ?, ?, ?, ?) ON CONFLICT(app_key, stat_date, stat_type, channel_type) DO UPDATE SET stat_count = stat_daily.stat_count + excluded.stat_count");
-    if !e.is_ok() { return; }
-    defer kboot_orm::sqlite_finalize(st);
-    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
-    let _ = kboot_orm::sqlite_bind_text(st, 2, dstr[..]);
-    let _ = kboot_orm::sqlite_bind_text(st, 3, stat_type);
-    let _ = kboot_orm::sqlite_bind_int(st, 4, ch_type);
-    let _ = kboot_orm::sqlite_bind_int(st, 5, delta);
-    let _ = kboot_orm::sqlite_step(st);
+    let _ = db; let _ = app_key; let _ = stat_type; let _ = ch_type; let _ = delta;
 }
 
 fn record_connect_log(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
@@ -111,7 +101,31 @@ fn query_connect_logs_json(db: const kboot_orm::Db&, app_key: const u8[:], log_k
 
 // ---- Global Mute & Group Mute Checks ----
 
+// Lightweight 5s empty-table presence cache to avoid DB hits on every WS message.
+var g_mute_checked_ms: i64 = 0;
+var g_mute_any: bool = true;
+var g_int_checked_ms: i64 = 0;
+var g_int_any: bool = true;
+
+fn invalidate_policy_caches() {
+    g_mute_checked_ms = 0;
+    g_mute_any = true;
+    g_int_checked_ms = 0;
+    g_int_any = true;
+}
+
 fn is_globally_muted(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i32, user_id: const u8[:]) -> bool {
+    let now = kboot_ddd::now_ms();
+    if !g_mute_any && now - g_mute_checked_ms < 5000 { return false; }
+    if now - g_mute_checked_ms >= 5000 {
+        let sc, ec = kboot_orm::db_prepare(db, "SELECT 1 FROM global_mute_members LIMIT 1");
+        if ec.is_ok() {
+            defer kboot_orm::sqlite_finalize(sc);
+            g_mute_any = kboot_orm::sqlite_step(sc) == kboot_orm::SQLITE_ROW;
+            g_mute_checked_ms = now;
+            if !g_mute_any { return false; }
+        }
+    }
     let scope = if ch_type == 2 { "group" } else { "private" };
     let st, e = kboot_orm::db_prepare(db, "SELECT 1 FROM global_mute_members WHERE app_key = ? AND scope = ? AND user_id = ? LIMIT 1");
     if !e.is_ok() { return false; }
@@ -123,23 +137,23 @@ fn is_globally_muted(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i3
 }
 
 fn is_group_send_muted(db: const kboot_orm::Db&, app_key: const u8[:], group_id: const u8[:], user_id: const u8[:]) -> bool {
-    var g = types::GroupRecord { .. };
-    if !chat_repo::find_group(db, app_key, group_id, g) { return false; }
-    let st, e = kboot_orm::db_prepare(db, "SELECT role, is_mute, is_allow, mute_until FROM group_members WHERE app_key = ? AND group_id = ? AND member_id = ? LIMIT 1");
+    let st, e = kboot_orm::db_prepare(db,
+        "SELECT g.is_mute, gm.role, gm.is_mute, gm.is_allow, gm.mute_until FROM groups g JOIN group_members gm ON gm.app_key = g.app_key AND gm.group_id = g.group_id WHERE g.app_key = ? AND g.group_id = ? AND gm.member_id = ? LIMIT 1");
     if !e.is_ok() { return false; }
     defer kboot_orm::sqlite_finalize(st);
     let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
     let _ = kboot_orm::sqlite_bind_text(st, 2, group_id);
     let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
     if kboot_orm::sqlite_step(st) != kboot_orm::SQLITE_ROW { return false; }
-    let role = kboot_orm::sqlite_col_int(st, 0);
-    let m_mute = kboot_orm::sqlite_col_int(st, 1);
-    let m_allow = kboot_orm::sqlite_col_int(st, 2);
-    let m_until = kboot_orm::sqlite_col_int(st, 3);
+    let g_mute = kboot_orm::sqlite_col_int(st, 0);
+    let role = kboot_orm::sqlite_col_int(st, 1);
+    let m_mute = kboot_orm::sqlite_col_int(st, 2);
+    let m_allow = kboot_orm::sqlite_col_int(st, 3);
+    let m_until = kboot_orm::sqlite_col_int(st, 4);
     if role >= 2 { return false; }
     let now = kboot_ddd::now_ms();
     if m_mute != 0 && (m_until == 0 || m_until > now) { return true; }
-    if g.is_mute != 0 && role == 0 && m_allow == 0 { return true; }
+    if g_mute != 0 && role == 0 && m_allow == 0 { return true; }
     return false;
 }
 
@@ -159,10 +173,21 @@ fn interceptor_blocks(itype: i64, conf: const u8[:], msg_content: const u8[:]) -
     return json_codec::body_bool(conf, "block_all", false);
 }
 
-// Returns true if a custom interceptor blocks the message (single LEFT JOIN, zero N+1).
+// Returns true if a custom interceptor blocks the message (single LEFT JOIN, zero N+1, 5s empty cache).
 fn check_interceptors(db: const kboot_orm::Db&, app_key: const u8[:], ch_type: i32,
                       msg_type: const u8[:], sender_id: const u8[:], target_id: const u8[:],
                       msg_content: const u8[:]) -> bool {
+    let now = kboot_ddd::now_ms();
+    if !g_int_any && now - g_int_checked_ms < 5000 { return false; }
+    if now - g_int_checked_ms >= 5000 {
+        let sc, ec = kboot_orm::db_prepare(db, "SELECT 1 FROM interceptors LIMIT 1");
+        if ec.is_ok() {
+            defer kboot_orm::sqlite_finalize(sc);
+            g_int_any = kboot_orm::sqlite_step(sc) == kboot_orm::SQLITE_ROW;
+            g_int_checked_ms = now;
+            if !g_int_any { return false; }
+        }
+    }
     let st, e = kboot_orm::db_prepare(db,
         "SELECT i.id, i.interceptor_type, i.conf_json, c.interceptor_id, COALESCE(c.channel_type_matcher,''), COALESCE(c.msg_type_matcher,''), COALESCE(c.sender_id_matcher,''), COALESCE(c.receiver_id_matcher,'') FROM interceptors i LEFT JOIN interceptor_conditions c ON c.app_key = i.app_key AND c.interceptor_id = i.id WHERE i.app_key = ? ORDER BY i.sort ASC, i.id ASC");
     if !e.is_ok() { return false; }

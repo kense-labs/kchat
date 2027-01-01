@@ -15,14 +15,25 @@ fn deliver_push(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return 0;
     }
     var pos: i64 = 0;
-    var down_pb: u8[>..] = [];
+    var loaded = false;
+    var sender_id: u8[>..] = [];
+    var ch_type: i32 = 0;
+    var pb_sender: u8[>..] = [];
+    var pb_other: u8[>..] = [];
     while pos < recipients_nl.len {
         let nl = find(recipients_nl[pos..], "\n");
         let end = if nl < 0 { recipients_nl.len } else { pos + nl };
         let ruid = recipients_nl[pos..end];
         if ruid.len > 0 && ws_hub::has_push_target(hub, app_key, ruid) &&
-           chat_repo::load_latest_msg_down_pb(db, app_key, ruid, msg_id, down_pb) {
-            delivered += ws_hub::push_down_msg(hub, app_key, ruid, "", down_pb[..]);
+           chat_repo::can_view_message(db, app_key, ruid, msg_id) {
+            if !loaded {
+                loaded = true;
+                if !chat_repo::load_msg_push_bundle(db, app_key, msg_id, sender_id, ch_type, pb_sender, pb_other) {
+                    return delivered;
+                }
+            }
+            let payload = if ruid == sender_id[..] { pb_sender[..] } else { pb_other[..] };
+            delivered += ws_hub::push_down_msg(hub, app_key, ruid, "", payload);
         }
         if nl < 0 { break; }
         pos = end + 1;

@@ -29,6 +29,180 @@ fn draw_field(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&, u
     mobile_kmob::add_hit(fb, mobile_theme::ACT_FOCUS_FIELD, field, x, y, w, 40, mobile_kmob::ROLE_TEXT_INPUT, "pay_field", placeholder);
 }
 
+fn ledger_kind_label(zh: bool, kind: const u8[:]) -> const u8[:] {
+    if kind == "red_packet_create" || kind == "rp_send" { return message::tr(zh, "Red Packet Sent", "发出加密红包"); }
+    if kind == "red_packet_claim" || kind == "rp_claim" { return message::tr(zh, "Red Packet Claimed", "领取加密红包"); }
+    if kind == "red_packet_refund" || kind == "rp_refund" { return message::tr(zh, "Red Packet Refunded", "红包过期退回"); }
+    if kind == "transfer_create" || kind == "tx_send" { return message::tr(zh, "Transfer Sent", "发起加密转账"); }
+    if kind == "transfer_accept" || kind == "tx_recv" { return message::tr(zh, "Transfer Received", "收到加密转账"); }
+    if kind == "transfer_decline" || kind == "tx_decline" { return message::tr(zh, "Transfer Returned", "转账已退回"); }
+    if kind == "transfer_refund" || kind == "tx_refund" { return message::tr(zh, "Transfer Expired", "转账过期退回"); }
+    if kind == "faucet" || kind == "deposit" { return message::tr(zh, "Deposit / Credit", "充值入账"); }
+    return kind;
+}
+
+fn short_wallet_addr(addr: const u8[:], out: u8[>..]&) {
+    out.clear();
+    if addr.len <= 14 { out.append(addr); return; }
+    out.append(addr[..6]);
+    out.append("…");
+    out.append(addr[addr.len - 4..]);
+}
+
+// Full-screen Android/iOS WeChat-style Crypto Wallet page (all 6 coins + locked + scrollable activity)
+fn render_wallet_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
+                        st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+    let zh = st.zh;
+    let rtl = st.rtl;
+    let al = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
+    let top_h: i32 = ui.safe_top + 48;
+    let mgn: i32 = 16;
+    let cw: i32 = ui.w - mgn * 2;
+
+    mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
+
+    // Scrollable body
+    let list_h = ui.h - top_h - ui.safe_bottom;
+    let total_card_h: i32 = 68;
+    let addr_h: i32 = if st.session.wallet_address.len > 0 { 52 } else { 0 };
+    let grid_h: i32 = 3 * 84 + 2 * 10;
+    let ledger_rows: i32 = st.pay_ledger.len as! i32;
+    let ledger_h: i32 = 44 + (if ledger_rows == 0 { 56 } else { ledger_rows * 56 });
+    let total_h: i32 = 16 + total_card_h + 12 + addr_h + (if addr_h > 0 { 12 } else { 0 }) + grid_h + 16 + ledger_h + 24;
+    ui.list_scroll_max = if total_h > list_h { total_h - list_h } else { 0 };
+    ui.list_scroll_y = mobile_nav::clamp_scroll(ui.list_scroll_y, ui.list_scroll_max);
+
+    let old_top = fb.hit_top;
+    let old_bot = fb.hit_bottom;
+    fb.hit_top = top_h;
+    fb.hit_bottom = ui.h - ui.safe_bottom;
+
+    var y = top_h + 14 - ui.list_scroll_y;
+
+    // Portfolio Total Estimated USD Value Card
+    if y + total_card_h >= top_h && y <= ui.h {
+        var tot_usd: u8[>..] = [];
+        crypto_pay::format_usd_cents(st.pay_total_usd_cents, tot_usd);
+        mobile_kmob::rect(fb, mgn, y, cw, total_card_h, 12, p.surface, p.divider, 1);
+        mobile_kmob::text(fb, mgn + 14, y + 10, cw - 120, 16, message::tr(zh, "Est. Total Value (USD)", "总资产估值（USD）"), 11, 500, p.muted, al, true, rtl, true);
+        mobile_kmob::text(fb, mgn + 14, y + 28, cw - 120, 30, tot_usd[..], 23, 700, p.strong, al, true, false, true);
+        mobile_kmob::text(fb, mgn + cw - 110, y + 24, 96, 20, message::tr(zh, "Market cache", "实时行情折算"), 10, 500, p.faint, mobile_kmob::ALIGN_RIGHT, true, rtl, true);
+    }
+    y += total_card_h + 12;
+
+    // Wallet address card with 1-tap copy
+    if st.session.wallet_address.len > 0 {
+        if y + 52 >= top_h && y <= ui.h {
+            var saddr: u8[>..] = [];
+            short_wallet_addr(st.session.wallet_address[..], saddr);
+            mobile_kmob::rect(fb, mgn, y, cw, 48, 10, p.surface, p.divider, 1);
+            mobile_kmob::text(fb, mgn + 14, y + 6, cw - 110, 16, message::tr(zh, "Wallet Address", "本机钱包地址"), 11, 500, p.muted, al, true, rtl, true);
+            mobile_kmob::text(fb, mgn + 14, y + 23, cw - 110, 18, saddr[..], 13, 600, p.strong, al, true, false, true);
+            let cp_x = if rtl { mgn + 10 } else { mgn + cw - 82 };
+            mobile_kmob::rect(fb, cp_x, y + 10, 72, 28, 14, p.tonal);
+            mobile_kmob::text(fb, cp_x, y + 10, 72, 28, message::tr(zh, "Copy", "复制地址"), 12, 600, p.primary_fg, mobile_kmob::ALIGN_CENTER, false, rtl, true);
+            mobile_kmob::add_hit(fb, mobile_theme::ACT_PAY_WALLET_COPY_ADDR, 0, mgn, y, cw, 48, mobile_kmob::ROLE_BUTTON, "wal_copy", "Copy Address");
+        }
+        y += 60;
+    }
+
+    // 6-Asset Multi-Chain Balance Grid (3 rows × 2 cards: USDT, USDC, TRX, ETH, BTC, SOL)
+    let tw = (cw - 10) / 2;
+    for r in 3 {
+        let ry = y + (r as! i32) * 94;
+        if ry + 84 >= top_h && ry <= ui.h {
+            for c in 2 {
+                let slot = r * 2 + c;
+                let aid = crypto_pay::display_asset(slot);
+                let a = aid as i64;
+                let tx = mgn + (c as! i32) * (tw + 10);
+                var av: u8[>..] = [];
+                crypto_pay::format_minor(st.pay_avail[a], aid, av);
+                var uval: u8[>..] = [];
+                crypto_pay::format_usd_cents(st.pay_usd_cents[a], uval);
+                var sp: u8[>..] = [];
+                crypto_pay::format_usd_price(st.pay_usd_price_micro[a], sp);
+                let has_lk = st.pay_locked[a] > 0;
+                var lk: u8[>..] = [];
+                if has_lk { crypto_pay::format_minor(st.pay_locked[a], aid, lk); }
+
+                mobile_kmob::rect(fb, tx, ry, tw, 84, 12, p.surface, p.divider, 1);
+                mobile_kmob::rect(fb, tx + 12, ry + 11, 22, 22, 11, asset_brand_col(aid));
+                mobile_kmob::text(fb, tx + 12, ry + 11, 22, 22, crypto_pay::asset_glyph(aid), 12, 700, 0xFFFFFFFF, mobile_kmob::ALIGN_CENTER, false, false, true);
+                mobile_kmob::text(fb, tx + 40, ry + 11, tw - 96, 20, crypto_pay::asset_code(aid), 14, 700, p.strong, mobile_kmob::ALIGN_LEFT, true, false, true);
+                mobile_kmob::text(fb, tx + tw - 56, ry + 12, 46, 18, crypto_pay::asset_network(aid), 10, 500, p.faint, mobile_kmob::ALIGN_RIGHT, true, false, true);
+                mobile_kmob::text(fb, tx + 12, ry + 37, tw - 24, 22, av[..], 17, 700, p.strong, mobile_kmob::ALIGN_LEFT, true, false, true);
+                let right_lbl: u8[>..] = if has_lk {
+                    str(message::tr(zh, "Locked ", "冻结 "), lk[..])
+                } else {
+                    str("@", sp[..])
+                };
+                mobile_kmob::text(fb, tx + 12, ry + 61, tw / 2, 16, str("≈ ", uval[..]), 11, 500, p.muted, mobile_kmob::ALIGN_LEFT, true, false, true);
+                mobile_kmob::text(fb, tx + tw / 2 + 4, ry + 61, tw / 2 - 16, 16, right_lbl[..], 10, 500,
+                                  if has_lk { 0xFA9D3BFF } else { p.faint }, mobile_kmob::ALIGN_RIGHT, true, rtl, true);
+            }
+        }
+    }
+    y += grid_h + 16;
+
+    // Recent Activity Card
+    if y + ledger_h >= top_h && y <= ui.h {
+        mobile_kmob::rect(fb, mgn, y, cw, ledger_h, 12, p.surface, p.divider, 1);
+        mobile_kmob::text(fb, mgn + 14, y + 12, cw - 90, 20, message::tr(zh, "Recent Activity", "最近账单明细"), 14, 600, p.strong, al, true, rtl, true);
+        mobile_kmob::text(fb, mgn + cw - 80, y + 13, 66, 18, str(ledger_rows, message::tr(zh, " items", " 笔")), 11, 400, p.faint, mobile_kmob::ALIGN_RIGHT, true, rtl, true);
+        mobile_kmob::line(fb, mgn + 14, y + 40, mgn + cw - 14, y + 40, 6, p.divider);
+    }
+    var ly = y + 44;
+    if ledger_rows == 0 {
+        if ly + 56 >= top_h && ly <= ui.h {
+            mobile_kmob::text(fb, mgn + 14, ly + 14, cw - 28, 24,
+                              message::tr(zh, "No transactions yet", "暂无收支记录"),
+                              13, 400, p.faint, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+        }
+    } else {
+        for li in st.pay_ledger.len {
+            if ly + 56 >= top_h && ly <= ui.h {
+                let item = st.pay_ledger[li];
+                var damt: u8[>..] = [];
+                crypto_pay::format_minor(item.delta_minor, item.asset, damt);
+                var bamt: u8[>..] = [];
+                crypto_pay::format_minor(item.balance_after, item.asset, bamt);
+                let pos = item.delta_minor >= 0;
+                let sym = crypto_pay::asset_code(item.asset);
+                mobile_kmob::rect(fb, mgn + 14, ly + 14, 26, 26, 13, asset_brand_col(item.asset));
+                mobile_kmob::text(fb, mgn + 14, ly + 14, 26, 26, crypto_pay::asset_glyph(item.asset), 12, 700, 0xFFFFFFFF, mobile_kmob::ALIGN_CENTER, false, false, true);
+                mobile_kmob::text(fb, mgn + 48, ly + 8, cw - 170, 20, ledger_kind_label(zh, item.kind[..]), 13, 500, p.strong, mobile_kmob::ALIGN_LEFT, true, rtl, true);
+                mobile_kmob::text(fb, mgn + 48, ly + 29, cw - 170, 17, str(message::tr(zh, "Bal: ", "余额："), bamt[..], " ", sym), 11, 400, p.faint, mobile_kmob::ALIGN_LEFT, true, false, true);
+                mobile_kmob::text(fb, mgn + cw - 122, ly + 16, 108, 22, str(if pos { "+" } else { "" }, damt[..], " ", sym), 13, 700,
+                                  if pos { 0x07C160FF } else { p.strong }, mobile_kmob::ALIGN_RIGHT, true, false, true);
+                if li + 1 < st.pay_ledger.len {
+                    mobile_kmob::line(fb, mgn + 48, ly + 55, mgn + cw - 14, ly + 55, 6, p.divider);
+                }
+            }
+            ly += 56;
+        }
+    }
+
+    fb.hit_top = old_top;
+    fb.hit_bottom = old_bot;
+
+    // Top Navigation Bar (painted above scrolled content)
+    mobile_kmob::rect(fb, 0, 0, ui.w, top_h, 0, p.surface);
+    mobile_kmob::line(fb, 0, top_h - 1, ui.w, top_h - 1, 6, p.divider);
+    let back_x = if rtl { ui.w - 72 } else { 8 };
+    mobile_kmob::text(fb, back_x, ui.safe_top, 64, 48, message::tr(zh, "‹ Back", "‹ 返回"), 15, 500, p.primary_fg, mobile_kmob::ALIGN_CENTER, false, rtl, true);
+    mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, back_x, ui.safe_top, 72, 48, mobile_kmob::ROLE_BUTTON, "wal_back", "Back");
+    mobile_kmob::text(fb, 76, ui.safe_top, ui.w - 152, 48, message::tr(zh, "Wallet", "我的钱包"), 17, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
+    let ref_x = if rtl { 8 } else { ui.w - 80 };
+    let busy = st.pay_wallet_dirty || st.pay_wallet_loading || st.pay_wallet_spinning;
+    mobile_kmob::text(fb, ref_x, ui.safe_top, 72, 48,
+                      if busy { message::tr(zh, "◌ Sync…", "◌ 刷新中") } else { message::tr(zh, "↻ Refresh", "↻ 刷新") },
+                      14, 500, if busy { p.muted } else { p.primary_fg }, mobile_kmob::ALIGN_CENTER, false, rtl, true);
+    if !busy {
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_PAY_WALLET_REFRESH, 0, ref_x, ui.safe_top, 72, 48, mobile_kmob::ROLE_BUTTON, "wal_refresh", "Refresh");
+    }
+}
+
 fn render_modals(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
                  st: const chat_state::KChatState&, ui: const mobile_theme::MobileUiState&) {
     let m = st.modal;
@@ -286,7 +460,7 @@ fn render_modals(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&
             var damt: u8[>..] = [];
             crypto_pay::format_minor(item.delta_minor, item.asset, damt);
             let sign = if item.delta_minor >= 0 { "+" } else { "" };
-            mobile_kmob::text(fb, cx + 16, y, cw - 140, 28, item.kind[..], 12, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, false, true);
+            mobile_kmob::text(fb, cx + 16, y, cw - 140, 28, ledger_kind_label(zh, item.kind[..]), 12, 400, p.strong, mobile_kmob::ALIGN_LEFT, true, false, true);
             mobile_kmob::text(fb, cx + cw - 130, y, 114, 28, str(sign, damt[..], " ", crypto_pay::asset_code(item.asset)), 12, 600,
                               if item.delta_minor >= 0 { 0x07C160FF } else { p.strong }, mobile_kmob::ALIGN_RIGHT, true, false, true);
             y += 36;

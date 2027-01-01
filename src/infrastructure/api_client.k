@@ -1094,6 +1094,60 @@ fn pay_wallet_raw(c: const ApiClient&, body_out: u8[>..]&, err: u8[>..]&) -> boo
     return get_envelope(c, "/kchat/v1/pay/wallet", body_out, err);
 }
 
+// Conditional GET /kchat/v1/pay/wallet with If-None-Match / ETag (0-byte 304 fast-path).
+fn pay_wallet_conditional(c: const ApiClient&, if_none_match: const u8[:],
+                          body_out: u8[>..]&, etag_out: u8[>..]&,
+                          not_modified_out: bool&, err: u8[>..]&) -> bool {
+    body_out.clear();
+    etag_out.clear();
+    not_modified_out = false;
+    err.clear();
+    var req = http::Request { .. };
+    req.method.clear(); req.method.append("GET");
+    req.url.clear();
+    req.url.append(c.base_url[..]);
+    req.url.append("/kchat/v1/pay/wallet");
+    req.allow_private = true;
+    req.connect_timeout_ms = 5000;
+    req.timeout_ms = 10000;
+    req.max_response_bytes = 1048576;
+    if c.app_key.len > 0 {
+        req.headers.append("x-kchat-app: ");
+        req.headers.append(c.app_key[..]);
+        req.headers.append("\r\n");
+    }
+    if c.auth_token.len > 0 {
+        req.headers.append("Authorization: ");
+        req.headers.append(c.auth_token[..]);
+        req.headers.append("\r\n");
+    }
+    if if_none_match.len > 0 {
+        req.headers.append("If-None-Match: ");
+        req.headers.append(if_none_match);
+        req.headers.append("\r\n");
+    }
+    var resp = http::Response { .. };
+    var herr: u8[>..] = [];
+    if !http_bridge::request(req, resp, herr) {
+        err.append("HTTP GET /kchat/v1/pay/wallet: ");
+        err.append(herr[..]);
+        return false;
+    }
+    http_bridge::extract_header_ci(resp.headers_raw[..], "etag", etag_out);
+    if resp.status == 304 {
+        not_modified_out = true;
+        return true;
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        err.append("HTTP status ");
+        format(err, resp.status);
+        err.append(" on /kchat/v1/pay/wallet");
+        return false;
+    }
+    body_out.append(resp.body[..]);
+    return json_codec::check_envelope(body_out[..], err);
+}
+
 fn pay_faucet_raw(c: const ApiClient&, asset_code: const u8[:], amount_minor: i64, body_out: u8[>..]&, err: u8[>..]&) -> bool {
     var payload: u8[>..] = [];
     payload.push('{');

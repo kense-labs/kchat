@@ -32,6 +32,7 @@ import src.interfaces.composer;
 import src.interfaces.pay_ui;
 import src.domain.crypto_pay;
 import src.application.chat_state;
+import src.application.dev_reload;
 import src.application.voice_note;
 import src.infrastructure.ws_client;
 import src.interfaces.motion;
@@ -4778,6 +4779,33 @@ fn main() {
         chat_state::logout_local(pst, pws);
         assert(pst.pay_avail[0] == 0 && pst.pay_avail[crypto_pay::ASSET_TRX] == 0 && pst.pay_locked[0] == 0 && pst.pay_ledger.len == 0 && pst.pay_active_claims.len == 0 && pst.pay_demo_txs.len == 0 && pst.pay_demo_pkts.len == 0);
 
+        // Dev debug flags & stateful page hot-reload snapshot roundtrip
+        assert(dev_reload::parse_page_arg("chats") == chat_state::NAV_CHATS);
+        assert(dev_reload::parse_page_arg("contacts") == chat_state::NAV_CONTACTS);
+        assert(dev_reload::parse_page_arg("unknown") == -1);
+        assert(dev_reload::parse_modal_arg("red-packet") == chat_state::MODAL_SEND_RED_PACKET);
+        assert(dev_reload::parse_modal_arg("transfer") == chat_state::MODAL_SEND_TRANSFER);
+        assert(dev_reload::parse_modal_arg("wallet") == chat_state::MODAL_WALLET_SUMMARY);
+        assert(dev_reload::parse_modal_arg("nope") == -1);
+        var hst = chat_state::KChatState { .. };
+        var hws = ws_client::WsClient { .. };
+        chat_state::seed_demo_state(hst);
+        hst.nav = chat_state::NAV_CHATS;
+        hst.modal = chat_state::MODAL_SEND_RED_PACKET;
+        hst.pay_asset = crypto_pay::ASSET_TRX;
+        hst.inspector_open = true;
+        hst.dark = true;
+        hst.in_composer.clear();
+        hst.in_composer.append("热重载草稿保留");
+        var hsnap: u8[>..] = [];
+        dev_reload::serialize_state(hst, kchat_ui::FLD_COMPOSER, hsnap);
+        var hst2 = chat_state::KChatState { .. };
+        chat_state::seed_demo_state(hst2);
+        var hfld2: i32 = kchat_ui::FLD_NONE;
+        assert(dev_reload::apply_state(hst2, hws, hfld2, hsnap[..]));
+        assert(hst2.nav == chat_state::NAV_CHATS && hst2.modal == chat_state::MODAL_SEND_RED_PACKET &&
+               hst2.pay_asset == crypto_pay::ASSET_TRX && hst2.inspector_open && hst2.dark &&
+               hst2.in_composer[..] == "热重载草稿保留" && hfld2 == kchat_ui::FLD_COMPOSER);
     }
 
     print("ui_test: all headless kgpui UI, input, validation, and click tests passed\n");

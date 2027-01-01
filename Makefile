@@ -13,7 +13,7 @@ KFIK ?= PATH="$$HOME/.local/bin:/opt/homebrew/bin:$$PATH" kfik
 KMOBILE ?= ../kmobile/build/kmobile
 KACT_PORT ?= 10358
 
-.PHONY: lock build build-server build-client up down status ci run launch test e2e smoke check layers clean dist release android-test android-apk android-release ios-sim mobile-dev
+.PHONY: lock build build-server build-client dev dev-demo debug up down status ci run launch test e2e smoke check layers clean dist release android-test android-apk android-release ios-sim mobile-dev
 
 lock:
 	$(K) lock
@@ -282,6 +282,15 @@ test-redis:
 
 smoke: build-client
 	./build/kchat --smoke
+
+dev:
+	bash scripts/dev.sh --debug --hot-reload
+
+dev-demo:
+	bash scripts/dev.sh --no-backend --demo --debug --hot-reload
+
+debug:
+	bash scripts/dev.sh --debug
 
 clean:
 	rm -rf build dist .kact/build.db* data/*.db*

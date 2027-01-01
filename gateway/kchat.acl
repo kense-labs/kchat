@@ -7,7 +7,7 @@ entrypoints "kchat" {
 }
 
 routers "kchat-ws" {
-  rule = "Path(`/kchat/ws`) || Path(`/kchat/ws/bot`)"
+  rule = "Path(`/kchat/ws`)"
   service = "kchat-connect"
   entrypoints = ["kchat"]
   priority = 100

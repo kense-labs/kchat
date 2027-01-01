@@ -236,6 +236,9 @@ fn handle_internal(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     http_envelope::err_json(resp, 404, 10000, "not found");
 }
 
+var g_ethers_js_cache: u8[>..] = [];
+var g_ethers_js_loaded: bool = false;
+
 fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 req: const kboot_http::Request&, resp: kboot_http::Response&) {
     var rid: u8[>..] = [];
@@ -289,14 +292,18 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
     if sub == "/auth/wallet/ethers.js" {
-        var bytes: u8[>..] = [];
-        if !read_file("build/wallet/ethers.js", bytes) && !read_file("/app/build/wallet/ethers.js", bytes) {
+        if !g_ethers_js_loaded {
+            if read_file("build/wallet/ethers.js", g_ethers_js_cache) || read_file("/app/build/wallet/ethers.js", g_ethers_js_cache) {
+                g_ethers_js_loaded = true;
+            }
+        }
+        if !g_ethers_js_loaded || g_ethers_js_cache.len == 0 {
             http_envelope::err_json(resp, 503, 18000, "wallet component unavailable");
             return;
         }
         kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
-        kboot_http::resp_set_header(resp, "Cache-Control", "no-cache");
-        kboot_http::resp_bytes(resp, 200, "text/javascript; charset=utf-8", bytes[..]);
+        kboot_http::resp_set_header(resp, "Cache-Control", "public, max-age=86400");
+        kboot_http::resp_bytes(resp, 200, "text/javascript; charset=utf-8", g_ethers_js_cache[..]);
         return;
     }
     if sub == "/auth/wallet/connect" {
@@ -540,7 +547,16 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         var preply = pay_service::Reply { .. };
         if sub == "/pay/wallet" {
             if req.method[..] != "GET" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
-            pay_service::get_wallet(db, appkey, me, preply);
+            var wetag: u8[>..] = [];
+            pay_service::get_wallet_etag(db, appkey, me, now, wetag, preply);
+            if preply.http_status == 200 && wetag.len > 0 {
+                kboot_http::resp_set_header(resp, "ETag", wetag[..]);
+                kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=5");
+                if trim(kboot_http::req_header(req, "If-None-Match")) == wetag[..] {
+                    kboot_http::resp_empty(resp, 304);
+                    return;
+                }
+            }
         } else if sub == "/pay/faucet" {
             if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
             var acode: u8[>..] = [];
@@ -619,24 +635,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let d = str("{\"refunded\":", n, "}");
             http_envelope::ok_json(resp, d[..]);
             return;
-        } else if sub == "/pay/deposits/intent" {
-            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
-            var acode: u8[>..] = [];
-            json_codec::body_str_def(body, "asset", "USDT", acode);
-            let aid = server_pay::parse_asset(acode[..]);
-            let amt = json_codec::body_i64(body, "amount_minor", 0);
-            let cid = json_codec::body_i64(body, "chain_id", 1);
-            pay_service::create_deposit_intent(db, appkey, me, cid, aid, amt, now, preply);
-        } else if sub == "/pay/withdrawals" {
-            if req.method[..] != "POST" { http_envelope::err_json(resp, 405, 10007, "method not allowed"); return; }
-            var acode: u8[>..] = [];
-            var to_addr: u8[>..] = [];
-            json_codec::body_str_def(body, "asset", "USDT", acode);
-            json_codec::body_str_def(body, "to_address", "", to_addr);
-            let aid = server_pay::parse_asset(acode[..]);
-            let amt = json_codec::body_i64(body, "amount_minor", 0);
-            let cid = json_codec::body_i64(body, "chain_id", 1);
-            pay_service::create_withdrawal(db, appkey, me, cid, aid, amt, to_addr[..], now, preply);
         } else {
             http_envelope::err_json(resp, 404, 10007, "unknown pay route");
             return;
@@ -676,11 +674,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             return;
         }
         http_envelope::ok_null(resp);
-        return;
-    }
-
-    if sub == "/syncconfs" {
-        http_envelope::ok_json(resp, "{\"rtc\":{},\"file\":{},\"sms_enable\":false,\"email_enable\":false}");
         return;
     }
 
@@ -1315,43 +1308,11 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    if sub == "/messages/recall" {
-        var mid: u8[>..] = [];
-        if !json_codec::body_str(body, "msg_id", mid) || !chat_repo::update_own_message(db, appkey, me, mid[..], true, "") {
-            http_envelope::err_json(resp, 200, 12001, "cannot recall message");
-            return;
-        }
-        ws_hub::push_update(hub, db, appkey, mid[..]);
-        http_envelope::ok_null(resp);
-        return;
-    }
-
-    if sub == "/messages/del" {
-        var mids_nl: u8[>..] = []; json_codec::body_obj_field_array_nl(body, "msgs", "msg_id", mids_nl);
-        var pos: i64 = 0;
-        var cnt: i64 = 0;
-        while pos < mids_nl.len && cnt < 100 {
-            let nl = find(mids_nl[pos..], "\n");
-            let end = if nl < 0 { mids_nl.len } else { pos + nl };
-            let mid = mids_nl[pos..end];
-            if mid.len > 0 {
-                cnt += 1;
-                if !chat_repo::hide_message(db, appkey, me, mid) {
-                    http_envelope::err_json(resp, 200, 12001, "cannot remove message");
-                    return;
-                }
-            }
-            if nl < 0 { break; }
-            pos = end + 1;
-        }
-        http_envelope::ok_null(resp);
-        return;
-    }
-
     if sub == "/groups/setgrpannouncement" || sub == "/groups/getgrpannouncement" {
         if sub == "/groups/getgrpannouncement" {
             var gid: u8[>..] = []; let _ = kboot_http::req_query(req, "group_id", gid);
-            if chat_repo::group_role(db, appkey, gid[..], me) < 0 {
+            let my_role = chat_repo::group_role(db, appkey, gid[..], me);
+            if my_role < 0 {
                 http_envelope::err_json(resp, 200, 13001, "group permission denied");
                 return;
             }
@@ -1360,7 +1321,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             var out: u8[>..] = [];
             out.push('{');
             json_codec::jb_str(out, "group_id", gid[..], false);
-            json_codec::jb_i64(out, "my_role", chat_repo::group_role(db, appkey, gid[..], me), true);
+            json_codec::jb_i64(out, "my_role", my_role, true);
             json_codec::jb_i64(out, "is_mute", g.is_mute, true);
             json_codec::jb_str(out, "content", g.announcement[..], true);
             out.push('}');
@@ -1435,31 +1396,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    if sub == "/converconfs/get" || sub == "/converconfs/set" {
-        if sub == "/converconfs/set" {
-            if body.len > 16384 {
-                http_envelope::err_json(resp, 400, 18001, "config payload too large");
-                return;
-            }
-            var tid: u8[>..] = []; let _ = json_codec::body_str(body, "target_id", tid);
-            let ctype = json_codec::body_i64(body, "channel_type", 1);
-            if tid.len > 0 {
-                api_repo::save_conver_conf(db, appkey, me, tid[..], ctype, body, now);
-            }
-            http_envelope::ok_null(resp);
-            return;
-        }
-        var tid: u8[>..] = []; let _ = kboot_http::req_query(req, "target_id", tid);
-        var ctype_s: u8[>..] = []; let has_ct = kboot_http::req_query(req, "channel_type", ctype_s) && ctype_s.len > 0;
-        var cj: u8[>..] = [];
-        if api_repo::load_conver_conf(db, appkey, me, tid[..], if ctype_s[..] == "2" { 2 } else { 1 }, has_ct, cj) {
-            http_envelope::ok_json(resp, cj[..]);
-            return;
-        }
-        http_envelope::ok_json(resp, "{}");
-        return;
-    }
-
     if sub == "/feedbacks/add" {
         var content: u8[>..] = []; json_codec::body_str_def(body, "content", "", content);
         let clean = trim(content[..]);
@@ -1521,20 +1457,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    if sub == "/bots/list" {
-        var out: u8[>..] = [];
-        ext_repo::list_bots_json(db, appkey, out);
-        http_envelope::ok_json(resp, out[..]);
-        return;
-    }
-
-    if sub == "/plugins/list" {
-        var out: u8[>..] = [];
-        ext_repo::list_plugins_json(db, appkey, out);
-        http_envelope::ok_json(resp, out[..]);
-        return;
-    }
-
     if sub == "/plugins/bind" {
         var pid: u8[>..] = []; var cid: u8[>..] = [];
         let _ = json_codec::body_str(body, "plugin_id", pid);
@@ -1558,11 +1480,6 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         return;
     }
 
-    if starts_with(sub, "/groups/my") || starts_with(sub, "/groups/grp") {
-        http_envelope::ok_json(resp, "{\"items\":[]}");
-        return;
-    }
-
     http_envelope::err_json(resp, 404, 10000, "not found");
 }
 
@@ -1574,7 +1491,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     let p = req.path[..];
-    if p == "/kchat/ws" || p == "/kchat/ws/bot" {
+    if p == "/kchat/ws" {
         if !kboot_realtime::ws_upgrade_request(req, resp) {
             kboot_http::resp_text(resp, 400, "websocket upgrade required");
             return;
@@ -1587,7 +1504,7 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
         return;
     }
     if p == "/version" {
-        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.33\"}");
+        kboot_http::resp_json(resp, 200, "{\"service\":\"kchat\",\"version\":\"0.2.34\"}");
         return;
     }
     if p == "/metrics" {
@@ -1659,22 +1576,35 @@ fn dispatch(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&, ws_port: i32,
             return;
         }
         let rel = p[13..];
+        let inm = trim(kboot_http::req_header(req, "If-None-Match"));
+        var fast_etag: u8[>..] = [];
+        let has_fast_etag = file_repo::peek_etag(db, rel, appkey, me_buf[..], fast_etag);
+        if has_fast_etag && inm.len > 0 && inm == fast_etag[..] {
+            kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=3600");
+            kboot_http::resp_set_header(resp, "ETag", fast_etag[..]);
+            kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+            kboot_http::resp_empty(resp, 304);
+            return;
+        }
         var file_bytes: u8[>..] = [];
         if !file_repo::download(db, rel, appkey, me_buf[..], file_bytes) {
             kboot_http::resp_empty(resp, 404);
             return;
         }
         kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=3600");
-        if kfs_store::using_local() {
-            // Keep static-file caching semantics without reading the file a second time.
+        kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+        if has_fast_etag {
+            kboot_http::resp_set_header(resp, "ETag", fast_etag[..]);
+        } else if kfs_store::using_local() {
             let etag = str("W/\"", file_bytes.len, "-", hash(file_bytes[..]), "\"");
             kboot_http::resp_set_header(resp, "ETag", etag[..]);
-            kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
-            if kboot_http::ends_with_fold(rel, ".svg") { kboot_http::resp_set_header(resp, "Content-Security-Policy", "sandbox"); }
-            if trim(kboot_http::req_header(req, "If-None-Match")) == etag[..] {
+            if inm == etag[..] {
                 kboot_http::resp_empty(resp, 304);
                 return;
             }
+        }
+        if kfs_store::using_local() {
+            if kboot_http::ends_with_fold(rel, ".svg") { kboot_http::resp_set_header(resp, "Content-Security-Policy", "sandbox"); }
             kboot_http::resp_bytes(resp, 200, kboot_http::mime_for_path(rel), file_bytes[..]);
         } else {
             kboot_http::resp_bytes(resp, 200, "application/octet-stream", file_bytes[..]);
