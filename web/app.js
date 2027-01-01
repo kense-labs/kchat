@@ -59,7 +59,10 @@
   let chatSearchQuery = '';
   let replyTarget = null; // { sender, text }
   let openPayCard = null; // { kind: 'redpacket'|'transfer', id, title, subtitle, amount, asset, sender }
+  let profilePopoverOpen = false;
   const blockedSet = new Set();
+  const groupMembersCache = new Map(); // group_id -> Array<{user_id, nickname, display_name, avatar}> | 'loading'
+  const groupPickIds = new Set();
   let navTab = 'chats'; // chats | contacts | wallet
   let filterTab = 'all'; // all | unread | groups
   let searchQuery = '';
@@ -255,10 +258,38 @@
     return '';
   }
 
+  function ensureGroupMembers(gid) {
+    if (!gid || !session) return null;
+    const cached = groupMembersCache.get(gid);
+    if (Array.isArray(cached)) return cached;
+    if (cached === 'loading') return null;
+    groupMembersCache.set(gid, 'loading');
+    api(`/kchat/v1/groups/members/list?group_id=${encodeURIComponent(gid)}`)
+      .then((d) => {
+        const items = Array.isArray(d?.items) ? d.items : [];
+        groupMembersCache.set(gid, items);
+        render();
+      })
+      .catch(() => groupMembersCache.set(gid, []));
+    return null;
+  }
+
   function renderAvatarHtml(uid, name, ref, isGroup = false, sizeStyle = '', extraBadge = '') {
     const dataUrl = ensurePortrait(uid, ref, isGroup);
     if (dataUrl) {
       return `<div class="avatar" style="${sizeStyle}background:transparent"><img src="${dataUrl}" alt="" />${extraBadge}</div>`;
+    }
+    if (isGroup) {
+      const members = ensureGroupMembers(uid);
+      if (members && members.length >= 2) {
+        const tiles = members.slice(0, 4).map((m) => {
+          const mName = m.display_name || m.nickname || m.user_id;
+          const mAv = ensurePortrait(m.user_id, m.avatar || m.user_portrait || '', false);
+          if (mAv) return `<div class="avatar-mosaic-cell"><img src="${mAv}" alt="" /></div>`;
+          return `<div class="avatar-mosaic-cell" style="background:${avatarColor(mName)}">${esc(initials(mName).slice(0, 1))}</div>`;
+        }).join('');
+        return `<div class="avatar-mosaic" style="${sizeStyle}">${tiles}${extraBadge}</div>`;
+      }
     }
     const label = initials(name || uid);
     const fs = label.length > 1 ? 'font-size:12px;' : '';
@@ -1161,6 +1192,7 @@
     const subText = activeConv.channel_type === 2
       ? `${activeConv.member_count || ''} ${tr('位成员', 'members')}`.trim()
       : tr('单聊', 'Direct chat');
+    const drawerMembers = activeConv.channel_type === 2 ? ensureGroupMembers(activeConv.target_id) : null;
     const drawerHtml = inspectorOpen
       ? `<aside class="chat-drawer">
           <div style="display:flex;align-items:center;gap:12px">
@@ -1170,6 +1202,22 @@
               <div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(activeConv.target_id)}</div>
             </div>
           </div>
+          ${
+            drawerMembers && drawerMembers.length > 0
+              ? `<div style="height:1px;background:var(--border)"></div>
+                 <div class="stage-sub" style="font-weight:600">${tr('群成员', 'Members')} (${drawerMembers.length})</div>
+                 <div class="member-grid">
+                   ${drawerMembers.slice(0, 16).map((m) => {
+                     const mn = m.display_name || m.nickname || m.user_id;
+                     return `
+                       <div class="member-tile" data-start-chat="${esc(m.user_id)}" data-chat-type="1" data-chat-name="${esc(mn)}" title="${esc(mn)}">
+                         ${renderAvatarHtml(m.user_id, mn, m.avatar || m.user_portrait || '', false, 'width:34px;height:34px;border-radius:6px;')}
+                         <span class="member-tile-name">${esc(mn)}</span>
+                       </div>`;
+                   }).join('')}
+                 </div>`
+              : ''
+          }
           <div style="height:1px;background:var(--border)"></div>
           <button class="btn btn-secondary" id="drawer-copy-id" style="width:100%">${tr('复制会话 ID', 'Copy ID')}</button>
           <button class="btn btn-secondary" id="drawer-open-pay" style="width:100%">${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</button>
@@ -1532,6 +1580,20 @@
                       </button>
                     </div>`
               }
+              ${(() => {
+                const mutual = groups.filter((g) => {
+                  const ms = groupMembersCache.get(g.group_id);
+                  return Array.isArray(ms) && ms.some((m) => m.user_id === f.user_id);
+                });
+                if (!mutual.length) return '';
+                return `
+                  <div class="profile-row">
+                    <div class="profile-row-lbl">${tr('共同群聊', 'Groups')}</div>
+                    <div class="mutual-chips">
+                      ${mutual.slice(0, 3).map((g) => `<button class="mutual-chip" data-start-chat="${esc(g.group_id)}" data-chat-type="2" data-chat-name="${esc(g.group_name || g.group_id)}">${esc(g.group_name || g.group_id)}</button>`).join('')}
+                    </div>
+                  </div>`;
+              })()}
               <div style="height:1px;background:var(--border)"></div>
               <div class="profile-actions">
                 <button class="btn btn-primary" data-start-chat="${esc(f.user_id)}" data-chat-type="1" data-chat-name="${esc(disp)}">${tr('发消息', 'Message')}</button>
@@ -1599,7 +1661,7 @@
           </div>
           <div class="list-scroll">
             <div class="dir-section-head ${contactsTab === 'friends' ? 'open' : ''}" data-ctab="friends">
-              <span>${contactsTab === 'friends' ? '▾' : '▸'}</span>
+              <span class="dir-chevron">▸</span>
               <span>${tr('联系人', 'Contacts')}  ${friends.length}</span>
             </div>
             ${
@@ -1616,7 +1678,7 @@
                 : ''
             }
             <div class="dir-section-head ${contactsTab === 'groups' ? 'open' : ''}" data-ctab="groups">
-              <span>${contactsTab === 'groups' ? '▾' : '▸'}</span>
+              <span class="dir-chevron">▸</span>
               <span>${tr('群聊', 'Groups')}  ${groups.length}</span>
             </div>
             ${
@@ -1761,6 +1823,28 @@
 
   function renderModal() {
     let html = '';
+    if (profilePopoverOpen) {
+      const myAv = ensurePortrait(session.userId, session.avatar, false);
+      const wAddr = walletData?.wallet_address || session.walletAddress || '';
+      const shortW = wAddr.length > 12 ? `${wAddr.slice(0, 6)}…${wAddr.slice(-4)}` : session.userId;
+      html += `
+        <div class="quick-menu-backdrop" id="pp-bg"></div>
+        <div class="profile-popover">
+          <div style="display:flex;align-items:center;gap:11px;margin-bottom:12px">
+            <div class="avatar" style="width:42px;height:42px;border-radius:9px;background:${myAv ? 'transparent' : avatarColor(session.nickname || session.userId)}">
+              ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname || session.userId))}
+            </div>
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:700;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(session.nickname || session.userId)}</div>
+              <div class="stage-sub" style="font-family:ui-monospace,monospace;cursor:pointer" data-copy-text="${esc(wAddr || session.userId)}">${esc(shortW)} · ${tr('复制', 'Copy')}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button id="pp-settings" class="btn btn-secondary" style="flex:1;height:32px;padding:0">${tr('偏好设置', 'Settings')}</button>
+            <button id="btn-logout" class="btn btn-danger" style="flex:1;height:32px;padding:0">${tr('退出登录', 'Sign out')}</button>
+          </div>
+        </div>`;
+    }
     if (quickMenuOpen) {
       html += `
         <div class="quick-menu-backdrop" id="qm-bg"></div>
@@ -1796,7 +1880,25 @@
               <button id="modal-close" class="pay-close-x">×</button>
             </div>
             <div class="field"><label>${tr('群名称', 'Group Name')}</label><input id="cg-name" placeholder="${tr('例如：Kense Core', 'e.g. Kense Core')}" /></div>
-            <div class="field"><label>${tr('成员 User ID（逗号分隔，可选）', 'Member IDs (comma-separated)')}</label><input id="cg-members" placeholder="uid1,uid2" /></div>
+            <div class="field">
+              <label>${tr('选择好友成员', 'Select Friends')} (${groupPickIds.size})</label>
+              ${
+                friends.length > 0
+                  ? `<div class="picker-list">
+                      ${friends.map((f) => {
+                        const disp = f.display_name || f.nickname || f.user_id;
+                        const checked = groupPickIds.has(f.user_id);
+                        return `
+                          <div class="picker-row" data-pick-cg="${esc(f.user_id)}">
+                            <span class="picker-check ${checked ? 'checked' : ''}">${checked ? '✓' : ''}</span>
+                            ${renderAvatarHtml(f.user_id, disp, f.avatar || f.user_portrait || '', false, 'width:26px;height:26px;border-radius:6px;')}
+                            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(disp)}</span>
+                          </div>`;
+                      }).join('')}
+                    </div>`
+                  : `<input id="cg-members" placeholder="uid1,uid2" />`
+              }
+            </div>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
               <button id="modal-cancel" class="btn btn-secondary">${tr('取消', 'Cancel')}</button>
               <button id="cg-submit" class="btn btn-primary">${tr('创建群聊', 'Create')}</button>
@@ -1808,7 +1910,8 @@
       const isGrp = activeConv?.channel_type === 2;
       const coinObj = COINS.find((c) => c.code === payAsset) || COINS[0];
       const balRec = (walletData?.balances || []).find((b) => b.asset === payAsset);
-      const balStr = balRec?.available_formatted ?? (coinObj.decimals <= 6 ? '0.00' : '0.0000');
+      const balStr = balRec?.available_text ?? balRec?.available_formatted ?? (coinObj.decimals <= 6 ? '0.00' : '0.0000');
+      const balAvailMinor = Number(balRec?.available_minor || 0);
       html += `
         <div class="modal-backdrop" id="modal-bg">
           <div class="modal">
@@ -1844,7 +1947,11 @@
                   <div class="field"><label>${tr('红包个数（1~100）', 'Number of packets (1-100)')}</label><input id="pay-count" type="number" min="1" max="100" value="3" /></div>`
                 : ''
             }
-            <div class="field"><label>${isRp && isGrp ? tr('总金额', 'Total amount') : tr('金额', 'Amount')}（${payAsset} · ${coinObj.net}）</label><input id="pay-amt" type="number" step="0.01" placeholder="10.00" /></div>
+            <div class="field">
+              <label>${isRp && isGrp ? tr('总金额', 'Total amount') : tr('金额', 'Amount')}（${payAsset} · ${coinObj.net}）</label>
+              <input id="pay-amt" data-avail-minor="${balAvailMinor}" data-decimals="${coinObj.decimals}" type="number" step="0.01" placeholder="10.00" />
+              <div id="pay-over-warn" class="pay-over-warn" style="display:none">${tr('余额不足，请先充值或调整金额', 'Insufficient balance')}</div>
+            </div>
             <div class="field"><label>${isRp ? tr('祝福语', 'Greeting') : tr('转账说明（选填）', 'Memo (optional)')}</label><input id="pay-memo" placeholder="${isRp ? tr('恭喜发财，大吉大利', 'Best wishes!') : tr('添加转账备注…', 'Add a note…')}" /></div>
             <button id="pay-submit" class="btn ${isRp ? 'btn-red' : 'btn-gold'}" style="width:100%;height:38px;margin-top:6px">
               ${isRp ? tr('塞钱进红包', 'Send Red Packet') : tr('确认转账', 'Send Transfer')}
@@ -1905,7 +2012,7 @@
             const topY = navTab === 'chats' ? 68 : navTab === 'contacts' ? 114 : navTab === 'wallet' ? 160 : -1;
             return `<div class="rail-indicator" style="top:0;transform:translateY(${topY >= 0 ? topY : 68}px);opacity:${topY >= 0 ? 1 : 0}"></div>`;
           })()}
-          <div class="rail-avatar" data-nav="settings" style="${myAv ? 'background:transparent' : `background:${avatarColor(session.nickname || session.userId)}`}" title="${esc(session.nickname)} (${esc(session.userId)})">
+          <div id="btn-rail-avatar" class="rail-avatar" style="${myAv ? 'background:transparent' : `background:${avatarColor(session.nickname || session.userId)}`}" title="${esc(session.nickname)} (${esc(session.userId)})">
             ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname))}
           </div>
           <button class="rail-btn ${navTab === 'chats' ? 'active' : ''}" data-nav="chats" title="${tr('聊天', 'Chats')}">
@@ -1939,7 +2046,7 @@
                 </div>
                 <div class="filter-tabs">
                   <button class="filter-tab ${filterTab === 'all' ? 'active' : ''}" data-filter="all">${tr('全部', 'All')}</button>
-                  <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">${tr('未读', 'Unread')}</button>
+                  <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">${tr('未读', 'Unread')}${totalUnread > 0 ? `<span class="filter-tab-count">${totalUnread}</span>` : ''}</button>
                   <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">${tr('群聊', 'Groups')}</button>
                   <button class="filter-tab ${filterTab === 'pinned' ? 'active' : ''}" data-filter="pinned">${tr('置顶', 'Pinned')}</button>
                 </div>
@@ -2814,16 +2921,52 @@
       };
     }
 
+    const btnRailAvatar = document.getElementById('btn-rail-avatar');
+    if (btnRailAvatar) btnRailAvatar.onclick = () => { profilePopoverOpen = !profilePopoverOpen; quickMenuOpen = false; render(); };
+    const ppBg = document.getElementById('pp-bg');
+    if (ppBg) ppBg.onclick = () => { profilePopoverOpen = false; render(); };
+    const ppSettings = document.getElementById('pp-settings');
+    if (ppSettings) ppSettings.onclick = () => { profilePopoverOpen = false; navTab = 'settings'; render(); };
+
+    document.querySelectorAll('[data-pick-cg]').forEach((el) => {
+      el.onclick = () => {
+        const uid = el.dataset.pickCg;
+        if (groupPickIds.has(uid)) groupPickIds.delete(uid);
+        else groupPickIds.add(uid);
+        const nameVal = document.getElementById('cg-name')?.value || '';
+        render();
+        const nameEl = document.getElementById('cg-name');
+        if (nameEl && nameVal) nameEl.value = nameVal;
+      };
+    });
+
+    const payAmtEl = document.getElementById('pay-amt');
+    if (payAmtEl) {
+      payAmtEl.oninput = () => {
+        const avail = Number(payAmtEl.dataset.availMinor || 0);
+        const dec = Number(payAmtEl.dataset.decimals || 6);
+        const v = parseFloat(payAmtEl.value || '0');
+        const over = v > 0 && Math.round(v * Math.pow(10, dec)) > avail;
+        payAmtEl.classList.toggle('input-err', over);
+        const warn = document.getElementById('pay-over-warn');
+        if (warn) warn.style.display = over ? 'block' : 'none';
+      };
+    }
+
     const cgSubmit = document.getElementById('cg-submit');
     if (cgSubmit) {
       cgSubmit.onclick = async () => {
         const gname = document.getElementById('cg-name').value.trim();
-        const mems = document.getElementById('cg-members').value.split(',').map((s) => s.trim()).filter(Boolean);
+        const rawEl = document.getElementById('cg-members');
+        const mems = friends.length > 0
+          ? Array.from(groupPickIds)
+          : (rawEl ? rawEl.value.split(',').map((s) => s.trim()).filter(Boolean) : []);
         if (!gname) return;
         try {
           await api('/kchat/v1/groups/add', { method: 'POST', body: { group_name: gname, member_ids: mems } });
           modal = null;
-          showToast('群聊创建成功');
+          groupPickIds.clear();
+          showToast(tr('群聊创建成功', 'Group created'));
           await Promise.all([refreshConversations(), refreshContacts()]);
           render();
         } catch (e) {
