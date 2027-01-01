@@ -1096,16 +1096,41 @@
     }
   }
 
+  let qrGen = 0;
+  let qrPollInFlight = false;
+  let qrAutoRefreshTimer = null;
+  let qrWakeBound = false;
+
   function stopQrPolling() {
     if (qrPollTimer) { clearInterval(qrPollTimer); qrPollTimer = null; }
     if (qrTickTimer) { clearInterval(qrTickTimer); qrTickTimer = null; }
+    if (qrAutoRefreshTimer) { clearTimeout(qrAutoRefreshTimer); qrAutoRefreshTimer = null; }
+    qrPollInFlight = false;
   }
 
-  async function startQrLogin() {
+  function bindQrWakeListener() {
+    if (qrWakeBound) return;
+    qrWakeBound = true;
+    const onWake = () => {
+      if (document.hidden || session || loginTopTab !== 'qr') return;
+      if (!qrTicket || qrTicket.state === 'expired' || qrTicket.state === 'error' ||
+          (qrTicket.state === 'pending' && qrTicket.expires_at && Date.now() >= qrTicket.expires_at - 3000)) {
+        startQrLogin(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+  }
+
+  async function startQrLogin(silent = false) {
     stopQrPolling();
-    qrTicket = { state: 'loading' };
-    loginStatus = '';
-    render();
+    bindQrWakeListener();
+    const myGen = ++qrGen;
+    if (!silent || !qrTicket?.qr_payload) {
+      qrTicket = { state: 'loading' };
+      loginStatus = '';
+      render();
+    }
     try {
       const appKey = await resolveDefaultAppKey();
       const res = await fetch('/kchat/v1/auth/qr-login/ticket', {
@@ -1114,35 +1139,24 @@
         body: JSON.stringify({ device_name: 'KChat Web' }),
       });
       const json = await res.json();
+      if (myGen !== qrGen || session || loginTopTab !== 'qr') return;
       if (json.code !== 0 || !json.data?.ticket_id) throw new Error(json.msg || tr('获取二维码失败', 'Failed to create QR ticket'));
       const d = json.data;
+      const ttlMs = Math.max(15, Number(d.expires_in) || 120) * 1000;
       qrTicket = {
         appKey,
         ticket_id: d.ticket_id,
         poll_secret: d.poll_secret,
         qr_payload: d.qr_payload,
-        expires_at: Date.now() + (d.expires_in || 120) * 1000,
+        expires_at: Date.now() + ttlMs,
         state: 'pending',
       };
       render();
 
-      qrTickTimer = setInterval(() => {
-        if (!qrTicket || session || loginTopTab !== 'qr') { stopQrPolling(); return; }
-        if (Date.now() >= qrTicket.expires_at && qrTicket.state === 'pending') {
-          qrTicket.state = 'expired';
-          stopQrPolling();
-          render();
-          return;
-        }
-        const el = document.getElementById('qr-remain');
-        if (el) {
-          const sec = Math.max(0, Math.ceil((qrTicket.expires_at - Date.now()) / 1000));
-          el.textContent = lang === 'en' ? `${sec}s remaining` : `${sec} 秒后过期`;
-        }
-      }, 1000);
-
-      qrPollTimer = setInterval(async () => {
-        if (!qrTicket || session || loginTopTab !== 'qr') { stopQrPolling(); return; }
+      const pollOnce = async () => {
+        if (myGen !== qrGen || !qrTicket || session || loginTopTab !== 'qr') { stopQrPolling(); return; }
+        if (document.hidden || qrPollInFlight) return;
+        qrPollInFlight = true;
         try {
           const pr = await fetch('/kchat/v1/auth/qr-login/poll', {
             method: 'POST',
@@ -1150,6 +1164,7 @@
             body: JSON.stringify({ ticket_id: qrTicket.ticket_id, poll_secret: qrTicket.poll_secret }),
           });
           const pj = await pr.json();
+          if (myGen !== qrGen || !qrTicket || session || loginTopTab !== 'qr') return;
           const st = pj?.data?.status;
           if (pj.code === 0 && st === 'authorized' && pj.data?.authorization) {
             stopQrPolling();
@@ -1165,20 +1180,60 @@
           if (st === 'scanned' && qrTicket.state !== 'scanned') {
             qrTicket.state = 'scanned';
             render();
-          } else if (st === 'cancelled' || st === 'expired') {
-            qrTicket.state = st;
+          } else if (st === 'expired') {
+            if (!document.hidden) {
+              startQrLogin(true);
+            } else {
+              qrTicket.state = 'expired';
+              stopQrPolling();
+              render();
+            }
+          } else if (st === 'cancelled') {
+            qrTicket.state = 'cancelled';
             stopQrPolling();
             render();
+            qrAutoRefreshTimer = setTimeout(() => {
+              if (myGen === qrGen && !session && loginTopTab === 'qr' && !document.hidden) startQrLogin(true);
+            }, 1800);
           }
         } catch {
           // retry next tick
+        } finally {
+          qrPollInFlight = false;
         }
-      }, 2000);
+      };
+
+      qrTickTimer = setInterval(() => {
+        if (myGen !== qrGen || !qrTicket || session || loginTopTab !== 'qr') { stopQrPolling(); return; }
+        const remainMs = qrTicket.expires_at - Date.now();
+        // Auto-refresh seamlessly 5s before server expiry while pending
+        if (remainMs <= 5000 && qrTicket.state === 'pending') {
+          if (!document.hidden) {
+            startQrLogin(true);
+          } else {
+            qrTicket.state = 'expired';
+            stopQrPolling();
+            render();
+          }
+          return;
+        }
+        const el = document.getElementById('qr-remain');
+        if (el && qrTicket.state === 'pending') {
+          const sec = Math.max(1, Math.ceil((remainMs - 5000) / 1000));
+          el.textContent = lang === 'fa' ? `بازنشانی خودکار تا ${sec} ثانیه` : lang === 'en' ? `Auto-refreshes in ${sec}s` : `${sec} 秒后自动刷新`;
+        }
+      }, 1000);
+
+      qrPollTimer = setInterval(pollOnce, 1000);
     } catch (e) {
+      if (myGen !== qrGen) return;
       qrTicket = { state: 'error' };
       loginStatus = e.message || tr('二维码加载失败', 'QR load failed');
       loginStatusOk = false;
       render();
+      qrAutoRefreshTimer = setTimeout(() => {
+        if (myGen === qrGen && !session && loginTopTab === 'qr' && !document.hidden) startQrLogin(false);
+      }, 5000);
     }
   }
 
@@ -1220,7 +1275,7 @@
     if (loginTopTab === 'qr' && qrTicket?.qr_payload && window.KChatCrypto?.renderQrSvg) {
       try { qrSvg = window.KChatCrypto.renderQrSvg(qrTicket.qr_payload, 176); } catch {}
     }
-    const remainSec = qrTicket?.expires_at ? Math.max(0, Math.ceil((qrTicket.expires_at - Date.now()) / 1000)) : 0;
+    const remainSec = qrTicket?.expires_at ? Math.max(1, Math.ceil((qrTicket.expires_at - Date.now() - 5000) / 1000)) : 0;
 
     return `
       <div class="login-shell">
@@ -1252,7 +1307,7 @@
               ${qrTicket?.state === 'scanned' ? tr('等待手机确认', 'Waiting for confirmation', 'در انتظار تأیید گوشی') : tr('请使用手机 KChat 扫码', 'Scan with KChat on your phone', 'با برنامه KChat در گوشی اسکن کنید')}
             </div>
             <div id="qr-remain" style="font-size:12px;color:#8b8f9e;margin-bottom:12px">
-              ${qrTicket?.state === 'pending' ? (lang === 'fa' ? `${remainSec} ثانیه باقی‌مانده` : lang === 'en' ? `${remainSec}s remaining` : `${remainSec} 秒后过期`) : ''}
+              ${qrTicket?.state === 'pending' ? (lang === 'fa' ? `بازنشانی خودکار تا ${remainSec} ثانیه` : lang === 'en' ? `Auto-refreshes in ${remainSec}s` : `${remainSec} 秒后自动刷新`) : qrTicket?.state === 'cancelled' ? tr('正在自动刷新二维码…', 'Refreshing QR code…', 'در حال بازنشانی خودکار…') : ''}
             </div>
             ${
               qrTicket?.state === 'expired' || qrTicket?.state === 'cancelled' || qrTicket?.state === 'error'
