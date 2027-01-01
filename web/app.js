@@ -242,6 +242,11 @@
   let friends = [];
   let groups = [];
   let friendApps = [];
+  let myFriendApps = [];
+  let userSearchResults = [];
+  let userSearchQuery = '';
+  let memberSearchQuery = '';
+  let ledgerFilterAsset = 'ALL';
   let walletData = null;
   let walletRefreshing = false;
   let modal = null; // null | 'add_friend' | 'create_group' | 'pay'
@@ -264,8 +269,74 @@
   let voiceRecording = false;
   let mediaRec = null;
   let voiceChunks = [];
+  let mobPlusOpen = false;
+  let mobVoiceMode = false;
+  let mentionQuery = null; // null | string when '@' triggered in group
+  let forwardMergeIds = null; // null | string[] for true merge-forward
+  let lightboxRot = 0;
+  let lightboxZoom = false;
+  let unreadAnchorMid = '';
   let activeSessions = null;
   let sessionsLoading = false;
+  let notifSound = localStorage.getItem('kchat_web_sound') !== '0';
+  let notifDnd = localStorage.getItem('kchat_web_dnd') === '1';
+  let notifHidePreview = localStorage.getItem('kchat_web_hide_prev') === '1';
+  let dirMode = localStorage.getItem('kchat_web_dir') || 'auto'; // auto | ltr | rtl
+  let lastRttMs = null;
+  let micDevices = [];
+  let selectedMicId = localStorage.getItem('kchat_web_mic_id') || '';
+
+  function playNotifChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.23);
+    } catch {}
+  }
+
+  async function refreshMicDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      micDevices = list.filter((d) => d.kind === 'audioinput');
+      scheduleRender();
+    } catch {}
+  }
+
+  async function uploadAvatarFile(file) {
+    if (!file || !session) return;
+    try {
+      const cred = await api('/kchat/v1/file_cred', { method: 'POST', body: { file_name: file.name || 'avatar.png', file_size: file.size || 0 } });
+      const uploadUrl = cred?.upload_url || '/kchat/files/upload';
+      const fd = new FormData();
+      fd.append('file', file, file.name || 'avatar.png');
+      const res = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.token}`, 'X-KChat-Token': session.token },
+        body: fd,
+      });
+      const raw = await res.json();
+      const url = raw?.data?.url || raw?.url || cred?.url || '';
+      if (!url) throw new Error(tr('头像上传失败', 'Avatar upload failed'));
+      await api('/kchat/v1/users/update', { method: 'POST', body: { user_portrait: url, avatar: url } });
+      session.avatar = url;
+      saveSession(session);
+      portraitCache.clear();
+      showToast(tr('头像已更新', 'Avatar updated'));
+      render();
+    } catch (e) { showToast(e.message || tr('头像更新失败', 'Failed to update avatar')); }
+  }
   let toastMsg = '';
   let toastTimer = null;
   let pollTimer = null;
@@ -577,22 +648,35 @@
 
   function formatBubbleHtml(raw, searchQ) {
     const str = String(raw ?? '');
-    // Fenced code blocks ```...```
-    const parts = str.split(/```(?:[a-zA-Z0-9_+-]*\n)?([\s\S]*?)```/g);
-    return parts.map((part, idx) => {
-      if (idx % 2 === 1) return `<pre>${esc(part.trim())}</pre>`;
-      let out = esc(part);
-      // Inline `code`
-      out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-      // Clickable https:// or http:// links (matching Desktop theme::link)
-      out = out.replace(/(https?:\/\/[^\s<>"']+)/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>');
+    let quoteBlock = '';
+    let rest = str;
+    const qm = rest.match(/^「([^」\n]{1,40}):\s*([^」\n]{1,120})」\n([\s\S]*)$/);
+    if (qm) {
+      quoteBlock = `<div class="msg-quote-card" data-jump-quote="${esc(qm[2].slice(0, 32))}"><strong>${esc(qm[1])}</strong>: ${esc(qm[2])}</div>`;
+      rest = qm[3];
+    }
+    const parts = rest.split(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g);
+    let outHtml = '';
+    for (let i = 0; i < parts.length; i += 3) {
+      let txt = esc(parts[i] || '');
+      txt = txt.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      txt = txt.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      txt = txt.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+      txt = txt.replace(/(^|\s)(@[\w\u4e00-\u9fa5.-]{1,24})/g, '$1<span class="msg-mention">$2</span>');
+      txt = txt.replace(/(https?:\/\/[^\s<>"']+)/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>');
       if (searchQ) {
         const rx = new RegExp(`(${searchQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-        out = out.replace(/>([^<]+)</g, (m, txt) => `>${txt.replace(rx, '<mark class="chat-search-mark">$1</mark>')}<`);
-        if (!out.includes('<')) out = out.replace(rx, '<mark class="chat-search-mark">$1</mark>');
+        txt = txt.replace(/>([^<]+)</g, (m, t) => `>${t.replace(rx, '<mark class="chat-search-mark">$1</mark>')}<`);
+        if (!txt.includes('<')) txt = txt.replace(rx, '<mark class="chat-search-mark">$1</mark>');
       }
-      return out;
-    }).join('');
+      outHtml += txt;
+      if (i + 2 < parts.length) {
+        const langLbl = parts[i + 1] || 'code';
+        const codeBody = (parts[i + 2] || '').trim();
+        outHtml += `<div class="code-card"><div class="code-card-hdr"><span>${esc(langLbl)}</span><button class="code-copy-btn" data-copy-text="${esc(codeBody)}">${tr('复制', 'Copy')}</button></div><pre>${esc(codeBody)}</pre></div>`;
+      }
+    }
+    return quoteBlock + outHtml;
   }
 
   function formatMinorValue(minor, asset) {
@@ -1054,15 +1138,17 @@
   }
 
   async function refreshContacts() {
-    const [fData, gData, aData, bData] = await Promise.all([
+    const [fData, gData, aData, mData, bData] = await Promise.all([
       api('/kchat/v1/friends/list').catch(() => ({ items: [] })),
       api('/kchat/v1/groups/mygroups').catch(() => ({ items: [] })),
       api('/kchat/v1/friends/applications').catch(() => ({ items: [] })),
+      api('/kchat/v1/friends/myapplications').catch(() => ({ items: [] })),
       api('/kchat/v1/users/blockusers/list').catch(() => ({ items: [] })),
     ]);
     friends = Array.isArray(fData?.items) ? fData.items : [];
     groups = Array.isArray(gData?.items) ? gData.items : [];
     friendApps = Array.isArray(aData?.items) ? aData.items : [];
+    myFriendApps = Array.isArray(mData?.items) ? mData.items : [];
     blockedSet.clear();
     const bItems = Array.isArray(bData?.items) ? bData.items : [];
     for (const b of bItems) {
@@ -1518,6 +1604,7 @@
             <div style="font-size:13px;color:#b8bdd0;margin-bottom:4px">
               ${qrTicket?.state === 'scanned' ? tr('等待手机确认', 'Waiting for confirmation', 'در انتظار تأیید گوشی') : tr('请使用手机 KChat 扫码', 'Scan with KChat on your phone', 'با برنامه KChat در گوشی اسکن کنید')}
             </div>
+            ${qrTicket?.verify_code ? `<div style="font-family:ui-monospace,monospace;font-size:18px;font-weight:700;letter-spacing:0.18em;color:#fff;margin:4px 0 6px">${esc(String(qrTicket.verify_code))}</div>` : ''}
             <div id="qr-remain" style="font-size:12px;color:#8b8f9e;margin-bottom:12px">
               ${qrTicket?.state === 'pending' ? (lang === 'fa' ? `بازنشانی خودکار تا ${remainSec} ثانیه` : lang === 'en' ? `Auto-refreshes in ${remainSec}s` : `${remainSec} 秒后自动刷新`) : qrTicket?.state === 'cancelled' ? tr('正在自动刷新二维码…', 'Refreshing QR code…', 'در حال بازنشانی خودکار…') : ''}
             </div>
@@ -1694,8 +1781,11 @@
       const fsize = formatFileSize(obj.size);
       const rawUrl = obj.url || '';
       const safeUrl = rawUrl.startsWith('/') || rawUrl.startsWith('http://') || rawUrl.startsWith('https://') ? rawUrl : '';
-      const isAudio = /\.(wav|mp3|m4a|ogg|webm|aac)$/i.test(fname);
-      if (isAudio && safeUrl) {
+      const isVideo = /\.(mp4|mov|m4v|ogv)$/i.test(fname) || (/\.webm$/i.test(fname) && !/^voice-/i.test(fname));
+      const isAudio = !isVideo && /\.(wav|mp3|m4a|ogg|webm|aac)$/i.test(fname);
+      if (isVideo && safeUrl) {
+        bodyHtml = `<div class="msg-file-card" style="padding:6px;flex-direction:column;align-items:flex-start"><video class="msg-video-player" controls playsinline preload="metadata" src="${esc(safeUrl)}"></video><div class="stage-sub" style="font-size:11px;margin-top:4px">${esc(fname)} ${fsize}</div></div>`;
+      } else if (isAudio && safeUrl) {
         bodyHtml = `<div class="msg-file-card audio"><audio controls preload="none" src="${esc(safeUrl)}" style="max-width:220px;height:34px"></audio><div class="stage-sub" style="font-size:11px;margin-top:4px">${esc(fname)} ${fsize}</div></div>`;
       } else {
         const ext = (fname.split('.').pop() || 'FILE').slice(0, 5).toUpperCase();
@@ -1756,7 +1846,7 @@
     const senderDisplay = m.is_own ? (session.nickname || m.sender_name || m.sender_id) : (friendMap.get(m.sender_id)?.display_name || m.sender_name || m.sender_id);
     const avHtml = isGrouped
       ? '<div style="width:34px;flex-shrink:0"></div>'
-      : renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;');
+      : `<div ${!m.is_own ? `data-start-chat="${esc(m.sender_id)}" data-chat-type="1" data-chat-name="${esc(senderDisplay)}" style="cursor:pointer;flex-shrink:0"` : 'style="flex-shrink:0"'}>${renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;')}</div>`;
     let isEdited = false;
     if (m.msg_type === 'kchat:text' && m.msg_content) {
       try { isEdited = Boolean(JSON.parse(m.msg_content)?.edited); } catch {}
@@ -1883,6 +1973,14 @@
                 <span class="member-tile-name">${tr('添加', 'Add')}</span>
               </div>
             </div>
+            ${
+              activeConv.channel_type === 2
+                ? `<button class="drawer-row-btn" id="drawer-all-members" style="margin-top:4px">
+                     <span style="flex:1;text-align:left">${tr('查看全部群成员', 'All group members')} (${drawerMembers ? drawerMembers.length : activeConv.member_count || 0})</span>
+                     <span style="color:var(--text-sub);font-size:16px">›</span>
+                   </button>`
+                : ''
+            }
             <div class="drawer-sep"></div>
             <button class="drawer-row-btn" id="drawer-find-chat">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -2058,7 +2156,12 @@
               const q = chatSearchOpen ? chatSearchQuery.trim().toLowerCase() : '';
               const list = q ? messages.filter((m) => parseMsgPreview(m.msg_type, m.msg_content).toLowerCase().includes(q)) : messages;
               return list.length
-                ? list.map((m, i, a) => renderMessageBubble(m, i, a)).join('')
+                ? list.map((m, i, a) => {
+                    const divHtml = unreadAnchorMid && m.msg_id === unreadAnchorMid
+                      ? `<div class="unread-divider">${tr('以下为新消息', 'New messages')}</div>`
+                      : '';
+                    return divHtml + renderMessageBubble(m, i, a);
+                  }).join('')
                 : `<div class="empty-state"><div>${q ? tr('未找到匹配消息', 'No matching messages') : tr('暂无消息，发一句打个招呼吧', 'No messages yet')}</div></div>`;
             })()}
           </div>
@@ -2142,17 +2245,76 @@
                 : ''
             }
             ${
+              mentionQuery !== null && activeConv?.channel_type === 2
+                ? (() => {
+                    const mq = mentionQuery.toLowerCase();
+                    const ms = (groupMembersCache.get(activeConv.target_id) || []).filter((m) => {
+                      if (m.user_id === session.userId) return false;
+                      const nm = (friendMap.get(m.user_id)?.display_name || m.display_name || m.nickname || m.user_id).toLowerCase();
+                      return !mq || nm.includes(mq);
+                    });
+                    return `<div class="mention-popover">
+                      ${!mq || 'all'.includes(mq) || '所有人'.includes(mq) ? `<button class="mention-item" data-pick-mention="${tr('所有人', 'All')}"><strong>@${tr('所有人', 'All')}</strong></button>` : ''}
+                      ${ms.slice(0, 8).map((m) => {
+                        const nm = friendMap.get(m.user_id)?.display_name || m.display_name || m.nickname || m.user_id;
+                        return `<button class="mention-item" data-pick-mention="${esc(nm)}">${renderAvatarHtml(m.user_id, nm, m.avatar || '', false, 'width:22px;height:22px;border-radius:5px;')}<span>${esc(nm)}</span></button>`;
+                      }).join('')}
+                    </div>`;
+                  })()
+                : ''
+            }
+            ${
               multiSelectMode
                 ? `<div class="multiselect-bar">
                     <span class="multiselect-count">${tr('已选择', 'Selected')} <strong>${multiSelected.size}</strong> ${tr('条消息', 'messages')}</span>
-                    <div style="display:flex;align-items:center;gap:8px">
-                      <button id="btn-ms-fwd" class="btn btn-secondary" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('转发', 'Forward')}</button>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <button id="btn-ms-merge" class="btn btn-primary" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('合并转发', 'Merge Fwd')}</button>
+                      <button id="btn-ms-fwd" class="btn btn-secondary" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('逐条转发', 'Forward')}</button>
+                      <button id="btn-ms-fav" class="btn btn-secondary" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('收藏', 'Save')}</button>
                       <button id="btn-ms-del" class="btn btn-danger" ${multiSelected.size === 0 ? 'disabled' : ''}>${tr('删除', 'Delete')}</button>
                       <button id="btn-ms-cancel" class="btn btn-secondary">${tr('取消', 'Cancel')}</button>
                     </div>
                   </div>`
-                : `<div class="composer-card">
-              <textarea id="msg-input" class="composer-input" placeholder="${window.innerWidth <= 768 ? tr('发消息…', 'Message…') : (sendWithCtrlEnter ? tr('输入消息，按 Ctrl / ⌘ + Enter 发送', 'Type a message…') : tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…'))}"></textarea>
+                : window.innerWidth <= 768
+                  ? `<div class="composer-card" style="padding:5px 6px;gap:4px;align-items:center">
+                      <button id="btn-mob-voice-mode" class="composer-icon-btn" title="${mobVoiceMode ? tr('切换键盘', 'Keyboard') : tr('语音消息', 'Voice')}">
+                        ${mobVoiceMode
+                          ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 15h8"/></svg>'
+                          : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>'}
+                      </button>
+                      ${
+                        mobVoiceMode
+                          ? `<button id="btn-tool-voice" class="m-voice-hold-btn ${voiceRecording ? 'recording' : ''}">${voiceRecording ? tr('正在录音… 点击发送', 'Recording… Tap to send') : tr('点击开始录音', 'Tap to record voice')}</button>
+                             <textarea id="msg-input" class="composer-input" style="display:none"></textarea>`
+                          : `<textarea id="msg-input" class="composer-input" placeholder="${tr('发消息…', 'Message…')}"></textarea>`
+                      }
+                      <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                      </button>
+                      <button id="btn-mob-plus" class="composer-icon-btn" title="${tr('更多功能', 'More')}">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                      </button>
+                      <button id="btn-send" class="send-btn" style="display:none">${tr('发送', 'Send')}</button>
+                      <input type="file" id="in-file-upload" style="display:none" />
+                      <input type="file" id="in-photo-upload" accept="image/*" style="display:none" />
+                      <input type="file" id="in-camera-upload" accept="image/*" capture="environment" style="display:none" />
+                    </div>
+                    ${
+                      mobPlusOpen
+                        ? `<div class="m-plus-tray">
+                            <button class="m-plus-tile" id="mp-photo"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></span><span>${tr('相册', 'Photo')}</span></button>
+                            <button class="m-plus-tile" id="mp-camera"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span><span>${tr('拍照', 'Camera')}</span></button>
+                            <button class="m-plus-tile" id="mp-file"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span>${tr('文件', 'File')}</span></button>
+                            <button class="m-plus-tile" id="mp-rp"><span class="m-plus-tile-ic" style="color:#e5484d"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg></span><span>${tr('红包', 'Red Packet')}</span></button>
+                            <button class="m-plus-tile" id="mp-tx"><span class="m-plus-tile-ic" style="color:#d97706"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></span><span>${tr('转账', 'Transfer')}</span></button>
+                            <button class="m-plus-tile" id="mp-search"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span><span>${tr('查找记录', 'Search')}</span></button>
+                            <button class="m-plus-tile" id="mp-favs"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span><span>${tr('我的收藏', 'Saved')}</span></button>
+                            <button class="m-plus-tile" id="mp-info"><span class="m-plus-tile-ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span><span>${tr('会话详情', 'Chat Info')}</span></button>
+                          </div>`
+                        : ''
+                    }`
+                  : `<div class="composer-card">
+              <textarea id="msg-input" class="composer-input" placeholder="${sendWithCtrlEnter ? tr('输入消息，按 Ctrl / ⌘ + Enter 发送', 'Type a message…') : tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…')}"></textarea>
               <div class="composer-bar">
                 <div class="composer-icons">
                   <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
@@ -2193,9 +2355,10 @@
     const mobileMeHtml = `
       <div class="mobile-me-page">
         <div class="m-me-card">
-          <div class="avatar" style="width:56px;height:56px;border-radius:10px;background:${myAv ? 'transparent' : avatarColor(session.userId || session.nickname)}">
+          <div id="m-btn-upload-avatar" class="avatar" style="width:56px;height:56px;border-radius:10px;cursor:pointer;background:${myAv ? 'transparent' : avatarColor(session.userId || session.nickname)}" title="${tr('点击更换头像', 'Tap to change avatar')}">
             ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname || session.userId))}
           </div>
+          <input type="file" id="in-avatar-upload" accept="image/*" style="display:none" />
           <div style="flex:1;min-width:0">
             ${
               mobileEditingNick
@@ -2211,6 +2374,9 @@
             <div class="stage-sub" style="font-family:ui-monospace,monospace;margin-top:3px" data-copy-text="${esc(wAddr || session.userId)}">${tr('钱包号：', 'Wallet: ')}${esc(shortWallet)}</div>
             <div style="margin-top:6px"><span class="wallet-live-pill" style="background:var(--bg)"><span class="presence-dot online" style="margin-inline-end:5px"></span>${tr('在线', 'Online')}</span></div>
           </div>
+          <button id="m-open-my-qr" class="icon-btn" title="${tr('我的二维码名片', 'My QR Code')}">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v3M14 20h7"/></svg>
+          </button>
         </div>
         <div class="m-me-band">
           <button class="m-me-row" data-nav="wallet">
@@ -2245,6 +2411,30 @@
               ${ACCENT_OPTS.map((a) => `<button class="m-me-dot" style="background:${a.color}" data-set-accent="${a.id}" title="${a.zh}">${accent === a.id ? '✓' : ''}</button>`).join('')}
             </div>
           </div>
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('消息字号', 'Text Size')}</span>
+            <div class="seg-group">
+              <button class="seg-btn ${fontScale === 'small' ? 'active' : ''}" data-font-scale="small">${tr('小', 'S')}</button>
+              <button class="seg-btn ${fontScale === 'default' ? 'active' : ''}" data-font-scale="default">${tr('默认', 'M')}</button>
+              <button class="seg-btn ${fontScale === 'large' ? 'active' : ''}" data-font-scale="large">${tr('大', 'L')}</button>
+            </div>
+          </div>
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('消息提示音', 'Alert Sound')}</span>
+            <button id="m-toggle-sound" class="kui-switch ${notifSound ? 'on' : ''}"></button>
+          </div>
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('紧凑密度', 'Compact')}</span>
+            <button id="m-toggle-compact" class="kui-switch ${compactDensity ? 'on' : ''}"></button>
+          </div>
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('减弱动效', 'Reduce Motion')}</span>
+            <button id="m-toggle-motion" class="kui-switch ${reduceMotion ? 'on' : ''}"></button>
+          </div>
+          <button class="m-me-row" id="m-clear-cache">
+            <span>${tr('清理本地缓存与草稿', 'Clear Local Cache')}</span>
+            <span class="stage-sub">›</span>
+          </button>
           <button class="m-me-row" id="m-open-devices">
             <span class="m-me-row-left">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -2273,14 +2463,16 @@
         </div>
         <button id="m-btn-logout" class="m-me-logout">${tr('退出登录', 'Log Out')}</button>
       </div>`;
-    if (![0, 1, 2, 3, 4, 6, 8].includes(settingsPage)) settingsPage = 0;
+    if (![0, 1, 2, 3, 4, 5, 6, 7, 8].includes(settingsPage)) settingsPage = 0;
     const CAT_TITLES = {
       0: tr('个人资料', 'Profile'),
       1: tr('安全与设备', 'Security & Devices'),
       2: tr('外观', 'Appearance'),
       3: tr('快捷键', 'Shortcuts'),
       4: tr('通知与隐私', 'Notifications & Privacy'),
+      5: tr('网络与存储', 'Network & Storage'),
       6: tr('语言与翻译', 'Language & Translation'),
+      7: tr('语音与音频', 'Voice & Audio'),
       8: tr('关于 KChat', 'About KChat'),
     };
     const renderNavBtn = (id, icon) => `
@@ -2302,6 +2494,14 @@
               <div style="font-size:15px;font-weight:600">${esc(session.nickname || session.userId)}</div>
               <div class="stage-sub" style="font-family:ui-monospace,monospace;cursor:pointer" id="btn-copy-my-wallet" title="${tr('点击复制', 'Click to copy')}">${esc(shortWallet)}</div>
             </div>
+            <button id="btn-upload-avatar" class="btn btn-secondary" style="height:30px;padding:0 12px">${tr('更换头像', 'Change photo')}</button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('我的收藏', 'Saved messages')}</div>
+              <div class="stage-sub">${tr('查看已收藏的重要聊天消息', 'View your bookmarked messages')} (${Object.keys(msgFavs).length})</div>
+            </div>
+            <button id="btn-settings-favs" class="btn btn-secondary">${tr('查看收藏', 'Open')}</button>
           </div>
           <div class="settings-row">
             <div>
@@ -2449,8 +2649,43 @@
           <div class="settings-row"><span>${tr('关闭弹窗 / 抽屉 / 搜索栏', 'Dismiss modal / drawer')}</span><span class="kbd-badge">Esc</span></div>
         </div>`;
     } else if (settingsPage === 4) {
+      const notifPerm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
       bodyHtml = `
-        <div class="settings-sec-title">${tr('隐私与性能偏好', 'Privacy & Motion')}</div>
+        <div class="settings-sec-title">${tr('消息通知', 'Notifications')}</div>
+        <div class="card-box">
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('浏览器桌面通知', 'Desktop notifications')}</div>
+              <div class="stage-sub">${notifPerm === 'granted' ? tr('已授权接收系统推送提醒', 'Permission granted') : tr('点击开启浏览器新消息提醒', 'Enable browser alerts for new messages')}</div>
+            </div>
+            <button id="btn-toggle-sys-notif" class="btn btn-secondary">${notifPerm === 'granted' ? tr('测试通知', 'Test') : tr('开启权限', 'Enable')}</button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('新消息提示音', 'Notification sound')}</div>
+              <div class="stage-sub">${tr('收到新消息时播放轻柔提示音', 'Play a subtle chime on incoming messages')}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <button id="btn-test-sound" class="btn btn-secondary" style="height:26px;font-size:12px">${tr('试听', 'Test')}</button>
+              <button id="btn-toggle-sound" class="kui-switch ${notifSound ? 'on' : ''}"></button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('全局免打扰', 'Do Not Disturb')}</div>
+              <div class="stage-sub">${tr('开启后暂停所有通知弹窗与提示音', 'Silence all alerts and chimes')}</div>
+            </div>
+            <button id="btn-toggle-dnd" class="kui-switch ${notifDnd ? 'on' : ''}"></button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('隐藏通知消息正文', 'Hide message preview')}</div>
+              <div class="stage-sub">${tr('通知仅显示发件人，保护屏幕隐私', 'Show sender only in alerts')}</div>
+            </div>
+            <button id="btn-toggle-hide-prev" class="kui-switch ${notifHidePreview ? 'on' : ''}"></button>
+          </div>
+        </div>
+        <div class="settings-sec-title" style="margin-top:18px">${tr('隐私与性能偏好', 'Privacy & Motion')}</div>
         <div class="card-box">
           <div class="settings-row">
             <div>
@@ -2474,6 +2709,28 @@
             <button id="btn-clear-local-cache" class="btn btn-secondary">${tr('立即清理', 'Clear')}</button>
           </div>
         </div>`;
+    } else if (settingsPage === 5) {
+      bodyHtml = `
+        <div class="settings-sec-title">${tr('网络连接状态', 'Network Status')}</div>
+        <div class="card-box">
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('网关延迟检测', 'Gateway Latency (RTT)')}</div>
+              <div class="stage-sub">${esc(window.location.origin)} · ${lastRttMs !== null ? `${lastRttMs} ms` : tr('点击测速', 'Click to test')}</div>
+            </div>
+            <button id="btn-ping-rtt" class="btn btn-secondary">${tr('测速', 'Ping')}</button>
+          </div>
+        </div>
+        <div class="settings-sec-title" style="margin-top:18px">${tr('本地存储统计', 'Local Storage')}</div>
+        <div class="card-box">
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('缓存与草稿占用', 'Cached data')}</div>
+              <div class="stage-sub">${msgCache.size} ${tr('个会话缓存', 'chats')} · ${Object.keys(convDrafts).length} ${tr('条草稿', 'drafts')} · ${Object.keys(msgFavs).length} ${tr('条收藏', 'saved')}</div>
+            </div>
+            <button id="btn-clear-local-cache" class="btn btn-secondary">${tr('清理缓存', 'Clear')}</button>
+          </div>
+        </div>`;
     } else if (settingsPage === 6) {
       bodyHtml = `
         <div class="settings-sec-title">${tr('语言与排版', 'Language & Layout')}</div>
@@ -2485,6 +2742,35 @@
             </div>
             <div class="seg-group">
               ${LANG_OPTS.map((o) => `<button class="seg-btn ${lang === o.code ? 'active' : ''}" data-set-lang="${o.code}">${o.label}</button>`).join('')}
+            </div>
+          </div>
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('排版文字方向', 'Text direction')}</div>
+              <div class="stage-sub">${tr('可手动强制从左到右（LTR）或从右到左（RTL）。', 'Override automatic layout direction.')}</div>
+            </div>
+            <div class="seg-group">
+              <button class="seg-btn ${dirMode === 'auto' ? 'active' : ''}" data-set-dir="auto">${tr('自动', 'Auto')}</button>
+              <button class="seg-btn ${dirMode === 'ltr' ? 'active' : ''}" data-set-dir="ltr">LTR</button>
+              <button class="seg-btn ${dirMode === 'rtl' ? 'active' : ''}" data-set-dir="rtl">RTL</button>
+            </div>
+          </div>
+        </div>`;
+    } else if (settingsPage === 7) {
+      bodyHtml = `
+        <div class="settings-sec-title">${tr('麦克风输入设备', 'Microphone Input')}</div>
+        <div class="card-box">
+          <div class="settings-row">
+            <div>
+              <div style="font-weight:500">${tr('录音输入源', 'Input device')}</div>
+              <div class="stage-sub">${tr('用于聊天窗口录制语音消息', 'Used when recording voice notes')}</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="sel-mic-device" class="search-input" style="width:200px;padding-left:8px">
+                <option value="">${tr('系统默认麦克风', 'System default')}</option>
+                ${micDevices.map((d, i) => `<option value="${esc(d.deviceId)}" ${selectedMicId === d.deviceId ? 'selected' : ''}>${esc(d.label || `${tr('麦克风', 'Microphone')} ${i + 1}`)}</option>`).join('')}
+              </select>
+              <button id="btn-refresh-mics" class="btn btn-secondary">${tr('刷新', 'Refresh')}</button>
             </div>
           </div>
         </div>`;
@@ -2521,7 +2807,9 @@
             <div class="settings-group-lbl">${tr('偏好设置', 'Preferences')}</div>
             ${renderNavBtn(2, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>')}
             ${renderNavBtn(4, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>')}
+            ${renderNavBtn(5, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>')}
             ${renderNavBtn(6, GLOBE_SVG)}
+            ${renderNavBtn(7, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>')}
             ${renderNavBtn(3, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 16h8"/></svg>')}
             <div class="settings-group-lbl">${tr('系统', 'System')}</div>
             ${renderNavBtn(8, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>')}
@@ -2570,7 +2858,7 @@
                           ${renderAvatarHtml(a.sponsor_id, a.nickname || a.sponsor_id, a.avatar || '', false, 'width:38px;height:38px;')}
                           <div>
                             <div style="font-weight:600">${esc(a.nickname || a.sponsor_id)}</div>
-                            <div class="stage-sub">${esc(a.sponsor_id)}</div>
+                            <div class="stage-sub">${esc(a.greeting || a.sponsor_id)}</div>
                           </div>
                         </div>
                         <div style="display:flex;gap:8px">
@@ -2579,6 +2867,27 @@
                         </div>
                       </div>`).join('')}
                   </div>`
+            }
+            ${
+              myFriendApps.length > 0
+                ? `<div class="settings-sec-title" style="margin-top:18px">${tr('我发出的申请', 'Sent Requests')} (${myFriendApps.length})</div>
+                   <div class="card-box">
+                     ${myFriendApps.map((a) => {
+                       const tid = a.recipient_id || a.friend_id || a.user_id || '';
+                       return `
+                         <div class="settings-row">
+                           <div style="display:flex;align-items:center;gap:10px">
+                             ${renderAvatarHtml(tid, a.nickname || tid, a.avatar || '', false, 'width:36px;height:36px;')}
+                             <div>
+                               <div style="font-weight:600">${esc(a.nickname || tid)}</div>
+                               <div class="stage-sub">${esc(a.greeting || tr('等待对方同意', 'Pending'))}</div>
+                             </div>
+                           </div>
+                           <button class="btn btn-secondary" data-cancel-app="${esc(tid)}">${tr('撤回', 'Cancel')}</button>
+                         </div>`;
+                     }).join('')}
+                   </div>`
+                : ''
             }
           </div>
         </div>`;
@@ -2625,8 +2934,38 @@
           </div>
         </div>
         <div class="panel-body">
+          <div class="card-box" style="max-width:520px;margin:0 auto 14px">
+            <div style="font-weight:600;margin-bottom:8px">${tr('搜索用户（昵称 / User ID / 钱包地址）', 'Search users')}</div>
+            <div style="display:flex;gap:8px">
+              <input id="dir-user-search" class="search-input" style="padding-left:10px;flex:1" value="${esc(userSearchQuery)}" placeholder="${tr('输入关键词搜索…', 'Enter keyword…')}" />
+              <button id="btn-user-search" class="btn btn-primary">${tr('搜索', 'Search')}</button>
+            </div>
+            ${
+              userSearchResults.length > 0
+                ? `<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:6px">
+                     ${userSearchResults.map((u) => {
+                       const uid = u.user_id || '';
+                       const isFr = friends.some((f) => f.user_id === uid);
+                       return `
+                         <div class="settings-row">
+                           <div style="display:flex;align-items:center;gap:10px">
+                             ${renderAvatarHtml(uid, u.nickname || uid, u.avatar || u.user_portrait || '', false, 'width:34px;height:34px;')}
+                             <div>
+                               <div style="font-weight:600">${esc(u.nickname || uid)}</div>
+                               <div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(uid)}</div>
+                             </div>
+                           </div>
+                           ${isFr
+                             ? `<button class="btn btn-secondary" data-start-chat="${esc(uid)}" data-chat-type="1" data-chat-name="${esc(u.nickname || uid)}">${tr('发消息', 'Message')}</button>`
+                             : `<button class="btn btn-primary" data-quick-apply="${esc(uid)}">${tr('添加', 'Add')}</button>`}
+                         </div>`;
+                     }).join('')}
+                   </div>`
+                : ''
+            }
+          </div>
           <div class="card-box" style="max-width:520px;margin:0 auto">
-            <div class="field"><label>${tr('对方 User ID 或 0x 钱包地址', 'User ID or 0x wallet address')}</label><input id="dir-add-uid" placeholder="${tr('输入 User ID', 'Enter User ID')}" /></div>
+            <div class="field"><label>${tr('直接按 User ID 或 0x 钱包地址添加', 'User ID or 0x wallet address')}</label><input id="dir-add-uid" placeholder="${tr('输入 User ID', 'Enter User ID')}" /></div>
             <div class="field"><label>${tr('打招呼附言（选填）', 'Greeting (optional)')}</label><input id="dir-add-greet" placeholder="${tr('你好，我是…', 'Hi, I am…')}" /></div>
             <div style="display:flex;justify-content:flex-end;margin-top:10px">
               <button id="dir-add-submit" class="btn btn-primary">${tr('发送好友申请', 'Send request')}</button>
@@ -2841,7 +3180,7 @@
         </section>
         <div class="${!mobileInContactDetail ? 'm-hide' : ''}" style="flex:1;display:flex;flex-direction:column;min-width:0;background:var(--stage-bg)">
           ${
-            mobileInContactDetail && contactsTab !== 'requests' && contactsTab !== 'add'
+            mobileInContactDetail && contactsTab !== 'requests' && contactsTab !== 'add' && contactsTab !== 'blocked'
               ? `<div class="mobile-top-hdr">
                   <button id="btn-mobile-dir-back" class="mobile-back-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg></button>
                   <span class="mobile-top-title">${tr('详细资料', 'Profile')}</span>
@@ -2902,6 +3241,7 @@
             </div>
             <div class="wallet-hdr-actions">
               ${shortAddr ? `<button id="btn-copy-my-wallet" data-copy-text="${esc(wAddr)}" class="wallet-addr-pill">${esc(shortAddr)} · ${tr('复制地址', 'Copy')}</button>` : ''}
+              ${shortAddr ? `<button id="btn-open-receive-qr-desk" class="btn btn-secondary" style="height:30px;padding:0 10px">${tr('收款码', 'Receive QR')}</button>` : ''}
               <button id="btn-refresh-wallet" class="btn btn-secondary ${walletRefreshing ? 'spin' : ''}" style="height:30px;padding:0 12px;display:inline-flex;align-items:center;gap:6px">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
                 ${walletRefreshing ? tr('刷新中…', 'Refreshing…') : tr('刷新余额', 'Refresh')}
@@ -2916,6 +3256,20 @@
             </div>
             <span class="wallet-live-pill">${tr('实时行情折算', 'Live market cache')}</span>
           </div>
+          ${
+            shortAddr
+              ? `<div class="m-wallet-addr-card">
+                   <div style="min-width:0">
+                     <div class="stage-sub">${tr('收款钱包地址', 'Wallet Address')}</div>
+                     <div style="font-family:ui-monospace,monospace;font-size:13.5px;font-weight:600;margin-top:2px">${esc(shortAddr)}</div>
+                   </div>
+                   <div style="display:flex;gap:6px;flex-shrink:0">
+                     <button class="btn btn-secondary" style="height:32px;padding:0 10px;font-size:12px" data-copy-text="${esc(wAddr)}">${tr('复制', 'Copy')}</button>
+                     <button class="btn btn-primary" style="height:32px;padding:0 10px;font-size:12px" id="btn-open-receive-qr">${tr('收款码', 'QR')}</button>
+                   </div>
+                 </div>`
+              : ''
+          }
 
           <div class="wallet-grid">
             ${COINS.map((c) => {
@@ -2945,14 +3299,17 @@
           </div>
 
           <div class="card-box">
-            <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--border)">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap">
               <div style="font-weight:600;font-size:14.5px">${tr('最近账单明细', 'Recent Activity')}</div>
-              <div class="stage-sub">${ledger.length} ${tr('笔记录', 'records')}</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap">
+                ${['ALL', ...COINS.map((c) => c.code)].map((ac) => `<button class="seg-btn ${ledgerFilterAsset === ac ? 'active' : ''}" style="height:24px;padding:0 8px;font-size:11px" data-ledger-asset="${ac}">${ac === 'ALL' ? tr('全部', 'All') : ac}</button>`).join('')}
+              </div>
             </div>
-            ${
-              ledger.length === 0
+            ${(() => {
+              const shown = ledgerFilterAsset === 'ALL' ? ledger : ledger.filter((r) => r.asset === ledgerFilterAsset);
+              return shown.length === 0
                 ? `<div style="text-align:center;color:var(--text-sub);padding:26px 0;font-size:13px">${tr('暂无收支记录 · 可在任意聊天窗口发起加密红包或转账', 'No transactions yet · Send a red packet or transfer in any chat')}</div>`
-                : ledger.slice(0, 20).map((r) => {
+                : shown.slice(0, 30).map((r) => {
                     const coin = coinMap[r.asset] || COINS[0];
                     const delta = Number(r.delta_available ?? r.delta_minor ?? r.amount_minor ?? 0);
                     const pos = delta > 0;
@@ -2969,8 +3326,8 @@
                           ${pos && !String(deltaStr).startsWith('+') ? '+' : ''}${esc(deltaStr)} ${esc(r.asset || '')}
                         </div>
                       </div>`;
-                  }).join('')
-            }
+                  }).join('');
+            })()}
           </div>
         </div>
       </div>`;
@@ -3000,7 +3357,9 @@
               <div class="m-sheet-handle"></div>
               <button class="m-sheet-row" id="ctx-pin"><span>${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</span><span>${IC_PIN}</span></button>
               <button class="m-sheet-row" id="ctx-mute"><span>${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</span><span>${IC_MUTE}</span></button>
+              <button class="m-sheet-row" id="ctx-mark-unread"><span>${tr('标为未读', 'Mark unread')}</span><span>●</span></button>
               <button class="m-sheet-row" id="ctx-open"><span>${tr('打开会话', 'Open chat')}</span><span>${IC_CHAT}</span></button>
+              <button class="m-sheet-row" id="ctx-del-conv" style="color:var(--red)"><span>${tr('清空聊天记录', 'Clear history')}</span><span>${IC_DEL}</span></button>
               <button class="m-sheet-cancel" id="ctx-cancel">${tr('取消', 'Cancel')}</button>
             </div>
           </div>`;
@@ -3041,8 +3400,10 @@
           html += `
             <button class="quick-menu-item" id="ctx-pin"><span style="display:inline-flex;opacity:0.78">${IC_PIN}</span><span>${ctxMenu.is_top ? tr('取消置顶', 'Unpin') : tr('置顶聊天', 'Pin chat')}</span></button>
             <button class="quick-menu-item" id="ctx-mute"><span style="display:inline-flex;opacity:0.78">${IC_MUTE}</span><span>${ctxMenu.is_muted ? tr('取消免打扰', 'Unmute') : tr('消息免打扰', 'Mute')}</span></button>
+            <button class="quick-menu-item" id="ctx-mark-unread"><span style="display:inline-flex;opacity:0.78;font-size:11px">●</span><span>${tr('标为未读', 'Mark unread')}</span></button>
             <div class="quick-menu-sep"></div>
-            <button class="quick-menu-item" id="ctx-open"><span style="display:inline-flex;opacity:0.78">${IC_CHAT}</span><span>${tr('打开会话', 'Open chat')}</span></button>`;
+            <button class="quick-menu-item" id="ctx-open"><span style="display:inline-flex;opacity:0.78">${IC_CHAT}</span><span>${tr('打开会话', 'Open chat')}</span></button>
+            <button class="quick-menu-item danger" id="ctx-del-conv"><span style="display:inline-flex">${IC_DEL}</span><span>${tr('清空聊天记录', 'Clear history')}</span></button>`;
         } else {
           const isTranslated = Boolean(ctxMenu.mid && msgTranslations.has(ctxMenu.mid));
           const isFav = Boolean(ctxMenu.mid && msgFavs[ctxMenu.mid]);
@@ -3114,10 +3475,18 @@
         </div>`;
     }
     if (lightboxUrl) {
+      const imgUrls = messages
+        .filter((m) => m.msg_type === 'kchat:img')
+        .map((m) => { try { return JSON.parse(m.msg_content)?.url || ''; } catch { return ''; } })
+        .filter(Boolean);
+      const curIdx = imgUrls.indexOf(lightboxUrl);
       html += `
         <div class="lightbox-backdrop" id="lightbox-bg">
-          <img class="lightbox-img" src="${esc(lightboxUrl)}" alt="preview" onclick="event.stopPropagation()" />
+          <img class="lightbox-img ${lightboxZoom ? 'zoomed' : ''}" id="lightbox-img" style="transform:rotate(${lightboxRot}deg)" src="${esc(lightboxUrl)}" alt="preview" onclick="event.stopPropagation()" />
           <div class="lightbox-bar" onclick="event.stopPropagation()">
+            ${curIdx > 0 ? `<button class="btn btn-secondary" id="btn-lb-prev" data-lb-url="${esc(imgUrls[curIdx - 1])}">‹ ${tr('上一张', 'Prev')}</button>` : ''}
+            ${curIdx >= 0 && curIdx < imgUrls.length - 1 ? `<button class="btn btn-secondary" id="btn-lb-next" data-lb-url="${esc(imgUrls[curIdx + 1])}">${tr('下一张', 'Next')} ›</button>` : ''}
+            <button class="btn btn-secondary" id="btn-lb-rot">↻ ${tr('旋转', 'Rotate')}</button>
             <a class="btn btn-secondary" href="${esc(lightboxUrl)}" download target="_blank" rel="noreferrer">${tr('下载原图', 'Download')}</a>
             <button class="btn btn-secondary" id="btn-lightbox-close">${tr('关闭', 'Close')}</button>
           </div>
@@ -3369,20 +3738,126 @@
             </div>
           </div>
         </div>`;
+    } else if (modal === 'confirm_logout') {
+      html += `
+        <div class="m-sheet-backdrop" id="modal-bg">
+          <div class="m-sheet" onclick="event.stopPropagation()">
+            <div class="m-sheet-handle"></div>
+            <div style="text-align:center;padding:8px 16px 14px;font-size:13.5px;color:var(--text-sub)">${tr('确定要退出当前 KChat 账号吗？', 'Sign out of this KChat account?')}</div>
+            <button class="m-sheet-row" id="btn-confirm-mob-logout" style="justify-content:center;color:var(--red);font-weight:600">${tr('退出登录', 'Sign out')}</button>
+            <button class="m-sheet-cancel" id="modal-cancel">${tr('取消', 'Cancel')}</button>
+          </div>
+        </div>`;
+    } else if (modal === 'group_members' && activeConv?.channel_type === 2) {
+      const gMeta = groupMetaCache.get(activeConv.target_id) || { my_role: 0 };
+      const allM = groupMembersCache.get(activeConv.target_id) || [];
+      const mq = memberSearchQuery.trim().toLowerCase();
+      const shownM = allM.filter((m) => {
+        if (!mq) return true;
+        const mn = (friendMap.get(m.user_id)?.display_name || m.display_name || m.nickname || m.user_id).toLowerCase();
+        return mn.includes(mq) || String(m.user_id || '').toLowerCase().includes(mq);
+      });
+      html += `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal" style="max-width:460px">
+            <div class="pay-modal-hdr">
+              <h3 style="margin:0">${tr('群成员管理', 'Group Members')} (${allM.length})</h3>
+              <button id="modal-close" class="pay-close-x">×</button>
+            </div>
+            <input id="in-member-search" class="search-input" style="width:100%;padding-left:10px;margin:10px 0" value="${esc(memberSearchQuery)}" placeholder="${tr('搜索群成员…', 'Search members…')}" />
+            <div style="max-height:54vh;overflow-y:auto">
+              ${shownM.map((m) => {
+                const fRec = friendMap.get(m.user_id);
+                const mn = (m.user_id === session.userId ? session.nickname : '') || fRec?.display_name || m.display_name || m.nickname || m.user_id;
+                const r = Number(m.role ?? m.member_role ?? 0);
+                const roleTag = r >= 2 ? `<span class="coin-net-tag" style="color:var(--primary)">${tr('群主', 'Owner')}</span>` : (r === 1 ? `<span class="coin-net-tag">${tr('管理员', 'Admin')}</span>` : '');
+                const canKick = gMeta.my_role >= 1 && m.user_id !== session.userId && r < gMeta.my_role;
+                const canAdmin = gMeta.my_role >= 2 && m.user_id !== session.userId && r < 2;
+                return `
+                  <div class="settings-row">
+                    <div style="display:flex;align-items:center;gap:9px;min-width:0">
+                      ${renderAvatarHtml(m.user_id, mn, m.avatar || fRec?.avatar || '', false, 'width:32px;height:32px;border-radius:7px;')}
+                      <div style="min-width:0">
+                        <div style="font-weight:500;font-size:13.5px;display:flex;align-items:center;gap:5px">${esc(mn)} ${roleTag}</div>
+                        <div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(m.user_id)}</div>
+                      </div>
+                    </div>
+                    <div style="display:flex;gap:5px;flex-shrink:0">
+                      ${canAdmin ? `<button class="btn btn-secondary" style="height:26px;padding:0 8px;font-size:11.5px" data-toggle-admin-uid="${esc(m.user_id)}" data-is-admin="${r === 1 ? '1' : '0'}">${r === 1 ? tr('撤管', 'Demote') : tr('设管', 'Admin')}</button>` : ''}
+                      ${canKick ? `<button class="btn btn-danger" style="height:26px;padding:0 8px;font-size:11.5px" data-kick-uid="${esc(m.user_id)}">${tr('移出', 'Kick')}</button>` : ''}
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>`;
+    } else if (modal === 'receive_qr') {
+      const wAddr = walletData?.wallet_address || session.walletAddress || session.userId;
+      const qrSvg = window.KChatCrypto?.renderQrSvg ? window.KChatCrypto.renderQrSvg(wAddr, 200) : '';
+      html += `
+        <div class="modal-backdrop" id="modal-bg">
+          <div class="modal" style="text-align:center;max-width:340px">
+            <div class="pay-modal-hdr">
+              <h3 style="margin:0">${tr('我的收款 / 名片二维码', 'My QR Code')}</h3>
+              <button id="modal-close" class="pay-close-x">×</button>
+            </div>
+            <div style="background:#fff;padding:14px;border-radius:12px;display:inline-flex;margin:14px auto">${qrSvg || '<div style="width:180px;height:180px;display:flex;align-items:center;justify-content:center;color:#666">QR</div>'}</div>
+            <div style="font-size:12px;font-family:ui-monospace,monospace;word-break:break-all;color:var(--text-sub);margin-bottom:14px">${esc(wAddr)}</div>
+            <button class="btn btn-primary" style="width:100%" data-copy-text="${esc(wAddr)}">${tr('复制地址', 'Copy Address')}</button>
+          </div>
+        </div>`;
     } else if (modal === 'open_pay' && openPayCard) {
       if (openPayCard.kind === 'redpacket') {
-        html += `
-          <div class="modal-backdrop" id="modal-bg">
-            <div class="rp-cover-card">
-              <button id="modal-close" class="pay-close-x" style="position:absolute;top:10px;right:12px;color:rgba(255,245,225,0.8)">×</button>
-              <div style="font-size:13px;opacity:0.9">${esc(openPayCard.sender || '')} ${tr('发出的加密红包', 'sent a red packet')}</div>
-              <div style="font-size:20px;font-weight:700;margin-top:10px;line-height:1.4">${esc(openPayCard.title || '恭喜发财，大吉大利')}</div>
-              <div style="font-size:12px;opacity:0.85;margin-top:6px">${esc(openPayCard.asset || 'USDT')}</div>
-              <button id="btn-confirm-claim-rp" class="rp-open-coin">開</button>
-              <div style="font-size:11px;opacity:0.75;margin-top:8px">KChat 加密红包</div>
-            </div>
-          </div>`;
+        const det = openPayCard.detail;
+        const claims = Array.isArray(det?.claims) ? det.claims : [];
+        const myClaim = claims.find((c) => c.user_id === session.userId) || det?.my_claim;
+        const isDone = Boolean(myClaim || det?.status === 1 || det?.status === 2 || det?.remaining_count === 0);
+        if (det && isDone) {
+          const maxAmt = claims.reduce((m, c) => Math.max(m, Number(c.amount_minor || 0)), 0);
+          html += `
+            <div class="modal-backdrop" id="modal-bg">
+              <div class="modal" style="max-width:380px">
+                <div class="pay-modal-hdr">
+                  <h3 style="margin:0">${esc(openPayCard.sender || '')} ${tr('的红包详情', 'Red Packet')}</h3>
+                  <button id="modal-close" class="pay-close-x">×</button>
+                </div>
+                <div style="text-align:center;padding:14px 0;border-bottom:1px solid var(--border)">
+                  <div class="stage-sub">${esc(det.greeting || openPayCard.title || '')}</div>
+                  ${myClaim ? `<div style="font-size:28px;font-weight:700;color:#d97706;font-family:ui-monospace,monospace;margin-top:6px">${esc(myClaim.amount_text || formatMinorValue(myClaim.amount_minor, openPayCard.asset))} ${esc(openPayCard.asset)}</div>` : `<div style="font-size:15px;font-weight:600;margin-top:8px;color:var(--text-sub)">${det.status === 2 ? tr('红包已过期', 'Expired') : tr('红包已被领完', 'All claimed')}</div>`}
+                  <div class="stage-sub" style="margin-top:6px">${tr('已领取', 'Claimed')} ${det.claimed_count ?? claims.length}/${det.total_count ?? '?'}</div>
+                </div>
+                <div style="max-height:220px;overflow-y:auto;margin-top:8px">
+                  ${claims.map((c) => {
+                    const isBest = claims.length > 1 && Number(c.amount_minor || 0) === maxAmt && maxAmt > 0;
+                    return `<div class="settings-row">
+                      <div>
+                        <div style="font-weight:500">${esc(c.nickname || c.user_id || '')} ${isBest ? `<span class="coin-net-tag" style="color:#d97706">★ ${tr('手气最佳', 'Best Luck')}</span>` : ''}</div>
+                        <div class="stage-sub">${formatTime(c.claimed_time || c.created_time)}</div>
+                      </div>
+                      <div style="font-weight:600;font-family:ui-monospace,monospace">${esc(c.amount_text || formatMinorValue(c.amount_minor, openPayCard.asset))} ${esc(openPayCard.asset)}</div>
+                    </div>`;
+                  }).join('')}
+                </div>
+              </div>
+            </div>`;
+        } else {
+          html += `
+            <div class="modal-backdrop" id="modal-bg">
+              <div class="rp-cover-card">
+                <button id="modal-close" class="pay-close-x" style="position:absolute;top:10px;right:12px;color:rgba(255,245,225,0.8)">×</button>
+                <div style="font-size:13px;opacity:0.9">${esc(openPayCard.sender || '')} ${tr('发出的加密红包', 'sent a red packet')}</div>
+                <div style="font-size:20px;font-weight:700;margin-top:10px;line-height:1.4">${esc(openPayCard.title || '恭喜发财，大吉大利')}</div>
+                <div style="font-size:12px;opacity:0.85;margin-top:6px">${esc(openPayCard.asset || 'USDT')}</div>
+                <button id="btn-confirm-claim-rp" class="rp-open-coin">開</button>
+                <div style="font-size:11px;opacity:0.75;margin-top:8px">KChat 加密红包</div>
+              </div>
+            </div>`;
+        }
       } else {
+        const det = openPayCard.detail;
+        const st = Number(det?.status ?? 0);
+        const stLbl = st === 1 ? tr('已收款', 'Accepted') : st === 2 ? tr('已退回', 'Returned') : st === 3 ? tr('已过期', 'Expired') : tr('待确认收款', 'Pending');
+        const isSender = det && det.sender_id === session.userId;
         html += `
           <div class="modal-backdrop" id="modal-bg">
             <div class="modal" style="text-align:center">
@@ -3390,9 +3865,17 @@
                 <h3 style="margin:0">${tr('加密转账详情', 'Transfer Detail')}</h3>
                 <button id="modal-close" class="pay-close-x">×</button>
               </div>
-              <div style="font-size:28px;font-weight:700;font-family:ui-monospace,monospace;margin:16px 0 6px">${esc(openPayCard.amount || '')} ${esc(openPayCard.asset || 'USDT')}</div>
-              <div class="stage-sub" style="margin-bottom:16px">${esc(openPayCard.title || tr('来自好友的加密转账', 'Crypto transfer'))}</div>
-              <button id="btn-confirm-accept-tx" class="btn btn-gold" style="width:100%;height:38px">${tr('确认收款', 'Accept Transfer')}</button>
+              <div style="font-size:28px;font-weight:700;font-family:ui-monospace,monospace;margin:16px 0 6px">${esc(det?.amount_text || openPayCard.amount || '')} ${esc(det?.asset || openPayCard.asset || 'USDT')}</div>
+              <div class="stage-sub" style="margin-bottom:6px">${esc(det?.memo || openPayCard.title || tr('来自好友的加密转账', 'Crypto transfer'))}</div>
+              <div style="margin-bottom:16px"><span class="coin-net-tag">${stLbl}</span></div>
+              ${
+                st === 0 && !isSender
+                  ? `<div style="display:flex;flex-direction:column;gap:8px">
+                       <button id="btn-confirm-accept-tx" class="btn btn-gold" style="width:100%;height:38px">${tr('确认收款', 'Accept Transfer')}</button>
+                       <button id="btn-confirm-decline-tx" class="btn btn-secondary" style="width:100%;height:36px">${tr('立即退回', 'Return Transfer')}</button>
+                     </div>`
+                  : ''
+              }
             </div>
           </div>`;
       }
@@ -3421,9 +3904,11 @@
       .map((c) => {
         const disp = resolveConvName(c);
         const isOnlinePeer = c.channel_type === 1 && onlineSet.has(c.target_id);
-        const badge = c.unread_count > 0
+        const unreadHtml = c.unread_count > 0
           ? (c.is_muted ? '<span class="conv-muted-dot"></span>' : `<span class="rail-badge">${c.unread_count > 99 ? '99+' : c.unread_count}</span>`)
-          : (isOnlinePeer ? '<span class="conv-online-dot"></span>' : '');
+          : '';
+        const onlineHtml = isOnlinePeer ? '<span class="conv-online-dot"></span>' : '';
+        const badge = unreadHtml + onlineHtml;
         const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
         const pinMark = c.is_top ? '<span class="conv-pin-tag" title="置顶"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3l5 5-4 4 1 6-5-3-5 5-1-1 5-5-3-5 6 1z"/></svg></span>' : '';
         const draftTxt = convDrafts[convKey(c)];
@@ -3436,7 +3921,7 @@
             ${avHtml}
             <div class="conv-meta">
               <div class="conv-top">
-                <div class="conv-name">${pinMark}${esc(disp)}</div>
+                <div class="conv-name">${pinMark}${highlightText(disp, q)}</div>
                 <div class="conv-time">${formatTime(c.sort_time)}</div>
               </div>
               <div class="conv-bottom">
@@ -3474,6 +3959,7 @@
 
   function renderApp() {
     const totalUnread = conversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
+    document.title = totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) KChat` : 'KChat';
     const myAv = ensurePortrait(session.userId, session.avatar, false);
     const SUN_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
     const MOON_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
@@ -4224,7 +4710,12 @@
     if (mToggleTheme) mToggleTheme.onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; render(); };
     const mBtnLogout = document.getElementById('m-btn-logout');
     if (mBtnLogout) {
-      mBtnLogout.onclick = async () => {
+      mBtnLogout.onclick = () => { modal = 'confirm_logout'; render(); };
+    }
+    const btnConfirmMobLogout = document.getElementById('btn-confirm-mob-logout');
+    if (btnConfirmMobLogout) {
+      btnConfirmMobLogout.onclick = async () => {
+        modal = null;
         await api('/kchat/v1/auth/logout', { method: 'POST', body: {} }).catch(() => {});
         stopPolling();
         saveSession(null);
@@ -4307,9 +4798,13 @@
           title: el.dataset.rpGreeting || '恭喜发财，大吉大利',
           asset: el.dataset.rpAsset || 'USDT',
           sender: el.dataset.rpSender || '',
+          detail: null,
         };
         modal = 'open_pay';
         render();
+        api(`/kchat/v1/pay/red-packets/${encodeURIComponent(pid)}`).then((d) => {
+          if (openPayCard?.id === pid) { openPayCard.detail = d; scheduleRender(); }
+        }).catch(() => {});
       };
     });
 
@@ -4324,9 +4819,13 @@
           asset: el.dataset.txAsset || 'USDT',
           title: el.dataset.txMemo || '',
           sender: el.dataset.txSender || '',
+          detail: null,
         };
         modal = 'open_pay';
         render();
+        api(`/kchat/v1/pay/transfers/${encodeURIComponent(tid)}`).then((d) => {
+          if (openPayCard?.id === tid) { openPayCard.detail = d; scheduleRender(); }
+        }).catch(() => {});
       };
     });
 
@@ -4335,9 +4834,10 @@
       btnConfirmClaimRp.onclick = async () => {
         try {
           await api(`/kchat/v1/pay/red-packets/${encodeURIComponent(openPayCard.id)}/claim`, { method: 'POST', body: {} });
-          modal = null;
-          openPayCard = null;
           showToast(tr('红包领取成功！', 'Red packet claimed!'));
+          const d = await api(`/kchat/v1/pay/red-packets/${encodeURIComponent(openPayCard.id)}`).catch(() => null);
+          if (d && openPayCard) { openPayCard.detail = d; }
+          else { modal = null; openPayCard = null; }
           render();
         } catch (e) {
           showToast(e.message);
@@ -4359,6 +4859,98 @@
         }
       };
     }
+    const btnConfirmDeclineTx = document.getElementById('btn-confirm-decline-tx');
+    if (btnConfirmDeclineTx && openPayCard?.kind === 'transfer') {
+      btnConfirmDeclineTx.onclick = async () => {
+        try {
+          await api(`/kchat/v1/pay/transfers/${encodeURIComponent(openPayCard.id)}/decline`, { method: 'POST', body: {} });
+          modal = null;
+          openPayCard = null;
+          showToast(tr('已退回转账', 'Transfer returned'));
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    }
+    const drAllMembers = document.getElementById('drawer-all-members');
+    if (drAllMembers) drAllMembers.onclick = () => { memberSearchQuery = ''; modal = 'group_members'; render(); };
+    const inMemSearch = document.getElementById('in-member-search');
+    if (inMemSearch) inMemSearch.oninput = () => { memberSearchQuery = inMemSearch.value; render(); document.getElementById('in-member-search')?.focus(); };
+    document.querySelectorAll('[data-kick-uid]').forEach((el) => {
+      el.onclick = async () => {
+        const uid = el.dataset.kickUid;
+        if (!uid || !activeConv) return;
+        try {
+          await api('/kchat/v1/groups/members/del', { method: 'POST', body: { group_id: activeConv.target_id, member_ids: [uid] } });
+          groupMembersCache.delete(activeConv.target_id);
+          showToast(tr('已移出群聊', 'Member removed'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    document.querySelectorAll('[data-toggle-admin-uid]').forEach((el) => {
+      el.onclick = async () => {
+        const uid = el.dataset.toggleAdminUid;
+        const isAdm = el.dataset.isAdmin === '1';
+        if (!uid || !activeConv) return;
+        try {
+          await api(isAdm ? '/kchat/v1/groups/management/administrators/del' : '/kchat/v1/groups/management/administrators/add', {
+            method: 'POST',
+            body: { group_id: activeConv.target_id, admin_ids: [uid] },
+          });
+          groupMembersCache.delete(activeConv.target_id);
+          showToast(isAdm ? tr('已撤销管理员', 'Admin removed') : tr('已设为管理员', 'Admin granted'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    const btnUserSearch = document.getElementById('btn-user-search');
+    const inUserSearch = document.getElementById('dir-user-search');
+    if (btnUserSearch && inUserSearch) {
+      const doSearchUsers = async () => {
+        userSearchQuery = inUserSearch.value.trim();
+        if (!userSearchQuery) { userSearchResults = []; render(); return; }
+        try {
+          const d = await api('/kchat/v1/users/search', { method: 'POST', body: { keyword: userSearchQuery } });
+          userSearchResults = Array.isArray(d?.items) ? d.items : [];
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+      btnUserSearch.onclick = doSearchUsers;
+      inUserSearch.onkeydown = (ev) => { if (ev.key === 'Enter') doSearchUsers(); };
+    }
+    document.querySelectorAll('[data-quick-apply]').forEach((el) => {
+      el.onclick = async () => {
+        const fid = el.dataset.quickApply;
+        if (!fid) return;
+        try {
+          await api('/kchat/v1/friends/apply', { method: 'POST', body: { friend_id: fid } });
+          showToast(tr('好友申请已发送', 'Friend request sent'));
+          await refreshContacts();
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    document.querySelectorAll('[data-cancel-app]').forEach((el) => {
+      el.onclick = async () => {
+        const tid = el.dataset.cancelApp;
+        if (!tid) return;
+        try {
+          await api('/kchat/v1/friends/cancel', { method: 'POST', body: { friend_id: tid } });
+          showToast(tr('已撤回好友申请', 'Request cancelled'));
+          await refreshContacts();
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    const btnRecQr = document.getElementById('btn-open-receive-qr');
+    const btnRecQrDesk = document.getElementById('btn-open-receive-qr-desk');
+    if (btnRecQr) btnRecQr.onclick = () => { modal = 'receive_qr'; render(); };
+    if (btnRecQrDesk) btnRecQrDesk.onclick = () => { modal = 'receive_qr'; render(); };
+    document.querySelectorAll('[data-ledger-asset]').forEach((el) => {
+      el.onclick = () => { ledgerFilterAsset = el.dataset.ledgerAsset || 'ALL'; render(); };
+    });
 
     const msgScrollBox = document.getElementById('msg-scroll');
     const btnJumpBottom = document.getElementById('btn-jump-bottom');
@@ -4463,6 +5055,52 @@
           if (f) uploadAndSendFile(f);
         };
       }
+      const btnMobVoiceMode = document.getElementById('btn-mob-voice-mode');
+      if (btnMobVoiceMode) {
+        btnMobVoiceMode.onclick = () => {
+          mobVoiceMode = !mobVoiceMode;
+          mobPlusOpen = false;
+          emojiOpen = false;
+          render();
+        };
+      }
+      const btnMobPlus = document.getElementById('btn-mob-plus');
+      if (btnMobPlus) {
+        btnMobPlus.onclick = () => {
+          mobPlusOpen = !mobPlusOpen;
+          emojiOpen = false;
+          render();
+        };
+      }
+      const inPhoto = document.getElementById('in-photo-upload');
+      const inCam = document.getElementById('in-camera-upload');
+      if (inPhoto) inPhoto.onchange = () => { const f = inPhoto.files?.[0]; inPhoto.value = ''; mobPlusOpen = false; if (f) uploadAndSendFile(f); };
+      if (inCam) inCam.onchange = () => { const f = inCam.files?.[0]; inCam.value = ''; mobPlusOpen = false; if (f) uploadAndSendFile(f); };
+      const mpPhoto = document.getElementById('mp-photo');
+      if (mpPhoto && inPhoto) mpPhoto.onclick = () => inPhoto.click();
+      const mpCam = document.getElementById('mp-camera');
+      if (mpCam && inCam) mpCam.onclick = () => inCam.click();
+      const mpFile = document.getElementById('mp-file');
+      if (mpFile && inFile) mpFile.onclick = () => { mobPlusOpen = false; inFile.click(); };
+      const mpRp = document.getElementById('mp-rp');
+      if (mpRp) mpRp.onclick = () => { mobPlusOpen = false; payMode = 'redpacket'; modal = 'pay'; if (!walletData) refreshWallet(); render(); };
+      const mpTx = document.getElementById('mp-tx');
+      if (mpTx) mpTx.onclick = () => { mobPlusOpen = false; payMode = 'transfer'; modal = 'pay'; if (!walletData) refreshWallet(); render(); };
+      const mpSearch = document.getElementById('mp-search');
+      if (mpSearch) mpSearch.onclick = () => { mobPlusOpen = false; chatSearchOpen = true; render(); document.getElementById('chat-msg-search')?.focus(); };
+      const mpFavs = document.getElementById('mp-favs');
+      if (mpFavs) mpFavs.onclick = () => { mobPlusOpen = false; modal = 'favorites'; render(); };
+      const mpInfo = document.getElementById('mp-info');
+      if (mpInfo) mpInfo.onclick = () => { mobPlusOpen = false; inspectorOpen = true; render(); };
+      if (window.innerWidth <= 768 && btnSend && btnMobPlus) {
+        const syncMobSend = () => {
+          const has = msgInput.value.trim().length > 0;
+          btnSend.style.display = has ? 'inline-flex' : 'none';
+          btnMobPlus.style.display = has ? 'none' : 'inline-flex';
+        };
+        msgInput.addEventListener('input', syncMobSend);
+        syncMobSend();
+      }
       const btnVoice = document.getElementById('btn-tool-voice');
       if (btnVoice) {
         btnVoice.onclick = async () => {
@@ -4477,17 +5115,22 @@
             return;
           }
           try {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const micId = localStorage.getItem('kchat_web_mic_id') || '';
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: micId ? { deviceId: { exact: micId } } : true });
             voiceChunks = [];
-            mediaRec = new MediaRecorder(stream);
+            const prefMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac'];
+            const chosenMime = prefMimes.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+            mediaRec = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
             mediaRec.ondataavailable = (ev) => { if (ev.data?.size > 0) voiceChunks.push(ev.data); };
             mediaRec.onstop = () => {
               stream.getTracks().forEach((t) => t.stop());
-              const blob = new Blob(voiceChunks, { type: mediaRec?.mimeType || 'audio/webm' });
+              const realMime = mediaRec?.mimeType || chosenMime || 'audio/webm';
+              const ext = realMime.includes('mp4') || realMime.includes('aac') ? 'm4a' : 'webm';
+              const blob = new Blob(voiceChunks, { type: realMime });
               mediaRec = null;
               voiceChunks = [];
               if (blob.size > 0) {
-                const vf = new File([blob], `voice-${Date.now()}.webm`, { type: blob.type || 'audio/webm' });
+                const vf = new File([blob], `voice-${Date.now()}.${ext}`, { type: realMime });
                 uploadAndSendFile(vf);
               }
             };
@@ -4746,11 +5389,39 @@
     }
     const btnMsCancel = document.getElementById('btn-ms-cancel');
     if (btnMsCancel) btnMsCancel.onclick = () => { multiSelectMode = false; multiSelected.clear(); render(); };
+    const btnMsMerge = document.getElementById('btn-ms-merge');
+    if (btnMsMerge) {
+      btnMsMerge.onclick = () => {
+        const picked = messages.filter((m) => multiSelected.has(m.msg_id));
+        if (!picked.length) return;
+        forwardMergeIds = picked.map((m) => m.msg_id);
+        forwardText = `[${tr('合并转发', 'Merge Forward')} ${picked.length} ${tr('条消息', 'messages')}]`;
+        multiSelectMode = false;
+        multiSelected.clear();
+        modal = 'forward';
+        render();
+      };
+    }
+    const btnMsFav = document.getElementById('btn-ms-fav');
+    if (btnMsFav) {
+      btnMsFav.onclick = () => {
+        const picked = messages.filter((m) => multiSelected.has(m.msg_id));
+        for (const m of picked) {
+          msgFavs[m.msg_id] = { text: parseMsgPreview(m.msg_type, m.msg_content), sender: m.sender_name || m.sender_id, time: formatTime(m.sent_time) };
+        }
+        saveMsgMetaLocal();
+        multiSelectMode = false;
+        multiSelected.clear();
+        showToast(`${tr('已收藏', 'Saved')} ${picked.length} ${tr('条消息', 'messages')}`);
+        render();
+      };
+    }
     const btnMsFwd = document.getElementById('btn-ms-fwd');
     if (btnMsFwd) {
       btnMsFwd.onclick = () => {
         const picked = messages.filter((m) => multiSelected.has(m.msg_id));
         if (!picked.length) return;
+        forwardMergeIds = null;
         forwardText = picked.map((m) => `${m.sender_name || m.sender_id}: ${parseMsgPreview(m.msg_type, m.msg_content)}`).join('\n');
         multiSelectMode = false;
         multiSelected.clear();
@@ -4817,10 +5488,24 @@
         const tid = el.dataset.fwdTo;
         const ch = Number(el.dataset.fwdCh) || 1;
         const text = forwardText;
+        const mergeIds = forwardMergeIds;
         modal = null;
         forwardText = '';
+        forwardMergeIds = null;
         try {
-          await api('/kchat/v1/web/messages/send', { method: 'POST', body: { target_id: tid, channel_type: ch, content: text } });
+          if (Array.isArray(mergeIds) && mergeIds.length > 0 && activeConv) {
+            await api('/kchat/v1/messages/merge_forward', {
+              method: 'POST',
+              body: {
+                target_id: tid,
+                channel_type: ch,
+                msg_ids: mergeIds,
+                title: `${resolveConvName(activeConv)} ${tr('的聊天记录', 'Chat History')}`,
+              },
+            });
+          } else {
+            await api('/kchat/v1/web/messages/send', { method: 'POST', body: { target_id: tid, channel_type: ch, content: text } });
+          }
           showToast(`${tr('已转发给', 'Forwarded to')} ${el.dataset.fwdName || tid}`);
           await refreshConversations();
           if (activeConv && activeConv.target_id === tid && activeConv.channel_type === ch) await refreshMessages(true);
@@ -4828,6 +5513,46 @@
         } catch (e) { showToast(e.message); }
       };
     });
+    const chatCol = document.querySelector('.chat-main-col');
+    if (chatCol && activeConv) {
+      chatCol.ondragover = (ev) => { ev.preventDefault(); chatCol.classList.add('chat-drop-active'); };
+      chatCol.ondragleave = () => chatCol.classList.remove('chat-drop-active');
+      chatCol.ondrop = (ev) => {
+        ev.preventDefault();
+        chatCol.classList.remove('chat-drop-active');
+        const f = ev.dataTransfer?.files?.[0];
+        if (f) uploadAndSendFile(f);
+      };
+    }
+    document.querySelectorAll('[data-jump-quote]').forEach((el) => {
+      el.onclick = () => {
+        const needle = (el.dataset.jumpQuote || '').toLowerCase();
+        if (!needle) return;
+        const hit = messages.find((m) => parseMsgPreview(m.msg_type, m.msg_content).toLowerCase().includes(needle));
+        if (hit) document.querySelector(`[data-ctx-mid="${hit.msg_id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+    });
+    document.querySelectorAll('[data-pick-mention]').forEach((el) => {
+      el.onclick = () => {
+        const name = el.dataset.pickMention;
+        const mi = document.getElementById('msg-input');
+        if (mi) {
+          mi.value = mi.value.replace(/@[^\s@]*$/, `@${name} `);
+          if (activeConv) convDrafts[convKey(activeConv)] = mi.value;
+          mentionQuery = null;
+          render();
+          document.getElementById('msg-input')?.focus();
+        }
+      };
+    });
+    const lbPrev = document.getElementById('btn-lb-prev');
+    const lbNext = document.getElementById('btn-lb-next');
+    const lbRot = document.getElementById('btn-lb-rot');
+    const lbImg = document.getElementById('lightbox-img');
+    if (lbPrev) lbPrev.onclick = () => { lightboxUrl = lbPrev.dataset.lbUrl; lightboxRot = 0; lightboxZoom = false; render(); };
+    if (lbNext) lbNext.onclick = () => { lightboxUrl = lbNext.dataset.lbUrl; lightboxRot = 0; lightboxZoom = false; render(); };
+    if (lbRot) lbRot.onclick = () => { lightboxRot = (lightboxRot + 90) % 360; render(); };
+    if (lbImg) lbImg.ondblclick = () => { lightboxZoom = !lightboxZoom; render(); };
     document.querySelectorAll('[data-ctx-msg]').forEach((el) => {
       const openMsgMenuAt = (x, y) => {
         ctxMenu = {
@@ -4947,6 +5672,29 @@
         messages = [];
         render();
         await refreshMessages(true);
+      };
+    }
+    const ctxMarkUnread = document.getElementById('ctx-mark-unread');
+    if (ctxMarkUnread && ctxMenu?.kind === 'conv') {
+      ctxMarkUnread.onclick = () => {
+        const m = ctxMenu; ctxMenu = null;
+        const c = conversations.find((x) => x.target_id === m.target_id && x.channel_type === m.channel_type);
+        if (c) c.unread_count = Math.max(1, Number(c.unread_count || 0));
+        showToast(tr('已标为未读', 'Marked as unread'));
+        render();
+      };
+    }
+    const ctxDelConv = document.getElementById('ctx-del-conv');
+    if (ctxDelConv && ctxMenu?.kind === 'conv') {
+      ctxDelConv.onclick = async () => {
+        const m = ctxMenu; ctxMenu = null;
+        try {
+          await api('/kchat/v1/web/conversations/clear', { method: 'POST', body: { target_id: m.target_id, channel_type: m.channel_type } });
+          if (activeConv && activeConv.target_id === m.target_id) { messages = []; msgCache.delete(convKey(activeConv)); }
+          await refreshConversations();
+          showToast(tr('已清空会话记录', 'Conversation cleared'));
+          render();
+        } catch (e) { showToast(e.message); }
       };
     }
     document.querySelectorAll('[data-ctx-react]').forEach((el) => {
@@ -5397,7 +6145,7 @@
     const qmGroup = document.getElementById('qm-group');
     if (qmGroup) qmGroup.onclick = () => { quickMenuOpen = false; modal = 'create_group'; render(); };
     const qmFriend = document.getElementById('qm-friend');
-    if (qmFriend) qmFriend.onclick = () => { quickMenuOpen = false; navTab = 'contacts'; contactsTab = 'add'; render(); };
+    if (qmFriend) qmFriend.onclick = () => { quickMenuOpen = false; navTab = 'contacts'; contactsTab = 'add'; mobileInContactDetail = true; render(); };
     const qmWallet = document.getElementById('qm-wallet');
     if (qmWallet) qmWallet.onclick = () => { quickMenuOpen = false; navTab = 'wallet'; refreshWallet(); render(); };
 
@@ -5531,6 +6279,76 @@
     if (mOpenBlocked) mOpenBlocked.onclick = () => { navTab = 'contacts'; contactsTab = 'blocked'; mobileInContactDetail = true; render(); };
     const mOpenFeedback = document.getElementById('m-open-feedback');
     if (mOpenFeedback) mOpenFeedback.onclick = () => { modal = 'feedback'; render(); };
+    const mOpenMyQr = document.getElementById('m-open-my-qr');
+    if (mOpenMyQr) mOpenMyQr.onclick = () => { modal = 'receive_qr'; render(); };
+    const btnUpAv = document.getElementById('btn-upload-avatar');
+    const mBtnUpAv = document.getElementById('m-btn-upload-avatar');
+    const inAv = document.getElementById('in-avatar-upload');
+    if (btnUpAv && inAv) btnUpAv.onclick = () => inAv.click();
+    if (mBtnUpAv && inAv) mBtnUpAv.onclick = () => inAv.click();
+    if (inAv) inAv.onchange = () => { const f = inAv.files?.[0]; inAv.value = ''; if (f) uploadAvatarFile(f); };
+    const btnSetFavs = document.getElementById('btn-settings-favs');
+    if (btnSetFavs) btnSetFavs.onclick = () => { modal = 'favorites'; render(); };
+    const btnSysNotif = document.getElementById('btn-toggle-sys-notif');
+    if (btnSysNotif) {
+      btnSysNotif.onclick = async () => {
+        if (typeof Notification === 'undefined') { showToast(tr('当前浏览器不支持桌面通知', 'Notifications unsupported')); return; }
+        const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+        if (p === 'granted') { new Notification('KChat', { body: tr('通知已开启！', 'Notifications enabled!') }); }
+        render();
+      };
+    }
+    const btnTestSound = document.getElementById('btn-test-sound');
+    if (btnTestSound) btnTestSound.onclick = playNotifChime;
+    const toggleSoundFn = () => {
+      notifSound = !notifSound;
+      localStorage.setItem('kchat_web_sound', notifSound ? '1' : '0');
+      if (notifSound) playNotifChime();
+      render();
+    };
+    const btnToggleSound = document.getElementById('btn-toggle-sound');
+    const mToggleSound = document.getElementById('m-toggle-sound');
+    if (btnToggleSound) btnToggleSound.onclick = toggleSoundFn;
+    if (mToggleSound) mToggleSound.onclick = toggleSoundFn;
+    const btnToggleDnd = document.getElementById('btn-toggle-dnd');
+    if (btnToggleDnd) btnToggleDnd.onclick = () => { notifDnd = !notifDnd; localStorage.setItem('kchat_web_dnd', notifDnd ? '1' : '0'); render(); };
+    const btnToggleHidePrev = document.getElementById('btn-toggle-hide-prev');
+    if (btnToggleHidePrev) btnToggleHidePrev.onclick = () => { notifHidePreview = !notifHidePreview; localStorage.setItem('kchat_web_hide_prev', notifHidePreview ? '1' : '0'); render(); };
+    const mToggleCompact = document.getElementById('m-toggle-compact');
+    if (mToggleCompact) mToggleCompact.onclick = () => { compactDensity = !compactDensity; localStorage.setItem('kchat_web_compact', compactDensity ? '1' : '0'); document.documentElement.dataset.density = compactDensity ? 'compact' : ''; render(); };
+    const mToggleMotion = document.getElementById('m-toggle-motion');
+    if (mToggleMotion) mToggleMotion.onclick = () => { reduceMotion = !reduceMotion; localStorage.setItem('kchat_web_reduce_motion', reduceMotion ? '1' : '0'); document.documentElement.dataset.reduceMotion = reduceMotion ? '1' : ''; render(); };
+    const mClearCache = document.getElementById('m-clear-cache');
+    if (mClearCache && btnClearCache) mClearCache.onclick = btnClearCache.onclick;
+    else if (mClearCache) mClearCache.onclick = () => { msgCache.clear(); for (const k of Object.keys(convDrafts)) delete convDrafts[k]; showToast(tr('已清理本地缓存与草稿', 'Local cache cleared')); render(); };
+    const btnPingRtt = document.getElementById('btn-ping-rtt');
+    if (btnPingRtt) {
+      btnPingRtt.onclick = async () => {
+        const t0 = performance.now();
+        await fetch('/healthz').catch(() => {});
+        lastRttMs = Math.max(1, Math.round(performance.now() - t0));
+        showToast(`RTT: ${lastRttMs} ms`);
+        render();
+      };
+    }
+    document.querySelectorAll('[data-set-dir]').forEach((el) => {
+      el.onclick = () => {
+        dirMode = el.dataset.setDir || 'auto';
+        localStorage.setItem('kchat_web_dir', dirMode);
+        document.documentElement.dir = dirMode === 'auto' ? (lang === 'fa' ? 'rtl' : 'ltr') : dirMode;
+        render();
+      };
+    });
+    const selMic = document.getElementById('sel-mic-device');
+    if (selMic) {
+      selMic.onchange = () => {
+        selectedMicId = selMic.value || '';
+        localStorage.setItem('kchat_web_mic_id', selectedMicId);
+        showToast(tr('已保存麦克风设置', 'Microphone saved'));
+      };
+    }
+    const btnRefMics = document.getElementById('btn-refresh-mics');
+    if (btnRefMics) btnRefMics.onclick = () => refreshMicDevices();
     document.querySelectorAll('[data-settings-page]').forEach((el) => {
       el.onclick = () => {
         settingsPage = Number(el.dataset.settingsPage) || 0;
@@ -5755,6 +6573,32 @@
       render();
     }
   });
+
+  // Mobile left-edge swipe-back & bottom-sheet swipe-down gestures
+  let _touchStartX = 0, _touchStartY = 0, _touchOnSheet = false;
+  window.addEventListener('touchstart', (ev) => {
+    const t = ev.touches?.[0];
+    if (!t) return;
+    _touchStartX = t.clientX;
+    _touchStartY = t.clientY;
+    _touchOnSheet = Boolean(ev.target?.closest?.('.m-sheet'));
+  }, { passive: true });
+  window.addEventListener('touchend', (ev) => {
+    if (window.innerWidth > 768) return;
+    const t = ev.changedTouches?.[0];
+    if (!t) return;
+    const dx = t.clientX - _touchStartX;
+    const dy = t.clientY - _touchStartY;
+    if (_touchOnSheet && dy > 64 && Math.abs(dx) < 60) {
+      if (ctxMenu || modal) { ctxMenu = null; modal = null; render(); }
+      return;
+    }
+    if (_touchStartX < 26 && dx > 68 && Math.abs(dy) < 52) {
+      if (inspectorOpen) { inspectorOpen = false; render(); }
+      else if (mobileInChat) { mobileInChat = false; mobPlusOpen = false; emojiOpen = false; render(); }
+      else if (mobileInContactDetail) { mobileInContactDetail = false; render(); }
+    }
+  }, { passive: true });
 
   render();
   if (session) bootstrapAuthed();
