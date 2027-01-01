@@ -60,6 +60,8 @@ fn render_tab_by_id(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palet
                     st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&, tab_id: i32) {
     if tab_id == mobile_nav::TAB_CONTACTS {
         mobile_ui_tabs::render_contacts_tab(fb, p, st, ui);
+    } else if tab_id == mobile_nav::TAB_WALLET {
+        mobile_pay_ui::render_wallet_screen(fb, p, st, ui, true);
     } else if tab_id == mobile_nav::TAB_ME {
         mobile_ui_tabs::render_settings_tab(fb, p, st, ui);
     } else {

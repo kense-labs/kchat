@@ -51,18 +51,20 @@ fn short_wallet_addr(addr: const u8[:], out: u8[>..]&) {
 
 // Full-screen Android/iOS WeChat-style Crypto Wallet page (all 6 coins + locked + scrollable activity)
 fn render_wallet_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::Palette&,
-                        st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&) {
+                        st: const chat_state::KChatState&, ui: mobile_theme::MobileUiState&,
+                        as_tab: bool = false) {
     let zh = st.zh;
     let rtl = st.rtl;
     let al = if rtl { mobile_kmob::ALIGN_RIGHT } else { mobile_kmob::ALIGN_LEFT };
     let top_h: i32 = ui.safe_top + 48;
+    let bot_h: i32 = if as_tab { 56 + ui.safe_bottom } else { ui.safe_bottom };
     let mgn: i32 = 16;
     let cw: i32 = ui.w - mgn * 2;
 
     mobile_kmob::rect(fb, 0, 0, ui.w, ui.h, 0, p.bg);
 
     // Scrollable body
-    let list_h = ui.h - top_h - ui.safe_bottom;
+    let list_h = ui.h - top_h - bot_h;
     let total_card_h: i32 = 68;
     let addr_h: i32 = if st.session.wallet_address.len > 0 { 52 } else { 0 };
     let grid_h: i32 = 3 * 84 + 2 * 10;
@@ -75,7 +77,7 @@ fn render_wallet_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
     let old_top = fb.hit_top;
     let old_bot = fb.hit_bottom;
     fb.hit_top = top_h;
-    fb.hit_bottom = ui.h - ui.safe_bottom;
+    fb.hit_bottom = ui.h - bot_h;
 
     var y = top_h + 14 - ui.list_scroll_y;
 
@@ -189,9 +191,11 @@ fn render_wallet_screen(fb: mobile_kmob::FrameBuilder&, p: const mobile_theme::P
     // Top Navigation Bar (painted above scrolled content)
     mobile_kmob::rect(fb, 0, 0, ui.w, top_h, 0, p.surface);
     mobile_kmob::line(fb, 0, top_h - 1, ui.w, top_h - 1, 6, p.divider);
-    let back_x = if rtl { ui.w - 72 } else { 8 };
-    mobile_kmob::text(fb, back_x, ui.safe_top, 64, 48, message::tr(zh, "‹ Back", "‹ 返回"), 15, 500, p.primary_fg, mobile_kmob::ALIGN_CENTER, false, rtl, true);
-    mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, back_x, ui.safe_top, 72, 48, mobile_kmob::ROLE_BUTTON, "wal_back", "Back");
+    if !as_tab {
+        let back_x = if rtl { ui.w - 72 } else { 8 };
+        mobile_kmob::text(fb, back_x, ui.safe_top, 64, 48, message::tr(zh, "‹ Back", "‹ 返回"), 15, 500, p.primary_fg, mobile_kmob::ALIGN_CENTER, false, rtl, true);
+        mobile_kmob::add_hit(fb, mobile_theme::ACT_BACK, 0, back_x, ui.safe_top, 72, 48, mobile_kmob::ROLE_BUTTON, "wal_back", "Back");
+    }
     mobile_kmob::text(fb, 76, ui.safe_top, ui.w - 152, 48, message::tr(zh, "Wallet", "我的钱包"), 17, 600, p.strong, mobile_kmob::ALIGN_CENTER, true, rtl, true);
     let ref_x = if rtl { 8 } else { ui.w - 80 };
     let busy = st.pay_wallet_dirty || st.pay_wallet_loading || st.pay_wallet_spinning;

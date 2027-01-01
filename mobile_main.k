@@ -1627,7 +1627,7 @@ fn dispatch_action(action: i32, arg_i: i32) {
     }
 
     // Bottom Tabs & Conversation Swipe Ops
-    if action >= mobile_theme::ACT_TAB_BASE && action < mobile_theme::ACT_TAB_BASE + 3 {
+    if action >= mobile_theme::ACT_TAB_BASE && action < mobile_theme::ACT_TAB_BASE + 4 {
         g_ui.quick_menu_open = false;
         g_ui.swipe_conv_idx = -1;
         g_ui.swipe_offset = 0;
@@ -1657,6 +1657,8 @@ fn dispatch_action(action: i32, arg_i: i32) {
             if !g_ui.blocked_loading { g_st.async_blocked_pending = true; }
             if !g_contacts_inflight { g_st.async_contacts_pending = true; }
             g_st.async_groups_pending = true;
+        } else if g_ui.tab == mobile_nav::TAB_WALLET && !g_st.demo && g_st.session.active {
+            pay_controller::request_wallet_refresh(g_st, false);
         }
         return;
     }

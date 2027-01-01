@@ -42,7 +42,7 @@ const ACT_WALLET_BACK:       i32 = 9;
 const ACT_WALLET_EXPORT:     i32 = 14;
 const ACT_WALLET_IMPORT:     i32 = 15;
 const ACT_BACK:              i32 = 8;
-const ACT_TAB_BASE:          i32 = 10; // + 0..2 (Chats, Contacts, Me)
+const ACT_TAB_BASE:          i32 = 10; // + 0..3 (Chats, Contacts, Wallet, Me)
 const ACT_OPEN_CONV:         i32 = 30; // arg_i = conversation index
 const ACT_CONV_PIN:          i32 = 31; // arg_i = conversation index
 const ACT_CONV_MUTE:         i32 = 32; // arg_i = conversation index
@@ -882,6 +882,17 @@ fn draw_tab_icon(fb: mobile_kmob::FrameBuilder&, tab_idx: i32, cx: i32, cy: i32,
             mobile_kmob::line(fb, cx + 4, cy + 3, cx + 10, cy + 3, 15, col);
             mobile_kmob::line(fb, cx + 10, cy + 3, cx + 10, cy + 8, 15, col);
         }
+    } else if tab_idx == 2 {
+        // Wallet icon (aligned with Desktop & Web)
+        if filled {
+            mobile_kmob::rect(fb, cx - 10, cy - 7, 20, 14, 3, col);
+            mobile_kmob::line(fb, cx - 10, cy - 2, cx + 10, cy - 2, 16, cut_col);
+            mobile_kmob::rect(fb, cx + 4, cy + 1, 3, 3, 2, cut_col);
+        } else {
+            mobile_kmob::rect(fb, cx - 10, cy - 7, 20, 14, 3, 0, col, 1);
+            mobile_kmob::line(fb, cx - 10, cy - 2, cx + 10, cy - 2, 14, col);
+            mobile_kmob::rect(fb, cx + 4, cy + 1, 3, 3, 2, col);
+        }
     } else {
         if filled {
             mobile_kmob::rect(fb, cx - 4, cy - 9, 8, 8, 4, col);
@@ -1042,20 +1053,21 @@ fn draw_bottom_tabs(fb: mobile_kmob::FrameBuilder&, p: const Palette&, st: const
     mobile_kmob::rect(fb, 0, y0, ui.w, total_h, 0, p.bar);
     mobile_kmob::line(fb, 0, y0, ui.w, y0, 6, p.divider);
 
-    let cw = ui.w / 3;
+    let cw = ui.w / 4;
     let unread = chat_state::total_unread(st);
     let reqs = chat_state::incoming_count(st);
-    let labels: const u8[:][3] = [
+    let labels: const u8[:][4] = [
         message::tr(st.zh, "Chats", "消息"),
         message::tr(st.zh, "Contacts", "通讯录"),
+        message::tr(st.zh, "Wallet", "钱包"),
         message::tr(st.zh, "Me", "我")
     ];
-    let ids: const u8[:][3] = ["tab_chats", "tab_contacts", "tab_me"];
+    let ids: const u8[:][4] = ["tab_chats", "tab_contacts", "tab_wallet", "tab_me"];
 
-    for ti in 3 {
-        let slot: i32 = if st.rtl { 2 - (ti as! i32) } else { ti as! i32 };
+    for ti in 4 {
+        let slot: i32 = if st.rtl { 3 - (ti as! i32) } else { ti as! i32 };
         let x: i32 = slot * cw;
-        let w_tab: i32 = if slot == 2 { ui.w - x } else { cw };
+        let w_tab: i32 = if slot == 3 { ui.w - x } else { cw };
         let active = ui.tab == (ti as! i32);
         let col = if active { p.primary_fg } else { p.muted };
         let cx = x + w_tab / 2;

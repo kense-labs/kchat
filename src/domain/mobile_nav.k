@@ -45,7 +45,8 @@ const VOICE_HOLD_ASR:    i32 = 3;
 // Bottom navigation tabs (when SCREEN_TABS is active — WeChat 4-tab rhythm)
 const TAB_CHATS:    i32 = 0;
 const TAB_CONTACTS: i32 = 1;
-const TAB_ME:       i32 = 2;
+const TAB_WALLET:   i32 = 2;
+const TAB_ME:       i32 = 3;
 
 // Touch phases (matching KMOB v3 Android/iOS host ABI)
 const TOUCH_DOWN:   i32 = 0;

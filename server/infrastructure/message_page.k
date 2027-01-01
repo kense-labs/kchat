@@ -254,14 +254,15 @@ fn query_conversations_json(db: const kboot_orm::Db&, app_key: const u8[:], user
 }
 
 fn query_messages_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: const u8[:],
-                       target_id: const u8[:], ch_type: i32, count: i32, out: u8[>..]&) {
+                       target_id: const u8[:], ch_type: i32, count: i32, out: u8[>..]&, before_seq: i64 = 0) {
     out.clear();
     out.append("{\"items\":[");
     let lim = page_limit(count);
     var conver_id: u8[>..] = [];
     types::make_conver_id(user_id, target_id, ch_type, conver_id);
     let visible = " AND m.is_delete=0 AND m.msg_seq > COALESCE((SELECT through_seq FROM history_clears h WHERE h.app_key=m.app_key AND h.user_id=? AND h.conver_id=m.conver_id AND h.channel_type=m.channel_type),0) AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.app_key=m.app_key AND h.user_id=? AND h.msg_id=m.msg_id)";
-    let scope = str("m.conver_id=? AND m.channel_type=?", visible);
+    let seq_cond = if before_seq > 0 { " AND m.msg_seq < ?" } else { "" };
+    let scope = str("m.conver_id=? AND m.channel_type=?", visible, seq_cond);
     let sql = query(scope[..], " ORDER BY m.msg_seq DESC", false, ch_type != 2);
     let st, err = kboot_orm::db_prepare(db, sql[..]);
     if !err.is_ok() {
@@ -276,7 +277,12 @@ fn query_messages_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
     let _ = kboot_orm::sqlite_bind_int(st, 5, ch_type);
     let _ = kboot_orm::sqlite_bind_text(st, 6, user_id);
     let _ = kboot_orm::sqlite_bind_text(st, 7, user_id);
-    let _ = kboot_orm::sqlite_bind_int(st, 8, lim);
+    if before_seq > 0 {
+        let _ = kboot_orm::sqlite_bind_int(st, 8, before_seq);
+        let _ = kboot_orm::sqlite_bind_int(st, 9, lim);
+    } else {
+        let _ = kboot_orm::sqlite_bind_int(st, 8, lim);
+    }
     var first = true;
     var sid: u8[>..] = [];
     var tid: u8[>..] = [];
@@ -307,6 +313,7 @@ fn query_messages_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
         json_codec::jb_str(out, "msg_content", mcontent[..], true);
         json_codec::jb_i64(out, "msg_time", kboot_orm::sqlite_col_int(st, 7), true);
         json_codec::jb_bool(out, "is_read", kboot_orm::sqlite_col_int(st, 10) != 0, true);
+        json_codec::jb_i64(out, "member_count", kboot_orm::sqlite_col_int(st, 11), true);
         json_codec::jb_i64(out, "read_count", kboot_orm::sqlite_col_int(st, 12), true);
         json_codec::jb_bool(out, "is_own", sid[..] == user_id, true);
         out.push('}');

@@ -1596,6 +1596,17 @@ fn load_msg_push_bundle(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: 
     return true;
 }
 
+fn is_msg_sender(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:], user_id: const u8[:]) -> bool {
+    if app_key.len == 0 || msg_id.len == 0 || user_id.len == 0 { return false; }
+    let st, err = kboot_orm::db_prepare(db, "SELECT 1 FROM messages WHERE app_key = ? AND msg_id = ? AND sender_id = ? AND is_delete = 0 LIMIT 1");
+    if !err.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, app_key);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, msg_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, user_id);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW;
+}
+
 fn recall_message(db: const kboot_orm::Db&, app_key: const u8[:], msg_id: const u8[:]) -> bool {
     let st, err = kboot_orm::db_prepare(db,
         "UPDATE messages SET is_recall = 1, msg_type = 'kchat:recallinfo', msg_content = '{\"recall\":true}' WHERE app_key = ? AND msg_id = ? RETURNING msg_id");

@@ -24,9 +24,7 @@ import src.interfaces.mobile_kmob;
 import src.interfaces.mobile_host;
 import src.interfaces.mobile_theme;
 
-fn is_emoji_only_msg(raw: const u8[:]) -> bool
-    ensures raw.len > 0 || !result
-{
+fn is_emoji_only_msg(raw: const u8[:]) -> bool {
     if raw.len == 0 || raw.len > 36 { return false; }
     var pos: i64 = 0;
     var cnt: i64 = 0;

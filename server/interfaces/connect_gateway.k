@@ -1526,12 +1526,15 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             var cts: u8[>..] = [];
             var lims: u8[>..] = [];
             var clru: u8[>..] = [];
+            var bseqs: u8[>..] = [];
             let _ = kboot_http::req_query(req, "target_id", tid);
             let _ = kboot_http::req_query(req, "channel_type", cts);
             let _ = kboot_http::req_query(req, "limit", lims);
             let _ = kboot_http::req_query(req, "clear_unread", clru);
+            let _ = kboot_http::req_query(req, "before_seq", bseqs);
             let ch = json_codec::parse_i64_or(cts[..], 1) as! i32;
             let lim = json_codec::parse_i64_or(lims[..], 50) as! i32;
+            let bseq = json_codec::parse_i64_or(bseqs[..], 0);
             if tid.len == 0 || (ch != 1 && ch != 2) {
                 http_envelope::err_json(resp, 400, 10007, "target_id required");
                 return;
@@ -1545,7 +1548,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 ws_hub::push_conv_sync(hub, appkey, me, "", tid[..], ch, "clear_unread", 0);
             }
             var out: u8[>..] = [];
-            message_page::query_messages_json(db, appkey, me, tid[..], ch, lim, out);
+            message_page::query_messages_json(db, appkey, me, tid[..], ch, lim, out, bseq);
             http_envelope::ok_json(resp, out[..]);
             return;
         }
@@ -1632,6 +1635,52 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 return;
             }
             ws_hub::push_conv_sync(hub, appkey, me, "", mid[..], 0, "del_msg", 0);
+            http_envelope::ok_null(resp);
+            return;
+        }
+        if sub == "/web/messages/recall" && req.method[..] == "POST" {
+            var mid: u8[>..] = [];
+            json_codec::body_str_def(body, "msg_id", "", mid);
+            if mid.len == 0 {
+                http_envelope::err_json(resp, 400, 10007, "msg_id required");
+                return;
+            }
+            if !chat_repo::is_msg_sender(db, appkey, mid[..], me) {
+                http_envelope::err_json(resp, 403, 13001, "only sender can recall");
+                return;
+            }
+            if !chat_repo::recall_message(db, appkey, mid[..]) {
+                http_envelope::err_json(resp, 500, 18000, "recall failed");
+                return;
+            }
+            ws_hub::push_update(hub, db, appkey, mid[..]);
+            http_envelope::ok_null(resp);
+            return;
+        }
+        if sub == "/web/messages/edit" && req.method[..] == "POST" {
+            var mid: u8[>..] = [];
+            var text: u8[>..] = [];
+            json_codec::body_str_def(body, "msg_id", "", mid);
+            json_codec::body_str_def(body, "content", "", text);
+            let clean = trim(text[..]);
+            if mid.len == 0 || clean.len == 0 || clean.len > 3500 {
+                http_envelope::err_json(resp, 400, 10007, "invalid edit payload");
+                return;
+            }
+            if !chat_repo::is_msg_sender(db, appkey, mid[..], me) {
+                http_envelope::err_json(resp, 403, 13001, "only sender can edit");
+                return;
+            }
+            var payload: u8[>..] = [];
+            payload.push('{');
+            json_codec::jb_str(payload, "content", clean, false);
+            json_codec::jb_bool(payload, "edited", true, true);
+            payload.push('}');
+            if !chat_repo::modify_message(db, appkey, mid[..], "", payload[..]) {
+                http_envelope::err_json(resp, 500, 18000, "edit failed");
+                return;
+            }
+            ws_hub::push_update(hub, db, appkey, mid[..]);
             http_envelope::ok_null(resp);
             return;
         }
