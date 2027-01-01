@@ -81,7 +81,7 @@
   let forwardText = '';
   let profilePopoverOpen = false;
   let ctxMenu = null; // { kind: 'conv'|'msg', x, y, ... }
-  let reactPicker = null; // { mid, x, y }
+  let reactPickerMid = ''; // non-empty when emoji-popover is picking a reaction for a message
   const msgTranslations = new Map(); // msg_id -> { loading, text, error }
   let msgReactions = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_reactions_v1') || '{}'); } catch { return {}; } })();
   let msgFavs = (() => { try { return JSON.parse(localStorage.getItem('kchat_web_favs_v1') || '{}'); } catch { return {}; } })();
@@ -1804,7 +1804,7 @@
                           emojiTab !== 3
                             ? `<div class="emoji-search-bar">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-sub);flex-shrink:0"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                                <input id="emoji-search-in" value="${esc(emojiQuery)}" placeholder="${tr('搜索全部表情…', 'Search all emoji…')}" />
+                                <input id="emoji-search-in" value="${esc(emojiQuery)}" placeholder="${reactPickerMid ? tr('添加回应 · 搜索全部表情…', 'React · Search all emoji…') : tr('搜索全部表情…', 'Search all emoji…')}" />
                                 ${emojiQuery ? '<button id="emoji-search-clear" class="pay-close-x" style="width:20px;height:20px;font-size:13px">×</button>' : ''}
                               </div>`
                             : ''
@@ -2523,15 +2523,18 @@
         const isTranslated = Boolean(ctxMenu.mid && msgTranslations.has(ctxMenu.mid));
         const isFav = Boolean(ctxMenu.mid && msgFavs[ctxMenu.mid]);
         const isPinned = Boolean(ctxMenu.mid && activeConv && msgPins[convKey(activeConv)]?.mid === ctxMenu.mid);
+        const curReacts = ctxMenu.mid && msgReactions[ctxMenu.mid] ? msgReactions[ctxMenu.mid] : {};
         html += `
           ${ctxMenu.time ? `<div class="ctx-time-hdr">${esc(ctxMenu.time)}</div>` : ''}
           <div class="ctx-react-bar">
-            ${['👍', '❤️', '😂', '🎉'].map((em) => `<button class="ctx-react-btn" data-ctx-react="${em}">${em}</button>`).join('')}
-            <button class="ctx-react-btn plus" id="ctx-react-more" title="${tr('更多表情', 'More')}">+</button>
+            ${['👍', '❤️', '😂', '🎉'].map((em) => `<button class="ctx-react-btn ${curReacts[em] ? 'reacted' : ''}" data-ctx-react="${em}">${em}</button>`).join('')}
+            <button class="ctx-react-btn plus" id="ctx-react-more" title="${tr('更多表情', 'More emoji')}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
           </div>
           <div class="quick-menu-sep"></div>
           <button class="quick-menu-item" id="ctx-copy"><span style="display:inline-flex;opacity:0.78">${IC_COPY}</span><span>${tr('复制', 'Copy')}</span></button>
-          <button class="quick-menu-item" id="ctx-trans"><span style="display:inline-flex;opacity:0.78">${IC_TRANS}</span><span>${isTranslated ? tr('收起翻译', 'Hide translation') : tr('翻译', 'Translate')}</span></button>
+          <button class="quick-menu-item" id="ctx-trans"><span style="display:inline-flex;opacity:0.78">${IC_TRANS}</span><span>${isTranslated ? tr('收起译文', 'Hide translation') : tr('翻译', 'Translate')}</span></button>
           <button class="quick-menu-item" id="ctx-reply"><span style="display:inline-flex;opacity:0.78">${IC_QUOTE}</span><span>${tr('引用', 'Quote')}</span></button>
           <button class="quick-menu-item" id="ctx-fwd"><span style="display:inline-flex;opacity:0.78">${IC_FWD}</span><span>${tr('转发', 'Forward')}</span></button>
           <button class="quick-menu-item" id="ctx-multi"><span style="display:inline-flex;opacity:0.78">${IC_MULTI}</span><span>${tr('多选', 'Select')}</span></button>
@@ -2540,16 +2543,6 @@
           ${ctxMenu.mid ? `<div class="quick-menu-sep"></div><button class="quick-menu-item danger" id="ctx-del"><span style="display:inline-flex">${IC_DEL}</span><span>${tr('删除', 'Delete')}</span></button>` : ''}`;
       }
       html += '</div>';
-    }
-    if (reactPicker) {
-      const rpLeft = Math.min(Math.max(8, reactPicker.x), window.innerWidth - 230);
-      const rpTop = Math.min(Math.max(8, reactPicker.y), window.innerHeight - 105);
-      const RP_LIST = ['👍', '❤️', '😂', '🎉', '🔥', '👏', '🙏', '😮', '🤞', '💯', '🚀', '✨'];
-      html += `
-        <div class="quick-menu-backdrop" id="rp-bg"></div>
-        <div class="react-picker-pop" style="left:${rpLeft}px;top:${rpTop}px">
-          ${RP_LIST.map((em) => `<button class="ctx-react-btn" data-rp-pick="${em}">${em}</button>`).join('')}
-        </div>`;
     }
     if (profilePopoverOpen) {
       const myAv = ensurePortrait(session.userId, session.avatar, false);
@@ -3572,14 +3565,19 @@
     if (btnEmoji) {
       btnEmoji.onclick = (ev) => {
         ev.stopPropagation();
-        emojiOpen = !emojiOpen;
+        if (emojiOpen && reactPickerMid) {
+          reactPickerMid = '';
+        } else {
+          emojiOpen = !emojiOpen;
+          reactPickerMid = '';
+        }
         if (emojiOpen) { emojiTab = 1; emojiQuery = ''; }
         render();
       };
     }
     const emojiScrim = document.getElementById('emoji-scrim');
     if (emojiScrim) {
-      emojiScrim.onclick = () => { emojiOpen = false; render(); };
+      emojiScrim.onclick = () => { emojiOpen = false; reactPickerMid = ''; render(); };
     }
     bindSearchInput(document.getElementById('emoji-search-in'), (v) => { emojiQuery = v; });
     const emojiSearchClear = document.getElementById('emoji-search-clear');
@@ -3611,6 +3609,12 @@
         recentEmojis = [em, ...recentEmojis.filter((x) => x !== em)].slice(0, 18);
         localStorage.setItem('kchat_web_recent_emoji', JSON.stringify(recentEmojis));
         emojiOpen = false;
+        if (reactPickerMid) {
+          const mid = reactPickerMid;
+          reactPickerMid = '';
+          toggleReaction(mid, em);
+          return;
+        }
         render();
         const inp = document.getElementById('msg-input');
         if (inp) {
@@ -3678,8 +3682,10 @@
     document.querySelectorAll('[data-react-pick]').forEach((el) => {
       el.onclick = (ev) => {
         ev.stopPropagation();
-        const rect = el.getBoundingClientRect();
-        reactPicker = { mid: el.dataset.reactPick || '', x: rect.left, y: Math.max(12, rect.top - 96) };
+        reactPickerMid = el.dataset.reactPick || '';
+        emojiOpen = true;
+        emojiTab = 1;
+        emojiQuery = '';
         ctxMenu = null;
         render();
       };
@@ -3758,15 +3764,6 @@
         render();
       };
     }
-    const rpBg = document.getElementById('rp-bg');
-    if (rpBg) rpBg.onclick = () => { reactPicker = null; render(); };
-    document.querySelectorAll('[data-rp-pick]').forEach((el) => {
-      el.onclick = () => {
-        const mid = reactPicker?.mid || '';
-        reactPicker = null;
-        toggleReaction(mid, el.dataset.rpPick || '👍');
-      };
-    });
     document.querySelectorAll('[data-more-msg]').forEach((el) => {
       el.onclick = (ev) => {
         ev.stopPropagation();
@@ -3782,7 +3779,8 @@
         };
         quickMenuOpen = false;
         profilePopoverOpen = false;
-        reactPicker = null;
+        emojiOpen = false;
+        reactPickerMid = '';
         render();
       };
     });
@@ -3863,9 +3861,11 @@
     const ctxReactMore = document.getElementById('ctx-react-more');
     if (ctxReactMore && ctxMenu?.kind === 'msg') {
       ctxReactMore.onclick = () => {
-        const m = ctxMenu;
+        reactPickerMid = ctxMenu.mid || '';
         ctxMenu = null;
-        reactPicker = { mid: m.mid, x: m.x, y: m.y };
+        emojiOpen = true;
+        emojiTab = 1;
+        emojiQuery = '';
         render();
       };
     }

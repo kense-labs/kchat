@@ -3198,17 +3198,17 @@ html, body, #app {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 2px;
-  padding: 4px 6px 6px;
+  gap: 3px;
+  padding: 3px 4px 5px;
 }
 
 .ctx-react-btn {
-  width: 30px;
-  height: 30px;
+  flex: 1;
+  height: 28px;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
-  font-size: 16px;
+  font-size: 15px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -3216,30 +3216,19 @@ html, body, #app {
   transition: background 0.12s ease, transform 0.12s ease;
 }
 
+.ctx-react-btn.reacted {
+  background: var(--tonal);
+}
+
 .ctx-react-btn:hover {
   background: var(--surface-hover);
-  transform: scale(1.12);
 }
 
 .ctx-react-btn.plus {
-  font-size: 15px;
+  flex: none;
+  width: 28px;
+  height: 28px;
   color: var(--text-sub);
-  font-weight: 500;
-}
-
-.react-picker-pop {
-  position: fixed;
-  z-index: 410;
-  width: 216px;
-  padding: 8px;
-  border-radius: 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 2px;
-  animation: kuiPopIn 0.14s var(--ease-spring) both;
 }
 
 .msg-trans-card {
