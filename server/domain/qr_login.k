@@ -114,6 +114,12 @@ fn may_authorize(status: i64, same_scanner: bool) -> bool
     return status == STATUS_SCANNED && same_scanner;
 }
 
+fn may_direct_authorize(status: i64, scanned_empty: bool) -> bool
+    ensures exact: result == (status == 0 && scanned_empty)
+{
+    return status == STATUS_PENDING && scanned_empty;
+}
+
 fn may_claim(status: i64) -> bool
     ensures exact: result == (status == 2)
 {

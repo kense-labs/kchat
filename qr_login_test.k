@@ -246,6 +246,21 @@ fn test_protocol(dir: const u8[:], path: const u8[:]) {
     var raced = qr_login_repo::TicketRow { .. };
     assert(qr_login_repo::find_ticket(db, "kchat", tr[..], raced));
     assert(raced.status == qr_login_repo::STATUS_CONSUMED);
+
+    // Direct desktop-bridge authorization from PENDING without separate scan step.
+    var dc = qr_login_service::Reply { .. };
+    qr_login_service::create_ticket(db, app, "KChat Web", "https://212.74.39.37", now, dc);
+    var dt: u8[>..] = []; var ds: u8[>..] = [];
+    assert(dc.code == 0 && data_field(dc, "ticket_id", dt) && data_field(dc, "poll_secret", ds));
+    var dauth = qr_login_service::Reply { .. };
+    qr_login_service::authorize_ticket(db, "kchat", "alice", "sid-alice-desk", dt[..], now, dauth);
+    assert(dauth.code == 0);
+    var dclaim = qr_login_service::Reply { .. };
+    qr_login_service::poll_ticket(db, app, dt[..], ds[..], false, now, dclaim);
+    st.clear(); uid.clear(); tok.clear();
+    assert(dclaim.code == 0 && data_field(dclaim, "status", st) && st[..] == "authorized");
+    assert(data_field(dclaim, "user_id", uid) && uid[..] == "alice");
+    assert(data_field(dclaim, "authorization", tok) && tok.len > 0);
 }
 
 fn main() {

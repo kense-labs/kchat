@@ -415,17 +415,23 @@ fn authorize_ticket(db: const kboot_orm::Db&, app_key: const u8[:], me: const u8
         fail(out, 404, ERR_GONE, "ticket not found or expired");
         return;
     }
-    if row.scanned_by_user_id[..] != me {
-        fail(out, 409, ERR_OTHER, "ticket scanned by another account");
-        return;
+    var authorized = false;
+    if qr_login::may_direct_authorize(row.status, row.scanned_by_user_id.len == 0) {
+        authorized = qr_login_repo::cas_direct_authorize(db, app_key, ticket_id, me, sid, now);
+    } else {
+        if row.scanned_by_user_id[..] != me {
+            fail(out, 409, ERR_OTHER, "ticket scanned by another account");
+            return;
+        }
+        if !qr_login::may_authorize(row.status, true) {
+            fail(out, 409, ERR_STATE, "ticket cannot be authorized");
+            return;
+        }
+        authorized = qr_login_repo::cas_authorize(db, app_key, ticket_id, me, sid, now);
     }
-    if !qr_login::may_authorize(row.status, true) {
-        fail(out, 409, ERR_STATE, "ticket cannot be authorized");
-        return;
-    }
-    if !qr_login_repo::cas_authorize(db, app_key, ticket_id, me, sid, now) {
+    if !authorized {
         var latest = qr_login_repo::TicketRow { .. };
-        if qr_login_repo::find_ticket(db, app_key, ticket_id, latest) && latest.scanned_by_user_id[..] != me {
+        if qr_login_repo::find_ticket(db, app_key, ticket_id, latest) && latest.scanned_by_user_id.len > 0 && latest.scanned_by_user_id[..] != me {
             fail(out, 409, ERR_OTHER, "ticket scanned by another account");
             return;
         }

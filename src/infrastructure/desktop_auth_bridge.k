@@ -171,11 +171,22 @@ fn poll(b: Bridge&, signed_in: bool, user_id: const u8[:], nickname: const u8[:]
             return false;
         }
         let sep = find(raw, "\r\n\r\n");
-        if sep < 0 || sep + 4 >= raw.len {
+        if sep < 0 {
             write_http(cfd, "400 Bad Request", origin[..], "{\"ok\":false,\"error\":\"missing body\"}");
             return false;
         }
-        let req_body = raw[sep + 4..];
+        var req_body_buf: u8[>..] = [];
+        if sep + 4 < raw.len {
+            req_body_buf.append(raw[sep + 4..]);
+        } else {
+            // Handle browsers that flush HTTP headers and JSON body in two TCP segments.
+            let n2 = net::read(cfd, req_body_buf, 2048);
+            if n2 <= 0 || req_body_buf.len == 0 {
+                write_http(cfd, "400 Bad Request", origin[..], "{\"ok\":false,\"error\":\"missing body\"}");
+                return false;
+            }
+        }
+        let req_body = req_body_buf[..];
         var nodes: json::Node[>..] = [];
         var dec: u8[>..] = [];
         let root, jerr = json::parse(req_body, nodes, dec);

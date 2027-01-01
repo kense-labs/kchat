@@ -105,6 +105,22 @@ fn cas_authorize(db: const kboot_orm::Db&, app_key: const u8[:], ticket_id: cons
     return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
 }
 
+fn cas_direct_authorize(db: const kboot_orm::Db&, app_key: const u8[:], ticket_id: const u8[:],
+                        user_id: const u8[:], sid: const u8[:], now: i64) -> bool {
+    let st, err = kboot_orm::db_prepare(db,
+        "UPDATE auth_qr_tickets SET status = 2, scanned_by_user_id = ?, authorizer_user_id = ?, authorizer_sid = ?, auth_method = 'session', authorized_time = ? WHERE ticket_id = ? AND app_key = ? AND status = 0 AND scanned_by_user_id = '' AND expires_time > ? RETURNING ticket_id");
+    if !err.is_ok() { return false; }
+    defer kboot_orm::sqlite_finalize(st);
+    let _ = kboot_orm::sqlite_bind_text(st, 1, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 2, user_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 3, sid);
+    let _ = kboot_orm::sqlite_bind_int(st, 4, now);
+    let _ = kboot_orm::sqlite_bind_text(st, 5, ticket_id);
+    let _ = kboot_orm::sqlite_bind_text(st, 6, app_key);
+    let _ = kboot_orm::sqlite_bind_int(st, 7, now);
+    return kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW && kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_DONE;
+}
+
 fn cas_cancel_open(db: const kboot_orm::Db&, app_key: const u8[:], ticket_id: const u8[:], now: i64) -> bool {
     let st, err = kboot_orm::db_prepare(db,
         "UPDATE auth_qr_tickets SET status = 4 WHERE ticket_id = ? AND app_key = ? AND status IN (0, 1) AND expires_time > ? RETURNING ticket_id");
