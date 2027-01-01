@@ -357,6 +357,8 @@ root struct KChatState {
     session:          Session                   = Session { .. },
     modified_return:  bool                      = false,
     nav:              i32                       = NAV_CHATS,
+    settings_origin:  i32                       = NAV_CHATS,
+    settings_page:    i64                       = 0,
     conv_filter:      i32                       = FILTER_ALL,
     requests:         api_client::UserItem[>..] = [],
     edit_note:        bool                      = false,
