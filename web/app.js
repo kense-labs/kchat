@@ -813,11 +813,13 @@
     return false;
   }
 
-  async function refreshMessages(scrollBottom = false) {
+  async function refreshMessages(scrollBottom = false, clearUnread = false) {
     if (!activeConv) return false;
     const reqConv = activeConv;
     const reqKey = convKey(reqConv);
-    const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(reqConv.target_id)}&channel_type=${reqConv.channel_type}&limit=60`;
+    const liveConv = conversations.find((c) => c.target_id === reqConv.target_id && c.channel_type === reqConv.channel_type);
+    const shouldClear = (clearUnread || (liveConv && liveConv.unread_count > 0)) && !document.hidden;
+    const url = `/kchat/v1/web/messages?target_id=${encodeURIComponent(reqConv.target_id)}&channel_type=${reqConv.channel_type}&limit=60${shouldClear ? '&clear_unread=1' : ''}`;
     const data = await api(url);
     const serverItems = Array.isArray(data?.items) ? data.items.slice().reverse() : [];
     const pendingOwn = (convKey(activeConv) === reqKey ? messages : (msgCache.get(reqKey) || [])).filter((m) => m._sending);
@@ -936,6 +938,9 @@
     }
   }
 
+  let pollWakeBound = false;
+  let runPollTickRef = null;
+
   function startPolling() {
     stopPolling();
     pollTick = 0;
@@ -944,14 +949,14 @@
       pollInFlight = true;
       pollTick += 1;
       try {
-        const checkOnline = pollTick % 5 === 1;
+        const checkOnline = pollTick % 10 === 1;
         const [convChanged, onlineChanged] = await Promise.all([
           refreshConversations(),
           checkOnline ? refreshOnlineStatus() : Promise.resolve(false),
         ]);
         let msgChanged = false;
         if (navTab === 'chats' && activeConv && inFlightSends === 0) {
-          msgChanged = await refreshMessages(false);
+          msgChanged = await refreshMessages(false, false);
         }
         if ((convChanged || onlineChanged) && !msgChanged && (navTab === 'chats' || navTab === 'contacts')) {
           scheduleRender();
@@ -962,7 +967,16 @@
         pollInFlight = false;
       }
     };
-    pollTimer = setInterval(runTick, 3000);
+    runPollTickRef = runTick;
+    if (!pollWakeBound) {
+      pollWakeBound = true;
+      const wakeSync = () => {
+        if (!document.hidden && runPollTickRef) runPollTickRef();
+      };
+      document.addEventListener('visibilitychange', wakeSync);
+      window.addEventListener('focus', wakeSync);
+    }
+    pollTimer = setInterval(runTick, 1500);
   }
 
   function stopPolling() {
@@ -3040,7 +3054,7 @@
           const box = document.getElementById('msg-scroll');
           if (box) box.scrollTop = box.scrollHeight;
         }
-        refreshMessages(!cached);
+        refreshMessages(!cached, true);
       };
     });
 
@@ -3061,7 +3075,7 @@
           const box = document.getElementById('msg-scroll');
           if (box) box.scrollTop = box.scrollHeight;
         }
-        refreshMessages(!cached);
+        refreshMessages(!cached, true);
       };
     });
 

@@ -1512,9 +1512,11 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             let mute_v = json_codec::body_i64(body, "is_muted", -1);
             if top_v == 0 || top_v == 1 {
                 api_repo::set_conver_top(db, appkey, me, tid[..], ch, top_v, now);
+                ws_hub::push_conv_sync(hub, appkey, me, "", tid[..], ch, "top_convers", top_v);
             }
             if mute_v == 0 || mute_v == 1 {
                 api_repo::set_conver_undisturb(db, appkey, me, tid[..], ch, mute_v, now);
+                ws_hub::push_conv_sync(hub, appkey, me, "", tid[..], ch, "undisturb", mute_v);
             }
             http_envelope::ok_null(resp);
             return;
@@ -1523,9 +1525,11 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             var tid: u8[>..] = [];
             var cts: u8[>..] = [];
             var lims: u8[>..] = [];
+            var clru: u8[>..] = [];
             let _ = kboot_http::req_query(req, "target_id", tid);
             let _ = kboot_http::req_query(req, "channel_type", cts);
             let _ = kboot_http::req_query(req, "limit", lims);
+            let _ = kboot_http::req_query(req, "clear_unread", clru);
             let ch = json_codec::parse_i64_or(cts[..], 1) as! i32;
             let lim = json_codec::parse_i64_or(lims[..], 50) as! i32;
             if tid.len == 0 || (ch != 1 && ch != 2) {
@@ -1535,6 +1539,10 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             if ch == 2 && !chat_repo::is_member(db, appkey, tid[..], me) {
                 http_envelope::err_json(resp, 403, 13001, "not group member");
                 return;
+            }
+            if clru[..] == "1" {
+                api_repo::clear_conver_unread(db, appkey, me, tid[..], ch, now);
+                ws_hub::push_conv_sync(hub, appkey, me, "", tid[..], ch, "clear_unread", 0);
             }
             var out: u8[>..] = [];
             message_page::query_messages_json(db, appkey, me, tid[..], ch, lim, out);
@@ -1595,6 +1603,7 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
                 http_envelope::err_json(resp, 500, 18000, "delete failed");
                 return;
             }
+            ws_hub::push_conv_sync(hub, appkey, me, "", mid[..], 0, "del_msg", 0);
             http_envelope::ok_null(resp);
             return;
         }
