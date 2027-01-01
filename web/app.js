@@ -3073,12 +3073,45 @@
     heatRaf = requestAnimationFrame(tick);
   }
 
+  let imeComposing = false;
+  let pendingRenderAfterIme = false;
+  document.addEventListener('compositionstart', () => { imeComposing = true; }, true);
+  document.addEventListener('compositionend', () => {
+    imeComposing = false;
+    if (pendingRenderAfterIme) {
+      pendingRenderAfterIme = false;
+      scheduleRender();
+    }
+  }, true);
+
+  function bindSearchInput(el, setQuery) {
+    if (!el) return;
+    el.oncompositionstart = () => { imeComposing = true; };
+    el.oncompositionend = () => {
+      imeComposing = false;
+      setQuery(el.value);
+      render();
+    };
+    el.oninput = (ev) => {
+      if (ev.isComposing || imeComposing) return;
+      setQuery(el.value);
+      render();
+    };
+  }
+
   function render() {
+    if (imeComposing) {
+      pendingRenderAfterIme = true;
+      return;
+    }
     const prevScroll = document.getElementById('msg-scroll')?.scrollTop;
     const prevListScroll = document.querySelector('.list-scroll')?.scrollTop;
     const prevInput = document.getElementById('msg-input');
     const draftVal = prevInput ? prevInput.value : null;
-    const draftFocused = prevInput && document.activeElement === prevInput;
+    const activeEl = document.activeElement;
+    const activeId = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl.id ? activeEl.id : '';
+    const activeSelStart = activeId && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    const activeSelEnd = activeId && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
     applyTheme();
     appEl.innerHTML = session ? renderApp() : renderLogin();
     if (prevScroll != null) {
@@ -3091,15 +3124,21 @@
     }
     if (draftVal) {
       const inp = document.getElementById('msg-input');
-      if (inp) {
-        inp.value = draftVal;
-        if (draftFocused) {
-          inp.focus();
-          inp.setSelectionRange(draftVal.length, draftVal.length);
+      if (inp) inp.value = draftVal;
+    }
+    bindEvents();
+    if (activeId) {
+      const nextEl = document.getElementById(activeId);
+      if (nextEl && typeof nextEl.focus === 'function') {
+        nextEl.focus({ preventScroll: true });
+        if (activeSelStart != null && activeSelEnd != null && typeof nextEl.setSelectionRange === 'function') {
+          try {
+            const maxLen = nextEl.value.length;
+            nextEl.setSelectionRange(Math.min(activeSelStart, maxLen), Math.min(activeSelEnd, maxLen));
+          } catch {}
         }
       }
     }
-    bindEvents();
     if (!session) mountHeatPills();
     else stopHeatPills();
     renderToastOnly();
@@ -3238,13 +3277,7 @@
       };
     });
 
-    const searchEl = document.getElementById('conv-search');
-    if (searchEl) {
-      searchEl.oninput = () => {
-        searchQuery = searchEl.value;
-        render();
-      };
-    }
+    bindSearchInput(document.getElementById('conv-search'), (v) => { searchQuery = v; });
 
     document.querySelectorAll('[data-conv-id]').forEach((el) => {
       el.onclick = () => {
@@ -3400,15 +3433,7 @@
       };
     }
 
-    const chatMsgSearch = document.getElementById('chat-msg-search');
-    if (chatMsgSearch) {
-      chatMsgSearch.oninput = () => {
-        chatSearchQuery = chatMsgSearch.value;
-        render();
-        const el = document.getElementById('chat-msg-search');
-        if (el) { el.focus(); el.setSelectionRange(chatSearchQuery.length, chatSearchQuery.length); }
-      };
-    }
+    bindSearchInput(document.getElementById('chat-msg-search'), (v) => { chatSearchQuery = v; });
     const btnCloseChatSearch = document.getElementById('btn-close-chat-search');
     if (btnCloseChatSearch) {
       btnCloseChatSearch.onclick = () => { chatSearchOpen = false; chatSearchQuery = ''; render(); };
@@ -3499,15 +3524,7 @@
     if (emojiScrim) {
       emojiScrim.onclick = () => { emojiOpen = false; render(); };
     }
-    const emojiSearchIn = document.getElementById('emoji-search-in');
-    if (emojiSearchIn) {
-      emojiSearchIn.oninput = () => {
-        emojiQuery = emojiSearchIn.value;
-        render();
-        const el = document.getElementById('emoji-search-in');
-        if (el) { el.focus(); el.setSelectionRange(emojiQuery.length, emojiQuery.length); }
-      };
-    }
+    bindSearchInput(document.getElementById('emoji-search-in'), (v) => { emojiQuery = v; });
     const emojiSearchClear = document.getElementById('emoji-search-clear');
     if (emojiSearchClear) {
       emojiSearchClear.onclick = () => { emojiQuery = ''; render(); document.getElementById('emoji-search-in')?.focus(); };
@@ -4121,13 +4138,7 @@
     const qmWallet = document.getElementById('qm-wallet');
     if (qmWallet) qmWallet.onclick = () => { quickMenuOpen = false; navTab = 'wallet'; refreshWallet(); render(); };
 
-    const dirSearch = document.getElementById('dir-search');
-    if (dirSearch) {
-      dirSearch.oninput = () => {
-        contactsSearch = dirSearch.value;
-        render();
-      };
-    }
+    bindSearchInput(document.getElementById('dir-search'), (v) => { contactsSearch = v; });
     document.querySelectorAll('[data-ctab]').forEach((el) => {
       el.onclick = () => {
         contactsTab = el.dataset.ctab;
