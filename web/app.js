@@ -1219,11 +1219,20 @@
               : ''
           }
           <div style="height:1px;background:var(--border)"></div>
-          <button class="btn btn-secondary" id="drawer-copy-id" style="width:100%">${tr('复制会话 ID', 'Copy ID')}</button>
-          <button class="btn btn-secondary" id="drawer-open-pay" style="width:100%">${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</button>
+          <button class="btn btn-secondary" id="drawer-copy-id" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>${tr('复制会话 ID', 'Copy ID')}</span>
+          </button>
+          <button class="btn btn-secondary" id="drawer-open-pay" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+            <span>${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</span>
+          </button>
           ${
             activeConv.channel_type === 1
-              ? `<button class="btn btn-secondary" id="drawer-view-profile" style="width:100%">${tr('在通讯录中查看资料', 'View in Contacts')}</button>`
+              ? `<button class="btn btn-secondary" id="drawer-view-profile" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                  <span>${tr('在通讯录中查看资料', 'View in Contacts')}</span>
+                </button>`
               : ''
           }
         </aside>`
@@ -1596,16 +1605,24 @@
               })()}
               <div style="height:1px;background:var(--border)"></div>
               <div class="profile-actions">
-                <button class="btn btn-primary" data-start-chat="${esc(f.user_id)}" data-chat-type="1" data-chat-name="${esc(disp)}">${tr('发消息', 'Message')}</button>
-                <button class="btn btn-secondary" id="btn-open-create-group">${tr('发起群聊', 'New group')}</button>
+                <button class="btn btn-primary" data-start-chat="${esc(f.user_id)}" data-chat-type="1" data-chat-name="${esc(disp)}">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  <span>${tr('发消息', 'Message')}</span>
+                </button>
+                <button class="btn btn-secondary" id="btn-open-create-group">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  <span>${tr('发起群聊', 'New group')}</span>
+                </button>
               </div>
               <div class="profile-danger-row">
-                <button class="profile-danger-btn" data-toggle-block="${esc(f.user_id)}">
-                  ${blockedSet.has(f.user_id) ? tr('取消拉黑', 'Unblock') : tr('拉黑用户', 'Block user')}
+                <button class="profile-danger-btn" style="display:inline-flex;align-items:center;justify-content:center;gap:5px" data-toggle-block="${esc(f.user_id)}">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+                  <span>${blockedSet.has(f.user_id) ? tr('取消拉黑', 'Unblock') : tr('拉黑用户', 'Block user')}</span>
                 </button>
                 <div style="width:1px;height:18px;background:var(--border)"></div>
-                <button class="profile-danger-btn danger" data-remove-friend="${esc(f.user_id)}">
-                  ${isConfRm ? tr('确认删除好友', 'Confirm removal') : tr('删除好友', 'Remove contact')}
+                <button class="profile-danger-btn danger" style="display:inline-flex;align-items:center;justify-content:center;gap:5px" data-remove-friend="${esc(f.user_id)}">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                  <span>${isConfRm ? tr('确认删除好友', 'Confirm removal') : tr('删除好友', 'Remove contact')}</span>
                 </button>
               </div>
             </div>
@@ -1840,8 +1857,14 @@
             </div>
           </div>
           <div style="display:flex;gap:8px">
-            <button id="pp-settings" class="btn btn-secondary" style="flex:1;height:32px;padding:0">${tr('偏好设置', 'Settings')}</button>
-            <button id="btn-logout" class="btn btn-danger" style="flex:1;height:32px;padding:0">${tr('退出登录', 'Sign out')}</button>
+            <button id="pp-settings" class="btn btn-secondary" style="flex:1;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:5px">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>${tr('偏好设置', 'Settings')}</span>
+            </button>
+            <button id="btn-logout" class="btn btn-danger" style="flex:1;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:5px">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              <span>${tr('退出登录', 'Sign out')}</span>
+            </button>
           </div>
         </div>`;
     }
