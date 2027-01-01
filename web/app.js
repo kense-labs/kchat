@@ -55,6 +55,11 @@
   let inspectorOpen = false;
   let editingRemark = false;
   let confirmRemoveFriend = '';
+  let chatSearchOpen = false;
+  let chatSearchQuery = '';
+  let replyTarget = null; // { sender, text }
+  let openPayCard = null; // { kind: 'redpacket'|'transfer', id, title, subtitle, amount, asset, sender }
+  const blockedSet = new Set();
   let navTab = 'chats'; // chats | contacts | wallet
   let filterTab = 'all'; // all | unread | groups
   let searchQuery = '';
@@ -686,14 +691,21 @@
   }
 
   async function refreshContacts() {
-    const [fData, gData, aData] = await Promise.all([
+    const [fData, gData, aData, bData] = await Promise.all([
       api('/kchat/v1/friends/list').catch(() => ({ items: [] })),
       api('/kchat/v1/groups/mygroups').catch(() => ({ items: [] })),
       api('/kchat/v1/friends/applications').catch(() => ({ items: [] })),
+      api('/kchat/v1/users/blockusers/list').catch(() => ({ items: [] })),
     ]);
     friends = Array.isArray(fData?.items) ? fData.items : [];
     groups = Array.isArray(gData?.items) ? gData.items : [];
     friendApps = Array.isArray(aData?.items) ? aData.items : [];
+    blockedSet.clear();
+    const bItems = Array.isArray(bData?.items) ? bData.items : [];
+    for (const b of bItems) {
+      const uid = typeof b === 'string' ? b : b?.user_id;
+      if (uid) blockedSet.add(uid);
+    }
     friendMap.clear();
     for (const f of friends) {
       friendMap.set(f.user_id, {
@@ -1075,7 +1087,7 @@
       let obj = {};
       try { obj = JSON.parse(m.msg_content); } catch {}
       bodyHtml = `
-        <div class="pay-card redpacket" data-claim-rp="${esc(obj.packet_id || '')}">
+        <div class="pay-card redpacket" data-claim-rp="${esc(obj.packet_id || '')}" data-rp-greeting="${esc(obj.greeting || '恭喜发财，大吉大利')}" data-rp-asset="${esc(obj.asset || 'USDT')}" data-rp-sender="${esc(m.sender_name || m.sender_id)}">
           <div class="pay-card-body">
             <div style="font-size:24px">🧧</div>
             <div>
@@ -1089,18 +1101,24 @@
       let obj = {};
       try { obj = JSON.parse(m.msg_content); } catch {}
       bodyHtml = `
-        <div class="pay-card transfer" data-accept-tx="${esc(obj.transfer_id || '')}">
+        <div class="pay-card transfer" data-accept-tx="${esc(obj.transfer_id || '')}" data-tx-amount="${esc(obj.amount_text || obj.amount || '')}" data-tx-asset="${esc(obj.asset || 'USDT')}" data-tx-memo="${esc(obj.memo || '')}" data-tx-sender="${esc(m.sender_name || m.sender_id)}">
           <div class="pay-card-body">
             <div style="font-size:24px">💰</div>
             <div>
-              <div style="font-weight:700;font-size:15px">${esc(obj.amount || '')} ${esc(obj.asset || 'USDT')}</div>
+              <div style="font-weight:700;font-size:15px">${esc(obj.amount_text || obj.amount || '')} ${esc(obj.asset || 'USDT')}</div>
               <div style="font-size:11px;opacity:0.9;margin-top:2px">${esc(obj.memo || '点击确认收款')}</div>
             </div>
           </div>
           <div class="pay-card-foot">KChat 加密转账</div>
         </div>`;
     } else {
-      bodyHtml = `<div class="bubble" dir="auto">${esc(parseMsgPreview(m.msg_type, m.msg_content))}</div>`;
+      const rawTxt = parseMsgPreview(m.msg_type, m.msg_content);
+      let renderedTxt = esc(rawTxt);
+      if (chatSearchOpen && chatSearchQuery.trim()) {
+        const q = chatSearchQuery.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        renderedTxt = renderedTxt.replace(new RegExp(`(${q})`, 'gi'), '<mark class="chat-search-mark">$1</mark>');
+      }
+      bodyHtml = `<div class="bubble" dir="auto">${renderedTxt}</div>`;
     }
     const senderDisplay = m.is_own ? (session.nickname || m.sender_name || m.sender_id) : (friendMap.get(m.sender_id)?.display_name || m.sender_name || m.sender_id);
     const avHtml = renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;');
@@ -1121,7 +1139,7 @@
               <button class="msg-act-btn" data-copy-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" title="${tr('复制', 'Copy')}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
-              <button class="msg-act-btn" data-quote-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" title="${tr('引用回复', 'Reply')}">
+              <button class="msg-act-btn" data-quote-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" data-quote-sender="${esc(senderDisplay)}" title="${tr('引用回复', 'Reply')}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
               </button>
             </div>
@@ -1180,10 +1198,38 @@
       </div>
       <div class="chat-body-split">
         <div class="chat-main-col">
+          ${
+            chatSearchOpen
+              ? `<div class="chat-search-bar">
+                  <input id="chat-msg-search" value="${esc(chatSearchQuery)}" placeholder="${tr('搜索当前会话消息…', 'Search in conversation…')}" />
+                  <span class="stage-sub">${
+                    chatSearchQuery.trim()
+                      ? `${messages.filter((m) => parseMsgPreview(m.msg_type, m.msg_content).toLowerCase().includes(chatSearchQuery.trim().toLowerCase())).length} ${tr('条匹配', 'matches')}`
+                      : ''
+                  }</span>
+                  <button id="btn-close-chat-search" class="pay-close-x">×</button>
+                </div>`
+              : ''
+          }
           <div id="msg-scroll" class="messages-scroll">
-            ${messages.length ? messages.map((m, i, a) => renderMessageBubble(m, i, a)).join('') : `<div class="empty-state"><div>${tr('暂无消息，发一句打个招呼吧', 'No messages yet')}</div></div>`}
+            ${(() => {
+              const q = chatSearchOpen ? chatSearchQuery.trim().toLowerCase() : '';
+              const list = q ? messages.filter((m) => parseMsgPreview(m.msg_type, m.msg_content).toLowerCase().includes(q)) : messages;
+              return list.length
+                ? list.map((m, i, a) => renderMessageBubble(m, i, a)).join('')
+                : `<div class="empty-state"><div>${q ? tr('未找到匹配消息', 'No matching messages') : tr('暂无消息，发一句打个招呼吧', 'No messages yet')}</div></div>`;
+            })()}
           </div>
+          <button id="btn-jump-bottom" class="jump-bottom-pill">↓ ${tr('回到底部', 'Latest')}</button>
           <div class="composer-wrap" style="position:relative">
+            ${
+              replyTarget
+                ? `<div class="reply-bar">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${tr('回复', 'Reply to')} <strong>${esc(replyTarget.sender)}</strong>: ${esc(replyTarget.text)}</span>
+                    <button id="btn-clear-reply" class="pay-close-x" style="flex-shrink:0">×</button>
+                  </div>`
+                : ''
+            }
             ${
               emojiOpen
                 ? `<div class="emoji-popover" id="emoji-popover">
@@ -1492,6 +1538,10 @@
                 <button class="btn btn-secondary" id="btn-open-create-group">${tr('发起群聊', 'New group')}</button>
               </div>
               <div class="profile-danger-row">
+                <button class="profile-danger-btn" data-toggle-block="${esc(f.user_id)}">
+                  ${blockedSet.has(f.user_id) ? tr('取消拉黑', 'Unblock') : tr('拉黑用户', 'Block user')}
+                </button>
+                <div style="width:1px;height:18px;background:var(--border)"></div>
                 <button class="profile-danger-btn danger" data-remove-friend="${esc(f.user_id)}">
                   ${isConfRm ? tr('确认删除好友', 'Confirm removal') : tr('删除好友', 'Remove contact')}
                 </button>
@@ -1595,13 +1645,35 @@
       </div>`;
   }
 
+  function ledgerKindLabel(kind) {
+    const map = {
+      transfer_send: tr('发起转账', 'Transfer sent'),
+      transfer_receive: tr('收到转账', 'Transfer received'),
+      transfer_refund: tr('转账退回', 'Transfer refunded'),
+      red_packet_send: tr('发红包', 'Red packet sent'),
+      red_packet_claim: tr('抢红包', 'Red packet claimed'),
+      red_packet_refund: tr('红包退回', 'Red packet refunded'),
+      faucet: tr('测试入账', 'Faucet credit'),
+    };
+    return map[kind] || kind || tr('交易', 'Activity');
+  }
+
+  function formatSpotPrice(micro) {
+    const n = Number(micro || 0);
+    if (!n || n <= 0) return '';
+    const v = n / 1e6;
+    if (v >= 100) return `$${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+    if (v >= 1) return `$${v.toFixed(2)}`;
+    return `$${v.toFixed(4)}`;
+  }
+
   function renderWalletStage() {
     const balances = walletData?.balances || [];
     const balMap = {};
     for (const b of balances) balMap[b.asset] = b;
-    const totalUsd = walletData?.total_usd_formatted || '$0.00';
+    const totalUsd = walletData?.total_usd_text || walletData?.total_usd_formatted || '$0.00';
     const ledger = walletData?.ledger || [];
-    const wAddr = session.walletAddress || '';
+    const wAddr = walletData?.wallet_address || session.walletAddress || '';
     const shortAddr = wAddr.length > 12 ? `${wAddr.slice(0, 6)}…${wAddr.slice(-4)}` : wAddr;
     const coinMap = Object.fromEntries(COINS.map((c) => [c.code, c]));
     return `
@@ -1613,7 +1685,7 @@
               <div class="wallet-sub">${tr('多链数字资产余额与收支明细', 'Multi-chain balances & recent activity')}</div>
             </div>
             <div class="wallet-hdr-actions">
-              ${shortAddr ? `<button id="btn-copy-my-wallet" class="wallet-addr-pill">${esc(shortAddr)} · ${tr('复制地址', 'Copy')}</button>` : ''}
+              ${shortAddr ? `<button id="btn-copy-my-wallet" data-copy-text="${esc(wAddr)}" class="wallet-addr-pill">${esc(shortAddr)} · ${tr('复制地址', 'Copy')}</button>` : ''}
               <button id="btn-refresh-wallet" class="btn btn-secondary ${walletRefreshing ? 'spin' : ''}" style="height:30px;padding:0 12px;display:inline-flex;align-items:center;gap:6px">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
                 ${walletRefreshing ? tr('刷新中…', 'Refreshing…') : tr('刷新余额', 'Refresh')}
@@ -1632,9 +1704,15 @@
           <div class="wallet-grid">
             ${COINS.map((c) => {
               const b = balMap[c.code];
-              const amt = b?.available_formatted ?? (c.decimals <= 6 ? '0.00' : '0.0000');
-              const usd = b?.usd_formatted ?? '$0.00';
-              const spot = b?.price_formatted ? `@${b.price_formatted}` : '';
+              const amt = b?.available_text ?? b?.available_formatted ?? (c.decimals <= 6 ? '0.00' : '0.0000');
+              const usd = b?.usd_text ?? b?.usd_formatted ?? '$0.00';
+              const hasLocked = Number(b?.locked_minor || 0) > 0;
+              const spot = formatSpotPrice(b?.usd_price_micro);
+              const rightFoot = hasLocked
+                ? `<span class="coin-spot" style="color:#d97706">${tr('冻结', 'Locked')} ${esc(b?.locked_text || '')}</span>`
+                : spot
+                  ? `<span class="coin-spot">@${esc(spot)}</span>`
+                  : '';
               return `
                 <div class="coin-card">
                   <div class="coin-card-top">
@@ -1644,7 +1722,7 @@
                   <div class="coin-amount">${esc(amt)}</div>
                   <div class="coin-foot">
                     <span>≈ ${esc(usd)}</span>
-                    ${spot ? `<span class="coin-spot">${esc(spot)}</span>` : ''}
+                    ${rightFoot}
                   </div>
                 </div>`;
             }).join('')}
@@ -1660,16 +1738,18 @@
                 ? `<div style="text-align:center;color:var(--text-sub);padding:26px 0;font-size:13px">${tr('暂无收支记录 · 可在任意聊天窗口发起加密红包或转账', 'No transactions yet · Send a red packet or transfer in any chat')}</div>`
                 : ledger.slice(0, 20).map((r) => {
                     const coin = coinMap[r.asset] || COINS[0];
-                    const pos = Number(r.delta_minor ?? r.amount_minor ?? 0) > 0;
+                    const delta = Number(r.delta_available ?? r.delta_minor ?? r.amount_minor ?? 0);
+                    const pos = delta > 0;
+                    const deltaStr = r.delta_text || r.amount_formatted || String(delta);
                     return `
                       <div class="ledger-row">
                         <span class="coin-dot" style="width:24px;height:24px;font-size:11.5px;background:${coin.color}">${coin.glyph}</span>
                         <div style="flex:1;min-width:0">
-                          <div style="font-weight:500;font-size:13px">${esc(r.kind || r.reason || tr('交易', 'Activity'))}</div>
+                          <div style="font-weight:500;font-size:13px">${esc(ledgerKindLabel(r.kind))}</div>
                           <div class="stage-sub">${formatTime(r.created_time)}</div>
                         </div>
                         <div style="font-weight:600;font-family:ui-monospace,monospace;color:${pos ? '#07c160' : 'var(--text)'}">
-                          ${pos ? '+' : ''}${esc(r.amount_formatted || r.delta_minor || r.amount_minor)} ${esc(r.asset || '')}
+                          ${pos && !String(deltaStr).startsWith('+') ? '+' : ''}${esc(deltaStr)} ${esc(r.asset || '')}
                         </div>
                       </div>`;
                   }).join('')
@@ -1771,6 +1851,33 @@
             </button>
           </div>
         </div>`;
+    } else if (modal === 'open_pay' && openPayCard) {
+      if (openPayCard.kind === 'redpacket') {
+        html += `
+          <div class="modal-backdrop" id="modal-bg">
+            <div class="rp-cover-card">
+              <button id="modal-close" class="pay-close-x" style="position:absolute;top:10px;right:12px;color:rgba(255,245,225,0.8)">×</button>
+              <div style="font-size:13px;opacity:0.9">${esc(openPayCard.sender || '')} ${tr('发出的加密红包', 'sent a red packet')}</div>
+              <div style="font-size:20px;font-weight:700;margin-top:10px;line-height:1.4">${esc(openPayCard.title || '恭喜发财，大吉大利')}</div>
+              <div style="font-size:12px;opacity:0.85;margin-top:6px">${esc(openPayCard.asset || 'USDT')}</div>
+              <button id="btn-confirm-claim-rp" class="rp-open-coin">開</button>
+              <div style="font-size:11px;opacity:0.75;margin-top:8px">KChat 加密红包</div>
+            </div>
+          </div>`;
+      } else {
+        html += `
+          <div class="modal-backdrop" id="modal-bg">
+            <div class="modal" style="text-align:center">
+              <div class="pay-modal-hdr">
+                <h3 style="margin:0">${tr('加密转账详情', 'Transfer Detail')}</h3>
+                <button id="modal-close" class="pay-close-x">×</button>
+              </div>
+              <div style="font-size:28px;font-weight:700;font-family:ui-monospace,monospace;margin:16px 0 6px">${esc(openPayCard.amount || '')} ${esc(openPayCard.asset || 'USDT')}</div>
+              <div class="stage-sub" style="margin-bottom:16px">${esc(openPayCard.title || tr('来自好友的加密转账', 'Crypto transfer'))}</div>
+              <button id="btn-confirm-accept-tx" class="btn btn-gold" style="width:100%;height:38px">${tr('确认收款', 'Accept Transfer')}</button>
+            </div>
+          </div>`;
+      }
     }
     return html;
   }
@@ -1794,6 +1901,10 @@
     return `
       <div class="shell">
         <aside class="rail">
+          ${(() => {
+            const topY = navTab === 'chats' ? 68 : navTab === 'contacts' ? 114 : navTab === 'wallet' ? 160 : -1;
+            return `<div class="rail-indicator" style="top:0;transform:translateY(${topY >= 0 ? topY : 68}px);opacity:${topY >= 0 ? 1 : 0}"></div>`;
+          })()}
           <div class="rail-avatar" data-nav="settings" style="${myAv ? 'background:transparent' : `background:${avatarColor(session.nickname || session.userId)}`}" title="${esc(session.nickname)} (${esc(session.userId)})">
             ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname))}
           </div>
@@ -1811,7 +1922,7 @@
           <button id="btn-theme" class="rail-btn" title="${tr('切换浅色/深色', 'Toggle theme')}">
             ${theme === 'dark' ? MOON_SVG : SUN_SVG}
           </button>
-          <button class="rail-btn ${navTab === 'settings' ? 'active' : ''}" data-nav="settings" title="${tr('设置', 'Settings')}">
+          <button class="rail-btn static-pill ${navTab === 'settings' ? 'active' : ''}" data-nav="settings" title="${tr('设置', 'Settings')}">
             ${GEAR_SVG}
           </button>
         </aside>
@@ -2268,30 +2379,99 @@
     });
 
     document.querySelectorAll('[data-claim-rp]').forEach((el) => {
-      el.onclick = async () => {
+      el.onclick = () => {
         const pid = el.dataset.claimRp;
         if (!pid) return;
-        try {
-          await api(`/kchat/v1/pay/red-packets/${encodeURIComponent(pid)}/claim`, { method: 'POST', body: {} });
-          showToast('红包领取成功！');
-        } catch (e) {
-          showToast(e.message);
-        }
+        openPayCard = {
+          kind: 'redpacket',
+          id: pid,
+          title: el.dataset.rpGreeting || '恭喜发财，大吉大利',
+          asset: el.dataset.rpAsset || 'USDT',
+          sender: el.dataset.rpSender || '',
+        };
+        modal = 'open_pay';
+        render();
       };
     });
 
     document.querySelectorAll('[data-accept-tx]').forEach((el) => {
-      el.onclick = async () => {
+      el.onclick = () => {
         const tid = el.dataset.acceptTx;
         if (!tid) return;
+        openPayCard = {
+          kind: 'transfer',
+          id: tid,
+          amount: el.dataset.txAmount || '',
+          asset: el.dataset.txAsset || 'USDT',
+          title: el.dataset.txMemo || '',
+          sender: el.dataset.txSender || '',
+        };
+        modal = 'open_pay';
+        render();
+      };
+    });
+
+    const btnConfirmClaimRp = document.getElementById('btn-confirm-claim-rp');
+    if (btnConfirmClaimRp && openPayCard?.kind === 'redpacket') {
+      btnConfirmClaimRp.onclick = async () => {
         try {
-          await api(`/kchat/v1/pay/transfers/${encodeURIComponent(tid)}/accept`, { method: 'POST', body: {} });
-          showToast('已确认收款！');
+          await api(`/kchat/v1/pay/red-packets/${encodeURIComponent(openPayCard.id)}/claim`, { method: 'POST', body: {} });
+          modal = null;
+          openPayCard = null;
+          showToast(tr('红包领取成功！', 'Red packet claimed!'));
+          render();
         } catch (e) {
           showToast(e.message);
         }
       };
-    });
+    }
+
+    const btnConfirmAcceptTx = document.getElementById('btn-confirm-accept-tx');
+    if (btnConfirmAcceptTx && openPayCard?.kind === 'transfer') {
+      btnConfirmAcceptTx.onclick = async () => {
+        try {
+          await api(`/kchat/v1/pay/transfers/${encodeURIComponent(openPayCard.id)}/accept`, { method: 'POST', body: {} });
+          modal = null;
+          openPayCard = null;
+          showToast(tr('已确认收款！', 'Transfer accepted!'));
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    }
+
+    const msgScrollBox = document.getElementById('msg-scroll');
+    const btnJumpBottom = document.getElementById('btn-jump-bottom');
+    if (msgScrollBox && btnJumpBottom) {
+      const syncJump = () => {
+        const dist = msgScrollBox.scrollHeight - msgScrollBox.scrollTop - msgScrollBox.clientHeight;
+        btnJumpBottom.classList.toggle('visible', dist > 160);
+      };
+      msgScrollBox.onscroll = syncJump;
+      syncJump();
+      btnJumpBottom.onclick = () => {
+        msgScrollBox.scrollTo({ top: msgScrollBox.scrollHeight, behavior: 'smooth' });
+      };
+    }
+
+    const chatMsgSearch = document.getElementById('chat-msg-search');
+    if (chatMsgSearch) {
+      chatMsgSearch.oninput = () => {
+        chatSearchQuery = chatMsgSearch.value;
+        render();
+        const el = document.getElementById('chat-msg-search');
+        if (el) { el.focus(); el.setSelectionRange(chatSearchQuery.length, chatSearchQuery.length); }
+      };
+    }
+    const btnCloseChatSearch = document.getElementById('btn-close-chat-search');
+    if (btnCloseChatSearch) {
+      btnCloseChatSearch.onclick = () => { chatSearchOpen = false; chatSearchQuery = ''; render(); };
+    }
+    const btnClearReply = document.getElementById('btn-clear-reply');
+    if (btnClearReply) {
+      btnClearReply.onclick = () => { replyTarget = null; render(); };
+    }
 
     const msgInput = document.getElementById('msg-input');
     const btnSend = document.getElementById('btn-send');
@@ -2304,10 +2484,12 @@
       const doSend = async () => {
         const val = msgInput.value;
         if (!val.trim()) return;
+        const fullText = replyTarget ? `「${replyTarget.sender}: ${replyTarget.text.slice(0, 60)}」\n${val}` : val;
+        replyTarget = null;
         msgInput.value = '';
         syncSendState();
         try {
-          await sendTextMessage(val);
+          await sendTextMessage(fullText);
         } catch (e) {
           showToast(e.message);
         }
@@ -2331,12 +2513,12 @@
     });
     document.querySelectorAll('[data-quote-msg]').forEach((el) => {
       el.onclick = () => {
-        const inp = document.getElementById('msg-input');
-        if (inp) {
-          inp.value = `> ${el.dataset.quoteMsg}\n${inp.value}`;
-          inp.focus();
-          inp.dispatchEvent(new Event('input'));
-        }
+        replyTarget = {
+          sender: el.dataset.quoteSender || '',
+          text: el.dataset.quoteMsg || '',
+        };
+        render();
+        document.getElementById('msg-input')?.focus();
       };
     });
     document.querySelectorAll('[data-set-theme]').forEach((el) => {
@@ -2375,7 +2557,12 @@
     });
     const btnHdrSearch = document.getElementById('btn-header-search');
     if (btnHdrSearch) {
-      btnHdrSearch.onclick = () => document.getElementById('conv-search')?.focus();
+      btnHdrSearch.onclick = () => {
+        chatSearchOpen = !chatSearchOpen;
+        if (!chatSearchOpen) chatSearchQuery = '';
+        render();
+        if (chatSearchOpen) document.getElementById('chat-msg-search')?.focus();
+      };
     }
     const btnHdrMore = document.getElementById('btn-header-more');
     if (btnHdrMore) {
@@ -2435,6 +2622,20 @@
         }
       };
     }
+    document.querySelectorAll('[data-toggle-block]').forEach((el) => {
+      el.onclick = async () => {
+        const uid = el.dataset.toggleBlock;
+        const isBlk = blockedSet.has(uid);
+        try {
+          await api(isBlk ? '/kchat/v1/users/unblock' : '/kchat/v1/users/block', { method: 'POST', body: { user_id: uid } });
+          await refreshContacts();
+          showToast(isBlk ? tr('已取消拉黑', 'User unblocked') : tr('已拉黑该用户', 'User blocked'));
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    });
     document.querySelectorAll('[data-remove-friend]').forEach((el) => {
       el.onclick = async () => {
         const uid = el.dataset.removeFriend;
