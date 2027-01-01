@@ -1,4 +1,9 @@
 :root {
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-instant: 90ms;
+  --dur-fast: 160ms;
+  --dur-snappy: 220ms;
+  --dur-smooth: 280ms;
   --bg: #f5f5f5;
   --rail-bg: #f1f4f8;
   --rail-border: #e2e7ef;
@@ -51,6 +56,17 @@
   --bubble-in-text: #f3f4f6;
   --shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
 }
+
+/* Exact 6 Desktop Accent Themes from src/interfaces/theme.k */
+[data-accent="blue"] { --accent: #336fff; --accent-hover: #285fee; --on-accent: #ffffff; --bubble-out: #336fff; --bubble-out-text: #ffffff; }
+[data-accent="violet"] { --accent: #7142b6; --accent-hover: #5f3799; --on-accent: #ffffff; --bubble-out: #7142b6; --bubble-out-text: #ffffff; }
+[data-theme="dark"][data-accent="violet"] { --accent: #6d4aff; --accent-hover: #5e3ce8; --bubble-out: #6d4aff; }
+[data-accent="teal"] { --accent: #08776d; --accent-hover: #06645c; --on-accent: #ffffff; --bubble-out: #08776d; --bubble-out-text: #ffffff; }
+[data-theme="dark"][data-accent="teal"] { --accent: #0b7c71; --accent-hover: #096b61; --bubble-out: #0b7c71; }
+[data-accent="rose"] { --accent: #b93c67; --accent-hover: #9d3257; --on-accent: #ffffff; --bubble-out: #b93c67; --bubble-out-text: #ffffff; }
+[data-theme="dark"][data-accent="rose"] { --accent: #c73869; --accent-hover: #b02e5b; --bubble-out: #c73869; }
+[data-accent="amber"] { --accent: #955a08; --accent-hover: #7c4b07; --on-accent: #ffffff; --bubble-out: #955a08; --bubble-out-text: #ffffff; }
+[data-theme="dark"][data-accent="amber"] { --accent: #a6600a; --accent-hover: #8f5208; --bubble-out: #a6600a; }
 
 * {
   box-sizing: border-box;
@@ -1931,17 +1947,215 @@ html, body, #app {
   font-size: 13px;
 }
 
+/* ---- KUI Critically Damped Motion Keyframes (from src/interfaces/motion.k) ---- */
+@keyframes kuiFadeUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes kuiPopover {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes kuiModal {
+  from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes kuiBackdrop {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes kuiDrawerRight {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes kuiToastIn {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.rail-btn:active,
+.plus-btn:active,
+.icon-btn:active,
+.composer-icon-btn:active,
+.send-btn:active,
+.btn:active,
+.pay-asset-pill:active,
+.wallet-addr-pill:active {
+  transform: scale(0.96);
+  transition: transform var(--dur-instant) var(--ease-spring);
+}
+
+.msg-row {
+  animation: kuiFadeUp var(--dur-fast) var(--ease-spring) both;
+}
+
+.quick-menu {
+  animation: kuiPopover var(--dur-snappy) var(--ease-spring) both;
+}
+
+.modal-backdrop {
+  animation: kuiBackdrop var(--dur-fast) ease-out both;
+}
+
+.modal {
+  animation: kuiModal var(--dur-smooth) var(--ease-spring) both;
+}
+
+.wallet-inner > *,
+.settings-section,
+.profile-card {
+  animation: kuiFadeUp var(--dur-fast) var(--ease-spring) both;
+}
+
+/* Emoji Popover (Desktop face_panel style) */
+.emoji-popover {
+  position: absolute;
+  bottom: 52px;
+  left: 10px;
+  width: 272px;
+  padding: 10px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  z-index: 42;
+  animation: kuiPopover var(--dur-snappy) var(--ease-spring) both;
+}
+
+.emoji-cell {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--dur-fast) ease, transform var(--dur-instant) var(--ease-spring);
+}
+
+.emoji-cell:hover {
+  background: var(--surface-hover);
+  transform: scale(1.14);
+}
+
+/* Right-side Chat Info Inspector Drawer */
+.chat-body-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat-main-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: relative;
+}
+
+.chat-drawer {
+  width: 256px;
+  border-left: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  animation: kuiDrawerRight var(--dur-smooth) var(--ease-spring) both;
+}
+
+/* Accent Color Swatches in Settings -> Appearance */
+.accent-swatches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.accent-swatch {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) ease, transform var(--dur-instant) var(--ease-spring);
+}
+
+.accent-swatch.active {
+  border-color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.accent-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+}
+
+/* Thin Overlay Scrollbars matching Desktop ScrollSlot */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.24);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.44);
+}
+
+/* Desktop Top-Right Floating Toast (from ui.k:8185-8194) */
 .toast {
   position: fixed;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(17, 24, 39, 0.92);
-  color: #fff;
-  padding: 8px 16px;
-  border-radius: 999px;
-  font-size: 13px;
+  top: 58px;
+  right: 16px;
+  left: auto;
+  transform: none;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
   z-index: 100;
+  animation: kuiToastIn var(--dur-snappy) var(--ease-spring) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media (max-width: 720px) {

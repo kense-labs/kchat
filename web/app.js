@@ -41,6 +41,20 @@
 
   let session = loadSession();
   let theme = localStorage.getItem(THEME_KEY) || 'light';
+  let accent = localStorage.getItem('kchat_web_accent_v1') || 'neutral'; // neutral | blue | violet | teal | rose | amber
+  const ACCENT_OPTS = [
+    { id: 'neutral', color: '#1a1a1a', zh: '墨黑', en: 'Ink' },
+    { id: 'blue', color: '#336fff', zh: '蓝色', en: 'Blue' },
+    { id: 'violet', color: '#7142b6', zh: '紫色', en: 'Violet' },
+    { id: 'teal', color: '#08776d', zh: '青色', en: 'Teal' },
+    { id: 'rose', color: '#b93c67', zh: '玫红', en: 'Rose' },
+    { id: 'amber', color: '#955a08', zh: '琥珀', en: 'Amber' },
+  ];
+  const QUICK_EMOJIS = ['👍', '😂', '❤️', '🔥', '🎉', '👏', '🙏', '😊', '😁', '😍', '🤔', '😎', '😭', '😅', '😮', '🤝', '👌', '💪', '🚀', '✨', '💯', '🧧', '💰', '💎', '✅', '⚡', '🌟', '🥳'];
+  let emojiOpen = false;
+  let inspectorOpen = false;
+  let editingRemark = false;
+  let confirmRemoveFriend = '';
   let navTab = 'chats'; // chats | contacts | wallet
   let filterTab = 'all'; // all | unread | groups
   let searchQuery = '';
@@ -150,9 +164,11 @@
 
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('data-accent', accent);
     document.documentElement.setAttribute('lang', lang === 'fa' ? 'fa' : lang === 'en' ? 'en' : 'zh-CN');
     document.documentElement.setAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr');
     localStorage.setItem(THEME_KEY, theme);
+    localStorage.setItem('kchat_web_accent_v1', accent);
   }
 
   function esc(s) {
@@ -1108,8 +1124,27 @@
     }
     const title = resolveConvName(activeConv);
     const subText = activeConv.channel_type === 2
-      ? `${activeConv.member_count || ''} ${tr('人群聊', 'members')}`.trim()
-      : `<span class="presence-dot"></span>${tr('离线', 'Offline')}`;
+      ? `${activeConv.member_count || ''} ${tr('位成员', 'members')}`.trim()
+      : tr('单聊', 'Direct chat');
+    const drawerHtml = inspectorOpen
+      ? `<aside class="chat-drawer">
+          <div style="display:flex;align-items:center;gap:12px">
+            ${renderAvatarHtml(activeConv.target_id, title, activeConv.avatar, activeConv.channel_type === 2, 'width:44px;height:44px;border-radius:9px;')}
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:600;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</div>
+              <div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(activeConv.target_id)}</div>
+            </div>
+          </div>
+          <div style="height:1px;background:var(--border)"></div>
+          <button class="btn btn-secondary" id="drawer-copy-id" style="width:100%">${tr('复制会话 ID', 'Copy ID')}</button>
+          <button class="btn btn-secondary" id="drawer-open-pay" style="width:100%">${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</button>
+          ${
+            activeConv.channel_type === 1
+              ? `<button class="btn btn-secondary" id="drawer-view-profile" style="width:100%">${tr('在通讯录中查看资料', 'View in Contacts')}</button>`
+              : ''
+          }
+        </aside>`
+      : '';
     return `
       <div class="stage-header">
         <div>
@@ -1118,37 +1153,46 @@
         </div>
         <div class="header-actions">
           <button id="btn-back-list" class="btn btn-secondary" style="display:none">${tr('返回', 'Back')}</button>
-          <button class="icon-btn" id="btn-header-search" title="${tr('搜索聊天记录', 'Search messages')}">
+          <button class="icon-btn" id="btn-header-search" title="${tr('搜索会话', 'Search chats')}">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           </button>
-          <button class="icon-btn" id="btn-header-more" title="${tr('会话详情', 'Chat info')}">
+          <button class="icon-btn ${inspectorOpen ? 'active' : ''}" id="btn-header-more" title="${tr('会话详情', 'Chat info')}">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
           </button>
         </div>
       </div>
-      <div id="msg-scroll" class="messages-scroll">
-        ${messages.length ? messages.map((m, i, a) => renderMessageBubble(m, i, a)).join('') : `<div class="empty-state"><div>${tr('暂无消息，发一句打个招呼吧', 'No messages yet')}</div></div>`}
-      </div>
-      <div class="composer-wrap">
-        <div class="composer-card">
-          <textarea id="msg-input" class="composer-input" placeholder="${tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…')}"></textarea>
-          <div class="composer-bar">
-            <div class="composer-icons">
-              <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
-              </button>
-              <button id="btn-tool-file" class="composer-icon-btn" title="${tr('发送文件', 'File')}">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-              </button>
-              <button id="btn-open-pay" class="composer-icon-btn" title="${tr('发加密红包 / 转账', 'Red Packet / Transfer')}">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
-              </button>
-            </div>
-            <div class="composer-right">
-              <button id="btn-send" class="send-btn">${tr('发送', 'Send')}</button>
+      <div class="chat-body-split">
+        <div class="chat-main-col">
+          <div id="msg-scroll" class="messages-scroll">
+            ${messages.length ? messages.map((m, i, a) => renderMessageBubble(m, i, a)).join('') : `<div class="empty-state"><div>${tr('暂无消息，发一句打个招呼吧', 'No messages yet')}</div></div>`}
+          </div>
+          <div class="composer-wrap" style="position:relative">
+            ${
+              emojiOpen
+                ? `<div class="emoji-popover" id="emoji-popover">
+                    ${QUICK_EMOJIS.map((em) => `<button class="emoji-cell" data-insert-emoji="${em}">${em}</button>`).join('')}
+                  </div>`
+                : ''
+            }
+            <div class="composer-card">
+              <textarea id="msg-input" class="composer-input" placeholder="${sendWithCtrlEnter ? tr('输入消息，按 Ctrl / ⌘ + Enter 发送', 'Type a message…') : tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…')}"></textarea>
+              <div class="composer-bar">
+                <div class="composer-icons">
+                  <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                  </button>
+                  <button id="btn-open-pay" class="composer-icon-btn" title="${tr('发加密红包 / 转账', 'Red Packet / Transfer')}">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+                  </button>
+                </div>
+                <div class="composer-right">
+                  <button id="btn-send" class="send-btn">${tr('发送', 'Send')}</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
+        ${drawerHtml}
       </div>`;
   }
 
@@ -1157,17 +1201,15 @@
     const shortWallet = session.walletAddress
       ? `${session.walletAddress.slice(0, 6)}…${session.walletAddress.slice(-4)}`
       : `ID ${session.userId}`;
-    const CAT_TITLES = [
-      tr('个人资料', 'Profile'),
-      tr('安全与设备', 'Security & Devices'),
-      tr('外观', 'Appearance'),
-      tr('快捷键', 'Shortcuts'),
-      tr('通知与隐私', 'Notifications & Privacy'),
-      tr('网络与存储', 'Network & Storage'),
-      tr('语言与翻译', 'Language & Translation'),
-      tr('语音与音频', 'Voice & Audio'),
-      tr('关于 KChat', 'About KChat'),
-    ];
+    if (![0, 1, 2, 3, 6, 8].includes(settingsPage)) settingsPage = 0;
+    const CAT_TITLES = {
+      0: tr('个人资料', 'Profile'),
+      1: tr('安全与设备', 'Security & Devices'),
+      2: tr('外观', 'Appearance'),
+      3: tr('快捷键', 'Shortcuts'),
+      6: tr('语言与翻译', 'Language & Translation'),
+      8: tr('关于 KChat', 'About KChat'),
+    };
     const renderNavBtn = (id, icon) => `
       <button class="settings-cat-btn ${settingsPage === id ? 'active' : ''}" data-settings-page="${id}">
         <span style="display:inline-flex;opacity:0.78">${icon}</span>
@@ -1224,6 +1266,17 @@
             </div>
             <span class="coin-net-tag">EIP-191</span>
           </div>
+          ${
+            localWallet
+              ? `<div class="settings-row">
+                  <div>
+                    <div style="font-weight:500">${tr('清除浏览器本机密钥', 'Clear browser local wallet')}</div>
+                    <div class="stage-sub">${tr('移除保存在当前浏览器中的加密密钥，不影响 .kcb 备份文件。', 'Remove encrypted key from this browser.')}</div>
+                  </div>
+                  <button id="btn-clear-local-wallet" class="btn btn-danger">${tr('清除', 'Clear')}</button>
+                </div>`
+              : ''
+          }
         </div>`;
     } else if (settingsPage === 2) {
       bodyHtml = `
@@ -1237,6 +1290,19 @@
             <div class="seg-group">
               <button class="seg-btn ${theme === 'light' ? 'active' : ''}" data-set-theme="light">${tr('浅色', 'Light')}</button>
               <button class="seg-btn ${theme === 'dark' ? 'active' : ''}" data-set-theme="dark">${tr('深色', 'Dark')}</button>
+            </div>
+          </div>
+          <div class="settings-row" style="flex-direction:column;align-items:flex-start;gap:10px">
+            <div>
+              <div style="font-weight:500">${tr('强调色', 'Accent color')}</div>
+              <div class="stage-sub">${tr('与桌面端 6 款强调色一致，实时应用于气泡与主按钮。', 'Matches Desktop 6 accent palettes.')}</div>
+            </div>
+            <div class="accent-swatches">
+              ${ACCENT_OPTS.map((a) => `
+                <button class="accent-swatch ${accent === a.id ? 'active' : ''}" data-set-accent="${a.id}">
+                  <span class="accent-dot" style="background:${a.color}"></span>
+                  <span>${lang === 'en' ? a.en : a.zh}</span>
+                </button>`).join('')}
             </div>
           </div>
         </div>`;
@@ -1269,7 +1335,7 @@
             </div>
           </div>
         </div>`;
-    } else if (settingsPage === 8) {
+    } else {
       bodyHtml = `
         <div class="settings-sec-title">${tr('关于 KChat', 'About KChat')}</div>
         <div class="card-box">
@@ -1279,18 +1345,6 @@
               <div class="stage-sub">v0.2.35 · Kense OS Zeron UI · ${esc(window.location.origin)}</div>
             </div>
             <a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer" class="btn btn-secondary" style="text-decoration:none">GitHub Releases</a>
-          </div>
-        </div>`;
-    } else {
-      bodyHtml = `
-        <div class="settings-sec-title">${CAT_TITLES[settingsPage]}</div>
-        <div class="card-box">
-          <div class="settings-row">
-            <div>
-              <div style="font-weight:500">${CAT_TITLES[settingsPage]}</div>
-              <div class="stage-sub">${tr('网页端采用服务端同步配置，完整本地硬件/缓存项可在 KChat 桌面端管理。', 'Synced from server; local hardware preferences live in KChat Desktop.')}</div>
-            </div>
-            <span class="coin-net-tag">${tr('已同步', 'Synced')}</span>
           </div>
         </div>`;
     }
@@ -1306,11 +1360,8 @@
             <div class="settings-group-lbl">${tr('偏好设置', 'Preferences')}</div>
             ${renderNavBtn(2, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>')}
             ${renderNavBtn(6, GLOBE_SVG)}
-            ${renderNavBtn(7, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>')}
-            ${renderNavBtn(4, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>')}
             ${renderNavBtn(3, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 16h8"/></svg>')}
             <div class="settings-group-lbl">${tr('系统', 'System')}</div>
-            ${renderNavBtn(5, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>')}
             ${renderNavBtn(8, '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>')}
           </div>
         </aside>
@@ -1386,6 +1437,7 @@
       const f = friends.find((x) => x.user_id === selectedContact.id);
       if (f) {
         const disp = f.display_name || f.nickname || f.user_id;
+        const isConfRm = confirmRemoveFriend === f.user_id;
         rightHtml = `
           <div class="dir-detail-center">
             <div class="profile-card">
@@ -1394,22 +1446,38 @@
                 <div style="flex:1;min-width:0">
                   <div style="font-size:17px;font-weight:700">${esc(disp)}</div>
                   ${f.display_name && f.nickname && f.display_name !== f.nickname ? `<div class="stage-sub">${tr('昵称：', 'Nickname: ')}${esc(f.nickname)}</div>` : ''}
-                  <div class="stage-sub" style="font-family:ui-monospace,monospace;margin-top:3px">ID: ${esc(f.user_id)}</div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-top:4px">
+                    <span class="stage-sub" style="font-family:ui-monospace,monospace">ID: ${esc(f.user_id)}</span>
+                    <button class="btn btn-secondary" style="height:22px;padding:0 7px;font-size:11px" data-copy-text="${esc(f.user_id)}">${tr('复制', 'Copy')}</button>
+                  </div>
                 </div>
               </div>
               <div style="height:1px;background:var(--border)"></div>
-              <div class="profile-row">
-                <div class="profile-row-lbl">${tr('备注', 'Remark')}</div>
-                <div style="font-weight:500">${esc(f.display_name || tr('未设置', 'Not set'))}</div>
-              </div>
-              <div class="profile-row">
-                <div class="profile-row-lbl">${tr('状态', 'Status')}</div>
-                <div style="display:flex;align-items:center;gap:6px"><span class="presence-dot"></span><span>${tr('离线', 'Offline')}</span></div>
-              </div>
+              ${
+                editingRemark
+                  ? `<div style="padding:12px 0;display:flex;flex-direction:column;gap:8px">
+                      <input id="remark-input" class="search-input" style="padding-left:10px" value="${esc(f.display_name || '')}" placeholder="${tr('备注名（仅自己可见）', 'Private remark')}" />
+                      <div style="display:flex;justify-content:flex-end;gap:6px">
+                        <button id="btn-remark-cancel" class="btn btn-secondary">${tr('取消', 'Cancel')}</button>
+                        <button id="btn-remark-save" class="btn btn-primary" data-remark-uid="${esc(f.user_id)}">${tr('保存', 'Save')}</button>
+                      </div>
+                    </div>`
+                  : `<div class="profile-row">
+                      <div class="profile-row-lbl">${tr('备注', 'Remark')}</div>
+                      <button id="btn-remark-edit" style="border:none;background:transparent;color:var(--accent);font-size:13px;cursor:pointer;padding:2px 4px;font-weight:500">
+                        ${esc(f.display_name || tr('设置备注', 'Set remark'))} ›
+                      </button>
+                    </div>`
+              }
               <div style="height:1px;background:var(--border)"></div>
               <div class="profile-actions">
                 <button class="btn btn-primary" data-start-chat="${esc(f.user_id)}" data-chat-type="1" data-chat-name="${esc(disp)}">${tr('发消息', 'Message')}</button>
                 <button class="btn btn-secondary" id="btn-open-create-group">${tr('发起群聊', 'New group')}</button>
+              </div>
+              <div class="profile-danger-row">
+                <button class="profile-danger-btn danger" data-remove-friend="${esc(f.user_id)}">
+                  ${isConfRm ? tr('确认删除好友', 'Confirm removal') : tr('删除好友', 'Remove contact')}
+                </button>
               </div>
             </div>
           </div>`;
@@ -1746,9 +1814,6 @@
                   <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">${tr('未读', 'Unread')}</button>
                   <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">${tr('群聊', 'Groups')}</button>
                   <button class="filter-tab ${filterTab === 'pinned' ? 'active' : ''}" data-filter="pinned">${tr('置顶', 'Pinned')}</button>
-                  <span class="filter-bookmark" title="${tr('收藏', 'Bookmarks')}">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-                  </span>
                 </div>
                 <div class="list-scroll">
                   ${
@@ -2249,19 +2314,25 @@
     });
     const btnEmoji = document.getElementById('btn-tool-emoji');
     if (btnEmoji) {
-      btnEmoji.onclick = () => {
+      btnEmoji.onclick = (ev) => {
+        ev.stopPropagation();
+        emojiOpen = !emojiOpen;
+        render();
+      };
+    }
+    document.querySelectorAll('[data-insert-emoji]').forEach((el) => {
+      el.onclick = () => {
+        const em = el.dataset.insertEmoji || '';
+        emojiOpen = false;
+        render();
         const inp = document.getElementById('msg-input');
         if (inp) {
-          inp.value += '👍';
+          inp.value += em;
           inp.focus();
           inp.dispatchEvent(new Event('input'));
         }
       };
-    }
-    const btnFile = document.getElementById('btn-tool-file');
-    if (btnFile) {
-      btnFile.onclick = () => showToast(tr('文件上传即将支持，请在桌面端发送大文件', 'File upload coming soon on Web'));
-    }
+    });
     const btnHdrSearch = document.getElementById('btn-header-search');
     if (btnHdrSearch) {
       btnHdrSearch.onclick = () => document.getElementById('conv-search')?.focus();
@@ -2269,7 +2340,87 @@
     const btnHdrMore = document.getElementById('btn-header-more');
     if (btnHdrMore) {
       btnHdrMore.onclick = () => {
-        if (activeConv) showToast(`${resolveConvName(activeConv)} (${activeConv.target_id})`);
+        inspectorOpen = !inspectorOpen;
+        render();
+      };
+    }
+    const drCopyId = document.getElementById('drawer-copy-id');
+    if (drCopyId && activeConv) {
+      drCopyId.onclick = () => navigator.clipboard?.writeText(activeConv.target_id).then(() => showToast(tr('已复制 ID', 'ID copied'))).catch(() => {});
+    }
+    const drPay = document.getElementById('drawer-open-pay');
+    if (drPay) {
+      drPay.onclick = () => { modal = 'pay'; if (!walletData) refreshWallet(); render(); };
+    }
+    const drProfile = document.getElementById('drawer-view-profile');
+    if (drProfile && activeConv) {
+      drProfile.onclick = () => {
+        inspectorOpen = false;
+        navTab = 'contacts';
+        contactsTab = 'friends';
+        selectedContact = { kind: 'friend', id: activeConv.target_id };
+        render();
+      };
+    }
+    document.querySelectorAll('[data-set-accent]').forEach((el) => {
+      el.onclick = () => {
+        accent = el.dataset.setAccent || 'neutral';
+        render();
+      };
+    });
+    document.querySelectorAll('[data-copy-text]').forEach((el) => {
+      el.onclick = () => navigator.clipboard?.writeText(el.dataset.copyText || '').then(() => showToast(tr('已复制', 'Copied'))).catch(() => {});
+    });
+    const btnRemarkEdit = document.getElementById('btn-remark-edit');
+    if (btnRemarkEdit) {
+      btnRemarkEdit.onclick = () => { editingRemark = true; render(); document.getElementById('remark-input')?.focus(); };
+    }
+    const btnRemarkCancel = document.getElementById('btn-remark-cancel');
+    if (btnRemarkCancel) {
+      btnRemarkCancel.onclick = () => { editingRemark = false; render(); };
+    }
+    const btnRemarkSave = document.getElementById('btn-remark-save');
+    if (btnRemarkSave) {
+      btnRemarkSave.onclick = async () => {
+        const uid = btnRemarkSave.dataset.remarkUid;
+        const note = document.getElementById('remark-input')?.value.trim() || '';
+        try {
+          await api('/kchat/v1/friends/setdisplayname', { method: 'POST', body: { friend_id: uid, friend_display_name: note } });
+          editingRemark = false;
+          await refreshContacts();
+          showToast(tr('备注已保存', 'Remark saved'));
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    }
+    document.querySelectorAll('[data-remove-friend]').forEach((el) => {
+      el.onclick = async () => {
+        const uid = el.dataset.removeFriend;
+        if (confirmRemoveFriend !== uid) {
+          confirmRemoveFriend = uid;
+          render();
+          return;
+        }
+        try {
+          await api('/kchat/v1/friends/del', { method: 'POST', body: { friend_ids: [uid] } });
+          confirmRemoveFriend = '';
+          selectedContact = null;
+          await refreshContacts();
+          showToast(tr('已删除好友', 'Contact removed'));
+          render();
+        } catch (e) {
+          showToast(e.message);
+        }
+      };
+    });
+    const btnClearLocal = document.getElementById('btn-clear-local-wallet');
+    if (btnClearLocal) {
+      btnClearLocal.onclick = () => {
+        saveLocalWallet(null);
+        showToast(tr('已清除浏览器本机密钥', 'Local browser wallet cleared'));
+        render();
       };
     }
 
