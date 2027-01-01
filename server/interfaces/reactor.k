@@ -34,7 +34,7 @@ fn serve<OnStep>(host: const u8[:], port: i32, tick_interval_ms: i32) -> i32 {
         max_body_bytes: 52428800,
         keepalive_enabled: true,
         keepalive_max_requests: 0,
-        keepalive_timeout_ms: 5000,
+        keepalive_timeout_ms: 60000,
         ..
     };
     var drain_scfg = scfg;

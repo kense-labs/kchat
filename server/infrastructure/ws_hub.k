@@ -37,6 +37,7 @@ struct WsConn {
     server_idx:     i32 = 0,
     last_active_ms: i64 = 0,
     last_ping_ms:   i64 = 0,
+    ping_fails:     i32 = 0,
     rx_off:         i64 = 0,
     rx_len:         i64 = 0,
 }
@@ -45,6 +46,8 @@ root struct KChatWsHub {
     cache: redis_cache::Client = redis_cache::Client { .. },
     conns:      WsConn[>..<] = [],
     rx_arena:   u8[>..] = [],
+    rx_chunk:   u8[>..] = [],
+    rx_work:    u8[>..] = [],
     total_msgs: i64 = 0,
     total_conn: i64 = 0,
 }
@@ -1744,9 +1747,9 @@ fn handle_im_frame(hub: KChatWsHub&, db: const kboot_orm::Db&, idx: i64, raw_pay
 }
 
 // Non-blocking poll of all active WebSocket connections (called on every 5ms reactor tick).
+// Reuses hub.rx_chunk / hub.rx_work scratch buffers for zero per-tick heap allocations.
 fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
-    var chunk: u8[>..] = [];
-    var work: u8[>..] = [];
+    if hub.conns.len == 0 { return; }
     var frame = ws::Frame { .. };
     var need_compact = false;
 
@@ -1759,8 +1762,8 @@ fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
             continue;
         }
 
-        chunk.clear();
-        let n = net::read_some(fd, chunk, 65536);
+        hub.rx_chunk.clear();
+        let n = net::read_some(fd, hub.rx_chunk, 65536);
         if n == 0 || n == -1 {
             disconnect_slot(hub, db, i);
             need_compact = true;
@@ -1768,20 +1771,21 @@ fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
         }
         if n > 0 {
             hub.conns[i].last_active_ms = now_ms;
-            work.clear();
+            hub.conns[i].ping_fails = 0;
+            hub.rx_work.clear();
             if hub.conns[i].rx_len > 0 {
                 let off = hub.conns[i].rx_off;
                 let len = hub.conns[i].rx_len;
-                work.append(hub.rx_arena[off..off + len]);
+                hub.rx_work.append(hub.rx_arena[off..off + len]);
                 hub.conns[i].rx_off = 0;
                 hub.conns[i].rx_len = 0;
                 need_compact = true;
             }
-            work.append(chunk[..]);
+            hub.rx_work.append(hub.rx_chunk[..]);
 
             var pos: i64 = 0;
-            while pos < work.len && hub.conns[i].active {
-                let rc = ws::decode_frame(work[pos..], 4194304, frame);
+            while pos < hub.rx_work.len && hub.conns[i].active {
+                let rc = ws::decode_frame(hub.rx_work[pos..], 4194304, frame);
                 if rc == 0 { break; }
                 if rc < 0 {
                     disconnect_slot(hub, db, i);
@@ -1804,11 +1808,11 @@ fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
                     handle_im_frame(hub, db, i, frame.payload[..]);
                 }
             }
-            if hub.conns[i].active && pos < work.len {
-                let rem = work.len - pos;
+            if hub.conns[i].active && pos < hub.rx_work.len {
+                let rem = hub.rx_work.len - pos;
                 hub.conns[i].rx_off = hub.rx_arena.len;
                 hub.conns[i].rx_len = rem;
-                hub.rx_arena.append(work[pos..]);
+                hub.rx_arena.append(hub.rx_work[pos..]);
             }
         } else if now_ms - hub.conns[i].last_active_ms > 300000 {
             // 5-minute idle timeout for KChat connections
@@ -1819,8 +1823,13 @@ fn poll_all(hub: KChatWsHub&, db: const kboot_orm::Db&, now_ms: i64) {
             var ping_f: u8[>..] = [];
             kboot_realtime::ws_encode_frame(kboot_realtime::WS_OP_PING, "", ping_f);
             if !net::write_all(fd, ping_f[..]) {
-                disconnect_slot(hub, db, i);
-                need_compact = true;
+                hub.conns[i].ping_fails += 1;
+                if hub.conns[i].ping_fails >= 2 {
+                    disconnect_slot(hub, db, i);
+                    need_compact = true;
+                }
+            } else {
+                hub.conns[i].ping_fails = 0;
             }
         }
     }

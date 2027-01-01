@@ -352,8 +352,15 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
         let fname = rest[sl + 1..];
         var cdir: u8[>..] = [];
         var rel: u8[>..] = [];
+        var redir: u8[>..] = [];
         var uerr: u8[>..] = [];
-        let st_code = update_proxy::ensure_asset_cached(tag, fname, cdir, rel, uerr);
+        let st_code = update_proxy::resolve_asset_nonblocking(tag, fname, cdir, rel, redir, uerr);
+        if st_code == 302 && redir.len > 0 {
+            kboot_http::resp_set_header(resp, "Location", redir[..]);
+            kboot_http::resp_set_header(resp, "Cache-Control", "no-store");
+            kboot_http::resp_empty(resp, 302);
+            return;
+        }
         if st_code != 200 {
             http_envelope::err_json(resp, st_code, 18504, if uerr.len > 0 { uerr[..] } else { "update asset unavailable" });
             return;

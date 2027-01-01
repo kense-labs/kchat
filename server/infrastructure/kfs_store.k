@@ -270,7 +270,7 @@ fn remote_request(method: const u8[:], key: const u8[:], body: const u8[:], cont
     req.method.append(method);
     req.url.append(url[..]);
     req.allow_private = true;
-    req.connect_timeout_ms = 5000;
+    req.connect_timeout_ms = 2000;
     req.timeout_ms = 15000;
     req.max_response_bytes = MAX_OBJECT_BYTES;
     req.headers.append(headers[..]);

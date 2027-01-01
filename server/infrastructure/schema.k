@@ -157,6 +157,8 @@ fn migrate_all(db: const kboot_orm::Db&) -> kboot_ddd::DomainError {
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_pay_nonces_time ON pay_nonces(created_time)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_msg_exts_app_msg ON msg_exts(app_key, msg_id)");
     let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_user_msg_reads_app_msg ON user_msg_reads(app_key, msg_id)");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_sessions_auth_lookup ON user_sessions(app_key, user_id, session_id, token_hash) WHERE revoked = 0");
+    let _ = kboot_orm::db_exec(db, "CREATE INDEX IF NOT EXISTS idx_conv_user_target_type ON conversations(app_key, user_id, target_id, channel_type)");
 
     let now = kboot_ddd::now_ms();
 

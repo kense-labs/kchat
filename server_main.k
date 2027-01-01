@@ -18,6 +18,7 @@ import server.infrastructure.directory_cache;
 import server.infrastructure.kfs_store;
 import server.infrastructure.pay_repo;
 import server.infrastructure.price_cache;
+import server.infrastructure.update_proxy;
 import server.interfaces.reactor;
 import server.interfaces.nav_gateway;
 import server.interfaces.api_gateway;
@@ -134,6 +135,7 @@ fn main() {
         write_stdout(str("[kchat-connect] listening on http://", host[..], ":", port,
                          " (ws=/kchat/ws, api=/kchat/v1/*, files=/kchat/files/*)\n"));
         price_cache::start_background_fetcher();
+        update_proxy::start_background_worker();
         var last_pay_sweep_ms: i64 = 0;
         let rc = reactor::serve(host[..], port, 5) { is_tick, req, resp, now =>
             if is_tick {

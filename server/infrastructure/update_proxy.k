@@ -7,6 +7,7 @@ namespace update_proxy;
 import std;
 import os;
 import time;
+import channel;
 import json;
 import http.client;
 import kboot_ddd;
@@ -15,6 +16,68 @@ import server.domain.json_codec;
 const CACHE_TTL_MS: i64 = 60000;
 const LOCK_STALE_MS: i64 = 180000;
 const MAX_CACHED_TAGS: i64 = 3;
+
+struct UpdateJob {
+    kind:  i32      = 0, // 1=refresh_meta, 2=cache_asset
+    tag:   u8[..48] = "",
+    fname: u8[..128] = "",
+}
+
+var g_upd_ch:               channel::Channel<UpdateJob> = channel::Channel<UpdateJob> { .. };
+var g_upd_started:          bool                        = false;
+var g_upd_meta_enqueued_ms: i64                         = 0;
+
+fn copy_fixed48(dst: u8[..48]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 48 { 48 } else { src.len };
+    dst.append(src[..n]);
+}
+
+fn copy_fixed128(dst: u8[..128]&, src: const u8[:]) {
+    dst.clear();
+    let n = if src.len > 128 { 128 } else { src.len };
+    dst.append(src[..n]);
+}
+
+thread_fn update_worker(ch: channel::Channel<UpdateJob>) {
+    var cdir: u8[>..] = [];
+    var raw: u8[>..] = [];
+    var rel: u8[>..] = [];
+    var err: u8[>..] = [];
+    while true {
+        let job, st = channel::try_recv<UpdateJob>(ch);
+        if st == 0 { sleep_ms(200); continue; }
+        if st < 0 { break; }
+        if job.kind == 1 {
+            resolve_cache_dir(cdir);
+            let _ = load_or_refresh_upstream(cdir[..], true, raw, err);
+        } else if job.kind == 2 && job.tag.len > 0 && job.fname.len > 0 {
+            let _ = ensure_asset_cached(job.tag[..], job.fname[..], cdir, rel, err);
+        }
+    }
+}
+
+fn start_background_worker() {
+    if g_upd_started { return; }
+    g_upd_ch = channel::open<UpdateJob>(16);
+    let _ = thread_spawn(update_worker, g_upd_ch);
+    g_upd_started = true;
+}
+
+fn enqueue_meta_refresh(now: i64) {
+    if !g_upd_started { return; }
+    if g_upd_meta_enqueued_ms > 0 && (now - g_upd_meta_enqueued_ms) < 30000 { return; }
+    g_upd_meta_enqueued_ms = now;
+    let _ = channel::try_send<UpdateJob>(g_upd_ch, UpdateJob { kind: 1, .. });
+}
+
+fn enqueue_asset_cache(tag: const u8[:], fname: const u8[:]) {
+    if !g_upd_started { return; }
+    var job = UpdateJob { kind: 2, .. };
+    copy_fixed48(job.tag, tag);
+    copy_fixed128(job.fname, fname);
+    let _ = channel::try_send<UpdateJob>(g_upd_ch, job);
+}
 const MAX_META_BYTES: i64 = 2097152;
 const MAX_ASSET_BYTES: i64 = 67108864;
 
@@ -170,8 +233,14 @@ fn load_or_refresh_upstream(cache_dir: const u8[:], force_refresh: bool, raw_out
             cached_ts = parse_i64_dec(ts_raw[..]);
         }
     }
-    if !force_refresh && has_cached && cached_ts > 0 && (now - cached_ts) >= 0 && (now - cached_ts) < CACHE_TTL_MS {
-        if read_file(meta_path[..], raw_out) && raw_out.len > 10 { return true; }
+    if !force_refresh && has_cached {
+        if read_file(meta_path[..], raw_out) && raw_out.len > 10 {
+            // Stale-while-revalidate: never block the WebSocket/HTTP reactor waiting on GitHub API.
+            if cached_ts <= 0 || (now - cached_ts) < 0 || (now - cached_ts) >= CACHE_TTL_MS {
+                enqueue_meta_refresh(now);
+            }
+            return true;
+        }
         raw_out.clear();
     }
 
@@ -192,7 +261,8 @@ fn load_or_refresh_upstream(cache_dir: const u8[:], force_refresh: bool, raw_out
     }
 
     var fetched: u8[>..] = [];
-    if http_get_gh(up_url[..], "application/vnd.github+json", tok[..], MAX_META_BYTES, 15000, fetched, err) && fetched.len > 10 {
+    let meta_timeout: i32 = if force_refresh { 15000 } else { 4000 };
+    if http_get_gh(up_url[..], "application/vnd.github+json", tok[..], MAX_META_BYTES, meta_timeout, fetched, err) && fetched.len > 10 {
         let _ = write_file_atomic(meta_path[..], fetched[..]);
         var ts_s: u8[>..] = [];
         format(ts_s, now);
@@ -489,4 +559,50 @@ fn ensure_asset_cached(tag: const u8[:], filename: const u8[:],
     }
     let _ = prune_old_tag_caches(cache_dir_out[..], tag, MAX_CACHED_TAGS);
     return 200;
+}
+
+// Non-blocking asset resolution for the connect reactor:
+// - 200: asset already cached on disk (serve locally)
+// - 302: asset not cached yet; background worker started and redirect_url_out points to upstream CDN
+// - 400/404/502: invalid or unknown asset
+fn resolve_asset_nonblocking(tag: const u8[:], filename: const u8[:],
+                             cache_dir_out: u8[>..]&, rel_path_out: u8[>..]&,
+                             redirect_url_out: u8[>..]&, err: u8[>..]&) -> i32 {
+    cache_dir_out.clear();
+    rel_path_out.clear();
+    redirect_url_out.clear();
+    err.clear();
+    if !is_safe_segment(tag, 48) || !is_safe_segment(filename, 128) {
+        err.append("invalid tag or asset name");
+        return 400;
+    }
+    resolve_cache_dir(cache_dir_out);
+    format(rel_path_out, tag, "/", filename);
+    let full_path = str(cache_dir_out[..], "/", rel_path_out[..]);
+    if stat_kind(full_path[..], false) == 1 && stat_size(full_path[..], false) > 0 {
+        return 200;
+    }
+
+    // Look up upstream release URL from cached metadata without blocking the reactor on 45MB download.
+    var raw: u8[>..] = [];
+    if !load_or_refresh_upstream(cache_dir_out[..], false, raw, err) { return 502; }
+    var tag_matches = false;
+    var found_api: u8[>..] = [];
+    var found_dl: u8[>..] = [];
+    if !lookup_asset_in_upstream_json(raw[..], tag, filename, tag_matches, found_api, found_dl) {
+        err.append("invalid upstream release JSON");
+        return 502;
+    }
+    if found_dl.len > 0 {
+        // Warm local cache asynchronously off the reactor thread for subsequent clients.
+        enqueue_asset_cache(tag, filename);
+        redirect_url_out.append(found_dl[..]);
+        return 302;
+    }
+    if found_api.len == 0 {
+        err.append("asset not found in release");
+        return 404;
+    }
+    // Private repo fallback (no public browser_download_url): cache synchronously via token.
+    return ensure_asset_cached(tag, filename, cache_dir_out, rel_path_out, err);
 }
