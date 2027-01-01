@@ -2948,8 +2948,9 @@
     if (contactsTab === 'requests') {
       rightHtml = `
         <div class="stage-header">
-          <div style="display:flex;align-items:center;gap:10px">
-            <button class="btn btn-secondary" data-ctab="friends">← ${tr('返回', 'Back')}</button>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="mobile-back-btn" data-ctab="friends" title="${tr('返回', 'Back')}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <button class="btn btn-secondary m-hide" data-ctab="friends">← ${tr('返回', 'Back')}</button>
             <div class="stage-title">${tr('新的朋友', 'New friends')}</div>
           </div>
           <button class="btn btn-primary" data-ctab="add">+ ${tr('添加朋友', 'Add contact')}</button>
@@ -3003,8 +3004,9 @@
       const bArr = Array.from(blockedSet);
       rightHtml = `
         <div class="stage-header">
-          <div style="display:flex;align-items:center;gap:10px">
-            <button class="btn btn-secondary" data-ctab="friends">← ${tr('返回', 'Back')}</button>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="mobile-back-btn" data-ctab="friends" title="${tr('返回', 'Back')}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <button class="btn btn-secondary m-hide" data-ctab="friends">← ${tr('返回', 'Back')}</button>
             <div class="stage-title">${tr('黑名单', 'Blocked Users')}</div>
           </div>
         </div>
@@ -3036,8 +3038,9 @@
     } else if (contactsTab === 'add') {
       rightHtml = `
         <div class="stage-header">
-          <div style="display:flex;align-items:center;gap:10px">
-            <button class="btn btn-secondary" data-ctab="friends">← ${tr('返回', 'Back')}</button>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="mobile-back-btn" data-ctab="friends" title="${tr('返回', 'Back')}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+            <button class="btn btn-secondary m-hide" data-ctab="friends">← ${tr('返回', 'Back')}</button>
             <div class="stage-title">${tr('添加朋友', 'Add contact')}</div>
           </div>
         </div>
@@ -3631,7 +3634,7 @@
           <div class="modal" style="max-width:440px">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
               <h3 style="margin:0">${tr('我的收藏', 'Saved Messages')} (${favList.length})</h3>
-              <button class="pay-close-x" id="btn-modal-close">×</button>
+              <button class="pay-close-x" id="modal-close">×</button>
             </div>
             <div style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
               ${
@@ -3935,6 +3938,7 @@
                     </div>
                     <div style="display:flex;gap:5px;flex-shrink:0">
                       ${canAdmin ? `<button class="btn btn-secondary" style="height:26px;padding:0 8px;font-size:11.5px" data-toggle-admin-uid="${esc(m.user_id)}" data-is-admin="${r === 1 ? '1' : '0'}">${r === 1 ? tr('撤管', 'Demote') : tr('设管', 'Admin')}</button>` : ''}
+                      ${canAdmin ? `<button class="btn btn-secondary" style="height:26px;padding:0 8px;font-size:11.5px" data-transfer-owner-uid="${esc(m.user_id)}">${tr('转让', 'Owner')}</button>` : ''}
                       ${canKick ? `<button class="btn btn-danger" style="height:26px;padding:0 8px;font-size:11.5px" data-kick-uid="${esc(m.user_id)}">${tr('移出', 'Kick')}</button>` : ''}
                     </div>
                   </div>`;
@@ -5098,6 +5102,23 @@
           });
           groupMembersCache.delete(activeConv.target_id);
           showToast(isAdm ? tr('已撤销管理员', 'Admin removed') : tr('已设为管理员', 'Admin granted'));
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    });
+    document.querySelectorAll('[data-transfer-owner-uid]').forEach((el) => {
+      el.onclick = async () => {
+        const uid = el.dataset.transferOwnerUid;
+        if (!uid || !activeConv) return;
+        if (!window.confirm(tr('确定将群主身份转让给该成员？', 'Transfer group ownership to this member?'))) return;
+        try {
+          await api('/kchat/v1/groups/management/chgowner', {
+            method: 'POST',
+            body: { group_id: activeConv.target_id, owner_id: uid },
+          });
+          groupMembersCache.delete(activeConv.target_id);
+          ensureGroupMeta(activeConv.target_id, true);
+          showToast(tr('群主已转让', 'Ownership transferred'));
           render();
         } catch (e) { showToast(e.message); }
       };
