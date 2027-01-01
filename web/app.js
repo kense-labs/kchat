@@ -282,18 +282,38 @@
     if (isGroup) {
       const members = ensureGroupMembers(uid);
       if (members && members.length >= 2) {
-        const tiles = members.slice(0, 4).map((m) => {
-          const mName = m.display_name || m.nickname || m.user_id;
-          const mAv = ensurePortrait(m.user_id, m.avatar || m.user_portrait || '', false);
-          if (mAv) return `<div class="avatar-mosaic-cell"><img src="${mAv}" alt="" /></div>`;
-          return `<div class="avatar-mosaic-cell" style="background:${avatarColor(mName)}">${esc(initials(mName).slice(0, 1))}</div>`;
+        // Exact Desktop group_avatar() pyramid formula from src/interfaces/ui.k:3330-3370
+        const mSize = sizeStyle.match(/width:(\d+)px/);
+        const size = mSize ? Number(mSize[1]) : 38;
+        const n = Math.min(members.length, 9);
+        const cols = n > 4 ? 3 : n > 1 ? 2 : 1;
+        const rows = Math.ceil(n / cols);
+        const first = n - (rows - 1) * cols;
+        const gap = size >= 44 ? 2 : size / 24;
+        const tile = (size - gap * (cols + 1)) / cols;
+        const top = (size - rows * tile - (rows - 1) * gap) / 2;
+        const tiles = members.slice(0, n).map((m, j) => {
+          const fRec = friendMap.get(m.user_id);
+          const mName = (m.user_id === session?.userId ? session.nickname : '') || fRec?.display_name || m.display_name || m.nickname || m.user_id;
+          const mAv = ensurePortrait(m.user_id, m.avatar || m.user_portrait || fRec?.avatar || '', false);
+          const row = j < first ? 0 : 1 + Math.floor((j - first) / cols);
+          const col = j < first ? j : (j - first) % cols;
+          const inset = row === 0 ? ((cols - first) * (tile + gap)) / 2 : 0;
+          const left = (gap + inset + col * (tile + gap)).toFixed(1);
+          const topPos = (top + row * (tile + gap)).toFixed(1);
+          const rad = (tile / 7).toFixed(1);
+          const fs = Math.max(8, tile * 0.54).toFixed(1);
+          const posStyle = `left:${left}px;top:${topPos}px;width:${tile.toFixed(1)}px;height:${tile.toFixed(1)}px;border-radius:${rad}px;font-size:${fs}px;`;
+          if (mAv) return `<div class="avatar-mosaic-cell" style="${posStyle}"><img src="${mAv}" alt="" /></div>`;
+          const glyph = initials(mName).slice(0, 1);
+          return `<div class="avatar-mosaic-cell" style="${posStyle}background:${avatarColor(m.user_id || mName)}">${esc(glyph)}</div>`;
         }).join('');
         return `<div class="avatar-mosaic" style="${sizeStyle}">${tiles}${extraBadge}</div>`;
       }
     }
     const label = initials(name || uid);
     const fs = label.length > 1 ? 'font-size:12px;' : '';
-    return `<div class="avatar" style="${sizeStyle}${fs}background:${avatarColor(name || uid)}">${esc(label)}${extraBadge}</div>`;
+    return `<div class="avatar" style="${sizeStyle}${fs}background:${avatarColor(uid || name)}">${esc(label)}${extraBadge}</div>`;
   }
 
   const WEEKDAYS_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -1193,48 +1213,65 @@
       ? `${activeConv.member_count || ''} ${tr('位成员', 'members')}`.trim()
       : tr('单聊', 'Direct chat');
     const drawerMembers = activeConv.channel_type === 2 ? ensureGroupMembers(activeConv.target_id) : null;
+    const convLive = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type) || activeConv;
+    const isMuted = Boolean(convLive.is_muted);
+    const isPinned = Boolean(convLive.is_top);
     const drawerHtml = inspectorOpen
       ? `<aside class="chat-drawer">
-          <div style="display:flex;align-items:center;gap:12px">
-            ${renderAvatarHtml(activeConv.target_id, title, activeConv.avatar, activeConv.channel_type === 2, 'width:44px;height:44px;border-radius:9px;')}
-            <div style="flex:1;min-width:0">
-              <div style="font-weight:600;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</div>
-              <div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(activeConv.target_id)}</div>
-            </div>
+          <div class="drawer-hdr">
+            <span>${activeConv.channel_type === 2 ? tr('群聊信息', 'Group info') : tr('聊天信息', 'Chat info')}</span>
+            <button id="btn-close-drawer" class="pay-close-x" title="${tr('关闭', 'Close')}">×</button>
           </div>
-          ${
-            drawerMembers && drawerMembers.length > 0
-              ? `<div style="height:1px;background:var(--border)"></div>
-                 <div class="stage-sub" style="font-weight:600">${tr('群成员', 'Members')} (${drawerMembers.length})</div>
-                 <div class="member-grid">
-                   ${drawerMembers.slice(0, 16).map((m) => {
-                     const mn = m.display_name || m.nickname || m.user_id;
-                     return `
-                       <div class="member-tile" data-start-chat="${esc(m.user_id)}" data-chat-type="1" data-chat-name="${esc(mn)}" title="${esc(mn)}">
-                         ${renderAvatarHtml(m.user_id, mn, m.avatar || m.user_portrait || '', false, 'width:34px;height:34px;border-radius:6px;')}
-                         <span class="member-tile-name">${esc(mn)}</span>
-                       </div>`;
-                   }).join('')}
-                 </div>`
-              : ''
-          }
-          <div style="height:1px;background:var(--border)"></div>
-          <button class="btn btn-secondary" id="drawer-copy-id" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <span>${tr('复制会话 ID', 'Copy ID')}</span>
-          </button>
-          <button class="btn btn-secondary" id="drawer-open-pay" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
-            <span>${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</span>
-          </button>
-          ${
-            activeConv.channel_type === 1
-              ? `<button class="btn btn-secondary" id="drawer-view-profile" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                  <span>${tr('在通讯录中查看资料', 'View in Contacts')}</span>
-                </button>`
-              : ''
-          }
+          <div class="drawer-body">
+            <div class="member-grid">
+              ${
+                activeConv.channel_type === 2 && drawerMembers && drawerMembers.length > 0
+                  ? drawerMembers.slice(0, 15).map((m) => {
+                      const fRec = friendMap.get(m.user_id);
+                      const mn = (m.user_id === session?.userId ? session.nickname : '') || fRec?.display_name || m.display_name || m.nickname || m.user_id;
+                      return `
+                        <div class="member-tile" data-start-chat="${esc(m.user_id)}" data-chat-type="1" data-chat-name="${esc(mn)}" title="${esc(mn)}">
+                          ${renderAvatarHtml(m.user_id, mn, m.avatar || m.user_portrait || fRec?.avatar || '', false, 'width:36px;height:36px;border-radius:7px;')}
+                          <span class="member-tile-name">${esc(mn)}</span>
+                        </div>`;
+                    }).join('')
+                  : `<div class="member-tile" id="drawer-view-profile" title="${esc(title)}">
+                      ${renderAvatarHtml(activeConv.target_id, title, activeConv.avatar, false, 'width:36px;height:36px;border-radius:7px;')}
+                      <span class="member-tile-name">${esc(title)}</span>
+                    </div>`
+              }
+              <div class="member-tile" id="drawer-add-group" title="${tr('发起群聊', 'New group')}">
+                <div class="member-add-tile">+</div>
+                <span class="member-tile-name">${tr('添加', 'Add')}</span>
+              </div>
+            </div>
+            <div class="drawer-sep"></div>
+            <button class="drawer-row-btn" id="drawer-find-chat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span style="flex:1;text-align:left">${tr('查找聊天内容', 'Find in chat')}</span>
+              <span style="color:var(--text-sub);font-size:16px">›</span>
+            </button>
+            <div class="drawer-sep"></div>
+            <div class="drawer-switch-row">
+              <span>${tr('消息免打扰', 'Mute notifications')}</span>
+              <button id="drawer-toggle-mute" class="kui-switch ${isMuted ? 'on' : ''}" aria-pressed="${isMuted}"></button>
+            </div>
+            <div class="drawer-switch-row">
+              <span>${tr('置顶聊天', 'Pin chat')}</span>
+              <button id="drawer-toggle-pin" class="kui-switch ${isPinned ? 'on' : ''}" aria-pressed="${isPinned}"></button>
+            </div>
+            <div class="drawer-sep"></div>
+            <button class="drawer-row-btn" id="drawer-open-pay">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+              <span style="flex:1;text-align:left">${tr('发加密红包 / 转账', 'Red Packet / Transfer')}</span>
+              <span style="color:var(--text-sub);font-size:16px">›</span>
+            </button>
+            <button class="drawer-row-btn" id="drawer-copy-id">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span style="flex:1;text-align:left">${tr('复制会话 ID', 'Copy ID')}</span>
+              <span style="color:var(--text-sub);font-family:ui-monospace,monospace;font-size:11px">${esc(activeConv.target_id.slice(0, 8))}</span>
+            </button>
+          </div>
         </aside>`
       : '';
     return `
@@ -2702,6 +2739,48 @@
       btnHdrMore.onclick = () => {
         inspectorOpen = !inspectorOpen;
         render();
+      };
+    }
+    const btnCloseDrawer = document.getElementById('btn-close-drawer');
+    if (btnCloseDrawer) btnCloseDrawer.onclick = () => { inspectorOpen = false; render(); };
+    const drAddGroup = document.getElementById('drawer-add-group');
+    if (drAddGroup) drAddGroup.onclick = () => { modal = 'create_group'; render(); };
+    const drFindChat = document.getElementById('drawer-find-chat');
+    if (drFindChat) {
+      drFindChat.onclick = () => {
+        chatSearchOpen = true;
+        render();
+        document.getElementById('chat-msg-search')?.focus();
+      };
+    }
+    const drToggleMute = document.getElementById('drawer-toggle-mute');
+    if (drToggleMute && activeConv) {
+      drToggleMute.onclick = async () => {
+        const cur = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type);
+        const next = cur?.is_muted ? 0 : 1;
+        try {
+          await api('/kchat/v1/web/conversations/prefs', {
+            method: 'POST',
+            body: { target_id: activeConv.target_id, channel_type: activeConv.channel_type, is_muted: next },
+          });
+          await refreshConversations();
+          render();
+        } catch (e) { showToast(e.message); }
+      };
+    }
+    const drTogglePin = document.getElementById('drawer-toggle-pin');
+    if (drTogglePin && activeConv) {
+      drTogglePin.onclick = async () => {
+        const cur = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type);
+        const next = cur?.is_top ? 0 : 1;
+        try {
+          await api('/kchat/v1/web/conversations/prefs', {
+            method: 'POST',
+            body: { target_id: activeConv.target_id, channel_type: activeConv.channel_type, is_top: next },
+          });
+          await refreshConversations();
+          render();
+        } catch (e) { showToast(e.message); }
       };
     }
     const drCopyId = document.getElementById('drawer-copy-id');

@@ -1500,6 +1500,25 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::ok_json(resp, out[..]);
             return;
         }
+        if sub == "/web/conversations/prefs" && req.method[..] == "POST" {
+            var tid: u8[>..] = [];
+            json_codec::body_str_def(body, "target_id", "", tid);
+            let ch = json_codec::body_i64(body, "channel_type", 1) as! i32;
+            if tid.len == 0 || (ch != 1 && ch != 2) {
+                http_envelope::err_json(resp, 400, 10007, "target_id required");
+                return;
+            }
+            let top_v = json_codec::body_i64(body, "is_top", -1);
+            let mute_v = json_codec::body_i64(body, "is_muted", -1);
+            if top_v == 0 || top_v == 1 {
+                api_repo::set_conver_top(db, appkey, me, tid[..], ch, top_v, now);
+            }
+            if mute_v == 0 || mute_v == 1 {
+                api_repo::set_conver_undisturb(db, appkey, me, tid[..], ch, mute_v, now);
+            }
+            http_envelope::ok_null(resp);
+            return;
+        }
         if sub == "/web/messages" && req.method[..] == "GET" {
             var tid: u8[>..] = [];
             var cts: u8[>..] = [];
