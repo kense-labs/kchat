@@ -4231,6 +4231,29 @@ body.resizing-row * {
   cursor: zoom-out;
 }
 
+.pay-card.settled {
+  opacity: 0.62;
+  filter: saturate(0.45);
+}
+
+.pw-eye-btn {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: #8b8f9e;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 4px;
+  line-height: 1;
+}
+
+.pw-eye-btn:hover {
+  color: #fff;
+}
+
 [data-reduce-motion="1"] *,
 [data-reduce-motion="1"] *::before,
 [data-reduce-motion="1"] *::after {
