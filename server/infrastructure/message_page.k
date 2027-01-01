@@ -217,6 +217,7 @@ fn query_conversations_json(db: const kboot_orm::Db&, app_key: const u8[:], user
     var first = true;
     var target: u8[>..] = [];
     var name: u8[>..] = [];
+    var avatar: u8[>..] = [];
     var mtype: u8[>..] = [];
     var mcontent: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
@@ -224,17 +225,27 @@ fn query_conversations_json(db: const kboot_orm::Db&, app_key: const u8[:], user
         first = false;
         chat_repo::col_str(st, 27, target);
         let ch = kboot_orm::sqlite_col_int(st, 28) as! i32;
-        if ch == 2 { chat_repo::col_str(st, 44, name); }
-        else { chat_repo::col_str(st, 40, name); }
+        if ch == 2 {
+            chat_repo::col_str(st, 44, name);
+            chat_repo::col_str(st, 45, avatar);
+        } else {
+            chat_repo::col_str(st, 40, name);
+            chat_repo::col_str(st, 41, avatar);
+        }
         chat_repo::col_str(st, 3, mtype);
         chat_repo::col_str(st, 6, mcontent);
         out.push('{');
         json_codec::jb_str(out, "target_id", target[..], false);
         json_codec::jb_i64(out, "channel_type", ch, true);
         json_codec::jb_str(out, "name", name[..], true);
+        json_codec::jb_str(out, "avatar", avatar[..], true);
         json_codec::jb_i64(out, "sort_time", kboot_orm::sqlite_col_int(st, 29), true);
         json_codec::jb_i64(out, "unread_count", kboot_orm::sqlite_col_int(st, 30), true);
         json_codec::jb_bool(out, "is_top", kboot_orm::sqlite_col_int(st, 33) != 0, true);
+        json_codec::jb_bool(out, "is_muted", kboot_orm::sqlite_col_int(st, 35) != 0, true);
+        if ch == 2 {
+            json_codec::jb_i64(out, "member_count", kboot_orm::sqlite_col_int(st, 48), true);
+        }
         json_codec::jb_str(out, "latest_msg_type", mtype[..], true);
         json_codec::jb_str(out, "latest_msg_content", mcontent[..], true);
         out.push('}');
@@ -273,6 +284,7 @@ fn query_messages_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
     var mid: u8[>..] = [];
     var mcontent: u8[>..] = [];
     var sname: u8[>..] = [];
+    var savatar: u8[>..] = [];
     while kboot_orm::sqlite_step(st) == kboot_orm::SQLITE_ROW {
         if !first { out.push(','); }
         first = false;
@@ -282,16 +294,20 @@ fn query_messages_json(db: const kboot_orm::Db&, app_key: const u8[:], user_id: 
         chat_repo::col_str(st, 4, mid);
         chat_repo::col_str(st, 6, mcontent);
         chat_repo::col_str(st, 14, sname);
+        chat_repo::col_str(st, 15, savatar);
         out.push('{');
         json_codec::jb_str(out, "msg_id", mid[..], false);
         json_codec::jb_i64(out, "msg_seq", kboot_orm::sqlite_col_int(st, 5), true);
         json_codec::jb_str(out, "sender_id", sid[..], true);
         json_codec::jb_str(out, "sender_name", sname[..], true);
+        json_codec::jb_str(out, "sender_avatar", savatar[..], true);
         json_codec::jb_str(out, "target_id", tid[..], true);
         json_codec::jb_i64(out, "channel_type", kboot_orm::sqlite_col_int(st, 2), true);
         json_codec::jb_str(out, "msg_type", mtype[..], true);
         json_codec::jb_str(out, "msg_content", mcontent[..], true);
         json_codec::jb_i64(out, "msg_time", kboot_orm::sqlite_col_int(st, 7), true);
+        json_codec::jb_bool(out, "is_read", kboot_orm::sqlite_col_int(st, 10) != 0, true);
+        json_codec::jb_i64(out, "read_count", kboot_orm::sqlite_col_int(st, 12), true);
         json_codec::jb_bool(out, "is_own", sid[..] == user_id, true);
         out.push('}');
     }

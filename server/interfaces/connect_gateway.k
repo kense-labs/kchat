@@ -1467,6 +1467,33 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
     }
 
     if starts_with(sub, "/web/") {
+        if sub == "/web/portrait" && req.method[..] == "GET" {
+            var uid: u8[>..] = [];
+            var pref: u8[>..] = [];
+            var grp: u8[>..] = [];
+            let _ = kboot_http::req_query(req, "uid", uid);
+            let _ = kboot_http::req_query(req, "ref", pref);
+            let _ = kboot_http::req_query(req, "group", grp);
+            if uid.len == 0 || !starts_with(pref[..], "portrait:") {
+                kboot_http::resp_empty(resp, 404);
+                return;
+            }
+            var scope: u8[>..] = [];
+            if grp[..] == "1" {
+                format(scope, "grp:", uid[..]);
+            } else {
+                scope.append(uid[..]);
+            }
+            var pixels: u8[>..] = [];
+            if !chat_repo::portrait_data(appkey, scope[..], pref[..], pixels) {
+                kboot_http::resp_empty(resp, 404);
+                return;
+            }
+            kboot_http::resp_set_header(resp, "Cache-Control", "private, max-age=86400");
+            kboot_http::resp_set_header(resp, "X-Content-Type-Options", "nosniff");
+            kboot_http::resp_bytes(resp, 200, "application/octet-stream", pixels[..]);
+            return;
+        }
         if sub == "/web/conversations" && req.method[..] == "GET" {
             var out: u8[>..] = [];
             message_page::query_conversations_json(db, appkey, me, 50, out);

@@ -35,7 +35,9 @@
     { code: 'SOL', net: 'Solana', color: '#9945FF', glyph: '◎', decimals: 9 },
   ];
 
-  const AVATAR_COLORS = ['#07C160', '#2775CA', '#8B5CF6', '#D97706', '#E11D48', '#0D9488'];
+  const AVATAR_COLORS = ['#245bc4', '#08776d', '#7142b6', '#2762cc', '#955a08', '#b93c67', '#217a53', '#7844c4'];
+  const portraitCache = new Map(); // key -> dataUrl | 'loading' | ''
+  const friendMap = new Map(); // user_id -> { display_name, nickname, avatar }
 
   let session = loadSession();
   let theme = localStorage.getItem(THEME_KEY) || 'light';
@@ -150,16 +152,92 @@
   }
 
   function avatarColor(id) {
-    let h = 0;
+    let h = 2166136261 >>> 0;
     const s = String(id || 'k');
-    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-    return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return AVATAR_COLORS[h % AVATAR_COLORS.length];
   }
 
   function initials(name) {
     const clean = String(name || '?').trim();
+    if (!clean) return '?';
+    if (/[\u4e00-\u9fff]/.test(clean)) return clean.slice(0, 2);
     return clean.slice(0, 1).toUpperCase();
   }
+
+  function resolveConvName(c) {
+    if (!c) return '';
+    if (c.channel_type !== 2) {
+      const f = friendMap.get(c.target_id);
+      if (f?.display_name) return f.display_name;
+      if (f?.nickname) return f.nickname;
+    }
+    return c.name || c.target_id;
+  }
+
+  function resolveAvatarRef(uid, ref, isGroup = false) {
+    if (ref && String(ref).startsWith('portrait:')) return ref;
+    if (!isGroup) {
+      if (uid === session?.userId && session?.avatar) return session.avatar;
+      const f = friendMap.get(uid);
+      if (f?.avatar) return f.avatar;
+    }
+    return '';
+  }
+
+  function ensurePortrait(uid, ref, isGroup = false) {
+    const cleanRef = resolveAvatarRef(uid, ref, isGroup);
+    if (!cleanRef || !cleanRef.startsWith('portrait:') || !session) return '';
+    const key = `${isGroup ? 'g' : 'u'}:${uid}:${cleanRef}`;
+    const cached = portraitCache.get(key);
+    if (cached && cached !== 'loading') return cached;
+    if (cached === 'loading' || cached === '') return '';
+    portraitCache.set(key, 'loading');
+    const url = `/kchat/v1/web/portrait?uid=${encodeURIComponent(uid)}&ref=${encodeURIComponent(cleanRef)}&group=${isGroup ? '1' : '0'}`;
+    fetch(url, {
+      headers: { Authorization: session.authorization, 'x-kchat-app': session.appKey },
+    })
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((buf) => {
+        if (!buf || buf.byteLength < 8) {
+          portraitCache.set(key, '');
+          return;
+        }
+        const bytes = new Uint8Array(buf);
+        const w = (bytes[0] << 8) | bytes[1];
+        const h = (bytes[2] << 8) | bytes[3];
+        if (w < 1 || h < 1 || w > 384 || h > 384 || bytes.length !== 4 + w * h * 4) {
+          portraitCache.set(key, '');
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        const imgData = new ImageData(new Uint8ClampedArray(bytes.slice(4)), w, h);
+        ctx.putImageData(imgData, 0, 0);
+        portraitCache.set(key, canvas.toDataURL('image/png'));
+        render();
+      })
+      .catch(() => portraitCache.set(key, ''));
+    return '';
+  }
+
+  function renderAvatarHtml(uid, name, ref, isGroup = false, sizeStyle = '', extraBadge = '') {
+    const dataUrl = ensurePortrait(uid, ref, isGroup);
+    if (dataUrl) {
+      return `<div class="avatar" style="${sizeStyle}background:transparent"><img src="${dataUrl}" alt="" />${extraBadge}</div>`;
+    }
+    const label = initials(name || uid);
+    const fs = label.length > 1 ? 'font-size:12px;' : '';
+    return `<div class="avatar" style="${sizeStyle}${fs}background:${avatarColor(name || uid)}">${esc(label)}${extraBadge}</div>`;
+  }
+
+  const WEEKDAYS_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   function formatTime(ms) {
     if (!ms) return '';
@@ -168,7 +246,16 @@
     const hh = String(d.getHours()).padStart(2, '0');
     const mm = String(d.getMinutes()).padStart(2, '0');
     if (d.toDateString() === now.toDateString()) return `${hh}:${mm}`;
+    const diffDays = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    if (diffDays === 1) return tr('昨天', 'Yesterday', 'دیروز');
+    if (diffDays > 1 && diffDays < 7) return lang === 'en' ? WEEKDAYS_EN[d.getDay()] : WEEKDAYS_ZH[d.getDay()];
     return `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+
+  function formatClock(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
   function showToast(msg) {
@@ -570,6 +657,14 @@
     friends = Array.isArray(fData?.items) ? fData.items : [];
     groups = Array.isArray(gData?.items) ? gData.items : [];
     friendApps = Array.isArray(aData?.items) ? aData.items : [];
+    friendMap.clear();
+    for (const f of friends) {
+      friendMap.set(f.user_id, {
+        display_name: f.display_name || '',
+        nickname: f.nickname || '',
+        avatar: f.avatar || f.user_portrait || '',
+      });
+    }
   }
 
   async function refreshWallet() {
@@ -587,12 +682,16 @@
 
   async function bootstrapAuthed() {
     try {
-      const me = await api('/kchat/v1/users/info');
-      if (me?.nickname) {
-        session.nickname = me.nickname;
+      const [me] = await Promise.all([
+        api('/kchat/v1/users/info').catch(() => null),
+        refreshContacts(),
+        refreshConversations(),
+      ]);
+      if (me) {
+        if (me.nickname) session.nickname = me.nickname;
+        if (me.avatar || me.user_portrait) session.avatar = me.avatar || me.user_portrait;
         saveSession(session);
       }
-      await refreshConversations();
       if (!activeConv && conversations.length) {
         activeConv = conversations[0];
         await refreshMessages(true);
@@ -928,7 +1027,10 @@
       </div>`;
   }
 
-  function renderMessageBubble(m) {
+  function renderMessageBubble(m, idx, arr) {
+    const prev = idx > 0 ? arr[idx - 1] : null;
+    const showTimeDivider = !prev || (m.msg_time && prev.msg_time && m.msg_time - prev.msg_time >= 5 * 60 * 1000);
+    const dividerHtml = showTimeDivider ? `<div class="time-divider">${formatClock(m.msg_time)}</div>` : '';
     let bodyHtml = '';
     if (m.msg_type === 'kchat:red_packet') {
       let obj = {};
@@ -959,15 +1061,31 @@
           <div class="pay-card-foot">KChat 加密转账</div>
         </div>`;
     } else {
-      bodyHtml = `<div class="bubble">${esc(parseMsgPreview(m.msg_type, m.msg_content))}</div>`;
+      bodyHtml = `<div class="bubble" dir="auto">${esc(parseMsgPreview(m.msg_type, m.msg_content))}</div>`;
     }
+    const senderDisplay = m.is_own ? (session.nickname || m.sender_name || m.sender_id) : (friendMap.get(m.sender_id)?.display_name || m.sender_name || m.sender_id);
+    const avHtml = renderAvatarHtml(m.sender_id, senderDisplay, m.sender_avatar, false, 'width:34px;height:34px;');
+    const receiptHtml = m.is_own
+      ? `<span>·</span><span>${m.is_read ? tr('✓ 已读', '✓ Read') : tr('✓ 已送达', '✓ Sent')}</span>`
+      : '';
     return `
+      ${dividerHtml}
       <div class="msg-row ${m.is_own ? 'own' : ''}">
-        <div class="avatar" style="width:34px;height:34px;font-size:13px;background:${avatarColor(m.sender_id)}">${esc(initials(m.sender_name || m.sender_id))}</div>
+        ${avHtml}
         <div class="msg-col">
-          ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(m.sender_name || m.sender_id)}</div>` : ''}
-          ${bodyHtml}
-          <div class="msg-sender">${formatTime(m.msg_time)}</div>
+          ${!m.is_own && activeConv?.channel_type === 2 ? `<div class="msg-sender">${esc(senderDisplay)}</div>` : ''}
+          <div class="msg-bubble-wrap">
+            ${bodyHtml}
+            <div class="msg-actions">
+              <button class="msg-act-btn" data-copy-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" title="${tr('复制', 'Copy')}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              </button>
+              <button class="msg-act-btn" data-quote-msg="${esc(parseMsgPreview(m.msg_type, m.msg_content))}" title="${tr('引用回复', 'Reply')}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="msg-meta"><span>${formatClock(m.msg_time)}</span>${receiptHtml}</div>
         </div>
       </div>`;
   }
@@ -976,28 +1094,106 @@
     if (!activeConv) {
       return `
         <div class="empty-state">
-          <img src="/kchat/v1/auth/wallet/kchat.png" width="52" height="52" style="opacity:0.5;border-radius:12px" />
-          <div>选择一个会话开始聊天</div>
+          <img src="/kchat/v1/auth/wallet/kchat.png" width="52" height="52" style="opacity:0.45;border-radius:12px" />
+          <div>${tr('选择一个会话开始聊天', 'Select a conversation to start chatting')}</div>
         </div>`;
     }
+    const title = resolveConvName(activeConv);
+    const subText = activeConv.channel_type === 2
+      ? `${activeConv.member_count || ''} ${tr('人群聊', 'members')}`.trim()
+      : `<span class="presence-dot"></span>${tr('离线', 'Offline')}`;
     return `
       <div class="stage-header">
         <div>
-          <div class="stage-title">${esc(activeConv.name || activeConv.target_id)}</div>
-          <div class="stage-sub">${activeConv.channel_type === 2 ? '群聊' : '单聊'}</div>
+          <div class="stage-title">${esc(title)}</div>
+          <div class="stage-sub">${subText}</div>
         </div>
-        <button id="btn-back-list" class="btn btn-secondary" style="display:none">返回</button>
+        <div class="header-actions">
+          <button id="btn-back-list" class="btn btn-secondary" style="display:none">${tr('返回', 'Back')}</button>
+          <button class="icon-btn" id="btn-header-search" title="${tr('搜索聊天记录', 'Search messages')}">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <button class="icon-btn" id="btn-header-more" title="${tr('会话详情', 'Chat info')}">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+          </button>
+        </div>
       </div>
       <div id="msg-scroll" class="messages-scroll">
-        ${messages.length ? messages.map(renderMessageBubble).join('') : '<div class="empty-state"><div>暂无消息，发一句打个招呼吧</div></div>'}
+        ${messages.length ? messages.map((m, i, a) => renderMessageBubble(m, i, a)).join('') : `<div class="empty-state"><div>${tr('暂无消息，发一句打个招呼吧', 'No messages yet')}</div></div>`}
       </div>
-      <div class="composer">
-        <div class="composer-tools">
-          <button id="btn-open-pay" class="tool-btn">🧧 红包 / 转账</button>
+      <div class="composer-wrap">
+        <div class="composer-card">
+          <textarea id="msg-input" class="composer-input" placeholder="${tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…')}"></textarea>
+          <div class="composer-bar">
+            <div class="composer-icons">
+              <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+              </button>
+              <button id="btn-tool-file" class="composer-icon-btn" title="${tr('发送文件', 'File')}">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </button>
+              <button id="btn-open-pay" class="composer-icon-btn" title="${tr('发加密红包 / 转账', 'Red Packet / Transfer')}">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+              </button>
+            </div>
+            <div class="composer-right">
+              <button id="btn-send" class="send-btn">${tr('发送', 'Send')}</button>
+            </div>
+          </div>
         </div>
-        <div class="composer-row">
-          <textarea id="msg-input" class="composer-input" placeholder="输入消息，按 Enter 发送，Shift+Enter 换行…"></textarea>
-          <button id="btn-send" class="btn btn-primary">发送</button>
+      </div>`;
+  }
+
+  function renderSettingsStage() {
+    const myAv = ensurePortrait(session.userId, session.avatar, false);
+    return `
+      <div class="stage-header">
+        <div class="stage-title">${tr('设置', 'Settings')}</div>
+      </div>
+      <div class="panel-body">
+        <div class="settings-grid">
+          <div class="card-box">
+            <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px">
+              <div class="avatar" style="width:52px;height:52px;border-radius:10px;background:${myAv ? 'transparent' : avatarColor(session.nickname || session.userId)}">
+                ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname || session.userId))}
+              </div>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:16px;font-weight:700">${esc(session.nickname || session.userId)}</div>
+                <div class="stage-sub" style="margin-top:3px">ID: ${esc(session.userId)}</div>
+                ${session.walletAddress ? `<div class="stage-sub" style="font-family:ui-monospace,monospace">${esc(session.walletAddress)}</div>` : ''}
+              </div>
+              <button id="btn-logout" class="btn btn-danger">${tr('退出登录', 'Sign out')}</button>
+            </div>
+          </div>
+
+          <div class="card-box">
+            <div class="settings-row">
+              <div>
+                <div style="font-weight:600">${tr('外观主题', 'Appearance')}</div>
+                <div class="stage-sub">${tr('切换浅色与深色模式，与桌面端视觉保持一致', 'Switch light and dark theme')}</div>
+              </div>
+              <div class="seg-group">
+                <button class="seg-btn ${theme === 'light' ? 'active' : ''}" data-set-theme="light">${tr('浅色', 'Light')}</button>
+                <button class="seg-btn ${theme === 'dark' ? 'active' : ''}" data-set-theme="dark">${tr('深色', 'Dark')}</button>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div>
+                <div style="font-weight:600">${tr('界面语言', 'Language')}</div>
+                <div class="stage-sub">${tr('支持简体中文、English、فارسی', 'Chinese, English, Persian')}</div>
+              </div>
+              <div class="seg-group">
+                ${LANG_OPTS.map((o) => `<button class="seg-btn ${lang === o.code ? 'active' : ''}" data-set-lang="${o.code}">${o.label}</button>`).join('')}
+              </div>
+            </div>
+            <div class="settings-row">
+              <div>
+                <div style="font-weight:600">${tr('关于 KChat Web', 'About KChat Web')}</div>
+                <div class="stage-sub">KChat v0.2.35 · Kense OS Zeron UI</div>
+              </div>
+              <a href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer" class="btn btn-secondary" style="text-decoration:none">GitHub Releases</a>
+            </div>
+          </div>
         </div>
       </div>`;
   }
@@ -1181,30 +1377,39 @@
     const filtered = conversations.filter((c) => {
       if (filterTab === 'unread' && !(c.unread_count > 0)) return false;
       if (filterTab === 'groups' && c.channel_type !== 2) return false;
-      if (searchQuery && !(c.name || c.target_id).toLowerCase().includes(searchQuery.toLowerCase())) return false;
+      if (filterTab === 'pinned' && !c.is_top) return false;
+      const disp = resolveConvName(c);
+      if (searchQuery && !disp.toLowerCase().includes(searchQuery.toLowerCase())) return false;
       return true;
     });
+    const myAv = ensurePortrait(session.userId, session.avatar, false);
+    const SUN_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+    const MOON_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+    const GEAR_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+    const MUTE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
     return `
       <div class="shell">
         <aside class="rail">
-          <div class="rail-avatar" title="${esc(session.nickname)} (${esc(session.userId)})">${esc(initials(session.nickname))}</div>
-          <button class="rail-btn ${navTab === 'chats' ? 'active' : ''}" data-nav="chats" title="聊天">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <div class="rail-avatar" data-nav="settings" style="${myAv ? 'background:transparent' : `background:${avatarColor(session.nickname || session.userId)}`}" title="${esc(session.nickname)} (${esc(session.userId)})">
+            ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname))}
+          </div>
+          <button class="rail-btn ${navTab === 'chats' ? 'active' : ''}" data-nav="chats" title="${tr('聊天', 'Chats')}">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="${navTab === 'chats' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
             ${totalUnread > 0 ? `<span class="rail-badge">${totalUnread > 99 ? '99+' : totalUnread}</span>` : ''}
           </button>
-          <button class="rail-btn ${navTab === 'contacts' ? 'active' : ''}" data-nav="contacts" title="通讯录">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <button class="rail-btn ${navTab === 'contacts' ? 'active' : ''}" data-nav="contacts" title="${tr('通讯录', 'Contacts')}">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
           </button>
-          <button class="rail-btn ${navTab === 'wallet' ? 'active' : ''}" data-nav="wallet" title="钱包">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          <button class="rail-btn ${navTab === 'wallet' ? 'active' : ''}" data-nav="wallet" title="${tr('钱包', 'Wallet')}">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>
           </button>
           <div class="rail-spacer"></div>
-          <button id="btn-theme" class="rail-btn" title="切换浅色/深色">
-            ${theme === 'dark' ? '☀️' : '🌙'}
+          <button id="btn-theme" class="rail-btn" title="${tr('切换浅色/深色', 'Toggle theme')}">
+            ${theme === 'dark' ? MOON_SVG : SUN_SVG}
           </button>
-          <button id="btn-logout" class="rail-btn" title="退出登录">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          <button class="rail-btn ${navTab === 'settings' ? 'active' : ''}" data-nav="settings" title="${tr('设置', 'Settings')}">
+            ${GEAR_SVG}
           </button>
         </aside>
 
@@ -1212,36 +1417,46 @@
           navTab === 'chats'
             ? `<section class="sidebar">
                 <div class="sidebar-top">
-                  <input id="conv-search" class="search-input" value="${esc(searchQuery)}" placeholder="搜索会话…" />
-                  <button id="btn-quick-group" class="plus-btn" title="发起群聊">+</button>
+                  <div class="search-wrap">
+                    <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
+                    <input id="conv-search" class="search-input" value="${esc(searchQuery)}" placeholder="${tr('搜索', 'Search')}" />
+                  </div>
+                  <button id="btn-quick-group" class="plus-btn" title="${tr('发起群聊', 'New group')}">+</button>
                 </div>
                 <div class="filter-tabs">
-                  <button class="filter-tab ${filterTab === 'all' ? 'active' : ''}" data-filter="all">全部</button>
-                  <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">未读</button>
-                  <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">群聊</button>
+                  <button class="filter-tab ${filterTab === 'all' ? 'active' : ''}" data-filter="all">${tr('全部', 'All')}</button>
+                  <button class="filter-tab ${filterTab === 'unread' ? 'active' : ''}" data-filter="unread">${tr('未读', 'Unread')}</button>
+                  <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">${tr('群聊', 'Groups')}</button>
+                  <button class="filter-tab ${filterTab === 'pinned' ? 'active' : ''}" data-filter="pinned">${tr('置顶', 'Pinned')}</button>
+                  <span class="filter-bookmark" title="${tr('收藏', 'Bookmarks')}">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                  </span>
                 </div>
                 <div class="list-scroll">
                   ${
                     filtered.length === 0
-                      ? '<div class="empty-state" style="padding:32px"><div>暂无会话</div></div>'
+                      ? `<div class="empty-state" style="padding:32px"><div>${tr('暂无会话', 'No chats')}</div></div>`
                       : filtered
-                          .map(
-                            (c) => `
+                          .map((c) => {
+                            const disp = resolveConvName(c);
+                            const badge = c.unread_count > 0 ? `<span class="rail-badge" style="top:-4px;right:-4px">${c.unread_count}</span>` : '';
+                            const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
+                            return `
                         <div class="conv-item ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
-                             data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(c.name || c.target_id)}">
-                          <div class="avatar" style="background:${avatarColor(c.target_id)}">
-                            ${esc(initials(c.name || c.target_id))}
-                            ${c.unread_count > 0 ? `<span class="rail-badge" style="top:-5px;right:-5px">${c.unread_count}</span>` : ''}
-                          </div>
+                             data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(disp)}">
+                          ${avHtml}
                           <div class="conv-meta">
                             <div class="conv-top">
-                              <div class="conv-name">${esc(c.name || c.target_id)}</div>
+                              <div class="conv-name">${esc(disp)}</div>
                               <div class="conv-time">${formatTime(c.sort_time)}</div>
                             </div>
-                            <div class="conv-preview">${esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content))}</div>
+                            <div class="conv-bottom">
+                              <div class="conv-preview">${esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content))}</div>
+                              ${c.is_muted ? `<span class="conv-mute">${MUTE_SVG}</span>` : ''}
+                            </div>
                           </div>
-                        </div>`,
-                          )
+                        </div>`;
+                          })
                           .join('')
                   }
                 </div>
@@ -1250,7 +1465,15 @@
         }
 
         <main class="stage">
-          ${navTab === 'chats' ? renderChatsStage() : navTab === 'contacts' ? renderContactsStage() : renderWalletStage()}
+          ${
+            navTab === 'chats'
+              ? renderChatsStage()
+              : navTab === 'contacts'
+                ? renderContactsStage()
+                : navTab === 'wallet'
+                  ? renderWalletStage()
+                  : renderSettingsStage()
+          }
         </main>
       </div>
       ${renderModal()}`;
@@ -1650,10 +1873,16 @@
     const msgInput = document.getElementById('msg-input');
     const btnSend = document.getElementById('btn-send');
     if (msgInput && btnSend) {
+      const syncSendState = () => {
+        btnSend.classList.toggle('ready', msgInput.value.trim().length > 0);
+      };
+      msgInput.oninput = syncSendState;
+      syncSendState();
       const doSend = async () => {
         const val = msgInput.value;
         if (!val.trim()) return;
         msgInput.value = '';
+        syncSendState();
         try {
           await sendTextMessage(val);
         } catch (e) {
@@ -1666,6 +1895,60 @@
           ev.preventDefault();
           doSend();
         }
+      };
+    }
+
+    document.querySelectorAll('[data-copy-msg]').forEach((el) => {
+      el.onclick = () => {
+        navigator.clipboard?.writeText(el.dataset.copyMsg || '').then(() => showToast(tr('已复制', 'Copied'))).catch(() => {});
+      };
+    });
+    document.querySelectorAll('[data-quote-msg]').forEach((el) => {
+      el.onclick = () => {
+        const inp = document.getElementById('msg-input');
+        if (inp) {
+          inp.value = `> ${el.dataset.quoteMsg}\n${inp.value}`;
+          inp.focus();
+          inp.dispatchEvent(new Event('input'));
+        }
+      };
+    });
+    document.querySelectorAll('[data-set-theme]').forEach((el) => {
+      el.onclick = () => {
+        theme = el.dataset.setTheme;
+        render();
+      };
+    });
+    document.querySelectorAll('[data-set-lang]').forEach((el) => {
+      el.onclick = () => {
+        lang = el.dataset.setLang;
+        localStorage.setItem(LANG_KEY, lang);
+        render();
+      };
+    });
+    const btnEmoji = document.getElementById('btn-tool-emoji');
+    if (btnEmoji) {
+      btnEmoji.onclick = () => {
+        const inp = document.getElementById('msg-input');
+        if (inp) {
+          inp.value += '👍';
+          inp.focus();
+          inp.dispatchEvent(new Event('input'));
+        }
+      };
+    }
+    const btnFile = document.getElementById('btn-tool-file');
+    if (btnFile) {
+      btnFile.onclick = () => showToast(tr('文件上传即将支持，请在桌面端发送大文件', 'File upload coming soon on Web'));
+    }
+    const btnHdrSearch = document.getElementById('btn-header-search');
+    if (btnHdrSearch) {
+      btnHdrSearch.onclick = () => document.getElementById('conv-search')?.focus();
+    }
+    const btnHdrMore = document.getElementById('btn-header-more');
+    if (btnHdrMore) {
+      btnHdrMore.onclick = () => {
+        if (activeConv) showToast(`${resolveConvName(activeConv)} (${activeConv.target_id})`);
       };
     }
 
