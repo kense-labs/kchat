@@ -2856,12 +2856,322 @@ html, body, #app {
   }
 }
 
-@media (max-width: 720px) {
-  .sidebar {
-    width: 100%;
-    display: flex;
+/* ---- Mobile Web (1:1 Android KChat UI/UX on <=768px) ---- */
+.mobile-top-hdr,
+.mobile-bottom-tabs,
+.mobile-me-page,
+.mobile-back-btn {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .rail {
+    display: none !important;
   }
-  .stage.mobile-hidden, .sidebar.mobile-hidden {
-    display: none;
+
+  .shell {
+    flex-direction: column;
+    position: relative;
+  }
+
+  .shell.m-has-tabs {
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .sidebar {
+    width: 100% !important;
+    flex: 1;
+    border-right: none;
+    height: auto;
+    min-height: 0;
+  }
+
+  .stage {
+    width: 100% !important;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .m-hide {
+    display: none !important;
+  }
+
+  .mobile-top-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 50px;
+    padding: 0 12px;
+    background: var(--sidebar-bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    position: relative;
+  }
+
+  .mobile-top-title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 16.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-back-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    margin-inline-start: -6px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .mobile-back-btn:active {
+    background: var(--surface-hover);
+  }
+
+  .stage-header {
+    height: 50px;
+    padding: 0 12px;
+    gap: 6px;
+  }
+
+  .messages-scroll {
+    padding: 12px 12px 14px;
+  }
+
+  .msg-row {
+    max-width: 86%;
+  }
+
+  .composer-wrap {
+    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    background: var(--sidebar-bg);
+    border-top: 1px solid var(--border);
+  }
+
+  .composer-card {
+    min-height: 44px;
+    border-radius: 10px;
+  }
+
+  .composer-input {
+    min-height: 38px;
+    padding: 9px 12px 4px;
+    font-size: 15px;
+  }
+
+  .emoji-popover {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    height: 320px;
+  }
+
+  .emoji-grid {
+    grid-template-columns: repeat(7, 1fr);
+  }
+
+  .chat-drawer {
+    position: fixed;
+    inset: 0;
+    width: 100% !important;
+    z-index: 44;
+    border-left: none;
+  }
+
+  .quick-menu {
+    left: auto !important;
+    right: 12px !important;
+    top: 54px !important;
+  }
+
+  .wallet-inner {
+    padding: 14px 14px 28px;
+    gap: 12px;
+  }
+
+  .wallet-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .coin-card {
+    padding: 12px;
+  }
+
+  .coin-amount {
+    font-size: 18px;
+  }
+
+  .settings-shell {
+    display: none !important;
+  }
+
+  /* Android-style Edge-to-Edge Me Page (mobile_ui_tabs.k:755-856) */
+  .mobile-me-page {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    overflow-y: auto;
+    background: var(--bg);
+    gap: 8px;
+    padding-bottom: 18px;
+  }
+
+  .m-me-card {
+    background: var(--surface);
+    padding: 20px 16px 16px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .m-me-band {
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .m-me-row {
+    min-height: 52px;
+    padding: 8px 16px;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .m-me-row:last-child {
+    border-bottom: none;
+  }
+
+  .m-me-row:active {
+    background: var(--surface-hover);
+  }
+
+  .m-me-row-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .m-me-accent-dots {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .m-me-dot {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .m-me-logout {
+    height: 52px;
+    width: 100%;
+    border: none;
+    background: var(--surface);
+    color: var(--red);
+    font-size: 15.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .m-me-logout:active {
+    background: var(--surface-hover);
+  }
+
+  /* Android Bottom 4-Tab Navigation Bar */
+  .mobile-bottom-tabs {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(56px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--rail-bg);
+    border-top: 1px solid var(--border);
+    z-index: 35;
+  }
+
+  .m-tab-btn {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--rail-icon);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    position: relative;
+  }
+
+  .m-tab-btn.active {
+    color: var(--rail-icon-active);
+    font-weight: 600;
+  }
+
+  .m-tab-icon-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .m-tab-badge {
+    position: absolute;
+    top: -4px;
+    right: -8px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--red);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .dir-detail-center {
+    padding: 16px;
+    align-items: flex-start;
+  }
+
+  .profile-card {
+    border-radius: 12px;
+    padding: 18px 18px 14px;
   }
 }

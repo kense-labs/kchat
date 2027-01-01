@@ -84,6 +84,8 @@
   let editingGroupName = false;
   let editingGroupNick = false;
   let confirmLeaveGroup = false;
+  let mobileInChat = false;
+  let mobileInContactDetail = false;
   const blockedSet = new Set();
   const onlineSet = new Set();
   let lastOnlineSig = '';
@@ -1431,9 +1433,14 @@
       : '';
     return `
       <div class="stage-header">
-        <div id="btn-header-title" style="cursor:pointer">
-          <div class="stage-title">${esc(title)}</div>
-          <div class="stage-sub">${subText}</div>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <button id="btn-mobile-chat-back" class="mobile-back-btn" title="${tr('返回', 'Back')}">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div id="btn-header-title" style="cursor:pointer;min-width:0">
+            <div class="stage-title">${esc(title)}</div>
+            <div class="stage-sub">${subText}</div>
+          </div>
         </div>
         <div class="header-actions">
           <button id="btn-back-list" class="btn btn-secondary" style="display:none">${tr('返回', 'Back')}</button>
@@ -1567,9 +1574,57 @@
 
   function renderSettingsStage() {
     const myAv = ensurePortrait(session.userId, session.avatar, false);
-    const shortWallet = session.walletAddress
-      ? `${session.walletAddress.slice(0, 6)}…${session.walletAddress.slice(-4)}`
+    const wAddr = walletData?.wallet_address || session.walletAddress || '';
+    const shortWallet = wAddr.length > 12
+      ? `${wAddr.slice(0, 6)}…${wAddr.slice(-4)}`
       : `ID ${session.userId}`;
+    const usdtRec = (walletData?.balances || []).find((b) => b.asset === 'USDT');
+    const usdtStr = usdtRec?.available_text ?? '0.00';
+    const mobileMeHtml = `
+      <div class="mobile-me-page">
+        <div class="m-me-card">
+          <div class="avatar" style="width:56px;height:56px;border-radius:10px;background:${myAv ? 'transparent' : avatarColor(session.userId || session.nickname)}">
+            ${myAv ? `<img src="${myAv}" alt="" />` : esc(initials(session.nickname || session.userId))}
+          </div>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:18px;font-weight:700">${esc(session.nickname || session.userId)}</div>
+            <div class="stage-sub" style="font-family:ui-monospace,monospace;margin-top:3px" data-copy-text="${esc(wAddr || session.userId)}">${tr('钱包号：', 'Wallet: ')}${esc(shortWallet)}</div>
+            <div style="margin-top:6px"><span class="wallet-live-pill" style="background:var(--bg)"><span class="presence-dot online" style="margin-inline-end:5px"></span>${tr('在线', 'Online')}</span></div>
+          </div>
+        </div>
+        <div class="m-me-band">
+          <button class="m-me-row" data-nav="wallet">
+            <span class="m-me-row-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+              <span>${tr('我的钱包', 'Wallet')}</span>
+            </span>
+            <span class="stage-sub" style="font-family:ui-monospace,monospace">${esc(usdtStr)} USDT ›</span>
+          </button>
+        </div>
+        <div class="m-me-band">
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('深色模式', 'Dark Mode')}</span>
+            <button id="m-toggle-theme" class="kui-switch ${theme === 'dark' ? 'on' : ''}"></button>
+          </div>
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('界面语言', 'Language')}</span>
+            <div class="seg-group">
+              ${LANG_OPTS.map((o) => `<button class="seg-btn ${lang === o.code ? 'active' : ''}" data-set-lang="${o.code}">${o.label}</button>`).join('')}
+            </div>
+          </div>
+          <div class="m-me-row" style="cursor:default">
+            <span>${tr('主题色', 'Accent')}</span>
+            <div class="m-me-accent-dots">
+              ${ACCENT_OPTS.map((a) => `<button class="m-me-dot" style="background:${a.color}" data-set-accent="${a.id}" title="${a.zh}">${accent === a.id ? '✓' : ''}</button>`).join('')}
+            </div>
+          </div>
+          <a class="m-me-row" href="https://github.com/kense-labs/kchat/releases" target="_blank" rel="noreferrer" style="text-decoration:none">
+            <span>${tr('关于 KChat', 'About KChat')}</span>
+            <span class="stage-sub">v0.2.35 ›</span>
+          </a>
+        </div>
+        <button id="m-btn-logout" class="m-me-logout">${tr('退出登录', 'Log Out')}</button>
+      </div>`;
     if (![0, 1, 2, 3, 6, 8].includes(settingsPage)) settingsPage = 0;
     const CAT_TITLES = {
       0: tr('个人资料', 'Profile'),
@@ -1719,6 +1774,7 @@
     }
 
     return `
+      ${mobileMeHtml}
       <div class="settings-shell">
         <aside class="settings-nav">
           <div class="settings-nav-hdr">${tr('偏好设置', 'Settings')}</div>
@@ -1937,7 +1993,14 @@
 
     return `
       <div style="display:flex;flex:1;height:100%;overflow:hidden">
-        <section class="sidebar">
+        <section class="sidebar ${mobileInContactDetail ? 'm-hide' : ''}">
+          <div class="mobile-top-hdr">
+            <span></span>
+            <span class="mobile-top-title">${tr('通讯录', 'Contacts')}</span>
+            <button class="icon-btn" data-ctab="add" title="${tr('添加朋友', 'Add contact')}">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+            </button>
+          </div>
           <div class="sidebar-top">
             <div class="search-wrap">
               <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
@@ -1996,7 +2059,16 @@
             }
           </div>
         </section>
-        <div style="flex:1;display:flex;flex-direction:column;min-width:0;background:var(--stage-bg)">
+        <div class="${!mobileInContactDetail ? 'm-hide' : ''}" style="flex:1;display:flex;flex-direction:column;min-width:0;background:var(--stage-bg)">
+          ${
+            mobileInContactDetail && contactsTab !== 'requests' && contactsTab !== 'add'
+              ? `<div class="mobile-top-hdr">
+                  <button id="btn-mobile-dir-back" class="mobile-back-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+                  <span class="mobile-top-title">${tr('详细资料', 'Profile')}</span>
+                  <span></span>
+                </div>`
+              : ''
+          }
           ${rightHtml}
         </div>
       </div>`;
@@ -2359,8 +2431,9 @@
     const GEAR_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
     const MUTE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
+    const showMobileTabs = !(navTab === 'chats' && mobileInChat) && !(navTab === 'contacts' && mobileInContactDetail);
     return `
-      <div class="shell">
+      <div class="shell ${showMobileTabs ? 'm-has-tabs' : ''}">
         <aside class="rail">
           ${(() => {
             const topY = navTab === 'chats' ? 68 : navTab === 'contacts' ? 114 : navTab === 'wallet' ? 160 : -1;
@@ -2390,7 +2463,14 @@
 
         ${
           navTab === 'chats'
-            ? `<section class="sidebar">
+            ? `<section class="sidebar ${mobileInChat ? 'm-hide' : ''}">
+                <div class="mobile-top-hdr">
+                  <span></span>
+                  <span class="mobile-top-title">KChat${totalUnread > 0 ? ` (${totalUnread})` : ''}</span>
+                  <button id="m-btn-quick-plus" class="icon-btn" title="${tr('更多', 'More')}">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                  </button>
+                </div>
                 <div class="sidebar-top">
                   <div class="search-wrap">
                     <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
@@ -2438,7 +2518,7 @@
             : ''
         }
 
-        <main class="stage">
+        <main class="stage ${navTab === 'chats' && !mobileInChat ? 'm-hide' : ''}">
           ${
             navTab === 'chats'
               ? renderChatsStage()
@@ -2449,6 +2529,38 @@
                   : renderSettingsStage()
           }
         </main>
+        ${
+          showMobileTabs
+            ? `<nav class="mobile-bottom-tabs">
+                <button class="m-tab-btn ${navTab === 'chats' ? 'active' : ''}" data-nav="chats">
+                  <span class="m-tab-icon-wrap">
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="${navTab === 'chats' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                    ${totalUnread > 0 ? `<span class="m-tab-badge">${totalUnread > 99 ? '99+' : totalUnread}</span>` : ''}
+                  </span>
+                  <span>${tr('聊天', 'Chats')}</span>
+                </button>
+                <button class="m-tab-btn ${navTab === 'contacts' ? 'active' : ''}" data-nav="contacts">
+                  <span class="m-tab-icon-wrap">
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+                    ${friendApps.length > 0 ? `<span class="m-tab-badge">${friendApps.length}</span>` : ''}
+                  </span>
+                  <span>${tr('通讯录', 'Contacts')}</span>
+                </button>
+                <button class="m-tab-btn ${navTab === 'wallet' ? 'active' : ''}" data-nav="wallet">
+                  <span class="m-tab-icon-wrap">
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg>
+                  </span>
+                  <span>${tr('钱包', 'Wallet')}</span>
+                </button>
+                <button class="m-tab-btn ${navTab === 'settings' ? 'active' : ''}" data-nav="settings">
+                  <span class="m-tab-icon-wrap">
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                  </span>
+                  <span>${tr('我', 'Me')}</span>
+                </button>
+              </nav>`
+            : ''
+        }
       </div>
       ${renderModal()}`;
   }
@@ -2808,6 +2920,7 @@
           channel_type: Number(el.dataset.convType) || 1,
           name: el.dataset.convName,
         };
+        mobileInChat = true;
         messages = [];
         render();
         await refreshMessages(true);
@@ -2822,11 +2935,35 @@
           name: el.dataset.chatName,
         };
         navTab = 'chats';
+        mobileInChat = true;
+        mobileInContactDetail = false;
         messages = [];
         render();
         await refreshMessages(true);
       };
     });
+
+    const btnMobChatBack = document.getElementById('btn-mobile-chat-back');
+    if (btnMobChatBack) btnMobChatBack.onclick = () => { mobileInChat = false; inspectorOpen = false; chatSearchOpen = false; render(); };
+    const btnMobDirBack = document.getElementById('btn-mobile-dir-back');
+    if (btnMobDirBack) btnMobDirBack.onclick = () => { mobileInContactDetail = false; render(); };
+    const mBtnQuickPlus = document.getElementById('m-btn-quick-plus');
+    if (mBtnQuickPlus) mBtnQuickPlus.onclick = () => { quickMenuOpen = !quickMenuOpen; render(); };
+    const mToggleTheme = document.getElementById('m-toggle-theme');
+    if (mToggleTheme) mToggleTheme.onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; render(); };
+    const mBtnLogout = document.getElementById('m-btn-logout');
+    if (mBtnLogout) {
+      mBtnLogout.onclick = async () => {
+        await api('/kchat/v1/auth/logout', { method: 'POST', body: {} }).catch(() => {});
+        stopPolling();
+        saveSession(null);
+        conversations = [];
+        messages = [];
+        activeConv = null;
+        mobileInChat = false;
+        render();
+      };
+    }
 
     document.querySelectorAll('[data-accept-friend]').forEach((el) => {
       el.onclick = async () => {
@@ -3482,18 +3619,21 @@
     document.querySelectorAll('[data-ctab]').forEach((el) => {
       el.onclick = () => {
         contactsTab = el.dataset.ctab;
+        mobileInContactDetail = contactsTab === 'requests' || contactsTab === 'add';
         render();
       };
     });
     document.querySelectorAll('[data-pick-friend]').forEach((el) => {
       el.onclick = () => {
         selectedContact = { kind: 'friend', id: el.dataset.pickFriend };
+        mobileInContactDetail = true;
         render();
       };
     });
     document.querySelectorAll('[data-pick-group]').forEach((el) => {
       el.onclick = () => {
         selectedContact = { kind: 'group', id: el.dataset.pickGroup };
+        mobileInContactDetail = true;
         render();
       };
     });
