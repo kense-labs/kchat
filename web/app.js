@@ -2748,16 +2748,53 @@
     return html;
   }
 
-  function renderApp() {
-    const totalUnread = conversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
+  const MUTE_SVG_GLOBAL = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+  function renderConvListHtml() {
+    const q = searchQuery.trim().toLowerCase();
     const filtered = conversations.filter((c) => {
       if (filterTab === 'unread' && !(c.unread_count > 0)) return false;
       if (filterTab === 'groups' && c.channel_type !== 2) return false;
       if (filterTab === 'pinned' && !c.is_top) return false;
-      const disp = resolveConvName(c);
-      if (searchQuery && !disp.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+      if (q) {
+        const disp = resolveConvName(c).toLowerCase();
+        const nick = String(c.nickname || '').toLowerCase();
+        const tid = String(c.target_id || '').toLowerCase();
+        const preview = parseMsgPreview(c.latest_msg_type, c.latest_msg_content).toLowerCase();
+        if (!disp.includes(q) && !nick.includes(q) && !tid.includes(q) && !preview.includes(q)) return false;
+      }
       return true;
     });
+    if (filtered.length === 0) {
+      return `<div class="empty-state" style="padding:32px"><div>${q ? tr('未找到匹配会话', 'No matching chats') : tr('暂无会话', 'No chats')}</div></div>`;
+    }
+    return filtered
+      .map((c) => {
+        const disp = resolveConvName(c);
+        const badge = c.unread_count > 0 ? `<span class="rail-badge">${c.unread_count > 99 ? '99+' : c.unread_count}</span>` : '';
+        const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
+        const pinMark = c.is_top ? '<span class="conv-pin-tag" title="置顶"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3l5 5-4 4 1 6-5-3-5 5-1-1 5-5-3-5 6 1z"/></svg></span>' : '';
+        return `
+          <div class="conv-item ${c.is_top ? 'pinned' : ''} ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
+               data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(disp)}" data-conv-top="${c.is_top ? '1' : '0'}" data-conv-muted="${c.is_muted ? '1' : '0'}">
+            ${avHtml}
+            <div class="conv-meta">
+              <div class="conv-top">
+                <div class="conv-name">${pinMark}${esc(disp)}</div>
+                <div class="conv-time">${formatTime(c.sort_time)}</div>
+              </div>
+              <div class="conv-bottom">
+                <div class="conv-preview">${esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content))}</div>
+                ${c.is_muted ? `<span class="conv-mute">${MUTE_SVG_GLOBAL}</span>` : ''}
+              </div>
+            </div>
+          </div>`;
+      })
+      .join('');
+  }
+
+  function renderApp() {
+    const totalUnread = conversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
     const myAv = ensurePortrait(session.userId, session.avatar, false);
     const SUN_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
     const MOON_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
@@ -2808,7 +2845,7 @@
                   <div class="search-wrap">
                     <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
                     <input id="conv-search" class="search-input" value="${esc(searchQuery)}" placeholder="${tr('搜索', 'Search')}" />
-                    ${searchQuery ? '<button id="conv-search-clear" class="search-clear-btn">×</button>' : ''}
+                    <button id="conv-search-clear" class="search-clear-btn" style="display:${searchQuery ? 'flex' : 'none'}">×</button>
                   </div>
                   <button id="btn-quick-group" class="plus-btn" title="${tr('发起群聊', 'New group')}">+</button>
                 </div>
@@ -2818,34 +2855,8 @@
                   <button class="filter-tab ${filterTab === 'groups' ? 'active' : ''}" data-filter="groups">${tr('群聊', 'Groups')}</button>
                   <button class="filter-tab ${filterTab === 'pinned' ? 'active' : ''}" data-filter="pinned">${tr('置顶', 'Pinned')}</button>
                 </div>
-                <div class="list-scroll">
-                  ${
-                    filtered.length === 0
-                      ? `<div class="empty-state" style="padding:32px"><div>${tr('暂无会话', 'No chats')}</div></div>`
-                      : filtered
-                          .map((c) => {
-                            const disp = resolveConvName(c);
-                            const badge = c.unread_count > 0 ? `<span class="rail-badge">${c.unread_count > 99 ? '99+' : c.unread_count}</span>` : '';
-                            const avHtml = renderAvatarHtml(c.target_id, disp, c.avatar, c.channel_type === 2, '', badge);
-                            const pinMark = c.is_top ? '<span class="conv-pin-tag" title="置顶"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3l5 5-4 4 1 6-5-3-5 5-1-1 5-5-3-5 6 1z"/></svg></span>' : '';
-                            return `
-                        <div class="conv-item ${c.is_top ? 'pinned' : ''} ${activeConv?.target_id === c.target_id && activeConv?.channel_type === c.channel_type ? 'active' : ''}"
-                             data-conv-id="${esc(c.target_id)}" data-conv-type="${c.channel_type}" data-conv-name="${esc(disp)}" data-conv-top="${c.is_top ? '1' : '0'}" data-conv-muted="${c.is_muted ? '1' : '0'}">
-                          ${avHtml}
-                          <div class="conv-meta">
-                            <div class="conv-top">
-                              <div class="conv-name">${pinMark}${esc(disp)}</div>
-                              <div class="conv-time">${formatTime(c.sort_time)}</div>
-                            </div>
-                            <div class="conv-bottom">
-                              <div class="conv-preview">${esc(parseMsgPreview(c.latest_msg_type, c.latest_msg_content))}</div>
-                              ${c.is_muted ? `<span class="conv-mute">${MUTE_SVG}</span>` : ''}
-                            </div>
-                          </div>
-                        </div>`;
-                          })
-                          .join('')
-                  }
+                <div class="list-scroll" id="conv-list-scroll">
+                  ${renderConvListHtml()}
                 </div>
               </section>`
             : ''
@@ -3086,17 +3097,74 @@
 
   function bindSearchInput(el, setQuery) {
     if (!el) return;
-    el.oncompositionstart = () => { imeComposing = true; };
+    let localComposing = false;
+    el.oncompositionstart = () => {
+      localComposing = true;
+      imeComposing = true;
+    };
     el.oncompositionend = () => {
+      localComposing = false;
       imeComposing = false;
+      setTimeout(() => {
+        setQuery(el.value);
+        render();
+      }, 0);
+    };
+    el.oninput = () => {
+      if (localComposing) return;
       setQuery(el.value);
       render();
     };
-    el.oninput = (ev) => {
-      if (ev.isComposing || imeComposing) return;
-      setQuery(el.value);
-      render();
-    };
+  }
+
+  function bindConvListItems(root) {
+    if (!root) return;
+    root.querySelectorAll('[data-conv-id]').forEach((el) => {
+      el.onclick = () => {
+        activeConv = {
+          target_id: el.dataset.convId,
+          channel_type: Number(el.dataset.convType) || 1,
+          name: el.dataset.convName,
+        };
+        mobileInChat = true;
+        const cached = msgCache.get(convKey(activeConv));
+        messages = cached ? cached.slice() : [];
+        const cItem = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type);
+        if (cItem) cItem.unread_count = 0;
+        render();
+        if (messages.length) {
+          const box = document.getElementById('msg-scroll');
+          if (box) box.scrollTop = box.scrollHeight;
+        }
+        refreshMessages(!cached, true);
+      };
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        ctxMenu = {
+          kind: 'conv',
+          x: ev.clientX,
+          y: ev.clientY,
+          target_id: el.dataset.convId,
+          channel_type: Number(el.dataset.convType) || 1,
+          name: el.dataset.convName,
+          is_top: el.dataset.convTop === '1',
+          is_muted: el.dataset.convMuted === '1',
+        };
+        quickMenuOpen = false;
+        profilePopoverOpen = false;
+        render();
+      };
+    });
+  }
+
+  function updateConvListOnly() {
+    const listBox = document.getElementById('conv-list-scroll');
+    if (listBox) {
+      listBox.innerHTML = renderConvListHtml();
+      bindConvListItems(listBox);
+    }
+    const clr = document.getElementById('conv-search-clear');
+    if (clr) clr.style.display = searchQuery ? 'flex' : 'none';
   }
 
   function render() {
@@ -3277,28 +3345,17 @@
       };
     });
 
-    bindSearchInput(document.getElementById('conv-search'), (v) => { searchQuery = v; });
-
-    document.querySelectorAll('[data-conv-id]').forEach((el) => {
-      el.onclick = () => {
-        activeConv = {
-          target_id: el.dataset.convId,
-          channel_type: Number(el.dataset.convType) || 1,
-          name: el.dataset.convName,
-        };
-        mobileInChat = true;
-        const cached = msgCache.get(convKey(activeConv));
-        messages = cached ? cached.slice() : [];
-        const cItem = conversations.find((c) => c.target_id === activeConv.target_id && c.channel_type === activeConv.channel_type);
-        if (cItem) cItem.unread_count = 0;
-        render();
-        if (messages.length) {
-          const box = document.getElementById('msg-scroll');
-          if (box) box.scrollTop = box.scrollHeight;
-        }
-        refreshMessages(!cached, true);
+    const convSearchEl = document.getElementById('conv-search');
+    if (convSearchEl) {
+      const syncConvSearch = () => {
+        searchQuery = convSearchEl.value;
+        updateConvListOnly();
       };
-    });
+      convSearchEl.oninput = syncConvSearch;
+      convSearchEl.oncompositionend = () => setTimeout(syncConvSearch, 0);
+    }
+
+    bindConvListItems(document.getElementById('conv-list-scroll') || document);
 
     document.querySelectorAll('[data-start-chat]').forEach((el) => {
       el.onclick = () => {
