@@ -3726,6 +3726,10 @@ body.resizing-row * {
   gap: 8px;
 }
 
+.msg-row.grouped {
+  margin-top: -8px;
+}
+
 .sys-pill {
   align-self: center;
   max-width: 82%;
@@ -3932,4 +3936,27 @@ body.resizing-row * {
 .m-sheet-tile.danger,
 .m-sheet-tile.danger .m-sheet-tile-ic {
   color: var(--red);
+}
+
+.composer-icon-btn.recording {
+  color: var(--red);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.kbd-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+[data-reduce-motion="1"] *,
+[data-reduce-motion="1"] *::before,
+[data-reduce-motion="1"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
 }
