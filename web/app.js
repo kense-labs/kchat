@@ -152,6 +152,8 @@
   const blockedSet = new Set();
   const onlineSet = new Set();
   let lastOnlineSig = '';
+  let lastContactsSyncMs = 0;
+  let lastWalletSyncMs = 0;
   const groupMembersCache = new Map(); // group_id -> Array<{user_id, nickname, display_name, avatar}> | 'loading'
   const groupPickIds = new Set();
   let navTab = 'chats'; // chats | contacts | wallet
@@ -1887,7 +1889,7 @@
                     </div>
                   </div>`
                 : `<div class="composer-card">
-              <textarea id="msg-input" class="composer-input" placeholder="${sendWithCtrlEnter ? tr('输入消息，按 Ctrl / ⌘ + Enter 发送', 'Type a message…') : tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…')}"></textarea>
+              <textarea id="msg-input" class="composer-input" placeholder="${window.innerWidth <= 768 ? tr('发消息…', 'Message…') : (sendWithCtrlEnter ? tr('输入消息，按 Ctrl / ⌘ + Enter 发送', 'Type a message…') : tr('输入消息，按 Enter 发送，Shift+Enter 换行', 'Type a message…'))}"></textarea>
               <div class="composer-bar">
                 <div class="composer-icons">
                   <button id="btn-tool-emoji" class="composer-icon-btn" title="${tr('表情', 'Emoji')}">
@@ -3352,14 +3354,24 @@
     }
 
     document.querySelectorAll('[data-nav]').forEach((el) => {
-      el.onclick = async () => {
-        navTab = el.dataset.nav;
+      el.onclick = () => {
+        const nextTab = el.dataset.nav;
+        if (nextTab === navTab && !(navTab === 'chats' && mobileInChat) && !(navTab === 'contacts' && mobileInContactDetail)) return;
+        navTab = nextTab;
+        if (navTab === 'chats') mobileInChat = false;
+        if (navTab === 'contacts') mobileInContactDetail = false;
         render();
-        if (navTab === 'contacts') {
-          await refreshContacts();
-          render();
-        } else if (navTab === 'wallet') {
-          await refreshWallet();
+        const now = Date.now();
+        if (navTab === 'contacts' && (friends.length === 0 || now - lastContactsSyncMs > 15000)) {
+          lastContactsSyncMs = now;
+          refreshContacts().then(() => scheduleRender()).catch(() => {});
+        } else if (navTab === 'wallet' && (!walletData || now - lastWalletSyncMs > 15000)) {
+          lastWalletSyncMs = now;
+          if (!walletData) {
+            refreshWallet();
+          } else {
+            api('/kchat/v1/pay/wallet').then((d) => { walletData = d; scheduleRender(); }).catch(() => {});
+          }
         }
       };
     });
@@ -3916,12 +3928,11 @@
       };
     });
     document.querySelectorAll('[data-ctx-msg]').forEach((el) => {
-      el.oncontextmenu = (ev) => {
-        ev.preventDefault();
+      const openMsgMenuAt = (x, y) => {
         ctxMenu = {
           kind: 'msg',
-          x: ev.clientX,
-          y: ev.clientY,
+          x,
+          y,
           mid: el.dataset.ctxMid || '',
           time: el.dataset.ctxTime || '',
           text: el.dataset.ctxMsg || '',
@@ -3929,8 +3940,28 @@
         };
         quickMenuOpen = false;
         profilePopoverOpen = false;
+        emojiOpen = false;
+        reactPickerMid = '';
         render();
       };
+      el.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        openMsgMenuAt(ev.clientX, ev.clientY);
+      };
+      // Mobile long-press to open message action menu (aligned with Android)
+      let lpTimer = null;
+      el.ontouchstart = (ev) => {
+        if (multiSelectMode || ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        lpTimer = setTimeout(() => {
+          lpTimer = null;
+          openMsgMenuAt(t.clientX, Math.max(16, t.clientY - 120));
+        }, 420);
+      };
+      const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+      el.ontouchend = cancelLp;
+      el.ontouchmove = cancelLp;
+      el.ontouchcancel = cancelLp;
     });
     const ctxBg = document.getElementById('ctx-bg');
     if (ctxBg) ctxBg.onclick = () => { ctxMenu = null; render(); };
