@@ -1256,10 +1256,187 @@
       ${renderModal()}`;
   }
 
+  // ---- Exact Desktop FBM Silk-Caustic Heat-Flow Capsule Shader (from src/interfaces/brand.k) ----
+  let heatRaf = 0;
+  let heatStartMs = performance.now();
+  const heatStates = new WeakMap();
+
+  function hfClamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+  function hfFract(v) { return v - Math.floor(v); }
+  function hfSmooth(e0, e1, x) {
+    const t = hfClamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+  function hfMix(a, b, t) { return a + (b - a) * t; }
+  function hfHash(x, y) {
+    let px = hfFract(x * 123.34);
+    let py = hfFract(y * 456.21);
+    const d = px * (px + 45.32) + py * (py + 45.32);
+    px += d;
+    py += d;
+    return hfFract(px * py);
+  }
+  function hfNoise(x, y) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    let fx = x - ix;
+    let fy = y - iy;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    const a = hfHash(ix, iy);
+    const b = hfHash(ix + 1, iy);
+    const c = hfHash(ix, iy + 1);
+    const d = hfHash(ix + 1, iy + 1);
+    return hfMix(hfMix(a, b, fx), hfMix(c, d, fx), fy);
+  }
+  function hfFbm(x0, y0) {
+    let x = x0, y = y0, v = 0, a = 0.54;
+    for (let i = 0; i < 4; i++) {
+      v += a * hfNoise(x, y);
+      const nx = (0.82 * x + 0.57 * y) * 1.88 + 8.17;
+      const ny = (-0.57 * x + 0.82 * y) * 1.88 + 8.17;
+      x = nx; y = ny; a *= 0.5;
+    }
+    return v;
+  }
+
+  function drawHeatPill(canvas, tSec, st) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    if (!st.img) st.img = ctx.createImageData(w, h);
+    const data = st.img.data;
+    const aspect = w / h;
+    const halfH = h * 0.5;
+    const halfSpan = w * 0.5 - halfH;
+    const hover = st.hover;
+    const t = tSec * (0.42 + hover * 0.28);
+    const pxP = (st.ptrX - 0.5) * aspect;
+    const pyP = st.ptrY - 0.5;
+    const shade = st.pressed ? 0.86 : 1.0;
+
+    for (let iy = 0; iy < h; iy++) {
+      const fy = iy + 0.5;
+      const uvY = 1.0 - fy / h;
+      const py = uvY - 0.5;
+      const dyC = fy - halfH;
+      const absDy = dyC < 0 ? -dyC : dyC;
+      for (let ix = 0; ix < w; ix++) {
+        const fx = ix + 0.5;
+        const dxC = fx - w * 0.5;
+        const absDx = dxC < 0 ? -dxC : dxC;
+        const qx = absDx > halfSpan ? absDx - halfSpan : 0;
+        const sdf = Math.sqrt(qx * qx + absDy * absDy) - (halfH - 0.5);
+
+        const uvX = fx / w;
+        const px = (uvX - 0.5) * aspect;
+        const wx = hfFbm(px * 0.95 + t * 0.45, py * 0.95 - t * 0.32);
+        const wy = hfFbm(px * 1.15 - t * 0.28 + 4.7, py * 1.15 + t * 0.42 + 4.7);
+        const fpx = px * 0.72 + wx * 1.65 + 0.1 * t;
+        const fpy = py * 0.72 + wy * 1.65 - 0.55 * t;
+        const s1 = Math.sin(fpx * 3.8 + wx * 1.8);
+        const s2 = Math.sin(fpy * 4.4 - wy * 1.5 + t * 0.4);
+        const caustic = Math.abs(s1 + s2) * 0.5;
+        const cPow = Math.pow(hfClamp(caustic, 0, 1), 1.55);
+        const field = cPow * 0.62 + hfFbm(fpx, fpy) * 0.34;
+
+        const dpx = px - pxP;
+        const dpy = py - pyP;
+        const ptrHeat = Math.exp(-(dpx * dpx + dpy * dpy) * 2.2) * (0.22 + hover * 0.48);
+
+        const edgeNorm = Math.abs(sdf) / h;
+        const rim = Math.exp(-edgeNorm * 8.5) * (0.18 + hover * 0.24);
+        const cx = px * 0.55;
+        const centerLen = Math.sqrt(cx * cx + py * py);
+        const centerCalm = hfSmooth(0.78, 0.14, centerLen);
+        const heat = hfClamp(field * (0.50 + hover * 0.32) + ptrHeat + rim - centerCalm * 0.16, 0, 1);
+
+        const t1 = hfSmooth(0.08, 0.36, heat);
+        const t2 = hfSmooth(0.32, 0.58, heat);
+        const t3 = hfSmooth(0.54, 0.78, heat);
+        const t4 = hfSmooth(0.74, 0.98, heat);
+        let r = hfMix(0.075, 0.16, t1);
+        let g = hfMix(0.078, 0.24, t1);
+        let b = hfMix(0.095, 0.44, t1);
+        r = hfMix(r, 0.46, t2); g = hfMix(g, 0.20, t2); b = hfMix(b, 0.34, t2);
+        r = hfMix(r, 0.86, t3); g = hfMix(g, 0.48, t3); b = hfMix(b, 0.22, t3);
+        r = hfMix(r, 0.24, t4); g = hfMix(g, 0.52, t4); b = hfMix(b, 0.92, t4);
+
+        const grain = (hfHash(ix, iy) - 0.5) * 0.032;
+        const topSpec = sdf < 0 && sdf > -1.8 && dyC < 0 ? 0.18 * (1 - (-sdf) / 1.8) : 0;
+        const edgeRing = sdf < 0 && sdf > -1.1 ? 0.09 : 0;
+        const boost = topSpec + edgeRing;
+        const textScrim = 1.0 - 0.24 * centerCalm;
+        const off = (iy * w + ix) * 4;
+        data[off]     = hfClamp((r * textScrim + grain) * shade + boost, 0, 1) * 255 | 0;
+        data[off + 1] = hfClamp((g * textScrim + grain) * shade + boost, 0, 1) * 255 | 0;
+        data[off + 2] = hfClamp((b * textScrim + grain) * shade + boost, 0, 1) * 255 | 0;
+        data[off + 3] = 255;
+      }
+    }
+    ctx.putImageData(st.img, 0, 0);
+  }
+
+  function stopHeatPills() {
+    if (heatRaf) { cancelAnimationFrame(heatRaf); heatRaf = 0; }
+  }
+
+  function mountHeatPills() {
+    stopHeatPills();
+    const btns = Array.from(document.querySelectorAll('.login-btn.primary'));
+    if (!btns.length) return;
+    const canvases = [];
+    for (const btn of btns) {
+      let c = btn.querySelector('.heat-pill-canvas');
+      if (!c) {
+        c = document.createElement('canvas');
+        c.className = 'heat-pill-canvas';
+        c.width = 112;
+        c.height = 22;
+        btn.prepend(c);
+      }
+      const st = { ptrX: 0.5, ptrY: 0.5, hover: 0, targetHover: 0, pressed: false, img: null };
+      heatStates.set(c, st);
+      btn.onpointerenter = () => { st.targetHover = 1; };
+      btn.onpointerleave = () => { st.targetHover = 0; st.pressed = false; };
+      btn.onpointermove = (ev) => {
+        const rect = btn.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          st.ptrX = hfClamp((ev.clientX - rect.left) / rect.width, 0, 1);
+          st.ptrY = hfClamp(1 - (ev.clientY - rect.top) / rect.height, 0, 1);
+        }
+      };
+      btn.onpointerdown = () => { st.pressed = true; };
+      btn.onpointerup = () => { st.pressed = false; };
+      canvases.push(c);
+    }
+
+    const tick = (now) => {
+      if (session || !canvases.length || !document.body.contains(canvases[0])) {
+        heatRaf = 0;
+        return;
+      }
+      if (!document.hidden) {
+        const tSec = (now - heatStartMs) * 0.001;
+        for (const c of canvases) {
+          const st = heatStates.get(c);
+          if (!st) continue;
+          st.hover += (st.targetHover - st.hover) * 0.12;
+          drawHeatPill(c, tSec, st);
+        }
+      }
+      heatRaf = requestAnimationFrame(tick);
+    };
+    heatRaf = requestAnimationFrame(tick);
+  }
+
   function render() {
     applyTheme();
     appEl.innerHTML = session ? renderApp() : renderLogin();
     bindEvents();
+    if (!session) mountHeatPills();
+    else stopHeatPills();
     renderToastOnly();
   }
 
