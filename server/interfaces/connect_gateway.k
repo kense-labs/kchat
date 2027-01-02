@@ -1607,6 +1607,23 @@ fn dispatch_client_api(hub: ws_hub::KChatWsHub&, db: const kboot_orm::Db&,
             http_envelope::ok_json(resp, out[..]);
             return;
         }
+        if sub == "/web/conversations/hide" && req.method[..] == "POST" {
+            var tid: u8[>..] = [];
+            json_codec::body_str_def(body, "target_id", "", tid);
+            let ch = json_codec::body_i64(body, "channel_type", 1) as! i32;
+            let sort_time = json_codec::body_i64(body, "sort_time", 0);
+            if tid.len == 0 || (ch != 1 && ch != 2) || sort_time < 0 {
+                http_envelope::err_json(resp, 400, 10007, "target_id required");
+                return;
+            }
+            if !chat_repo::hide_conversation(db, appkey, me, tid[..], ch, "", sort_time, now) {
+                http_envelope::err_json(resp, 409, 12001, "conversation changed");
+                return;
+            }
+            ws_hub::push_conv_sync(hub, appkey, me, "", tid[..], ch, "del_convers", 1);
+            http_envelope::ok_null(resp);
+            return;
+        }
         if sub == "/web/conversations/clear" && req.method[..] == "POST" {
             var tid: u8[>..] = [];
             json_codec::body_str_def(body, "target_id", "", tid);

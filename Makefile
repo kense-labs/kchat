@@ -54,7 +54,7 @@ build/wallet/ethers.js: scripts/prepare_wallet.py
 build-server: build/kchat-server build/wallet/ethers.js
 	@mkdir -p data
 
-build/kchat-server: server_main.k assets/kchat-flat-128.png assets/auth-bg.png web/index.html web/app.css web/wallet-crypto.js web/app.js k.kcl k.lock Makefile $(shell find server src/domain -name '*.k')
+build/kchat-server: server_main.k assets/kchat-flat-128.png assets/auth-bg.png web/index.html web/manifest.json web/sw.js web/app.css web/wallet-crypto.js web/app.js k.kcl k.lock Makefile $(shell find server src/domain -name '*.k')
 	@mkdir -p build
 	$(K) build --locked --offline server_main.k -O2 -o build/kchat-server
 
@@ -200,6 +200,7 @@ e2e: layers build/e2e_live build/cli_live build/session_live build/admission_liv
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/cli_live; \
 	  wait_for_api() { i=0; while [ $$i -lt 90 ]; do if curl --max-time 2 -fsS http://127.0.0.1:9001/health >/dev/null 2>&1; then return 0; fi; i=$$((i + 1)); sleep 1; done; echo 'kchat e2e: API did not become ready' >&2; return 1; }; \
 	  wait_for_api; \
+	  python3 -B scripts/ci/check_web_assets.py http://127.0.0.1:9000; \
 	  KCHAT_STORAGE_BACKEND=local KCHAT_TEST_DIR="$$test_dir" ./build/session_live; \
 	  KCHAT_STORAGE_BACKEND=local ./build/live_qr_login; \
 	  KCHAT_ADMIN_TEST_DB=isolated python3 -B scripts/test_admin_console.py

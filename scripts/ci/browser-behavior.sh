@@ -28,17 +28,29 @@ sleep 2
 kill -0 "$pid"
 kact wait --port "$port" --timeout 300
 origin=http://127.0.0.1:9000
-for page in admin wallet; do
+for page in admin wallet web; do
   url="$origin/admin/"
   if [[ "$page" == wallet ]]; then
     challenge=$(curl -fsS -H 'x-kchat-app: kchat' -H 'Content-Type: application/json' -d '{}' "$origin/kchat/v1/auth/wallet/challenge" |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["challenge_id"])')
     url="$origin/kchat/v1/auth/wallet/connect?id=$challenge"
+  elif [[ "$page" == web ]]; then
+    url="$origin/"
   fi
   curl -fsS "$url" >/dev/null
-  "$tool" browser test --headless --chrome-variant headless-shell --exit-on-violation --time-limit 12s --output-path "$run/$page.trace" \
-    "$url" "tests/bombadil/kchat-$page.spec.ts" >"$run/$page.log" 2>&1 || { tail -14 "$run/$page.log"; exit 1; }
-  count=$(grep -c '^00:' "$run/$page.log")
-  [[ "$count" -gt 0 ]] || exit 1
-  echo "$page · $count actions"
+  viewports="1024x768"
+  if [[ "$page" == web ]]; then viewports="1440x900 1024x768 768x1024 390x844 430x932 320x568 844x390"; fi
+  total=0
+  for viewport in $viewports; do
+    width="${viewport%x*}"
+    height="${viewport#*x}"
+    suffix="${width}x${height}"
+    "$tool" browser test --headless --chrome-variant headless-shell --width "$width" --height "$height" --exit-on-violation --time-limit 12s --output-path "$run/$page-$suffix.trace" \
+      "$url" "tests/bombadil/kchat-$page.spec.ts" >"$run/$page-$suffix.log" 2>&1 || { tail -14 "$run/$page-$suffix.log"; exit 1; }
+    count=$(grep -c '^00:' "$run/$page-$suffix.log")
+    [[ "$count" -gt 0 ]] || exit 1
+    total=$((total + count))
+  done
+  echo "$page · $total actions"
 done
+python3 -B scripts/ci/check_web_authed.py "$origin"

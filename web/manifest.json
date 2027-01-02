@@ -1,0 +1,17 @@
+{
+  "name": "KChat",
+  "short_name": "KChat",
+  "description": "KChat secure messaging",
+  "lang": "zh-CN",
+  "dir": "auto",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f5f5",
+  "theme_color": "#336fff",
+  "icons": [
+    { "src": "/assets/kchat-flat-128.png", "sizes": "128x128", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/assets/kchat-flat.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

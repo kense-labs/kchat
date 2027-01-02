@@ -49,7 +49,7 @@ routers "kchat-plugin-broker" {
 }
 
 routers "kchat-web" {
-  rule = "Path(`/`) || Path(`/index.html`) || Path(`/favicon.ico`) || PathPrefix(`/web/`)"
+  rule = "Path(`/`) || Path(`/index.html`) || Path(`/favicon.ico`) || Path(`/sw.js`) || Path(`/assets/kchat-flat-128.png`) || Path(`/assets/kchat-flat.png`) || PathPrefix(`/web/`)"
   service = "kchat-connect"
   entrypoints = ["kchat"]
   priority = 10

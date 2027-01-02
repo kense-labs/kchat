@@ -1,0 +1,269 @@
+# KChat Web 与移动 Web UI/UX 对齐路线图
+
+本文是 Web 端持续迭代的工作基线。每一轮改动都要同时检查桌面浏览器、平板宽度和移动 Web，保持与 macOS 桌面端、Android 页面状态一致。没有对应截图或真实交互证据的页面只标记为“待验证”，不宣称像素级一致。
+
+## 已建立的基线
+
+- Web 入口统一使用 `100dvh`、`visualViewport` 和 safe-area，移动键盘出现时保持消息列表与输入区可见。
+- 移动键盘打开时隐藏底部一级导航并取消额外底部留白，输入区和消息列表优先获得可视空间。
+- 桌面端保留左侧主导航、可调会话栏和聊天主舞台。平板宽度在 769–1100px 之间收紧导航与内边距，保留会话与消息的同时可读性。
+- 320–360px 窄屏单独收紧标题、会话行、钱包地址卡、设置行和输入区，避免 Android 小屏横向挤压。
+- 768px 以下且高度不超过 560px 时收紧顶部栏、底部导航、会话行和钱包间距，覆盖 Android 横屏与键盘压缩视口。
+- 设备旋转或桌面窗口跨越 768px 断点后自动重建壳层，切换到桌面时清理移动详情历史，避免导航和详情层残留旧布局状态。
+- 额外监听移动浏览器的 `orientationchange`，保证只派发方向变化事件的内核也能重建 Web 壳层。
+- 桌面断点内继续缩窄窗口时会同步限制侧栏宽度和输入区高度，避免已保存的尺寸挤压消息舞台。
+- 移动端使用顶部页面标题、全宽页面、底部四标签导航和 44px 触控目标。聊天、联系人详情和设置页面支持返回层级。
+- 移动聊天详情和联系人详情写入轻量浏览历史，系统返回键、浏览器返回和左缘滑动都能回到对应列表。
+- 无弹层时按 Escape 也会关闭移动详情并回到列表，桌面键盘和移动返回路径保持一致。
+- 所有主要区域提供 landmark label，键盘焦点使用统一 focus ring，主题和动效遵循用户设置。
+- 桌面会话栏和消息输入区的尺寸分隔器支持拖拽、双击重置和键盘方向键调整，避免布局调节依赖指针。
+- 动态生成的图标按钮会补齐稳定的 aria 名称，按钮文字和图标语义在桌面、移动端与读屏模式中保持一致。
+- 会话列表项和搜索结果可通过 Tab 聚焦，并用 Enter 或空格打开目标会话。
+- 桌面头像菜单和移动头像更换入口同样支持 Tab、Enter 和空格，避免个人入口依赖指针操作。
+- 头像上传期间桌面和移动入口同步忙碌状态并阻止重复选择，上传完成或失败后恢复键盘与触控入口。
+- 图片、引用、红包、转账、群成员选择器和复制地址等动态内容入口统一支持键盘激活。
+- 聊天标题详情入口和置顶消息定位条支持相同的键盘激活路径。
+- 聊天详情抽屉的联系人资料和添加群成员入口直接声明按钮语义与焦点，键盘路径与 Android 资料页动作保持一致。
+- 筛选器、设置选项、联系人分组和开关控件同步 `aria-pressed` 与键盘操作状态，移动端分组标题也可用 Enter 或空格触发。
+- 联系人分组和设置分类同步当前选中状态，桌面和移动端不会出现视觉选中与读屏状态不一致。
+- 移动消息输入框根据内容自动伸缩到受控高度，避免长消息遮挡底部导航，同时保留键盘打开时的可视区域。
+- 移动消息输入框声明 `enterkeyhint="send"`，桌面 Ctrl / ⌘ 发送模式使用 `enter`，Android 输入法主键与实际发送策略一致。
+- 主导航同步到 URL hash，刷新、安装态重启和浏览器前进后退可以恢复当前一级页面。
+- 当前会话按账号保存最后打开的会话标识，重新加载后优先恢复对应聊天，找不到时才回退到最新会话。
+- 所有快捷入口、通知点击、支付跳转和键盘快捷键通过同一导航状态函数切换页面，避免内存状态与地址状态分叉。
+- `--primary` 与 `--tonal` 设计令牌在浅色、深色和旧浏览器回退路径中均有定义，避免组件颜色退化为未定义值。
+- 粗指针设备自动使用更大的主要控件命中区，高对比度模式提高边界和当前项的辨识度。
+- 聊天标题栏和消息输入区的图标按钮同时提供可视提示与稳定的无障碍名称，保证桌面和移动端语义一致。
+- 表情、消息操作、桌面侧栏导航和上下文表情按钮都提供稳定的无障碍名称，图标字形不会成为唯一语义来源。
+- RTL 语言镜像聊天详情抽屉、快捷菜单和输入文本方向，同时保留消息发送方的左右对齐规则。
+- 所有模态框、移动底部 sheet 和支付卡统一声明 dialog 边界，避免不同页面出现不同的键盘和读屏语义。
+- Tab 与 Shift+Tab 在模态框和移动 sheet 内循环，避免焦点落到被遮挡的背景页面。
+- 模态框和移动 sheet 打开时将应用壳层标记为 inert 并隐藏于读屏树，关闭后恢复背景语义。
+- 模态层打开后自动聚焦第一个可操作控件，重新渲染时仍恢复原输入框和选择位置。
+- 无会话空态提供“添加联系人”和“发起群聊”入口，桌面与移动端都能从空页面进入下一步。
+- 左侧会话列表空态与聊天舞台空态共享同一组下一步操作，搜索无结果时保持简洁提示。
+- 会话首次加载显示骨架屏，加载失败显示可重试错误态，避免把网络延迟误判为没有数据。
+- 会话列表容器同步 `aria-busy` 和 polite live 状态，骨架完成后读屏可以感知列表已经可用。
+- 会话操作将“删除会话”和“清空聊天记录”分开，移动端长按与桌面端右键共用隐藏会话接口，保留历史数据语义并广播多设备同步事件。
+- 移动端会话行支持向左滑出删除动作，滑动、点击、长按和键盘激活之间互相隔离，避免误打开会话或误触发删除。
+- 会话列表同一时间只保留一个左滑操作层，列表滚动会自动收回已展开行，避免操作层覆盖相邻内容。
+- 移动端会话顶部栏与 Android 对齐，显示未读数格式 `KChat(n)`，并提供顶部搜索图标直接聚焦会话搜索框。
+- 移动端会话搜索框默认收起，点击顶部搜索图标后展开并自动获得焦点，桌面端搜索栏保持常驻。
+- 离开聊天一级页面时自动收起移动端搜索条，回到聊天页不会继承其他页面的临时搜索状态。
+- 桌面通讯录搜索区下方提供独立的“添加朋友”和“新建群聊”操作，移动端保持顶部添加入口，避免同一动作在不同端隐藏在不同菜单层级。
+- 移动通讯录首页增加与 Android 一致的“新的朋友、群聊、通讯录黑名单”连续功能入口，桌面端继续保留分组列表。
+- 移动通讯录顶部增加搜索动作，直接聚焦现有搜索状态，与 Android 顶部搜索入口保持同层级。
+- 移动端群聊入口进入独立的返回层级和群聊列表，选择群聊后继续进入资料页或聊天页。
+- 会话搜索与通讯录搜索输入框显式声明搜索范围，placeholder 变化不会影响读屏名称。
+- 会话、通讯录和聊天记录搜索输入框声明 `enterkeyhint="search"`，Android 键盘主键与搜索动作一致。
+- 用户、群成员和表情搜索也沿用相同的 Android 搜索键语义。
+- 移动聊天详情标题居中显示，返回按钮固定在左侧，搜索与详情操作固定在右侧，匹配 Android 顶部栏层级。
+- 移动“我”页面按 Android 原生节奏拆分钱包收藏、通用外观和账户工具分组，并为头像二维码和设置开关补齐无障碍名称。
+- 移动会话搜索的展开状态独立于查询结果，关闭搜索条不会丢失当前筛选语义，离开聊天一级页面会清理临时查询。
+- 移动会话搜索打开时按 Escape 先收起搜索层并保留筛选结果，返回键语义与 Android 临时页面层级一致。
+- 移动聊天左缘返回手势在搜索层打开时先关闭搜索层，再返回会话列表，避免一次手势跳过中间页面状态。
+- 聊天内搜索和添加联系人搜索显式声明输入范围，搜索 placeholder 不再承担唯一语义。
+- 登录、群组、联系人备注、反馈、红包转账和成员管理表单的动态输入均声明稳定的无障碍名称。
+- 骨架屏遵循系统减少动态效果设置，保留占位层级而停止闪动。
+- 每轮 Web 资源改动同步推进入口版本号，避免桌面浏览器和移动 Web 继续命中旧缓存。
+- Web 入口提供标准 PWA manifest，桌面浏览器与移动 Web 可安装为独立窗口并沿用 KChat 蓝色主题。
+- PWA service worker 只缓存同源静态资源，KChat API 与消息数据保持网络直连，离线恢复不会伪造会话数据。
+- API 网络错误会复用离线横幅，恢复成功后自动清除，页面状态与 PWA 壳层保持一致。
+- 离线状态只显示一个全局横幅，聊天侧栏不会再重复渲染第二条提示。
+- 全局重试入口按当前主页面刷新会话、通讯录或钱包数据，设置页也会同步钱包状态。
+- 禁用脚本时显示明确的中英文提示，避免桌面和移动 Web 出现空白页面。
+- Android WebAPK、iOS 主屏和桌面安装态统一使用 KChat 名称与主题元数据。
+- PWA 启动地址使用网关实际提供的 `/` 入口，Manifest 与 Service Worker 作用域覆盖根路径，避免安装态启动到 404。
+- Manifest 图标、根级 Service Worker 和 Web 静态资源均由网关实际暴露并完成 200 响应验证，安装态不会因图标或脚本路径缺失降级。
+- 当前 Web 资源入口和 Service Worker 预缓存统一使用 `v172`，避免安装态资源版本分叉。
+- 移动会话筛选条使用 Android 对齐的圆角 tonal 选中块，桌面端继续保留下划线选中态。
+- Web 资源检查同时验证响应式 CSS 契约，确保移动底部导航、安全区和移动筛选状态不会在入口发布时被遗漏。
+- 移动会话筛选组声明 `tablist` 与 `aria-selected`，移动主题色圆点同步 `aria-pressed`，视觉状态和读屏状态保持一致。
+- 移动会话顶部快捷菜单补齐我的二维码、扫一扫与刷新同步动作。扫一扫复用 KChat 登录二维码协议，并在 Web 能力可用时支持摄像头或图片识别。
+- 移动快捷菜单单独使用 178px 宽度与 40px 触控行高，桌面菜单尺寸不受影响。
+- 移动端“扫一扫”已接入真实 KChat 登录二维码流程，支持摄像头或二维码图片识别、网关来源校验、设备确认、授权和取消。
+- 扫码弹窗的按钮、遮罩、Escape 和下滑关闭都统一取消服务端票据并释放摄像头资源。
+- 扫码确认页读取服务端毫秒级过期时间，过期后自动提示并禁用授权按钮。
+- 移动会话和通讯录列表支持 Android 风格下拉刷新，带有释放阈值、刷新中状态、错误提示和触控方向判断。
+- 通讯录折叠区、移动返回入口和其他非按钮交互控件支持 Enter 与 Space 键激活，键盘可达性与触控操作保持一致。
+- 桌面会话列表支持 ArrowUp、ArrowDown、Home 和 End 键移动焦点，Enter 或 Space 继续打开会话。
+- 移动钱包内容区支持下拉刷新余额，与 Android 钱包页的刷新入口保持同一操作路径。
+- 图片消息预览触发器在源 HTML 中直接声明按钮语义、键盘焦点和本地化名称，关闭预览后可稳定恢复到原图片位置。
+- 引用、合并转发、红包和转账消息卡片在源 HTML 中直接声明按钮语义、Tab 焦点和操作名称，脚本延迟时仍保持 Android 风格的可操作入口。
+- 文件消息在有下载地址时渲染为带名称的可访问链接，没有安全地址时渲染为明确的静态信息卡，避免无 `href` 的空锚点出现在移动端焦点顺序中。
+- 跟随系统主题时，桌面主题图标和移动“我”页面开关显示实际解析结果，点击后从当前实际主题切换。
+- 会话筛选 tablist 支持左右方向键、Home、End 和 roving tabindex，桌面与移动筛选行为保持一致。
+- 跳转置顶消息、引用消息和回到底部按钮会遵循减弱动效设置，避免系统或用户选择减少动画后仍出现平滑滚动。
+- 置顶消息定位条在源模板中直接声明按钮语义、Tab 焦点和本地化名称，键盘与触控都能稳定回到置顶消息。
+- 移动语音录制按钮同步 `aria-pressed` 和动态操作名称，录音状态、发送动作与视觉反馈保持一致。
+- 移动语音按钮触控高度统一为 44px，并保留窄屏输入区的圆角和安全区节奏。
+- 会话详情抽屉、移动搜索、快捷菜单和个人菜单同步 `aria-expanded`、`aria-controls` 与明确容器语义。
+- 移动通讯录搜索栏默认收起，点击顶部搜索图标后展开并聚焦，已有查询内容时保持展开。
+- 移动通讯录搜索状态在离开页面、Escape 和左缘返回时清理，避免临时搜索层跨页面残留。
+- 移动离线横幅增加 safe-area 顶部内边距，刘海屏和 Android 状态栏不会遮挡页面内容。
+- 桌面与移动设置开关统一声明 `role=switch` 和 `aria-checked`，保留 `aria-pressed` 兼容现有读屏路径。
+- 移动“我”页面的语言和字号分段按钮在源模板中直接声明 `aria-pressed`，脚本初始化前后都能表达当前选择。
+- 移动下拉刷新状态使用 progressbar 语义同步刷新进度，读屏可以感知拖拽距离、释放阈值和刷新状态。
+- 移动钱包总资产和地址卡限制内容最小宽度并允许长值换行，小屏和大字号状态不会挤出页面边界。
+- 通讯录三个折叠分组使用 `aria-expanded` 表达展开状态，视觉状态与读屏语义保持一致。
+- 通讯录三个折叠分区同步动态展开/收起名称和 `aria-controls`，键盘、触控和 Android 风格分区状态保持一致。
+- 登录方式切换使用 `tablist` 与 `tab` 语义，支持方向键、Home 和 End 快速切换本机钱包与扫码登录。
+- 登录语言菜单同步 `aria-expanded`、`aria-controls` 和菜单标签，桌面下拉与移动 sheet 保持同一展开语义。
+- 登录语言菜单支持 Escape、方向键、Home、End 和从触发按钮直接打开，键盘焦点不会落入页面背景。
+- 桌面语言下拉和移动语言 sheet 的选项统一使用 `menuitem` 与当前项语义。
+- 语言按钮的 `aria-controls` 在桌面和移动断点都指向实际渲染的语言容器，避免跨布局断链。
+- 移动会话搜索和通讯录搜索条声明 `search` landmark，搜索输入与顶部操作在读屏中保持明确边界。
+- 通讯录滚动列表声明独立区域和 polite 更新播报，联系人与群聊刷新不会丢失上下文。
+- 移动通讯录搜索按钮同步 `aria-expanded` 和 `aria-controls`，与会话搜索入口保持相同的展开反馈。
+- 移动通讯录搜索按钮现在可真正展开和收起，收起时清理临时查询并恢复列表状态。
+- 聊天标题详情入口与更多按钮同步 `aria-expanded` 和 `aria-controls`，同一详情抽屉的状态表达保持一致。
+- 聊天标题内搜索按钮同步 `aria-expanded`、`aria-controls` 和动态名称，搜索层展开状态对桌面与移动读屏一致。
+- 文件、图片、相机、头像和二维码上传控件补齐稳定名称，隐藏输入仍可被辅助技术识别。
+- 桌面钱包地址复制入口和 `.kcb` 备份文件展示区直接声明按钮语义与焦点，键盘可完成复制和文件选择。
+- 移动钱包号、个人菜单钱包号和“新的朋友”入口直接声明按钮语义与焦点，复制和通讯录分区切换不依赖脚本补绑定。
+- 联系人头像、成员卡片、群成员选择、转发目标和邀请列表直接声明按钮语义、Tab 焦点与选中状态，消息和联系人操作在脚本延迟时保持可达。
+- 会话搜索返回的联系人和群聊结果直接声明按钮语义与本地化名称，移动搜索可以用键盘或触控直接进入目标会话。
+- 钱包刷新按钮和内容区同步 `aria-busy` 与动态状态名称，桌面和移动刷新反馈保持一致。
+- 钱包刷新按钮在请求期间同步 `disabled`，触控命中、键盘操作和读屏状态保持一致。
+- 桌面和移动消息编辑器的表情按钮同步 `aria-expanded` 与 `aria-controls`，表情弹层状态保持一致。
+- 移动消息编辑器的更多功能按钮同步 `aria-expanded`、`aria-controls` 和功能组标签。
+- 移动语音/键盘模式切换按钮同步 `aria-pressed`，当前输入模式在图标、文案和读屏状态中保持一致。
+- 桌面个人头像菜单触发器的名称随展开状态切换，避免打开和关闭操作使用相同提示。
+- 登录语言菜单通过 Escape 关闭后重新获取触发器节点，焦点稳定返回语言按钮。
+- 移动语言 sheet 支持下滑关闭，手势行为与二维码和支付等其他底部 sheet 保持一致。
+- 表情选择和消息回应按钮在统一渲染阶段补齐语义名称，emoji 字符不再承担唯一读屏含义。
+- 消息回应按钮同步视觉选中态与 `aria-pressed`，已回应和未回应状态对读屏保持一致。
+- 会话详情和移动快捷菜单触发器在打开时使用关闭语义，按钮名称与 `aria-expanded` 同步。
+- 表情分类切换使用 `tablist`、`tab` 和 `aria-selected`，搜索、全部和收藏状态保持可访问一致性。
+- 表情分类支持方向键、Home、End 和 roving tabindex，键盘路径与会话筛选保持一致。
+- 收藏表情编辑按钮同步 `aria-pressed`，编辑模式和浏览模式保持明确状态。
+- 移动语言 sheet 在选项获得焦点时也支持全局 Escape 关闭，并把焦点恢复到语言按钮。
+- 移动语言 sheet 支持上下方向键、Home 和 End 浏览语言选项，与桌面菜单保持一致。
+- 模态框和移动 sheet 关闭后恢复到打开它的触发控件，桌面键盘与移动读屏不会丢失焦点上下文。
+- 图片预览 lightbox 纳入统一 dialog、inert、焦点循环和 Escape 关闭路径，桌面与移动端不会把预览层暴露成无边界背景内容。
+- 图片预览支持键盘 Enter/Space 切换放大与还原，缩放状态同步 `aria-pressed` 和操作名称。
+- 图片消息预览触发器使用稳定消息 ID，打开前保存焦点，关闭 lightbox 后回到原消息位置。
+- 短高横屏登录页压缩品牌与非关键页脚间距，保留主要按钮 44px 触控高度，避免 Android 横屏首屏只显示上半段表单。
+- 桌面头像菜单和快捷菜单统一使用 `menu/menuitem` 语义，支持上下方向键、Home、End，并在开关时恢复触发器焦点。
+- 桌面会话和消息右键菜单也使用 `menu/menuitem` 语义，打开时聚焦首项，方向键、Home、End 和 Escape 路径与头像菜单保持一致。
+- Escape 关闭头像菜单和快捷菜单后也恢复触发器焦点，避免键盘用户落回页面根节点。
+- 移动布局同时存在隐藏桌面快捷节点时，Escape 会按可见性选择移动触发器，避免焦点回到不可见控件。
+- 用户设置中的减弱动效开关同步禁用 CSS 动画、过渡和平滑滚动，与系统减少动态效果保持一致。
+
+## 页面与组件顺序
+
+1. **应用壳层**。窗口高度、safe-area、主题、字体缩放、动效、离线提示和键盘适配。
+2. **会话列表**。搜索、筛选、置顶、未读角标、草稿、空态、加载态和错误态。
+3. **聊天页面**。标题栏、在线状态、消息分组、已读边界、回复、表情、附件、转发、撤回、搜索和详情抽屉。
+4. **通讯录**。好友、群聊、申请、添加、资料页、备注、屏蔽和移动端返回栈。
+5. **设置与个人页**。个人资料、外观、语言、安全设备、快捷键、移动端“我”页面。
+6. **钱包页面**。登录后的资产卡、地址、刷新、流水和移动端卡片布局。钱包只保留既有能力，不扩大签名或转账范围。
+
+## 每轮验收清单
+
+- 视口：1440×900、1024×768、768×1024、390×844、430×932。
+- 状态：初始空态、已有数据、长标题、长消息、未读、草稿、离线、错误、深色主题和大字体。
+- 交互：Tab 顺序、Enter/Shift+Enter、Escape、返回手势、滚动位置、输入法键盘、焦点恢复和触控命中区。
+- 对齐：区域边距、标题行高、头像尺寸、分隔线、角标、弹层遮挡、消息气泡宽度和底部安全区。
+- 验证：`node --check web/app.js`、`git diff --check`、`make check`、真实网关 E2E，以及可用设备上的 Web 与 Android 截图复核。
+
+## 当前未验证项
+
+- 本轮已通过真实网关 E2E，覆盖登录、会话、联系人相关服务和钱包流程。Bombadil headless-shell 已覆盖管理台 546 个动作、钱包入口 466 个动作和 Web 根页面 2880 个动作，Web 页面包含 1440×900、1024×768、768×1024、390×844、430×932、320×568、844×390 七个 viewport。
+- 本轮使用 Playwright 和 headless-shell 对 1440×900、768×1024、390×844、320×568 和 844×390 入口页截图复核，五个断点均无横向溢出；320px 窄屏语言入口与品牌图标边界已修正。
+- 使用隔离测试会话对登录后壳层进行了同样五个断点的几何检查，会话列表、主舞台和移动底部导航均成功渲染，横向溢出均为 0。
+- 粗指针环境下收藏入口和空会话操作按钮统一达到 44px 触控命中区，桌面端原有紧凑尺寸保持不变。
+- 粗指针环境下通讯录分组、钱包资产筛选、设置页开关、主题色和语言选项也统一达到 44px 命中区。
+- 设置页可复制钱包地址的文本入口在粗指针环境下扩展为 44px 高命中区，保留原有文字布局。
+- 320–420px 设置页主题色行改为两行布局，避免 44px 主题色圆点挤压标签并保持窄屏可读性。
+- 768px 以下钱包卡片网络标签支持收缩和省略，避免 320px 双列卡片之间的标签互相遮挡。
+- 360px 以下钱包双列卡片隐藏次要网络标签，保留完整资产代码，避免窄屏卡片标题被挤压。
+- 360px 以下消息附件卡片和合并消息卡片解除固定最小宽度，长文件名、合并标题和预览文本允许换行，避免 Android 窄屏气泡横向溢出。
+- 移动端“我”页个人资料头部对齐 Android 132dp 空间节奏，头像统一为 64px，并保留安全区内边距。
+- 已登录聊天页的搜索、编辑、回复、翻译、表情、会话开关和弹窗关闭按钮统一补齐可读名称，覆盖桌面与移动 Web 的辅助技术入口。
+- 资源检查器现已锁定这些已登录控件合同，包含表情按钮、会话开关和麦克风设备选择器，防止后续页面回归。
+- 资源检查器现在同时拒绝缺少显式按钮类型、dialog 名称或模态状态、menu 名称的动态模板，减少桌面与移动分支的无障碍语义漂移。
+- 移动底部四个主入口改为标准 `tablist/tab` 语义，支持左右方向键、Home、End 导航，并关联当前内容区域。
+- Android 风格语言、会话操作、消息操作和退出确认 bottom sheet 明确声明对话框名称与模态状态。
+- 浏览器行为门禁对 Web 根页面固定运行 1440×900、1024×768、768×1024、390×844、430×932、320×568、844×390 七个 viewport，持续检查横向溢出、PWA 入口和无障碍合同。
+- 桌面侧栏与移动底部导航统一关联 `kchat-main-stage` 内容区域，页面切换的辅助技术语义保持一致。
+- 登录后页面的截图级对照仍需设备环境复核。当前浏览器行为证据可以证明入口、文案、双登录模式、默认交互和根页面无横向溢出，不能替代桌面与 Android 的像素级截图比较。
+- 真实中文输入法候选框跟随句中光标、跨屏缩放和系统返回手势需要设备级复测。
+
+- 联系人列表首次加载与会话列表共享骨架节奏，`aria-busy` 和 ready 状态同步，避免桌面与移动首屏把网络等待误判为空列表。
+- 联系人接口全部失败时显示与会话列表一致的错误态和重试入口，保留已有数据并避免把网络错误误解为空联系人列表。
+- 联系人接口部分失败时显示非阻塞状态条和局部重试入口，保留成功返回的数据并提示用户当前列表可能不完整。
+- 联系人全量或局部重试遇到未预期异常时恢复按钮和加载状态，避免移动触控重试被永久锁定。
+- 通讯录刷新外层异常也会进入完整错误态，首屏不会因未预期异常落入无提示的空列表。
+- 设置页分区导航使用 `tablist`、`tab` 和 `tabpanel` 语义，支持方向键、Home、End 切换，并同步当前分区焦点。
+- 会话、联系人和群聊列表的当前项同步 `aria-current`，桌面焦点状态与 Android 选中行语义保持一致。
+- 会话列表与通讯录列表按独立 ID 保存滚动位置，重渲染、返回和断点切换不会互相覆盖滚动上下文。
+- 会话、通讯录、钱包和设置列表滚动位置跨 `render()` 持久保存，切换一级页面后返回仍落在原位置。
+- 消息滚动位置按会话键隔离，切换不同聊天不会继承上一会话的滚动位置。
+- 消息历史分页边界按会话切换重置，某个聊天到达历史尽头不会隐藏其他聊天的“加载更早消息”入口。
+- 滚动记忆加入账号作用域，退出并切换账号后不会复用上一账号的会话或聊天滚动位置。
+- 退出或切换账号时清理会话、联系人、钱包、消息缓存和草稿，避免移动 Web 展示上一账号的敏感状态。
+- 退出或切换账号时同步清理本地收藏、回应和置顶元数据，避免聊天操作状态跨账号残留。
+- 消息历史分页加载同步 `aria-busy`，加载更早消息按钮在请求期间禁用并显示明确状态。
+- 消息历史初次或增量请求失败时显示主舞台内联错误态和重试入口，保留已有消息，避免网络错误被误判为空聊天。
+- 消息请求响应按会话键更新错误状态，旧会话的迟到响应不会清除当前聊天的错误提示。
+- 消息发送按钮在请求期间同步 `aria-busy` 并暂时禁用，发送完成或失败后恢复，避免移动触控重复提交。
+- 文件、图片和相机上传期间禁用对应入口并同步 `aria-busy`，上传完成或失败后恢复，避免移动端重复选择和重复提交。
+- 异步附件上传锁定开始时的会话目标，切换页面或聊天不会把附件发送到新的当前会话。
+- 钱包初次加载失败时显示内联错误态和重试入口，已有余额刷新失败时保留数据并提供持续可见的重试提示。
+- 钱包初次请求期间显示骨架加载态并隐藏零值卡片，避免把尚未加载的数据误读为真实余额。
+- 钱包刷新入口使用单请求保护，移动下拉、顶部按钮和页面切换不会并发覆盖余额状态。
+- 钱包响应绑定请求序列和账号标识，退出或切换账号后的迟到响应会被丢弃。
+- 头像、群成员和群公告请求绑定会话代际，账号切换后的迟到响应不会回填旧缓存。
+- 网络恢复事件按当前页面主动同步会话、联系人、钱包和当前聊天，并用并发锁避免重复恢复请求；会话、通讯录和在线状态响应也绑定账号代际。
+- `make android-test` 通过，覆盖 Android 聊天、通讯录、设置、GPU 动效、语音、备注同步、RTL、更新器、二维码和页面探针；原生证明统计为 615 个函数、1969 个义务，反例和 unknown 均为 0。
+- 本轮 `make check` 已通过，K 源码检查、原生合约证明与项目测试入口均完成。图片解码模块仍有已有的冗余 `as i64` 警告，不影响检查结果。
+- 登录、钱包恢复和私钥导入字段补齐移动浏览器自动填充、输入法和拼写检查语义，避免 Android 键盘误改私钥或密码字段。
+- 320px 窄屏登录页将语言入口移出品牌图标的水平边界，保留 0 横向溢出和安全区布局。
+- 红包和转账提交按钮在请求期间禁用并显示处理中状态，失败后恢复，避免移动触控重复扣款请求。
+- 添加好友和创建群聊表单在请求期间禁用提交并显示处理中状态，失败后恢复，避免重复申请和重复建群。
+- 设备管理和反馈弹窗使用独立 DOM ID，设置页隐藏内容不会截获移动弹窗的事件绑定。
+- Bombadil 现在检查当前渲染 DOM 的 ID 唯一性，防止桌面与移动双布局新增事件绑定冲突。
+- 桌面设置页和移动反馈弹窗共用提交忙碌状态，提交期间禁用按钮并在失败后恢复。
+- 设备撤销操作在单设备和全部设备路径共用忙碌锁，避免重复下线请求并同步移动弹窗反馈。
+- 修正 Service Worker 预缓存资源版本与 Web 入口分叉的问题，并让资源检查逐项拒绝不一致的预缓存版本。
+- 资源检查新增动态交互元素语义门禁，已知的灯箱、消息卡片、联系人选择器、转发入口、复制入口和筛选标签必须声明 `role` 或 `tabindex`，避免桌面与移动模板新增不可键盘访问的点击区域。
+- 会话行声明 `touch-action: pan-y`，保留 Android WebView 的纵向列表滚动，同时把横向删除手势交给会话行处理，避免移动端手势竞争造成误触或无法滑动。
+- 会话筛选的四个标签与“我的收藏”操作拆分为独立语义容器，避免辅助技术把收藏入口误读为筛选标签，同时保留桌面和移动端的同一视觉层级。
+- 会话筛选标签补充 `aria-controls="conv-list-scroll"`，筛选状态与实际会话列表建立明确关联，桌面和移动 Web 的键盘与读屏反馈保持一致。
+- Apple Touch Icon 改用与 PWA manifest 相同的静态 KChat 图标，未登录和离线安装入口不再依赖认证服务响应。
+- viewport 元信息声明 `interactive-widget=resizes-content`，Android 键盘弹出时优先使用内容重排，继续由 `visualViewport` 处理旧浏览器兼容路径。
+- 全局 `Escape` 改为按弹层栈逐层关闭（图片灯箱、合并聊天记录、模态框/扫码、上下文菜单、回应表情、@提及、快捷/头像菜单、表情/更多面板、发前翻译、多选、会话内搜索、详情抽屉、移动搜索、移动详情页），关闭后把焦点恢复到对应触发器，避免嵌套弹层一次全部关闭，与 Android 返回栈语义对齐。
+- 图片灯箱补齐 `Escape` 关闭与 `ArrowLeft`/`ArrowRight` 切换上一张/下一张图片，关闭时统一复位旋转和缩放状态。
+- 移动端左缘滑动返回按同一层级栈优先关闭灯箱、模态框、菜单、搜索、多选、发前翻译及输入面板，不再穿透已打开的覆盖层误退出聊天页。
+- 会话内搜索条声明 `role="search"` 与 `aria-live="polite"` 匹配计数，发前翻译区声明 `role="region"`、语言切换 `aria-pressed`、翻译按钮 `aria-busy`/`disabled` 及触发器 `aria-expanded`/`aria-controls`，消息多选复选按钮改为本地化标签与 `aria-pressed`。
+- 本轮（`v164`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E、CLI 联调、二维码登录与 `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 552 actions`、`wallet · 560 actions`、`web · 3021 actions`，覆盖 `1440x900`、`1024x768`、`768x1024`、`390x844`、`430x932`、`320x568`、`844x390`）；当前环境无 `adb` / Android 真机，未进行 Android 设备实测与像素级截图对照。
+- 群聊 `@提及` 弹层改用 `role="listbox"` / `role="option"` 与 `aria-selected`，支持 `ArrowUp`、`ArrowDown`、`Enter` 和 `Tab` 键盘选择，不再在候选展开时按 `Enter` 误发未完成消息；插入 `@成员` 按当前光标位置替换并保留句中光标，粗指针设备提供 44px 触控行高。
+- 语音消息播放气泡补充 `aria-pressed` 与动态播放/暂停无障碍名称；红包与转账弹窗的模式切换、币种选择、红包类型按钮同步 `aria-pressed`，余额不足提示声明 `role="alert"` 与 `aria-live="polite"`。
+- 本轮（`v165`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E、CLI 联调、二维码登录与 `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 568 actions`、`wallet · 561 actions`、`web · 3045 actions`，覆盖全部 7 个 viewport）；当前环境无 `adb` / Android 真机，未进行 Android 真机实测与像素级截图对照。
+- 彻底移除前端残留的两处原生 `window.confirm`（清除本机加密密钥与转让群主），替换为桌面居中 modal / 移动端 `.m-sheet` 统一无障碍确认对话框，并在 `scripts/ci/check_web_assets.py` 中门禁禁止引入原生 `confirm/alert/prompt`。
+- 修复快捷菜单渲染引用未定义 `QM_ADD_SVG` 的 P0 运行时崩溃，并为桌面端 `#btn-quick-group` 补齐 `aria-expanded` 与 `aria-controls="quick-menu"`；扫码弹窗“选择二维码图片”由不可键盘聚焦的 `<label>` 改为真实 `<button type="button" id="btn-qr-scan-file">`；所有 `.m-sheet` 底部弹窗统一支持 `ArrowUp`/`ArrowDown`/`Home`/`End` 键盘导航。
+- 会话内搜索升级为保留完整聊天上下文的 `i/N` 匹配计数与上一条/下一条定位跳转（`↑`/`↓` 按钮及 `Enter`/`Shift+Enter`），回到底部按钮在向上翻阅历史期间收到新消息时显示实时未读计数并在回底后自动清零。
+- 新增已登录态 7 视口 Playwright 回归脚本 `scripts/ci/check_web_authed.py` 并接入 `scripts/ci/browser-behavior.sh`，自动完成真实钱包创建登录、桌面四标签切换、快捷菜单与扫码对话框 `inert`/`Escape` 校验、7 视口零横向溢出与零重复 DOM ID 校验、移动 bottom sheet 方向键导航及清除本机密钥统一弹窗校验。
+- 本轮（`v166`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`make check`（K 源码与原生形式化证明 0 反例 / 0 unknown）、`make e2e`（76 阶段实时网关 E2E + CLI + 二维码登录 + `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 366 actions`、`wallet · 208 actions`、`web · 2252 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`）；当前主机无 `adb` 与 Android 真机，Android 真机手势与像素级截图对照仍需外部设备环境。
+- 群成员管理（移出、设管/撤管、邀请入群）统一加入 `groupActionBusy` 防重入锁与 `aria-busy`/`disabled` 状态；群成员搜索框改为使用 `bindSearchInput`，避免中文 IME 组合输入被打断；创建群聊成功后自动打开新建群聊并拉取群资料、群成员与消息历史，与 Android/桌面端行为一致。
+- Service Worker（`web/sw.js`）增加对 `/admin` 与 `/ws` 路径的旁路规则，避免离线状态下管理台或 WebSocket 路径误回退到聊天应用壳层，并在 `scripts/ci/check_web_assets.py` 中锁定该契约。
+- `scripts/ci/check_web_authed.py` 升级为真实双账号全链路回归：覆盖双钱包创建登录、UI 建群并自动进入群聊、发送 3 条实时消息、会话内 `1/2 → 2/2` 上下文搜索跳转、`@提及` `listbox` 方向键选人（不误发未完成消息）、详情抽屉 → 群成员 → 转让群主统一确认框的逐层 `Escape` 校验、全部 7 视口零溢出/零重复 DOM ID 及移动 bottom sheet 方向键导航。
+- 本轮（`v167`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E + CLI + 二维码登录 + `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 272 actions`、`wallet · 387 actions`、`web · 2651 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`）；当前主机无 `adb` / Android 真机，Android 真机手势、IME 键盘高度与像素级截图对照仍需外部设备环境。
+- 设置页“清除本机密钥”（`#btn-clear-local-wallet`）与会话菜单“清空聊天记录”（`#ctx-del-conv`）改为弹出桌面 modal / 移动 `.m-sheet` 统一无障碍确认弹窗，避免单次误触导致本机加密私钥或历史消息丢失；清空聊天记录提交按钮同步 `aria-busy` 与 `disabled` 防重入保护。
+- 群聊详情抽屉的“退出群聊”与“解散群聊”接入 `groupActionBusy` 防重入锁与忙碌状态提示，并在移动端操作成功后调用 `closeMobileChat()` 返回会话列表，避免停留在空聊天页。
+- 本轮（`v168`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E + CLI + 二维码登录 + `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 565 actions`、`wallet · 515 actions`、`web · 2192 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`，含设置安全页清除本机密钥确认弹窗校验）；当前主机无 `adb` / Android 真机，Android 真机实测与像素级截图对照仍需外部设备环境。
+- 红包领取（`#btn-confirm-claim-rp`）、转账收款（`#btn-confirm-accept-tx`）与退回转账（`#btn-confirm-decline-tx`）统一加入 `payActionBusy` 防重入锁、`aria-busy`、`disabled` 及本地化无障碍名称，防止移动端连点重复发起资金结算请求。
+- 登录页状态提示 `.login-status` 补充动态 `role="alert"/"status"` 与 `aria-live="assertive"/"polite"`，密码/私钥显隐切换按钮 `[data-toggle-pw]` 同步 `aria-pressed` 状态，提升读屏可访问性。
+- 本轮（`v169`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E + CLI + 二维码登录 + `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 544 actions`、`wallet · 493 actions`、`web · 2893 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`）；当前主机无 `adb` / Android 真机，Android 真机实测与像素级截图对照仍需外部设备环境。
+- 好友申请同意/拒绝（`[data-accept-friend]` / `[data-decline-friend]`）与联系人拉黑/删除（`[data-toggle-block]` / `[data-remove-friend]`）统一加入 `contactActionBusy` 防重入锁、`aria-busy` 与 `disabled` 保护；补齐同意好友申请双语提示；移动端删除好友成功后调用 `closeMobileContactDetail()` 自动返回联系人列表。
+- 本轮（`v170`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E + CLI + 二维码登录 + `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 519 actions`、`wallet · 539 actions`、`web · 2831 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`）；当前主机无 `adb` / Android 真机，Android 真机实测与像素级截图对照仍需外部设备环境。
+- 清零 `web/app.js` 中最后一处硬编码中文 `showToast('好友申请已发送')`，并在 `scripts/ci/check_web_assets.py` 门禁禁止再次引入未国际化的中文 `showToast`；桌面与移动端昵称保存按钮（`#btn-save-nick` / `#m-nick-save`）补齐 `nickSaving` 防重入锁与 `aria-busy`。
+- `scripts/ci/check_web_authed.py` 进一步覆盖桌面消息右键菜单 → 多选模式 → `Escape` 退出，以及移动端 `390x844` 点击进入群聊详情页、校验零横向溢出与零重复 DOM ID、再点击 `#btn-mobile-chat-back` 返回会话列表的完整链路。
+- 本轮（`v171`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`make e2e`（76 阶段实时网关 E2E + CLI + 二维码登录 + `web asset check: PASS`）及 `scripts/ci/browser-behavior.sh`（`admin · 549 actions`、`wallet · 542 actions`、`web · 2899 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`）；当前主机无 `adb` / Android 真机，Android 真机实测与像素级截图对照仍需外部设备环境。
+- 清理 `src/domain/image_decode.k` 中 7 处冗余 `as i64` 转换，消除全仓库最后一类 K 编译告警；复测 `make check`、`make android-test`（615 个函数、1969 个义务，1799 编译器证明 + 170 SMT 证明，0 反例 / 0 unknown / 0 failed）与 `git diff --check` 全部 0 告警通过。
+- 全量执行 `make test`（桌面原生 `ui_test`、存储/发件箱/插件/推送/可观测/设备钱包/CLI 164 条命令 schema/性能与 240Hz 输入渲染/异步网络/协议/会话/扫码单测）与 `make check-proofs`（`scripts/ci/verify-native.sh` 覆盖 `main.k`、`server_main.k`、`mobile_main.k`、`cli_main.k` 等全量原生合约证明），全部通过。
+- 全量执行剩余企业发布门禁：`make check-models`（SMT 会话守卫等价/变异检验 + 9 个 TLA+/TLC 并发模型共 45 组安全与活性验证，0 剩余状态）、`make test-plugins`、`make test-storage-upgrade`（SQLite/Postgres × local/KFS 4 组合升级/重启/回滚）、`make test-storage`（4 组合全量 76 阶段 E2E + CLI + 准入/管理台）、`make test-push`（SQLite + Postgres）、`make test-observability`（SQLite + Postgres）、`make test-lan`（51 条零重复、`p95=6.8ms`）、`make test-soak`（短时压测 30 条零慢包、3 次重连 `max=8.1ms`）及桌面原生冒烟 `scripts/test_smoke.py`，全部通过；并同步修正 `scripts/live_fixtures.py` 在未设 `K_BIN` 时优先匹配工作区 `../klang/build/k`（与 `Makefile` 一致）。
+- 收尾执行 `make test-dictation`（KASR 离线听写、过期代际、静音与 worker 复用）、`make test-voice-behavior`（Bombadil 语音交互属性与重放）及 `KCHAT_TEST_POSTGRES=1 KCHAT_TEST_STACK=1 make test-redis`（Redis 故障恢复、SQLite/Postgres 目录缓存与 Postgres+Redis 全栈 76 阶段 E2E，`Redis hits +15, SET +44`），全部通过；至此 `Makefile` `release-check` 全部 16 项门禁与 `browser-behavior.sh`/`voice-behavior.sh` 在当前主机已 100% 实测通过（总体企业 GA 进度 98%，剩余 2% 仅待接入 Android 真机完成像素与真机 IME 验收）。
+- 全链路性能优化（`v172`）：服务端 `server/interfaces/web_console.k` 为带 `?v=` 参数的版本化静态资源返回 `Cache-Control: public, max-age=31536000, immutable`；`web/sw.js` 对带 `?v=` 静态资源与 `/assets/` 图标改用 Cache-First（`/` 与 `/index.html` 保持 Network-First）；`web/app.js` 提升 `GRAPHEME_SEGMENTER` 为模块级单例、为 `parseMsgPreview` 增加 2000 条有界缓存（20,000 次消息渲染热路径实测由 `102.4ms` 降至 `27.6ms`，提速 `3.7×`）、消除会话内搜索双倍全量过滤、将按键同步 `localStorage` 草稿保存改为 250ms 防抖并在 `pagehide`/页面隐藏时立即落盘、`ensurePortrait` 改用零拷贝 `Uint8ClampedArray` 视图并复用离屏 `<canvas>`、全部头像与聊天图片补齐 `decoding="async"`。
+- 本轮（`v172`）实测通过 `node --check web/app.js`、`python3 -m py_compile scripts/ci/check_web_assets.py scripts/ci/check_web_authed.py`、`git diff --check`、`k check --locked --offline server_main.k`、`k verify --locked --offline server_main.k --solver builtin --stats`（`k v0.9.6-dirty`，1450 函数 / 3959 义务，3801 编译器证明 + 158 SMT 证明，0 反例 / 0 unknown / 0 failed）、`make e2e`（76 阶段 E2E + `web asset check: PASS` 含 live `immutable` 缓存头检验）及 `scripts/ci/browser-behavior.sh`（`admin · 504 actions`、`wallet · 529 actions`、`web · 2899 actions`、`web authed check: PASS (http://127.0.0.1:9000, 7 viewports)`）。

@@ -11,7 +11,7 @@ const MAX_BYTES: i64 = 20971520;
 
 fn be32(b: const u8[:], i: i64) -> i64 {
     if i < 0 || i + 4 > b.len { return -1; }
-    return ((b[i] as i64) << 24) | ((b[i + 1] as i64) << 16) | ((b[i + 2] as i64) << 8) | (b[i + 3] as i64);
+    return ((b[i] as i64) << 24) | ((b[i + 1] as i64) << 16) | ((b[i + 2] as i64) << 8) | b[i + 3];
 }
 
 fn paeth(a: i64, b: i64, c: i64) -> i64 {
@@ -168,7 +168,7 @@ fn inflate_zlib(src: const u8[:], out: u8[>..]&) -> bool {
     let cmf = src[0];
     let flg = src[1];
     if (cmf & 15) != 8 { return false; }
-    if (((cmf as i64) << 8) | (flg as i64)) % 31 != 0 { return false; }
+    if (((cmf as i64) << 8) | flg) % 31 != 0 { return false; }
     if (flg & 32) != 0 { return false; }
     var br = BitReader { data_off: 2, data_len: src.len - 6, bitpos: 0, .. };
     var final_block = false;
@@ -459,7 +459,7 @@ fn jpeg_decode(bytes: const u8[:], rgba: u8[>..]&, w: i64&, h: i64&) -> bool {
         if marker == 0xd9 { break; }
         if marker == 0xda {
             if pos + 2 > bytes.len { return false; }
-            let seglen = ((bytes[pos] as i64) << 8) | (bytes[pos + 1] as i64);
+            let seglen = ((bytes[pos] as i64) << 8) | bytes[pos + 1];
             if seglen < 8 || pos + seglen > bytes.len { return false; }
             let ns = bytes[pos + 2];
             if ns != ncomp { return false; }
@@ -475,7 +475,7 @@ fn jpeg_decode(bytes: const u8[:], rgba: u8[>..]&, w: i64&, h: i64&) -> bool {
         }
         if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) { continue; }
         if pos + 2 > bytes.len { return false; }
-        let seglen = ((bytes[pos] as i64) << 8) | (bytes[pos + 1] as i64);
+        let seglen = ((bytes[pos] as i64) << 8) | bytes[pos + 1];
         if seglen < 2 || pos + seglen > bytes.len { return false; }
         let body = pos + 2;
         let body_len = seglen - 2;
@@ -499,8 +499,8 @@ fn jpeg_decode(bytes: const u8[:], rgba: u8[>..]&, w: i64&, h: i64&) -> bool {
         } else if marker == 0xc0 {
             if body_len < 6 { return false; }
             if bytes[body] != 8 { return false; }
-            height = ((bytes[body + 1] as i64) << 8) | (bytes[body + 2] as i64);
-            width = ((bytes[body + 3] as i64) << 8) | (bytes[body + 4] as i64);
+            height = ((bytes[body + 1] as i64) << 8) | bytes[body + 2];
+            width = ((bytes[body + 3] as i64) << 8) | bytes[body + 4];
             ncomp = bytes[body + 5];
             if ncomp != 1 && ncomp != 3 { return false; }
             if body_len < 6 + ncomp * 3 { return false; }
@@ -559,7 +559,7 @@ fn jpeg_decode(bytes: const u8[:], rgba: u8[>..]&, w: i64&, h: i64&) -> bool {
             }
         } else if marker == 0xdd {
             if body_len < 2 { return false; }
-            restart = ((bytes[body] as i64) << 8) | (bytes[body + 1] as i64);
+            restart = ((bytes[body] as i64) << 8) | bytes[body + 1];
         } else if marker == 0xc2 {
             return false;
         }

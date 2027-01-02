@@ -23,7 +23,8 @@ def executable(name):
     return str(Path(path).absolute())
 
 
-k = executable(os.getenv("K_BIN", "k"))
+_workspace_k = (Path.cwd().parent / "klang" / "build" / "k")
+k = executable(os.getenv("K_BIN") or (str(_workspace_k) if _workspace_k.is_file() else "k"))
 loopback = "127.0.0.1"
 root = Path.cwd()
 # No deployment URLs, injected make variables or client auth settings.
