@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 bash "$ROOT/scripts/ci/stage-kasr.sh" "$ROOT/build/kasr"
 export KMOBILE_BUNDLE_FILE="$ROOT/build/kasr/zh.tzf"
-VERSION="${VERSION:-0.2.35}"
+VERSION="${VERSION:-0.2.36}"
 K_BIN="${K_BIN:-$(if [ -x "$ROOT/../klang/build/k" ]; then echo "$ROOT/../klang/build/k"; else command -v k; fi)}"
 KMOBILE_BIN="${KMOBILE_BIN:-$ROOT/../kmobile/build/kmobile}"
 ANDROID_SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"

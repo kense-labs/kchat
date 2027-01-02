@@ -3,7 +3,7 @@
 
 From kchat, first build build/kchat-server. Then run
 K_BIN=../klang/build/k KMOBILE_BIN=../kmobile/build/kmobile python3 tests/interfaces/ios_wallet.py
-Requires build/kasr/zh.tzf and ../kchat-asr-lab/build/audio/public.wav.
+Requires build/kasr/zh.tzf and labs/asr-lab/build/audio/public.wav.
 The app invokes KChat's touch, IME, document result and recording worker paths.
 This does not automate the keyboard, Files picker, microphone or physical devices.
 """
@@ -29,7 +29,7 @@ K = Path(os.environ.get("K_BIN", ROOT.parent / "klang/build/k")).resolve()
 KMOBILE = Path(os.environ.get("KMOBILE_BIN", ROOT.parent / "kmobile/build/kmobile")).resolve()
 PATH = os.pathsep.join((str(K.parent), os.environ["PATH"]))
 LEGACY_COMMIT = "1084a18e1dda918cbf7116294b12a100abc335ad"  # v0.2.28
-PUBLIC_WAV = Path(os.environ.get("KASR_PUBLIC_WAV") or ROOT.parent / "kchat-asr-lab/build/audio/public.wav").resolve()
+PUBLIC_WAV = Path(os.environ.get("KASR_PUBLIC_WAV") or ROOT / "labs/asr-lab/build/audio/public.wav").resolve()
 PUBLIC_WAV_SHA256 = "a1bd32dc78493c123f9625a66deee562aed2895f53fbc39f2cca3be7e6f4f20f"
 
 

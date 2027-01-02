@@ -27,7 +27,7 @@ stage-kasr:
 test-windows-sqlite-binding:
 	python3 -B scripts/ci/test-windows-sqlite-binding.py
 
-KASR_PUBLIC_WAV ?= $(abspath ../kchat-asr-lab/build/audio/public.wav)
+KASR_PUBLIC_WAV ?= $(abspath labs/asr-lab/build/audio/public.wav)
 test-desktop-dictation: stage-kasr
 	KASR_PUBLIC_WAV="$(KASR_PUBLIC_WAV)" K_BIN="$(K)" python3 -B tests/interfaces/desktop_dictation.py
 
